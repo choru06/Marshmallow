@@ -222,75 +222,127 @@ DockState {
     property bool filePlacePending: false
     property string filePlaceFavorite: ""
     property string filePlaceMessage: ""
-    readonly property bool filePlaceBusy: filePlaceRequest.running
+    property bool filePlaceReserved: false
+    readonly property bool filePlaceBusy: filePlaceReserved || filePlaceRequest.running
+    // The bridge can publish running=false before finished. Reserve ownership
+    // without a QML notification and hold it through terminal publication.
+    readonly property var filePlaceGate: ({current:null, launching:false, clearing:false})
     function cancelFilePlace() {
-        filePlacePending = false;
-        filePlaceFavorite = "";
-        filePlaceMessage = "";
+        const op = filePlaceGate.current;
+        if (op) op.cancelled = true;
+        if (filePlaceGate.clearing) return;
+        filePlaceGate.clearing = true;
+        try {
+            filePlacePending = false;
+            filePlaceFavorite = "";
+            filePlaceMessage = "";
+        } finally {
+            filePlaceGate.clearing = false;
+            releaseFilePlaceBusy();
+        }
+    }
+    function releaseFilePlaceBusy() {
+        if (!filePlaceGate.current && !filePlaceGate.launching && !filePlaceGate.clearing)
+            filePlaceReserved = false;
     }
     function hasFavoriteFolder(path) {
         return theme.settingsLoaded === true && typeof path === "string" && !!path
             && Folders.folderPath(path) === path && Array.isArray(theme.favoriteFolders)
             && theme.favoriteFolders.includes(path);
     }
+    function filePlaceCurrent(op) {
+        return !!op && filePlaceGate.current === op && !op.cancelled && page === "apps"
+            && (!op.favorite || hasFavoriteFolder(op.favorite));
+    }
     // Once the selected favorite disappears, this request is no longer
     // authorized even if another output re-adds the same literal path.
     function validatePendingFavorite() {
-        if (!filePlacePending || !filePlaceFavorite || hasFavoriteFolder(filePlaceFavorite)) return;
+        const op = filePlaceGate.current;
+        if (!op || op.cancelled || !op.favorite || hasFavoriteFolder(op.favorite)) return;
         cancelFilePlace();
-        filePlaceMessage = qsTr("즐겨찾는 폴더를 다시 확인하세요.");
+        if (filePlaceGate.current === op)
+            filePlaceMessage = qsTr("즐겨찾는 폴더를 다시 확인하세요.");
+    }
+    function startFilePlace(favorite, args) {
+        if (page !== "apps" || filePlaceBusy || filePlaceGate.current || filePlaceGate.launching
+                || filePlaceGate.clearing || (favorite && !hasFavoriteFolder(favorite))) return false;
+        const op = {favorite:favorite, cancelled:false, finishing:false};
+        filePlaceGate.current = op;
+        filePlaceGate.launching = true;
+        let accepted = false;
+        try {
+            filePlaceReserved = true;
+            if (!filePlaceCurrent(op)) return false;
+            filePlacePending = true;
+            if (!filePlaceCurrent(op)) return false;
+            filePlaceFavorite = favorite;
+            if (!filePlaceCurrent(op)) return false;
+            filePlaceMessage = qsTr("폴더를 확인하는 중입니다.");
+            if (!filePlaceCurrent(op)) return false;
+            accepted = filePlaceRequest.start(args);
+            if (!accepted && filePlaceCurrent(op))
+                filePlaceMessage = qsTr("폴더를 열지 못했습니다. 다시 시도하세요.");
+            return accepted && !op.cancelled;
+        } finally {
+            if (!accepted && filePlaceGate.current === op) {
+                filePlacePending = false;
+                filePlaceFavorite = "";
+                filePlaceGate.current = null;
+            }
+            filePlaceGate.launching = false;
+            releaseFilePlaceBusy();
+        }
     }
     function openFavoriteFolder(path) {
-        if (page !== "apps" || filePlaceBusy || !hasFavoriteFolder(path)) return false;
-        filePlacePending = true;
-        filePlaceFavorite = path;
-        filePlaceMessage = qsTr("폴더를 확인하는 중입니다.");
-        if (filePlaceRequest.start(["python3","-B",Quickshell.shellPath("favorite_folders.py"),"resolve",path])) return true;
-        filePlacePending = false;
-        filePlaceFavorite = "";
-        filePlaceMessage = qsTr("폴더를 열지 못했습니다. 다시 시도하세요.");
-        return false;
+        if (!hasFavoriteFolder(path)) return false;
+        return startFilePlace(path,["python3","-B",Quickshell.shellPath("favorite_folders.py"),"resolve",path]);
     }
     function openFilePlace(id) {
-        if (page !== "apps" || filePlaceBusy || typeof id !== "string") return false;
+        if (typeof id !== "string") return false;
         const folder = id.startsWith("folder:") ? id.slice(7) : null;
         // The bridge independently resolves and confines the literal path.
         if (folder !== null ? !folder || folder.length > 4096
                 : !["home","downloads","documents","pictures","desktop","music","videos"].includes(id)) return false;
-        filePlacePending = true;
-        filePlaceFavorite = "";
-        filePlaceMessage = qsTr("폴더를 확인하는 중입니다.");
-        if (!filePlaceRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),
-                folder !== null ? "file-folder" : "file-place",folder !== null ? folder : id])) {
-            filePlacePending = false;
-            filePlaceMessage = qsTr("폴더를 열지 못했습니다. 다시 시도하세요.");
-            return false;
-        }
-        return true;
+        return startFilePlace("",["python3","-B",Quickshell.shellPath("bridge.py"),
+                folder !== null ? "file-folder" : "file-place",folder !== null ? folder : id]);
     }
     BridgeProcess {
         id: filePlaceRequest
         objectName: "filePlaceRequest"
         timeoutMs: 6000
         onFinished: result => {
-            if (!scene.filePlacePending || scene.page !== "apps") return;
-            scene.filePlacePending = false;
-            const favorite = scene.filePlaceFavorite;
-            scene.filePlaceFavorite = "";
-            const url = result.ok && result.value && (favorite ? result.value.uri : result.value.url);
-            if (favorite && (!scene.hasFavoriteFolder(favorite) || !Folders.acceptedUri(url, favorite))) {
-                scene.filePlaceMessage = qsTr("즐겨찾는 폴더를 다시 확인하세요.");
-                return;
+            const op = scene.filePlaceGate.current;
+            if (!op || op.finishing) return;
+            op.finishing = true;
+            try {
+                if (!scene.filePlaceCurrent(op)) return;
+                scene.filePlacePending = false;
+                if (!scene.filePlaceCurrent(op)) return;
+                scene.filePlaceFavorite = "";
+                if (!scene.filePlaceCurrent(op)) return;
+                const favorite = op.favorite;
+                const url = result.ok && result.value && (favorite ? result.value.uri : result.value.url);
+                if (favorite && !Folders.acceptedUri(url, favorite)) {
+                    scene.filePlaceMessage = qsTr("즐겨찾는 폴더를 다시 확인하세요.");
+                    return;
+                }
+                if (typeof url !== "string" || !url.startsWith("file:///") || /[?#\x00-\x1f]/.test(url)) {
+                    scene.filePlaceMessage = qsTr("이 폴더를 찾지 못했습니다. 파일 관리자에서 위치를 확인하세요.");
+                    return;
+                }
+                if (!scene.filePlaceCurrent(op)) return;
+                if (!Qt.openUrlExternally(url)) {
+                    if (scene.filePlaceCurrent(op))
+                        scene.filePlaceMessage = qsTr("폴더를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
+                    return;
+                }
+                if (scene.filePlaceCurrent(op)) scene.closeSheet();
+            } finally {
+                scene.filePlacePending = false;
+                scene.filePlaceFavorite = "";
+                scene.filePlaceGate.current = null;
+                scene.releaseFilePlaceBusy();
             }
-            if (typeof url !== "string" || !url.startsWith("file:///") || /[?#\x00-\x1f]/.test(url)) {
-                scene.filePlaceMessage = qsTr("이 폴더를 찾지 못했습니다. 파일 관리자에서 위치를 확인하세요.");
-                return;
-            }
-            if (!Qt.openUrlExternally(url)) {
-                scene.filePlaceMessage = qsTr("폴더를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
-                return;
-            }
-            scene.closeSheet();
         }
     }
     Connections {
@@ -483,6 +535,11 @@ DockState {
         if (sheetOwner && sheetOwner.owner === scene) sheetOwner.owner = null;
         if (progressMedia) progressMedia.watchProgress(scene, false);
         if (countedFocus) shellFocus.count -= 1;
+        const lease = actionDispatchGate.lease;
+        if (lease && lease.owner && lease.owner !== deviceState) lease.owner.forget(scene);
+        const audioLease = audioConfirm.gate.lease;
+        if (audioLease && audioLease.owner && audioLease.owner !== deviceState
+                && (!lease || audioLease.owner !== lease.owner)) audioLease.owner.forget(scene);
         if (deviceState) deviceState.forget(scene);
     }
     // A fullscreen app keeps its whole surface. Only the floating clock chip stays above it.
@@ -833,7 +890,7 @@ DockState {
         if (!readWindows.running) readWindows.running = true;
     }
     property var actionQueue: []
-    readonly property var actionDispatchGate: ({launching:false,finishing:false})
+    readonly property var actionDispatchGate: ({launching:false,finishing:false,lease:null})
     property var nativeRadioTokens: ({})
     readonly property bool nativeRadioBusy: Object.keys(nativeRadioTokens).length > 0
     readonly property bool sinkSelectionBusy: audioState?.sinkSelectionBusy === true
@@ -887,38 +944,67 @@ DockState {
             && authority.epoch === (input ? audioState.sourceEpoch : audioState.sinkEpoch);
     }
     function startNativeAudio(verb,arg,authority) {
+        const gate = audioConfirm.gate;
+        if (gate.launching || gate.finishing || gate.lease || audioConfirm.token) return false;
         if (!audioAuthorityCurrent(authority)) {
             actionMessage = "소리 장치가 변경되었습니다. 다시 조절하세요.";
             Qt.callLater(nextAction);
             return false;
         }
-        audioConfirm.token = deviceState.beginScopedMutation(scene, "audio");
-        if (!audioConfirm.token) return false;
-        actionMessage = "";
-        // Slot and message publication can synchronously change the default.
-        if (!deviceState.liveMutation(audioConfirm.token) || !audioAuthorityCurrent(authority)) {
-            finishNativeAudio({ok:false,message:"소리 장치가 변경되었습니다. 다시 조절하세요."});
-            return false;
-        }
-        let expected = null;
-        try { expected = authority.state.requestSound(verb,arg); } catch (_) {}
-        if (!expected) { finishNativeAudio({ok:false,message:"소리 설정을 시작하지 못했습니다."}); return false; }
-        audioConfirm.authority = authority;
-        audioConfirm.expected = expected;
-        audioConfirm.attempts = 0;
-        audioConfirm.restart();
-        return true;
+        gate.launching = true;
+        const owner = deviceState;
+        try {
+            const token = owner ? owner.beginScopedMutation(scene, "audio") : 0;
+            if (!token) return false;
+            // Hold the provider and token before notifying any observers.
+            gate.lease = {owner:owner,token:token};
+            audioConfirm.token = token;
+            actionMessage = "";
+            const current = () => owner === deviceState && owner.liveMutation(token)
+                && audioAuthorityCurrent(authority);
+            if (!current()) {
+                finishNativeAudio({ok:false,message:"소리 장치가 변경되었습니다. 다시 조절하세요."});
+                return false;
+            }
+            let expected = null;
+            try { expected = authority.state.requestSound(verb,arg); } catch (_) {}
+            if (!expected || !current()) {
+                finishNativeAudio({ok:false,message:"소리 설정을 시작하지 못했습니다."});
+                return false;
+            }
+            audioConfirm.authority = authority;
+            audioConfirm.expected = expected;
+            audioConfirm.attempts = 0;
+            if (!current()) {
+                finishNativeAudio({ok:false,message:"소리 장치가 변경되었습니다. 다시 조절하세요."});
+                return false;
+            }
+            audioConfirm.restart();
+            return true;
+        } finally { gate.launching = false; }
     }
     function finishNativeAudio(result) {
-        const token = audioConfirm.token;
-        audioConfirm.authority = null;
-        audioConfirm.token = 0;
-        deviceState.finishMutation(token, result);
-        if (!result.ok) {
-            actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
-            actionMessage = result.message || "소리 설정을 완료하지 못했습니다.";
+        const gate = audioConfirm.gate;
+        const lease = gate.lease;
+        if (!lease || gate.finishing) return;
+        gate.finishing = true;
+        try {
+            if (!lease.owner || lease.owner !== deviceState || !lease.owner.liveMutation(lease.token))
+                result = {ok:false,message:"소리 장치가 변경되었습니다. 다시 조절하세요."};
+            audioConfirm.stop();
+            audioConfirm.expected = null;
+            audioConfirm.authority = null;
+            audioConfirm.token = 0;
+            if (lease.owner) lease.owner.finishMutation(lease.token, result);
+            if (!result.ok) {
+                actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
+                actionMessage = result.message || "소리 설정을 완료하지 못했습니다.";
+            }
+            Qt.callLater(nextAction);
+        } finally {
+            gate.lease = null;
+            gate.finishing = false;
         }
-        Qt.callLater(nextAction);
     }
     Timer {
         id: audioConfirm
@@ -928,12 +1014,15 @@ DockState {
         property var authority: null
         property int token: 0
         property int attempts: 0
+        readonly property var gate: ({launching:false,finishing:false,lease:null})
         onTriggered: {
+            if (gate.launching || gate.finishing || !gate.lease) return;
             attempts++;
-            const observed = scene.audioAuthorityCurrent(authority) ? authority.state.soundObservation(expected) : null;
+            const lease = gate.lease;
+            const observed = lease.owner && lease.owner === scene.deviceState
+                && lease.owner.liveMutation(lease.token) && scene.audioAuthorityCurrent(authority)
+                ? authority.state.soundObservation(expected) : null;
             if ((observed && observed.matches) || attempts >= 12 || !observed) {
-                stop();
-                expected = null;
                 scene.finishNativeAudio({ok:!!observed && observed.matches,value:observed ? observed.value : null,
                     message:"소리 설정 결과를 확인하지 못했습니다. 다시 시도하세요."});
             }
@@ -953,15 +1042,30 @@ DockState {
     function deviceActionBlocked(verb) {
         if (!deviceVerbs.includes(verb)) return false;
         const scope = nativeMutationScope(verb);
-        if (scope === "audio") return !deviceState.canBeginScopedMutation(scope);
+        if (scope === "audio") {
+            const gate = audioConfirm.gate;
+            return gate.launching || gate.finishing || !!gate.lease || !!audioConfirm.token
+                || !deviceState.canBeginScopedMutation(scope);
+        }
         if (scope) return !deviceState.canBeginScopedMutation(scope) || taskMonitor.radioBusyFor(verb);
         if (standaloneMonitor && taskMonitor.windowRecoveryPending) return true;
         return deviceState.mutationBusy || (standaloneMonitor && taskMonitor.radioBusy);
     }
-    function finishNativeRadio(result) {
-        const token = action.mutationToken;
+    function releaseActionMutation(result) {
+        // The token belongs to its original provider, not the current output binding.
+        const lease = actionDispatchGate.lease;
+        actionDispatchGate.lease = null;
+        let current = true;
+        if (lease) {
+            current = !!lease.owner && lease.owner === deviceState && lease.owner.liveMutation(lease.token);
+            if (lease.owner) lease.owner.finishMutation(lease.token, result);
+        }
         action.mutationToken = 0;
-        deviceState.finishMutation(token, result);
+        return current && (!lease || lease.owner === deviceState);
+    }
+    function finishNativeRadio(result) {
+        if (!releaseActionMutation(result))
+            result = {ok:false,message:"기기 제어 연결이 변경되었습니다. 다시 시도하세요."};
         if (!result.ok) {
             actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
             actionMessage = result.message || "무선 제어를 완료하지 못했습니다.";
@@ -1101,8 +1205,6 @@ DockState {
                 showNotice(actionMessage);
                 return false;
             }
-            wifiDisconnecting = arg;
-            showNotice("Wi-Fi 연결을 해제하고 있습니다.");
             return startAction(verb, arg);
         }
         // A power mode choice belongs to the displayed capability and current
@@ -1151,6 +1253,8 @@ DockState {
         // PipeWire writes are independently confirmed; do not wait for a
         // native D-Bus radio request on this or another output.
         const audioIntent = audioAuthority(verb);
+        // Reject synchronous reentry, but queue a fresh gesture while an earlier receipt is pending.
+        if (audioIntent && (audioConfirm.gate.launching || audioConfirm.gate.finishing)) return false;
         if (audioIntent && !action.running && actionQueue.length === 0 && !deviceActionBlocked(verb))
             return startNativeAudio(verb,arg,audioIntent);
         if (nativeRadio(verb) && !action.running && !action.mutationToken && actionQueue.length === 0 && !deviceActionBlocked(verb))
@@ -1159,31 +1263,64 @@ DockState {
                 || ((audioConfirm.token || nativeRadioBusy) && !nativeRadio(verb) && !nativeAudio(verb))) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
             const epoch = audioIntent || (nativeRadio(verb) ? taskMonitor.radioQueueEpoch(verb) : "");
-            // Retired native audio gestures must not occupy the bounded queue
-            // and prevent the first new gesture on the replacement device.
-            const pending = actionQueue.filter(entry => !entry[2] || typeof entry[2] !== "object"
-                || audioAuthorityCurrent(entry[2]));
+            // Retire stale audio and radio owners before checking capacity.
+            // A dead connection must not reject the first new gesture.
+            const pending = actionQueue.filter(entry => {
+                const owner = entry[2];
+                if (typeof owner === "string")
+                    return !ActionQueue.retiredNative(entry,
+                        standaloneMonitor ? taskMonitor.radioQueueEpoch(entry[0]) : "", nativeRadio(entry[0]));
+                return !owner || typeof owner !== "object" || audioAuthorityCurrent(owner);
+            });
             const queued = ActionQueue.append(pending, verb, arg, 8, epoch);
             if (queued) actionQueue = queued;
-            else actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+            else {
+                if (pending.length !== actionQueue.length) actionQueue = pending;
+                actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+            }
             Qt.callLater(nextAction);
             return;
         }
         return startAction(verb, arg);
     }
     function startAction(verb, arg) {
-        if (actionDispatchGate.launching || actionDispatchGate.finishing || action.running || action.mutationToken) return false;
+        if (actionDispatchGate.launching || actionDispatchGate.finishing || actionDispatchGate.lease || action.running || action.mutationToken) return false;
         const audioIntent = audioAuthority(verb);
         if (audioIntent) return startNativeAudio(verb,arg,audioIntent);
         if (nativeRadio(verb)) return startRadioSlot(verb,arg);
         actionDispatchGate.launching = true;
+        const needsLease = deviceVerbs.includes(verb);
+        const owner = needsLease ? deviceState : null;
+        const wifiCurrent = () => verb !== "wifi-disconnect" || (!!owner && owner === deviceState
+            && standaloneMode && !owner.stale
+            && device?.wifiList?.some(row => row.active === true && row.disconnectId === arg));
         try {
             actionMessage = "";
             action.verb = verb;
-            action.mutationToken = deviceVerbs.includes(verb) ? deviceState.beginMutation(scene) : 0;
-            if (deviceVerbs.includes(verb) && !action.mutationToken) {
+            if (needsLease && (!owner || owner !== deviceState || !wifiCurrent())) {
                 completeAction({ok:false,message:"기기 제어를 시작할 수 없습니다. 다시 시도하세요."});
                 return false;
+            }
+            const token = needsLease ? owner.beginMutation(scene) : 0;
+            if (token) actionDispatchGate.lease = {owner:owner,token:token};
+            action.mutationToken = token;
+            const leaseCurrent = () => !needsLease || (!!token && owner === deviceState
+                && action.mutationToken === token && owner.liveMutation(token));
+            if (!leaseCurrent()) {
+                completeAction({ok:false,message:"기기 제어를 시작할 수 없습니다. 다시 시도하세요."});
+                return false;
+            }
+            if (verb === "wifi-disconnect") {
+                // Progress publication can synchronously retire the connection or the lease.
+                if (wifiCurrent()) {
+                    wifiDisconnecting = arg;
+                    if (wifiCurrent() && leaseCurrent())
+                        showNotice("Wi-Fi 연결을 해제하고 있습니다.");
+                }
+                if (!wifiCurrent() || !leaseCurrent()) {
+                    completeAction({ok:false,message:"선택한 Wi-Fi 연결을 다시 확인하세요."});
+                    return false;
+                }
             }
             if (standaloneMonitor && verb === "bt-list" && Array.isArray(taskMonitor.deviceFields.btDevices)) {
                 finishNativeRadio({ok:true,value:{btDevices:taskMonitor.deviceFields.btDevices}});
@@ -1365,10 +1502,8 @@ DockState {
             // Queued work that does not belong to an open sheet: device steps.
             const verb = action.verb;
             const keep = item => scene.deviceVerbs.includes(item[0]);
-            if (action.mutationToken) {
-                scene.deviceState.finishMutation(action.mutationToken, result);
-                action.mutationToken = 0;
-            }
+            if (!releaseActionMutation(result))
+                result = {ok:false,message:"기기 제어 연결이 변경되었습니다. 다시 시도하세요."};
             if (!result.ok) {
                 // Only this action failed. Volume, mute or microphone steps
                 // queued behind it (a blocked Wi-Fi toggle, say) still run;

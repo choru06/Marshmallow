@@ -84,17 +84,81 @@ test('empty matches can refine without scanning, clearing drops terms, new snaps
     const replacement=[row('missing-more')];
     assert.deepEqual(api.filterRows(replacement,'missing-more',false,index),replacement);
 });
+
+function initialReference(value){
+    const compat='ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+    let out='';
+    for(const ch of value){
+        const code=ch.charCodeAt(0);
+        if(code>=0xac00&&code<=0xd7a3)out+=compat[Math.floor((code-0xac00)/588)];
+        else if(code>=0x1100&&code<=0x1112)out+=compat[code-0x1100];
+        else out+=ch;
+    }
+    return out;
+}
+function referenceMatch(value,term,quoted){
+    if(value.includes(term))return true;
+    const consonants='ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎᄀᄁᄂᄃᄄᄅᄆᄇᄈᄉᄊᄋᄌᄍᄎᄏᄐᄑᄒ';
+    return !quoted&&term.length>0&&Array.from(term).every(ch=>consonants.includes(ch))
+        &&initialReference(value).includes(initialReference(term));
+}
+
 test('query transitions preserve exact reference order through typing, deletion, phrase changes and toggles',()=>{
     const rows=Array.from({length:5000},(_,i)=>row(['Cafe\u0301/Frame ','한글/texture ','Assets/','Other/Frame '][i%4]+i,i%4===2,i%63,i%17));
     const queries=['f','fr','frame','frame 1','1 frame','frame 12','"frame 12"','frame 12','frame','',
-        'ᄒ','한','한글','한글 1','1 한글','cafe\u0301','café fr','"café/frame 1"','missing','missing-more','other',''];
+        'ᄒ','한','한글','한글 1','1 한글','ㅎ','ㅎㄱ','"ㅎㄱ"','ㅎㄱ','ㅎㄱ 1','1 ㅎㄱ','cafe\u0301','café fr','"café/frame 1"','missing','missing-more','other',''];
     for(const mode of ['name','size','packed']){
         const ordered=api.sortRows(rows,mode), index=api.searchIndex(ordered);
         for(const query of queries)for(const only of [true,false,true]){
             const needle=query.normalize('NFC').toLocaleLowerCase().trim();
-            const terms=needle.length>2&&needle.startsWith('"')&&needle.endsWith('"')?[needle.slice(1,-1)]:needle.split(/\s+/).filter(Boolean);
-            const expected=ordered.filter(r=>(!only||!r.directory)&&terms.every(t=>r.name.normalize('NFC').toLocaleLowerCase().includes(t)));
+            const quoted=needle.length>2&&needle.startsWith('"')&&needle.endsWith('"');
+            const terms=quoted?[needle.slice(1,-1)]:needle.split(/\s+/).filter(Boolean);
+            const expected=ordered.filter(r=>(!only||!r.directory)&&terms.every(t=>referenceMatch(r.name.normalize('NFC').toLocaleLowerCase(),t,quoted)));
             assert.deepEqual(api.filterRows(ordered,query,only,index),expected);
         }
     }
+});
+
+test('Hangul initial words are optional alternatives to literal matching',()=>{
+    const rows=[row('작업/캐릭터 모델 12.blend'),row('작업/카메라 12.blend'),
+        row('ᄏᄅᄐ/mesh.png'),row('ㄱㅅ/참고.png',true),
+        row('각/산.png'),row('카 라 타.png'),row('가수.jpg'),row('ㄳ.png')];
+    const index=api.searchIndex(rows);
+    for(const [query,ids] of [
+        ['ㅋㄹㅌ 12 blend',[0]],['ᄏᄅᄐ',[0,2]],['ㅋㄹㅌ',[0,2]],
+        ['"ㅋㄹㅌ"',[]],['"ᄏᄅᄐ"',[2]],['ㅋㄹㅌ',[0,2]],
+        ['ㄱㅅ',[3,6]],['"ㄱㅅ"',[3]],['ㄱㅅ',[3,6]],['ㄱ/ㅅ',[]],['ㄳ',[7]],
+        ['작업 ㅋㄹㅌ',[0]],['ㅋㄹㅌ 작업',[0]],['캐릭터 ㅋㄹㅌ',[0]],
+        ['ㅋㄹㅌmesh',[]],['ㅋㄹㅌ mesh',[2]],['ㅋ ㄹ ㅌ',[0,2,5]]
+    ]) {
+        const expected=ids.map(i=>rows[i]);
+        assert.deepEqual(api.filterRows(rows,query,false,index),expected,query);
+        assert.deepEqual(api.filterRows(rows,query,true,index),expected.filter(r=>!r.directory),query);
+        assert.deepEqual(api.filterRows(rows,query,false,index),expected,query);
+    }
+});
+test('literal typing and browsing do not build a Hangul projection; refinement reuses it',()=>{
+    const rows=Array.from({length:5000},(_,i)=>row((i%100===0?'캐릭터 ':'다른 ')+i,i%200===0));
+    const index=api.searchIndex(rows);
+    api.filterRows(rows,'',false,index);
+    assert.equal(index.initialKeys,null);
+    api.filterRows(rows,'캐릭터',false,index);
+    assert.equal(index.initialKeys,null);
+    assert.equal(api.filterRows(rows,'ㅋ',true,index).length,25);
+    const projection=index.initialKeys;
+    assert.equal(projection.filter(x=>x!==undefined).length,5000);
+    let reads=0;
+    index.keys=index.keys.map(key=>({includes(term){reads++;return key.includes(term)}}));
+    const expected=rows.filter(r=>r.name.startsWith('캐릭터'));
+    assert.deepEqual(api.filterRows(rows,'ㅋㄹㅌ',false,index),expected);
+    assert.equal(reads,50);
+    assert.equal(index.initialKeys,projection);
+    reads=0;
+    assert.deepEqual(api.filterRows(rows,'ㅋㄹㅌ',true,index),expected.filter(r=>!r.directory));
+    assert.equal(reads,0);
+    api.filterRows(rows,'',false,index);
+    assert.deepEqual(index.terms,[]);
+    assert.deepEqual(index.initialTerms,[]);
+    assert.equal(index.matches,null);
+    assert.equal(index.initialKeys,projection);
 });

@@ -11,7 +11,6 @@ from dataclasses import asdict
 
 from apps.compat.core import (CompatError, FILE_RUNTIME_ARGS, SUFFIXES, execute,
                               make_plan, routes, strict_object, validate_plan_identity)
-from apps.compat.setup import route_preparation, setup_report
 from .files_preview import document_suffix, file_identity
 from .files_open import UNSAFE_PATH
 
@@ -43,6 +42,10 @@ def inspect_compat(path, expected, lookup=shutil.which):
         raise ValueError("file changed or unsupported")
     if str(Path(path).resolve(strict=True)) != path:
         raise ValueError("file path changed")
+    # Installation guidance is not needed to classify directory entries.
+    # Import only on an explicit, validated inspection, before the final
+    # identity check so a change during first import is still detected.
+    from apps.compat.setup import route_preparation, setup_report
     result = routes(path, lookup=lookup)
     after = os.lstat(path)
     if (not compat_candidate(path, after.st_mode) or file_identity(after) != expected

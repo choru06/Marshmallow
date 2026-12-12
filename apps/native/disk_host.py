@@ -84,7 +84,12 @@ class DiskHost(AppHost):
             finally:
                 # Release even on failure, before notifying reentrant observers.
                 admission.set()
-        except RuntimeError:
+        except (RuntimeError, OSError):
+            # The admission gate protects against execution, but repeated
+            # failed starts would still accumulate queued closures. Retire
+            # the rejected lane before a synchronous observer can retry.
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-disk')
             self._message('분석을 시작하지 못했습니다. 다시 시도하세요. 이전 결과는 유지됩니다.')
             return False
         self._target = path
@@ -109,8 +114,12 @@ class DiskHost(AppHost):
         return self._start(self._history[-1], True)
 
     @Slot(int, bool, bool, result=bool)
-    def copyDiskPath(self, index, logical, largest):
-        if self.diskBusy:
+    @Slot(int, bool, bool, int, result=bool)
+    def copyDiskPath(self, index, logical, largest, generation=None):
+        if self._closed or self.diskBusy:
+            return False
+        if generation is not None and generation != self._view.get('generation'):
+            self._message('분석 결과가 변경되었습니다. 다시 선택하세요.')
             return False
         rows = self._result.get(('logicalFiles' if logical else 'files') if largest
                                 else ('logicalChildren' if logical else 'children'), [])
@@ -123,8 +132,10 @@ class DiskHost(AppHost):
         except UnicodeError:
             self._message('이 경로는 UTF-8로 복사할 수 없습니다.')
             return False
+        observed = self._view
         QGuiApplication.clipboard().setText(path)
-        self._message('파일 경로를 복사했습니다.')
+        if not self._closed and not self.diskBusy and self._view is observed:
+            self._message('파일 경로를 복사했습니다.')
         return True
 
     @Slot(bool, result=bool)
@@ -163,7 +174,13 @@ class DiskHost(AppHost):
         return self.drillDiskRank(index, False)
 
     @Slot(int, bool, result=bool)
-    def drillDiskRank(self, index, logical):
+    @Slot(int, bool, int, result=bool)
+    def drillDiskRank(self, index, logical, generation=None):
+        if self._closed or self.diskBusy:
+            return False
+        if generation is not None and generation != self._view.get('generation'):
+            self._message('분석 결과가 변경되었습니다. 다시 선택하세요.')
+            return False
         rows = self._result.get('logicalChildren' if logical else 'children', [])
         if not 0 <= index < len(rows) or not rows[index]['directory']:
             return False
@@ -206,7 +223,8 @@ class DiskHost(AppHost):
                             for i, r in enumerate(result[key])]
                 view = dict(result, path=display(result['path']), children=rows('children'), files=rows('files'),
                             logicalChildren=rows('logicalChildren'), logicalFiles=rows('logicalFiles'),
-                            hasParent=Path(result['path']).parent != Path(result['path']))
+                            hasParent=Path(result['path']).parent != Path(result['path']),
+                            generation=self._view.get('generation', 0) + 1)
             except (OSError, ValueError, OverflowError) as error:
                 if str(error) == 'root-directory-changed':
                     self._status = '분석 중 선택한 폴더가 교체되었습니다. 이전 결과만 유지합니다. 다시 분석하세요.'

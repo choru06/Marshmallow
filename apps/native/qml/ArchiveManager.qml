@@ -12,8 +12,10 @@ MallowWindow {
     minimumHeight: 540
     readonly property bool creating: host.archiveMode === "create"
     readonly property var catalog: host.archiveCatalog
-    property string pendingName: ""
-    property bool pendingStored: false
+    property var runIntent: null
+    property double runEpoch: 0
+    property bool runConsumed: false
+    readonly property bool runLocked: runIntent !== null || confirm.visible
     property string query: ""
     property string sortMode: "name"
     property bool filesOnly: false
@@ -35,24 +37,34 @@ MallowWindow {
     function searchKey(value) {
         return value.normalize("NFC").toLocaleLowerCase()
     }
-    function searchTerms(query) {
+    function searchPlan(query) {
         const needle = searchKey(query).trim()
-        if (needle.length > 2 && needle.startsWith('"') && needle.endsWith('"'))
-            return [needle.slice(1,-1)]
-        return Array.from(new Set(needle.split(/\s+/).filter(Boolean)))
-            .sort((a,b) => b.length-a.length)
+        const quoted = needle.length > 2 && needle.startsWith('"') && needle.endsWith('"')
+        const terms = quoted ? [needle.slice(1,-1)]
+            : Array.from(new Set(needle.split(/\s+/).filter(Boolean))).sort((a,b) => b.length-a.length)
+        return {terms:terms, initialTerms:terms.map(term => !quoted
+            && /^[ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎᄀ-ᄒ]+$/.test(term) ? initialKey(term) : null)}
+    }
+    function initialKey(key) {
+        const initials = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+        return key.replace(/[가-힣ᄀ-ᄒ]/g, ch => {
+            const code = ch.charCodeAt(0)
+            return initials[code >= 0xAC00 ? Math.floor((code - 0xAC00) / 588) : code - 0x1100]
+        })
     }
     // One immutable sorted snapshot owns its normalized path keys. Do not
     // normalize or retain private paths while the user is only browsing.
     function searchIndex(rows) {
-        return {rows:rows, keys:null, terms:[], matches:null, result:null, files:null}
+        return {rows:rows, keys:null, initialKeys:null, terms:[], initialTerms:[], matches:null, result:null, files:null}
     }
     function filterRows(rows, query, filesOnly, index = null) {
-        const terms = searchTerms(query)
+        const plan = searchPlan(query), terms = plan.terms, initialTerms = plan.initialTerms
+        const hasInitials = initialTerms.some(Boolean)
         if (!terms.length) {
             // Do not keep a cleared query or its temporary candidate list.
             if (index && index.rows === rows) {
                 index.terms = []
+                index.initialTerms = []
                 index.matches = index.result = index.files = null
             }
             return filesOnly ? rows.filter(r => !r.directory) : rows
@@ -61,17 +73,24 @@ MallowWindow {
         if (index.keys === null) index.keys = rows.map(row => searchKey(row.name))
         const previous = index.terms
         const same = index.matches !== null && previous.length === terms.length
-            && previous.every(term => terms.includes(term))
+            && previous.every((term, i) => {
+                const at = terms.indexOf(term)
+                return at >= 0 && index.initialTerms[i] === initialTerms[at]
+            })
         if (!same) {
             // Every prior term must be implied by a current term. This also
             // covers reordered words and quoted phrases without treating
             // arbitrary prefixes or relaxed queries as refinements.
-            const candidates = index.matches !== null
-                && previous.every(old => terms.some(term => term.includes(old))) ? index.matches : null
+            // An initial query can broaden a previously quoted literal.
+            // Only reuse candidates if every old literal/initial alternative
+            // is implied by a new term in the same or stricter matching mode.
+            const candidates = index.matches !== null && previous.every((old, i) =>
+                terms.some((term, j) => term.includes(old) && (!initialTerms[j] || index.initialTerms[i])))
+                ? index.matches : null
             const keys = index.keys
             const count = candidates === null ? rows.length : candidates.length
             const matches = [], result = []
-            if (terms.length === 1) {
+            if (!hasInitials && terms.length === 1) {
                 const needle = terms[0]
                 for (let n = 0; n < count; n++) {
                     const i = candidates === null ? n : candidates[n]
@@ -80,7 +99,7 @@ MallowWindow {
                         if (!filesOnly || !rows[i].directory) result.push(rows[i])
                     }
                 }
-            } else {
+            } else if (!hasInitials) {
                 for (let n = 0; n < count; n++) {
                     const i = candidates === null ? n : candidates[n]
                     const key = keys[i]
@@ -89,8 +108,30 @@ MallowWindow {
                         if (!filesOnly || !rows[i].directory) result.push(rows[i])
                     }
                 }
+            } else {
+                // Only project a path when a literal comparison missed.
+                // Keep the projection scoped to this sorted snapshot.
+                if (index.initialKeys === null) index.initialKeys = []
+                const projected = index.initialKeys
+                for (let n = 0; n < count; n++) {
+                    const i = candidates === null ? n : candidates[n]
+                    const key = keys[i]
+                    let matched = true
+                    for (let t = 0; t < terms.length; t++) {
+                        if (key.includes(terms[t])) continue
+                        if (initialTerms[t] && (projected[i] !== undefined
+                            ? projected[i] : (projected[i] = initialKey(key))).includes(initialTerms[t])) continue
+                        matched = false
+                        break
+                    }
+                    if (matched) {
+                        matches.push(i)
+                        if (!filesOnly || !rows[i].directory) result.push(rows[i])
+                    }
+                }
             }
             index.terms = terms
+            index.initialTerms = initialTerms
             index.matches = matches
             index.result = filesOnly ? null : result
             index.files = filesOnly ? result : null
@@ -122,6 +163,70 @@ MallowWindow {
             output.text = creating ? name + ".zip" : name.replace(/\.zip$/i, "") + "-extracted"
         } else output.clear()
     }
+    // An archiveChanged notification can mean a new identity at the same
+    // path. Retire the approval even when all displayed strings are equal.
+    function invalidateRun() {
+        if (runIntent !== null && !runConsumed) runEpoch += 1
+    }
+    function runIntentCurrent(intent) {
+        return intent !== null && !runConsumed && visible && host.archiveReady
+            && intent.epoch === runEpoch && intent.mode === host.archiveMode
+            && intent.source === host.archiveSource && intent.destination === host.archiveDestination
+            && intent.name === output.text && intent.stored === stored.checked
+            && !output.inputMethodComposing
+    }
+    function beginRun() {
+        if (runIntent !== null || confirm.visible || !visible || !host.archiveReady
+                || !output.text.length || output.inputMethodComposing
+                || sourceDialog.visible || sourceFolder.visible || destinationDialog.visible) return false
+        runConsumed = false
+        runIntent = {epoch:runEpoch, mode:host.archiveMode, source:host.archiveSource,
+            destination:host.archiveDestination, name:output.text, stored:stored.checked}
+        confirm.open()
+        return true
+    }
+    function acceptRun() {
+        const intent = runIntent
+        if (!confirm.presentationRequested || !runIntentCurrent(intent)) return false
+        // Consume before calling the host: its synchronous notifications
+        // must not permit another accept or substitute a different request.
+        runConsumed = true
+        return host.runArchive(intent.name, intent.stored)
+    }
+    function rejectRun() {
+        runConsumed = true
+    }
+    function finishRun() {
+        runIntent = null
+        runConsumed = false
+    }
+    // Linux path components can contain control/bidi characters and '%2'.
+    // Show a reversible literal representation without altering the request.
+    function displayRunPath(value) {
+        return value.replace(/[\\\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
+            ch => ch === "\\" ? "\\\\" : "\\u" + ("0000" + ch.charCodeAt(0).toString(16)).slice(-4))
+    }
+    function runMessage(intent) {
+        if (!intent) return ""
+        const method = intent.mode === "extract" ? qsTr("전체 압축 해제")
+            : intent.stored ? qsTr("무압축 저장") : qsTr("Deflate 압축")
+        const target = intent.destination + (intent.destination.endsWith("/") ? "" : "/") + intent.name
+        // One substitution per localized line: a literal '%2' in a filename
+        // cannot become a placeholder in the next arg() call.
+        let message = qsTr("원본: %1").arg(displayRunPath(intent.source)) + "\n"
+            + qsTr("저장 대상: %1").arg(displayRunPath(target)) + "\n"
+            + qsTr("방식: %1").arg(method) + "\n"
+            + qsTr("기존 항목과 원본은 변경하지 않습니다.")
+        if (!runConsumed && !runIntentCurrent(intent))
+            message += "\n" + qsTr("선택 또는 입력이 변경되었습니다. 취소하고 다시 확인하세요.")
+        return message
+    }
+    Connections {
+        target: root.host
+        function onArchiveChanged() { root.invalidateRun() }
+        function onArchiveCatalogChanged() { root.invalidateRun() }
+    }
+    onVisibleChanged: if (!visible) root.invalidateRun()
     NativeDialogs.FileDialog {
         id: sourceDialog
         title: root.creating ? qsTr("원본 파일 선택") : qsTr("ZIP 선택")
@@ -145,13 +250,17 @@ MallowWindow {
     }
     MallowConfirmDialog {
         id: confirm
+        objectName: "archiveRunConfirm"
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(460, parent.width-24)
-        title: root.creating ? qsTr("새 ZIP 생성") : qsTr("새 폴더로 압축 해제")
-        message: qsTr("저장 대상: %1/%2\n기존 항목과 원본은 변경하지 않습니다.").arg(root.host.archiveDestination).arg(root.pendingName)
+        title: root.runIntent && root.runIntent.mode === "extract" ? qsTr("새 폴더로 압축 해제") : qsTr("새 ZIP 생성")
+        message: root.runMessage(root.runIntent)
         confirmationText: qsTr("실행")
-        onAccepted: root.host.runArchive(root.pendingName, root.pendingStored)
+        confirmationEnabled: root.runIntentCurrent(root.runIntent)
+        onAccepted: root.acceptRun()
+        onRejected: root.rejectRun()
+        onClosed: root.finishRun()
     }
     ColumnLayout {
         anchors.fill: parent
@@ -223,6 +332,8 @@ MallowWindow {
             id: output
             theme: root.theme
             objectName: "archiveOutput"
+            onTextChanged: root.invalidateRun()
+            onInputMethodComposingChanged: root.invalidateRun()
             Layout.fillWidth: true
             maximumLength: 255
             placeholderText: root.creating ? qsTr("출력 이름.zip") : qsTr("새 폴더 이름")
@@ -231,6 +342,8 @@ MallowWindow {
         }
         MallowSwitch {
             id: stored
+            objectName: "archiveStored"
+            onCheckedChanged: root.invalidateRun()
             theme: root.theme
             visible: root.creating
             enabled: !root.host.archiveBusy
@@ -254,9 +367,9 @@ MallowWindow {
                 Layout.fillWidth: true
                 enabled: !!root.catalog.rows
                 maximumLength: 128
-                placeholderText: qsTr("ZIP 경로 검색 · 여러 단어")
+                placeholderText: qsTr("ZIP 경로 검색 · 초성 지원")
                 Accessible.name: placeholderText
-                Accessible.description: qsTr("모든 검색 단어가 포함된 경로를 찾습니다. 큰따옴표로 묶으면 정확한 구절을 찾습니다.")
+                Accessible.description: qsTr("모든 검색 단어가 포함된 경로를 찾습니다. 한글 초성으로도 검색할 수 있으며 큰따옴표는 정확한 구절을 찾습니다.")
                 onTextEdited: if (!inputMethodComposing) root.query = text
                 onInputMethodComposingChanged: if (!inputMethodComposing) root.query = text
             }
@@ -373,12 +486,8 @@ MallowWindow {
                 primary: true
                 Layout.fillWidth: true
                 text: root.creating ? qsTr("압축") : qsTr("해제")
-                enabled: root.host.archiveReady && output.text.length > 0 && !output.inputMethodComposing
-                onClicked: {
-                    root.pendingName = output.text
-                    root.pendingStored = stored.checked
-                    confirm.open()
-                }
+                enabled: !root.runLocked && root.host.archiveReady && output.text.length > 0 && !output.inputMethodComposing
+                onClicked: root.beginRun()
             }
             MallowButton {
                 theme: root.theme

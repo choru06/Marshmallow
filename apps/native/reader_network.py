@@ -9,11 +9,13 @@ import ssl
 import subprocess
 import sys
 import time
+from threading import Lock
 from urllib.parse import urlsplit
 from .reader_core import https_url, MAX_FEED, parse_feed
 
 FETCH_TIMEOUT = 20
 IO_TIMEOUT = 8
+DNS_REAP_TIMEOUT = 0.25
 MAX_CHUNK_LINE = 8192
 MAX_TRAILER_BYTES = 65536
 MAX_TRAILER_FIELDS = 100
@@ -35,14 +37,51 @@ print(json.dumps(rows if len(rows) <= 32 else []))
 """
 
 
+# Reserve admission before spawning. Keep unreaped resolvers tracked even
+# when SIGKILL is pending in uninterruptible kernel I/O. The same lock
+# protects both active lookups and the cleanup registry.
+_RESOLVER_SLOT = Lock()
+_UNREAPED_RESOLVERS = set()
+
+
+def _check_resolver_cleanup():
+    for child in tuple(_UNREAPED_RESOLVERS):
+        if child.poll() is not None:
+            _UNREAPED_RESOLVERS.remove(child)
+    if _UNREAPED_RESOLVERS:
+        raise TimeoutError('feed-dns-cleanup-timeout')
+
+
+def _retire_resolver(child):
+    try:
+        if child.poll() is None:
+            try:
+                child.kill()
+                child.wait(timeout=DNS_REAP_TIMEOUT)
+            except subprocess.TimeoutExpired as error:
+                raise TimeoutError('feed-dns-cleanup-timeout') from error
+            finally:
+                if child.poll() is None:
+                    _UNREAPED_RESOLVERS.add(child)
+    finally:
+        child.stdout.close()
+
+
 def _lookup(host, deadline):
     _deadline_check(deadline)
-    with subprocess.Popen([sys.executable, '-I', '-S', '-c', _RESOLVER_CODE, host],
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL) as child:
+    # Do not queue behind a stalled resolver, or admit two children through
+    # an empty cleanup registry. Release the slot on every failure path.
+    if not _RESOLVER_SLOT.acquire(blocking=False):
+        raise TimeoutError('feed-dns-busy')
+    try:
+        _check_resolver_cleanup()
+        _deadline_check(deadline)
+        # Popen.__exit__ can wait indefinitely. Own the child and pipe.
+        child = subprocess.Popen([sys.executable, '-I', '-S', '-c', _RESOLVER_CODE, host],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL)
         try:
-            # Short waits observe CLOCK_BOOTTIME after suspend as well as
-            # ordinary elapsed time; no thread or late result survives expiry.
+            # Short waits observe CLOCK_BOOTTIME after suspend.
             while True:
                 try:
                     output, _ = child.communicate(timeout=min(0.25, _deadline_check(deadline)))
@@ -51,13 +90,13 @@ def _lookup(host, deadline):
                     continue
             _deadline_check(deadline)
         finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait()
+            _retire_resolver(child)
         if child.returncode != 0:
             raise OSError('feed-dns-failed')
-    return tuple((family, kind, proto, name, tuple(address))
-                 for family, kind, proto, name, address in json.loads(output))
+        return tuple((family, kind, proto, name, tuple(address))
+                     for family, kind, proto, name, address in json.loads(output))
+    finally:
+        _RESOLVER_SLOT.release()
 
 
 def resolve(host, deadline=None):

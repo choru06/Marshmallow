@@ -198,6 +198,28 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(control.height(), 48)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_fonts_phrase_search_and_immediate_keyboard_selection(self):
+        storage = tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        self.load("fonts", fonts_path=Path(storage.name) / "private/favorites.sqlite3")
+        self.window.resize(1320, 820)
+        QTest.qWait(70)
+        # Use an installed family's exact name; do not require a particular
+        # Korean system font on the CI image.
+        from apps.native.font_catalog import key
+        family = next(name for name in self.host.fontFamilies if 0 < len(name) <= 118 and '"' not in name)
+        query = '"' + family + '"'
+        expected = [name for name in self.host.fontFamilies if key(family) in key(name)]
+        search = self.item("fontSearch")
+        search.forceActiveFocus()
+        search.setProperty("text", query)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertEqual(self.window.property("familyA"), expected[0])
+        self.assertEqual(self.item("fontFamilyList").property("count"), len(expected))
+        self.assertTrue(search.hasActiveFocus())
+        self.assertIn("초성", search.property("placeholderText"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_fonts_empty_filter_recovery_and_unchanged_favorites(self):
         from PySide6.QtTest import QSignalSpy
 
@@ -437,6 +459,64 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.item("clipImagePreview").property("imageReady"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_clipboard_visible_image_reuses_payload_until_revoked(self):
+        import base64
+        from unittest.mock import patch
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtGui import QImage, QColor
+
+        class FixtureClipboard:
+            def __init__(self):
+                self.mime = QMimeData()
+                image = QImage(512, 512, QImage.Format.Format_ARGB32)
+                image.fill(QColor("red"))
+                self.mime.setImageData(image)
+            def mimeData(self):
+                return self.mime
+
+        now = [0]
+        self.load("clipboard", clipboard=FixtureClipboard(), clipboard_clock=lambda: now[0])
+        self.window.resize(960, 740)
+        QTest.qWait(60)
+        with patch("apps.native.clipboard_host.base64.b64encode", wraps=base64.b64encode) as encode:
+            self.click("clipCapture")
+            self.click("confirmButton")
+            image = self.item("clipImagePreview")
+            self.assertTrue(image.property("imageReady"))
+            source = image.property("source").toString()
+            self.assertTrue(source.startswith("data:image/png"))
+            self.assertEqual(encode.call_count, 1)
+            for _ in range(20):
+                self.window.refresh()
+            self.click("clipKind_image")
+            self.click("clipPin")
+            self.assertEqual(self.item("clipPin").property("text"), "★")
+            self.click("clipPinnedFilter")
+            self.assertEqual(image.property("source").toString(), source)
+            self.assertEqual(encode.call_count, 1)
+            self.click("clipConceal")
+            self.assertEqual(image.property("source").toString(), "")
+            self.assertEqual(self.window.property("detailGeneration"), -1)
+            self.assertEqual(encode.call_count, 1)
+            self.click("clipConceal")
+            self.assertEqual(image.property("source").toString(), source)
+            self.assertEqual(encode.call_count, 2)
+            self.click("clipPinnedFilter")
+            self.click("clipKind_text")
+            self.assertEqual(image.property("source").toString(), "")
+            self.assertEqual(self.window.property("detailGeneration"), -1)
+            self.click("clipKind_image")
+            self.click("clipRow0")
+            self.assertEqual(encode.call_count, 3)
+            now[0] = 900
+            QTest.qWait(600)
+            self.assertEqual(self.window.property("selectedId"), "")
+            self.assertEqual(self.window.property("detailGeneration"), -1)
+            self.assertEqual(image.property("source").toString(), "")
+            self.assertFalse(image.property("imageReady"))
+            self.assertEqual(encode.call_count, 3)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_clipboard_expiry_and_clear_during_capture_or_transform(self):
         import hashlib
         from unittest.mock import patch
@@ -589,6 +669,45 @@ class QmlTests(unittest.TestCase):
         now[0] = 900
         QTest.qWait(600)
         self.assertEqual(self.host.clipboardDetail(pinned), {})
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_clipboard_clear_confirmation_cannot_delete_replacement_session(self):
+        from PySide6.QtCore import QMimeData, QObject, QMetaObject
+
+        class FixtureClipboard:
+            def __init__(self):
+                self.mime = QMimeData()
+                self.mime.setText("first session")
+            def mimeData(self):
+                return self.mime
+
+        clipboard = FixtureClipboard()
+        now = [0]
+        self.load("clipboard", clipboard=clipboard, clipboard_clock=lambda: now[0])
+        self.window.resize(960, 740)
+        QTest.qWait(60)
+        self.click("clipCapture")
+        self.click("confirmButton")
+        self.click("clipClear")
+        dialog = self.window.findChild(QObject, "clipClearDialog")
+        self.assertIsNotNone(dialog)
+        self.assertTrue(self.item("confirmButton").isEnabled())
+        now[0] = 900
+        # A new explicit capture after expiry is not part of the old approval.
+        clipboard.mime.setText("replacement session")
+        fresh = self.host.captureClipboard()
+        self.assertTrue(fresh)
+        QTest.qWait(60)
+        self.assertFalse(self.item("confirmButton").isEnabled())
+        self.assertIn("만료", dialog.property("message"))
+        # Programmatic acceptance must also be harmless, not just a disabled button.
+        self.assertTrue(QMetaObject.invokeMethod(dialog, "accept"))
+        QTest.qWait(60)
+        self.assertEqual(self.host.clipboardDetail(fresh)["text"], "replacement session")
+        self.click("clipClear")
+        self.click("confirmButton")
+        self.assertEqual(self.host.clipboardDetail(fresh), {})
+        self.assertEqual(clipboard.mime.text(), "replacement session")
         self.assertFalse(self.warnings, self.warnings)
 
     def test_clipboard_session_end_resets_search_filters(self):
@@ -784,6 +903,47 @@ class QmlTests(unittest.TestCase):
                                                Qt.KeyboardModifier.NoModifier, point)
                         QTest.qWait(30)
                         self.assertEqual(QGuiApplication.clipboard().text(), str(path / "mesh.blend"))
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_disk_row_press_cannot_inherit_a_changed_filter_or_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            first, second = path / "alpha.txt", path / "beta.txt"
+            first.write_bytes(b"x" * 8192)
+            second.write_bytes(b"y" * 4096)
+            self.load("disk")
+            self.window.resize(980, 720)
+            self.assertTrue(self.host.scanDisk(QUrl.fromLocalFile(str(path))))
+            self.wait_for_disk()
+            self.click("diskLogicalMode")
+            self.click("diskLargest")
+            row = self.item("diskRow0")
+            self.assertIn("alpha.txt", row.property("text"))
+            point = row.mapToScene(row.boundingRect().center())
+            point = QPoint(round(point.x()), round(point.y()))
+            clipboard = QGuiApplication.clipboard()
+            clipboard.setText("sentinel")
+            QTest.mousePress(self.window, Qt.MouseButton.LeftButton,
+                             Qt.KeyboardModifier.NoModifier, point)
+            try:
+                self.window.setProperty("filterText", "beta")
+                QTest.qWait(30)
+            finally:
+                QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton,
+                                   Qt.KeyboardModifier.NoModifier, point)
+            QTest.qWait(30)
+            self.assertEqual(clipboard.text(), "sentinel")
+            self.assertIn("beta.txt", self.item("diskRow0").property("text"))
+            self.click("diskRow0")
+            self.assertEqual(clipboard.text(), str(second))
+            previous = self.host.diskResult["generation"]
+            first.write_bytes(b"x")
+            self.assertTrue(self.host.refreshDisk())
+            self.wait_for_disk()
+            self.assertGreater(self.host.diskResult["generation"], previous)
+            clipboard.setText("sentinel")
+            self.assertFalse(self.host.copyDiskPath(0, True, True, previous))
+            self.assertEqual(clipboard.text(), "sentinel")
             self.assertFalse(self.warnings, self.warnings)
 
     def test_disk_search_is_scoped_to_successful_folder_navigation(self):
@@ -1157,8 +1317,15 @@ class QmlTests(unittest.TestCase):
             self.assertAlmostEqual(flick.property("contentY"), 100, delta=1)
             self.click("readerMarkRead")
             self.assertAlmostEqual(flick.property("contentY"), 100, delta=1)
-            self.click("readerNextArticle")
-            self.assertAlmostEqual(flick.property("contentY"), 0, delta=1)
+            # Programmatic flick models touch inertia without relying on the
+            # offscreen platform to synthesize a native touch device.
+            flick.flick(0, -1800)
+            QTest.qWait(30)
+            self.assertTrue(flick.property("flicking"))
+            self.window.stepArticle(1)
+            self.assertFalse(flick.property("flicking"))
+            QTest.qWait(200)
+            self.assertAlmostEqual(flick.property("contentY"), flick.property("originY"), delta=1)
             self.assertFalse(self.warnings, self.warnings)
 
     def test_reader_current_page_batch_clamps_unread_page(self):
@@ -1245,6 +1412,65 @@ class QmlTests(unittest.TestCase):
                 release.set()
 
 
+    def test_archive_confirmation_is_bound_to_exact_selection(self):
+        import zipfile
+        from PySide6.QtCore import QObject
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = root / "first%2.txt"
+            second = root / "second.txt"
+            first.write_text("first")
+            second.write_text("second")
+            dest = root / "destination%3"
+            dest.mkdir()
+            self.load("archive")
+            self.window.resize(900, 720)
+            QTest.qWait(80)
+            self.assertTrue(self.host.chooseArchiveSource(QUrl.fromLocalFile(str(first))))
+            self.assertTrue(self.host.chooseArchiveDestination(QUrl.fromLocalFile(str(dest))))
+            output = self.item("archiveOutput")
+            output.setProperty("text", "result%4.zip")
+            dialog = self.window.findChild(QObject, "archiveRunConfirm")
+            self.assertIsNotNone(dialog)
+            self.click("archiveRun")
+            original = dialog.property("message")
+            self.assertEqual(original.splitlines()[:3], [
+                f"원본: {first}", f"저장 대상: {dest / 'result%4.zip'}", "방식: Deflate 압축"
+            ])
+            self.assertTrue(dialog.property("confirmationEnabled"))
+            self.assertTrue(self.host.chooseArchiveSource(QUrl.fromLocalFile(str(second))))
+            self.assertTrue(self.host.chooseArchiveSource(QUrl.fromLocalFile(str(first))))
+            QTest.qWait(30)
+            self.assertFalse(dialog.property("confirmationEnabled"))
+            self.assertFalse(self.item("confirmButton").isEnabled())
+            self.assertIn(str(first), dialog.property("message"))
+            self.assertIn("다시 확인", dialog.property("message"))
+            # Programmatic accept bypasses button.enabled; the slot must
+            # independently reject a stale approval.
+            dialog.accept()
+            QTest.qWait(100)
+            self.assertFalse(self.host.archiveBusy)
+            self.assertFalse((dest / "result%4.zip").exists())
+            self.click("archiveRun")
+            output.setProperty("text", "changed.zip")
+            output.setProperty("text", "result%4.zip")
+            QTest.qWait(30)
+            self.assertFalse(dialog.property("confirmationEnabled"))
+            self.click("cancelButton")
+            self.click("archiveRun")
+            self.assertTrue(dialog.property("confirmationEnabled"))
+            self.click("confirmButton")
+            for _ in range(100):
+                if not self.host.archiveBusy:
+                    break
+                QTest.qWait(30)
+            self.assertFalse(self.host.archiveBusy)
+            with zipfile.ZipFile(dest / "result%4.zip") as archive:
+                self.assertEqual(archive.namelist(), [first.name])
+                self.assertEqual(archive.read(first.name), b"first")
+            self.assertFalse((dest / "changed.zip").exists())
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_archive_manager_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1285,6 +1511,15 @@ class QmlTests(unittest.TestCase):
             self.click("archiveClearFilters")
             self.assertEqual(search.property("text"), "")
             self.assertTrue(search.hasActiveFocus())
+            self.assertEqual(self.item("archiveRows").property("count"), 1)
+            self.window.setProperty("query", "txt ㅈㅇ")
+            QTest.qWait(50)
+            self.assertEqual(self.item("archiveRows").property("count"), 1)
+            self.window.setProperty("query", '"ㅈㅇ"')
+            QTest.qWait(50)
+            self.assertEqual(self.item("archiveRows").property("count"), 0)
+            self.window.setProperty("query", "ㅈㅇ")
+            QTest.qWait(50)
             self.assertEqual(self.item("archiveRows").property("count"), 1)
             self.window.setProperty("query", "txt 작업")
             QTest.qWait(50)
@@ -9875,6 +10110,55 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.host.taskView("all", "", "")["value"]["rows"][0]["title"], "저장 전 할 일")
         self.assertTrue(self.window.close())
         self.assertFalse(self.warnings, self.warnings)
+
+    def _planning_close_rejects_changed_draft(self, app_name, new_button, title_name):
+        from PySide6.QtCore import QObject
+        self.load(app_name)
+        self.window.resize(1020, 760)
+        self.click(new_button)
+        title = self.item(title_name)
+        title.setProperty("text", "첫 초안")
+        title.forceActiveFocus()
+        guard = self.window.findChild(QObject, "planningDiscardDraftDialog")
+        self.assertIsNotNone(guard)
+        self.assertFalse(self.window.close())
+        QTest.qWait(60)
+        self.assertTrue(guard.property("confirmationEnabled"))
+        title.setProperty("text", "확인 후 바뀐 초안")
+        self.assertFalse(guard.property("confirmationEnabled"))
+        self.assertFalse(self.item("confirmButton").isEnabled())
+        self.click("cancelButton")
+        QTest.qWait(60)
+        self.assertTrue(self.window.isVisible())
+        self.assertTrue(title.hasActiveFocus())
+        self.assertEqual(title.property("text"), "확인 후 바뀐 초안")
+
+        self.assertFalse(self.window.close())
+        QTest.qWait(60)
+        self.assertTrue(guard.property("confirmationEnabled"))
+        # Native popup acceptance can complete synchronously in reduced motion,
+        # but the window close is deferred to avoid closing during exit.
+        guard.accept()
+        title.setProperty("text", "종료 대기 중 바뀐 초안")
+        QTest.qWait(80)
+        self.assertTrue(self.window.isVisible())
+        self.assertEqual(title.property("text"), "종료 대기 중 바뀐 초안")
+        self.assertFalse(guard.property("closeApproved"))
+
+        self.assertFalse(self.window.close())
+        QTest.qWait(60)
+        self.assertTrue(guard.property("confirmationEnabled"))
+        self.click("confirmButton")
+        QTest.qWait(80)
+        self.assertFalse(self.window.isVisible())
+        self.assertFalse(guard.property("closeApproved"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_calendar_close_approval_is_bound_to_current_draft(self):
+        self._planning_close_rejects_changed_draft("calendar", "calendarNew", "calendarTitle")
+
+    def test_tasks_close_approval_is_bound_to_current_draft(self):
+        self._planning_close_rejects_changed_draft("tasks", "taskNew", "taskTitle")
 
     def test_calendar_date_controls_keep_focus_and_identity_on_refresh(self):
         from shiboken6 import isValid

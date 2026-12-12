@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from unittest.mock import Mock, patch
 
@@ -64,3 +64,59 @@ class WorkerSubmissionTests(unittest.TestCase):
                 self.submit(lambda: None)
         self.assertIs(pool, self.pool)
         self.assertEqual(self.submit(lambda: 1).result(timeout=5), 1)
+
+    def test_started_worker_cannot_mutate_before_submit_acceptance(self):
+        original = self.pool
+        entered = Event()
+        inner = None
+        submit = original.submit
+
+        def reject_after_start(fn, *args, **kwargs):
+            nonlocal inner
+            def run():
+                entered.set()
+                return fn(*args, **kwargs)
+            inner = submit(run)
+            self.assertTrue(entered.wait(3))
+            raise OSError('injected late rejection')
+
+        with TemporaryDirectory() as directory:
+            rejected = Path(directory) / 'rejected'
+            accepted = Path(directory) / 'accepted'
+            with patch.object(original, 'submit', side_effect=reject_after_start):
+                failed = self.submit(rejected.write_text, 'rejected')
+            self.assertIsInstance(failed.exception(), WorkerStartError)
+            self.assertIsNot(self.pool, original)
+            try:
+                inner_error = inner.exception(timeout=3)
+                self.assertFalse(rejected.exists())
+                self.assertIsInstance(inner_error, WorkerStartError)
+                self.submit(accepted.write_text, 'accepted').result(timeout=3)
+                self.assertEqual(accepted.read_text(), 'accepted')
+            finally:
+                original.shutdown(wait=True, cancel_futures=True)
+
+    def test_unexpected_late_exception_rejects_work_without_stuck_gate(self):
+        pool = self.pool
+        entered = Event()
+        inner = None
+        submit = pool.submit
+
+        def reject_after_start(fn, *args, **kwargs):
+            nonlocal inner
+            def run():
+                entered.set()
+                return fn(*args, **kwargs)
+            inner = submit(run)
+            self.assertTrue(entered.wait(3))
+            raise TypeError('injected unexpected rejection')
+
+        work = Mock()
+        with patch.object(pool, 'submit', side_effect=reject_after_start):
+            with self.assertRaisesRegex(TypeError, 'injected unexpected rejection'):
+                self.submit(work)
+        self.assertIs(self.pool, pool)
+        inner_error = inner.exception(timeout=3)
+        work.assert_not_called()
+        self.assertIsInstance(inner_error, WorkerStartError)
+        self.assertEqual(self.submit(lambda: 42).result(timeout=3), 42)

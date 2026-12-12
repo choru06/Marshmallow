@@ -510,6 +510,126 @@ Item {
                 notificationTheme.typeScale = oldScale;
             }
         }
+
+        function test_empty_app_unmute_retires_restored_focus_scope() {
+            let calls=0;
+            notificationCenter.setAppMuted = (app,muted) => {
+                calls++;
+                notificationCenter.mutedApps = Policy.changeMutedApps(notificationCenter.mutedApps,app,muted);
+            };
+            notificationCenter.mutedApps=["메일","메신저"];
+            const history=createTemporaryObject(historyComponent,root,{width:260,height:480});
+            verify(!!history);
+            history.selectedApp="메일";
+            const mute=findChild(history,"notificationAppMute");
+            const search=findChild(history,"notificationSearchToggle");
+            tryVerify(()=>mute.visible && mute.enabled);
+            mute.forceActiveFocus(Qt.TabFocusReason);
+            verify(mute.activeFocus);
+            const change=()=>{
+                if(search.activeFocus) {
+                    history.selectedApp="메신저";
+                    history.selectedApp="메일";
+                }
+            };
+            search.activeFocusChanged.connect(change);
+            try {
+                keyClick(Qt.Key_Space);
+                compare(history.selectedApp,"메일");
+                compare(calls,0);
+                compare(notificationCenter.mutedApps,["메일","메신저"]);
+            } finally {search.activeFocusChanged.disconnect(change);}
+            mute.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(calls,1);
+            compare(notificationCenter.mutedApps,["메신저"]);
+        }
+
+        function test_app_mute_consumes_activation_before_observer_callbacks() {
+            let calls=0, mute=null, nested=false;
+            notificationCenter.setAppMuted = (app,muted) => {
+                calls++;
+                if(calls===1) mute.clicked();
+                notificationCenter.mutedApps = Policy.changeMutedApps(notificationCenter.mutedApps,app,muted);
+            };
+            const mail=root.note(1);
+            mail.appName="메일";
+            notificationCenter.list=[mail];
+            const history=createTemporaryObject(historyComponent,root,{width:260,height:480});
+            verify(!!history);
+            history.selectedApp="메일";
+            mute=findChild(history,"notificationAppMute");
+            tryVerify(()=>mute.visible && mute.enabled);
+            waitForRendering(history);
+            const reenter=()=>{
+                if(mute.heldIntent===null && !nested) {
+                    nested=true;
+                    mute.clicked();
+                }
+            };
+            mute.heldIntentChanged.connect(reenter);
+            try {
+                mouseClick(mute);
+                verify(nested);
+                compare(calls,1);
+                compare(notificationCenter.mutedApps,["메일"]);
+            } finally {mute.heldIntentChanged.disconnect(reenter);}
+            mouseClick(mute);
+            compare(calls,2);
+            compare(notificationCenter.mutedApps.length,0);
+        }
+
+        function test_mark_read_press_retires_when_equivalent_app_scope_changes() {
+            const first=root.note(1);
+            first.appName="메일";
+            notificationCenter.list=[first];
+            notificationCenter.arrivalOrder=({1:1});
+            notificationCenter.readOrder=({});
+            const history=createTemporaryObject(historyComponent,root,{width:320,height:540});
+            verify(!!history);
+            history.selectedApp="메일";
+            const mark=findChild(history,"notificationMarkRead");
+            tryVerify(()=>mark.visible && mark.enabled);
+            waitForRendering(history);
+            mousePress(mark);
+            verify(mark.pressed);
+            history.selectedApp="";
+            history.selectedApp="메일";
+            mouseRelease(mark);
+            verify(notificationCenter.readOrder[1]===undefined);
+            verify(mark.visible);
+            mouseClick(mark);
+            compare(notificationCenter.readOrder[1],1);
+            compare(root.dismissCalls,0);
+            compare(notificationCenter.list.length,1);
+        }
+
+        function test_search_mark_read_press_retires_when_query_matches_same_delivery() {
+            const first=root.note(1);
+            first.appName="메일"; first.summary="회의 PDF";
+            notificationCenter.list=[first];
+            notificationCenter.arrivalOrder=({1:1});
+            notificationCenter.readOrder=({});
+            const history=createTemporaryObject(historyComponent,root,{width:320,height:540});
+            verify(!!history);
+            history.openSearch();
+            const field=findChild(history,"notificationSearch");
+            const mark=findChild(history,"notificationMarkRead");
+            field.text="회의";
+            tryVerify(()=>mark.visible && mark.enabled);
+            waitForRendering(history);
+            mousePress(mark);
+            verify(mark.pressed);
+            field.text="PDF";
+            mouseRelease(mark);
+            verify(notificationCenter.readOrder[1]===undefined);
+            verify(mark.visible);
+            mouseClick(mark);
+            compare(notificationCenter.readOrder[1],1);
+            compare(root.dismissCalls,0);
+            compare(notificationCenter.list.length,1);
+        }
+
         function test_mark_read_keeps_notifications_and_limits_app_scope() {
             const first = root.note(1), second = root.note(2);
             first.appName = "메일";
@@ -1944,6 +2064,53 @@ Item {
             compare(root.dismissCalls, 0);
         }
 
+        function test_bulk_clear_retires_when_dismissal_enters_search() {
+            const first=root.note(1), second=root.note(2);
+            notificationCenter.list=[first,second];
+            const history=createTemporaryObject(historyComponent,root);
+            verify(history!==null);
+            waitForRendering(history);
+            first.dismiss=function() {
+                root.dismissCalls++;
+                notificationCenter.list=[second];
+                history.openSearch();
+            };
+            const clear=findChild(history,"notificationClearAll");
+            mouseClick(clear);
+            verify(clear.armed);
+            mouseClick(clear);
+            compare(root.dismissCalls,1);
+            verify(history.searchOpen);
+            compare(notificationCenter.list.map(item=>item.id),[2]);
+        }
+        function test_clear_confirmation_reset_cannot_dispatch_to_retired_scope() {
+            notificationCenter.list=[root.note(1),root.note(2)];
+            const history=createTemporaryObject(historyComponent,root);
+            verify(history!==null);
+            waitForRendering(history);
+            const clear=findChild(history,"notificationClearAll");
+            mouseClick(clear);
+            verify(clear.armed);
+            let changed=false;
+            const retire=()=>{
+                if (!clear.armed && !changed) {
+                    changed=true;
+                    history.searchOpen=true;
+                    history.searchOpen=false;
+                }
+            };
+            clear.armedChanged.connect(retire);
+            try {
+                mouseClick(clear);
+                verify(changed);
+                compare(root.dismissCalls,0);
+                compare(notificationCenter.list.length,2);
+            } finally { clear.armedChanged.disconnect(retire); }
+            mouseClick(clear);
+            verify(clear.armed);
+            mouseClick(clear);
+            compare(root.dismissCalls,2);
+        }
         function test_app_clear_disarms_on_filter_change_and_only_dismisses_the_selected_app() {
             const mail = root.note(2);
             mail.appName = "메일";

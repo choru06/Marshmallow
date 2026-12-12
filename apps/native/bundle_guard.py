@@ -13,6 +13,14 @@ def bundle_lock(base, *, exclusive):
     fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        # A lock belongs to the opened inode, not its pathname. The base
+        # may have been retired while the descriptor was being acquired.
+        try:
+            current = os.stat(base, follow_symlinks=False)
+        except FileNotFoundError as exc:
+            raise BlockingIOError(errno.EAGAIN, "installation directory changed during lock acquisition") from exc
+        if not stat.S_ISDIR(current.st_mode) or not os.path.samestat(os.fstat(fd), current):
+            raise BlockingIOError(errno.EAGAIN, "installation directory changed during lock acquisition")
         yield
     finally:
         os.close(fd)

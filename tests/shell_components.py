@@ -198,7 +198,7 @@ def main():
     parser.add_argument("--case", action="append", default=[], metavar="TestCase::test_function",
                         help="Run named functions in exactly one --suite; repeat for multiple cases.")
     parser.add_argument("--native-backtrace", action="store_true",
-                        help="Run one suite or selected cases under gdb; never masks the test result.")
+                        help="Run an explicit suite or selected cases under gdb; never masks the test result.")
     parser.add_argument("--jobs", type=int, default=0, metavar="N",
                         help="Run up to N suites at once (default: available CPUs; 1 runs them in order).")
     args = parser.parse_args()

@@ -1,0 +1,60 @@
+name: Files compatibility startup comparison
+"on":
+  pull_request:
+    paths:
+      - 'tests/benchmark_files_compat_startup.py'
+      - '.github/workflows/files-compat-startup.yml'
+permissions:
+  contents: read
+concurrency:
+  group: files-compat-startup-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  paired:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [fresh, primed]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: candidate
+          persist-credentials: false
+      - name: Verify real compatibility and stale identity
+        run: |
+          cd candidate
+          python3 -B -m unittest apps.native.tests.test_files_compat_deferred_setup apps.native.tests.test_files_compat_candidate apps.native.tests.test_files_compat
+      - name: Compare fresh process import and first explicit inspection
+        if: matrix.profile == 'fresh'
+        run: |
+          mkdir -p "$RUNNER_TEMP/mallow-files-compat"
+          python3 -B candidate/tests/benchmark_files_compat_startup.py baseline candidate > "$RUNNER_TEMP/mallow-files-compat/import.json"
+      - name: Install identical Qt runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1
+          python3 -m venv "$RUNNER_TEMP/mallow-startup-qt"
+          "$RUNNER_TEMP/mallow-startup-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Collect 100 verified Files startup pairs
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/mallow-files-compat"
+          "$RUNNER_TEMP/mallow-startup-qt/bin/python" -B candidate/tests/benchmark_native_startup.py \
+            --baseline baseline --candidate candidate --runs 100 --app files \
+            --profile-mode "$PROFILE" > "$RUNNER_TEMP/mallow-files-compat/startup.json"
+      - name: Preserve raw measurements
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: files-compat-startup-${{ matrix.profile }}
+          path: ${{ runner.temp }}/mallow-files-compat
+          if-no-files-found: warn
+          retention-days: 14

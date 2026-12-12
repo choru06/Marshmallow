@@ -14,6 +14,8 @@ MallowWindow {
     readonly property var boards: host.boardList
     readonly property var cards: host.boardCards
     property string selectedId: ""
+    property string groupDraftScope: ""
+    property string groupDraftBase: ""
     property string group: ""
     property string query: ""
     // A filter is a presentation policy, not deletion or a new board.
@@ -27,13 +29,36 @@ MallowWindow {
     property var removal: ({})
     readonly property var selected: cards.find(c => c.id === selectedId) || ({})
     readonly property var groups: [...new Set(cards.map(c => c.groupName).filter(g => g))]
-    readonly property var visibleCards: cards.filter(c => (!group || c.groupName === group)
-        && (!query.trim() || (c.name + " " + c.groupName).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())))
+    // An immutable host snapshot owns its lazily populated search keys.
+    readonly property var cardSearchIndex: ({rows:cards, keys:null})
+    readonly property var visibleCards: filterCards(cards, group, query, cardSearchIndex)
     readonly property int selectedIndex: visibleCards.findIndex(c => c.id === selectedId)
     readonly property bool editable: host.boardAvailable && !host.boardBusy && !dragging
     readonly property bool wide: width >= 820
+    readonly property bool groupDraftDirty: groupField.text !== groupDraftBase
+    readonly property bool groupDraftConflict: groupDraftScope !== ""
+        && groupDraftScope === groupScope(selected)
+        && (selected.groupName || "") !== groupDraftBase
+    readonly property bool groupApplyReady: editable && !!selected.id
+        && groupDraftScope === groupScope(selected) && groupDraftDirty
+        && !groupDraftConflict && !groupField.inputMethodComposing
+    onSelectedChanged: syncGroupDraft()
 
     ListModel { id: cardModel }
+
+    function cardSearchKey(value) {
+        return value.normalize("NFC").toLocaleLowerCase().normalize("NFC")
+    }
+    function filterCards(rows, group, query, index) {
+        const needle = cardSearchKey(query.trim())
+        if (!needle) return rows.filter(card => !group || card.groupName === group)
+        // A different observation (including a group rename) owns fresh keys.
+        if (!index || index.rows !== rows) index = {rows:rows, keys:null}
+        if (index.keys === null)
+            index.keys = rows.map(card => cardSearchKey(card.name + " " + card.groupName))
+        const keys = index.keys
+        return rows.filter((card,i) => (!group || card.groupName === group) && keys[i].includes(needle))
+    }
 
     function syncCards(model, rows, shownRows = rows) {
         const keys = []
@@ -51,9 +76,36 @@ MallowWindow {
         ListSync.syncKeyed(model, "cardKey", keys, values)
     }
 
+    function groupScope(row) {
+        return row.id ? JSON.stringify([host.activeBoard, row.id]) : ""
+    }
+    function syncGroupDraft(force = false) {
+        if (!groupField) return
+        const scope = groupScope(selected)
+        const value = selected.groupName || ""
+        // Geometry and preview updates are independent of the group editor.
+        // A new group observation must not overwrite an in-progress draft.
+        if (force || scope !== groupDraftScope
+                || (!groupField.inputMethodComposing && groupField.text === groupDraftBase)) {
+            groupDraftScope = scope
+            groupDraftBase = value
+            if (groupField.text !== value) groupField.text = value
+        }
+    }
+    function applyGroup() {
+        if (!groupApplyReady) return false
+        const row = selected
+        const scope = groupScope(row)
+        const value = groupField.text
+        if (!edit(row, row.x, row.y, row.size, value)) return false
+        if (groupScope(selected) === scope && groupField.text === value
+                && !groupField.inputMethodComposing)
+            syncGroupDraft(true)
+        return true
+    }
     function select(id) {
         selectedId = id
-        groupField.text = selected.groupName || ""
+        syncGroupDraft()
     }
     function resetView() {
         selectedId = ""
@@ -61,7 +113,7 @@ MallowWindow {
         query = ""
         searchField.clear()
         moveVisible = false
-        groupField.clear()
+        syncGroupDraft(true)
         zoom = 0.75
         viewport.contentX = 0
         viewport.contentY = 0
@@ -118,11 +170,45 @@ MallowWindow {
         select(card.id)
         return true
     }
+    // Keep the current zoom and reveal only the part of the board needed
+    // by keyboard focus. For oversized cards, maximize the visible region.
+    function focusRevealAxis(position, extent, viewportSize, start, span) {
+        if (![position, extent, viewportSize, start, span].every(Number.isFinite)
+                || viewportSize <= 0 || span <= 0 || extent < 0) return null
+        const opposite = start + span - viewportSize
+        const low = Math.min(start, opposite)
+        const high = Math.max(start, opposite)
+        return Math.max(0, Math.min(Math.max(0, extent-viewportSize),
+            Math.max(low, Math.min(high, position))))
+    }
+    function focusedCardCurrent(card) {
+        if (!card || !card.activeFocus || !card.visible || !card.enabled
+                || dragging || card.contactActive) return false
+        const row = card.row
+        return !!row && visibleCards.some(r => r.id === row.id && r.revision === row.revision
+            && r.x === row.x && r.y === row.y && r.size === row.size)
+    }
+    function revealFocusedCard(card) {
+        if (!viewport || !focusedCardCurrent(card)) return false
+        const generation = card.contactGeneration
+        viewport.cancelFlick()
+        if (!focusedCardCurrent(card) || card.contactGeneration !== generation) return false
+        const row = card.row
+        const scale = zoom
+        const x = focusRevealAxis(viewport.contentX, viewport.contentWidth, viewport.width,
+            row.x * scale, row.size * scale)
+        const y = focusRevealAxis(viewport.contentY, viewport.contentHeight, viewport.height,
+            row.y * scale, row.size * scale)
+        if (x === null || y === null) return false
+        if (viewport.contentX !== x) viewport.contentX = x
+        if (!focusedCardCurrent(card) || card.contactGeneration !== generation || zoom !== scale) return false
+        if (viewport.contentY !== y) viewport.contentY = y
+        return true
+    }
     function edit(row, x, y, size, groupName) {
-        if (!editable || !row.id) return
-        if (host.editBoardCard(row.id, row.revision, Math.max(0,Math.min(4096-size,x)),
-                           Math.max(0,Math.min(4096-size,y)),size,groupName) && selectedId === row.id)
-            groupField.text = selected.groupName || ""
+        if (!editable || !row.id) return false
+        return host.editBoardCard(row.id, row.revision, Math.max(0,Math.min(4096-size,x)),
+                           Math.max(0,Math.min(4096-size,y)),size,groupName)
     }
     function resizeCard(delta) {
         if (!selected.id) return
@@ -148,6 +234,7 @@ MallowWindow {
     }
     Component.onCompleted: {
         syncCards(cardModel, cards, visibleCards)
+        syncGroupDraft()
         host.refreshBoard()
     }
     onActiveChanged: if (active && !dragging && !groupField.activeFocus && !importDialog.visible && !createDialog.visible && !removeDialog.visible && !renameDialog.visible && !layoutDialog.visible && !searchField.activeFocus) host.refreshBoard()
@@ -156,6 +243,7 @@ MallowWindow {
         function onBoardChanged() {
             if (root.group && !root.groups.includes(root.group)) root.group = ""
             if (!root.visibleCards.some(c => c.id === root.selectedId)) root.select("")
+            else root.syncGroupDraft()
         }
     }
     Shortcut {
@@ -484,6 +572,7 @@ MallowWindow {
                         Repeater {
                             model: cardModel
                             ReferenceCard {
+                                id: cardDelegate
                                 required property string cardKey
                                 required property real cardRevision
                                 required property string cardName
@@ -511,6 +600,7 @@ MallowWindow {
                                 selected: root.selectedId === cardKey
                                 editable: cardPresented && root.host.boardAvailable && !root.host.boardBusy
                                 onPicked: if (cardPresented) root.select(cardKey)
+                                onFocusEntered: root.revealFocusedCard(cardDelegate)
                                 onDragChanged: active => {
                                     if (active) contactFilterRevision = root.filterRevision
                                     root.dragging = active
@@ -597,15 +687,32 @@ MallowWindow {
                         maximumLength: 80
                         placeholderText: qsTr("그룹 이름")
                         Accessible.name: placeholderText
+                        Accessible.description: root.groupDraftConflict ? qsTr("다른 곳에서 그룹 이름이 변경되었습니다. 새로 읽은 이름을 확인하세요.") : ""
                         enabled: root.editable && !!root.selected.id
+                        onAccepted: root.applyGroup()
                     }
                     MallowButton {
                         theme: root.theme
                         objectName: "boardApplyGroup"
                         text: qsTr("적용")
-                        enabled: root.editable && !!root.selected.id && !groupField.inputMethodComposing
-                        onClicked: root.edit(root.selected,root.selected.x,root.selected.y,root.selected.size,groupField.text)
+                        enabled: root.groupApplyReady
+                        onClicked: root.applyGroup()
                     }
+                }
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    visible: root.groupDraftConflict
+                    text: qsTr("저장된 그룹 이름: %1. 입력 내용은 보존되었습니다. 저장된 이름을 다시 읽어 변경을 확인하세요.").arg(root.selected.groupName || qsTr("(그룹 없음)"))
+                }
+                MallowButton {
+                    theme: root.theme
+                    objectName: "boardResetGroupDraft"
+                    Layout.fillWidth: true
+                    visible: !!root.selected.id && (root.groupDraftDirty || root.groupDraftConflict)
+                    enabled: root.editable && !groupField.inputMethodComposing
+                    text: qsTr("저장된 그룹 이름으로 되돌리기")
+                    onClicked: { root.syncGroupDraft(true); groupField.forceActiveFocus() }
                 }
                 RowLayout {
                     Layout.fillWidth: true

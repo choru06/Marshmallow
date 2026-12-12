@@ -40,3 +40,30 @@ class WebVttSeparatorTests(unittest.TestCase):
                      'WEBVTT\n\n00:01.000 --> 00:02.000\n<00:01.500>text'):
             with self.assertRaisesRegex(ValueError, 'subtitle-format'):
                 video.Subtitles(text.encode(), webvtt=True)
+
+    def test_trailing_blank_lines_preserve_last_caption(self):
+        text = 'WEBVTT\n\n00:01.000 --> 00:02.000\n한글\n  caption  '
+        for suffix in ('', '\n', '\n \n', '\n\n \n', '\n\t\n \n', '\n \t'):
+            for ending in ('\n', '\r\n', '\r'):
+                with self.subTest(suffix=suffix, ending=ending):
+                    raw = (text + suffix).replace('\n', ending).encode('utf-8-sig')
+                    subs = video.Subtitles(raw, webvtt=True)
+                    self.assertEqual(subs.at(1000), '한글\n  caption  ')
+                    self.assertEqual(subs.at(2000), '')
+
+    def test_long_trailing_separator_does_not_count_as_caption_or_block(self):
+        text = 'WEBVTT\n\n00:01.000 --> 00:02.000\ncaption  \n' + ' \n' * 500000
+        raw = text.encode()
+        tracemalloc.start()
+        try:
+            subs = video.Subtitles(raw, webvtt=True)
+            self.assertLess(tracemalloc.get_traced_memory()[1], 4 * 1024 * 1024)
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(subs.at(1000), 'caption  ')
+
+    def test_trailing_separator_does_not_hide_missing_caption_or_invalid_block(self):
+        for text in ('WEBVTT', 'WEBVTT\n\n00:01.000 --> 00:02.000',
+                     'WEBVTT\n\n00:01.000 --> 00:02.000\nx\n\ninvalid'):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'subtitle-format'):
+                video.Subtitles((text + '\n\t\n \n').encode(), webvtt=True)

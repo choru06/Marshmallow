@@ -199,3 +199,30 @@ async fn private_bus_time_changes_are_confirmed() {
         }
     }
 }
+
+#[test]
+fn helper_exit_rechecks_boot_deadline_after_eof() {
+    let mut child = Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
+    child.wait().unwrap();
+    let deadline = Duration::from_secs(10);
+    assert_eq!(collect_exit(&mut child, deadline, || deadline).unwrap(), None);
+    let mut ticks = [Duration::from_secs(9), deadline].into_iter();
+    assert_eq!(collect_exit(&mut child, deadline, || ticks.next().unwrap()).unwrap(), None);
+    assert_eq!(collect_exit(&mut child, deadline, || Duration::from_secs(9)).unwrap(), Some(0));
+}
+
+#[test]
+fn helper_collects_complete_output_and_bounds_post_eof_wait() {
+    let command = |body: &str| {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", body]).stdin(Stdio::null());
+        command
+    };
+    assert_eq!(run_tool(command("printf secure"), Duration::from_secs(2), 6), Some((0, b"secure".to_vec())));
+    assert!(run_tool(command("printf securex"), Duration::from_secs(2), 6).is_none());
+    assert_eq!(run_tool(command("exit 3"), Duration::from_secs(2), 0), Some((3, Vec::new())));
+    let start = Instant::now();
+    assert!(run_tool(command("exec 1>&-; exec sleep 3"), Duration::from_millis(100), 64).is_none());
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(run_tool(command("printf secure"), Duration::ZERO, 64).is_none());
+}

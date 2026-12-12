@@ -1,5 +1,6 @@
 """Qt bridge for explicit, single-feed refresh and local reading state."""
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 import sqlite3
 from PySide6.QtCore import Property, Signal, Slot, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -173,9 +174,31 @@ class ReaderHost(AppHost):
         except ValueError:
             self._message('HTTPS 피드 주소를 확인하세요. 사용자 정보·별도 포트·프래그먼트는 지원하지 않습니다.')
             return False
+        # CPython may enqueue work before a failing Thread.start(). Admission
+        # belongs to this exact submission, not the next successful request.
+        admission = Event()
+        approved = False
+        fetcher = self._fetcher
+        pool = self._pool
+
+        def fetch_if_admitted():
+            admission.wait()
+            if not approved:
+                raise RuntimeError('reader fetch not admitted')
+            return fetcher(url)
+
         try:
-            future = self._pool.submit(self._fetcher, url)
+            future = pool.submit(fetch_if_admitted)
+            approved = True
         except (RuntimeError, OSError):
+            future = None
+        finally:
+            admission.set()
+        if future is None:
+            # No accepted job is in flight. Retire the failed queue before
+            # notifying observers, who may immediately retry or close.
+            pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-reader')
             self._message('피드 갱신을 시작하지 못했습니다. 다시 시도하세요.')
             return False
         self._job = (url, existing)
@@ -201,15 +224,26 @@ class ReaderHost(AppHost):
             self._message('구독을 읽지 못했습니다.')
             return False
 
-    @Slot(result=bool)
-    def refreshAllReader(self):
+    @Slot('QVariantList', result=bool)
+    def refreshAllReader(self, approved_ids=None):
         if self._store is None or self.readerBusy:
             return False
         try:
-            urls = [row['url'] for row in self._store.feeds()]
-        except (ValueError, sqlite3.Error):
+            rows = self._store.feeds()
+        except (OSError, ValueError, sqlite3.Error):
             self._message('구독을 읽지 못했습니다.')
             return False
+        # The UI supplies exact subscription identities, not only a count.
+        # Revalidate against the very rows used for dispatch: another window
+        # may have imported or removed a feed without publishing a signal.
+        # The no-argument Python API remains available to trusted callers.
+        if approved_ids is not None and (
+                not isinstance(approved_ids, (list, tuple))
+                or not all(type(value) is str for value in approved_ids)
+                or sorted(approved_ids) != sorted(row['id'] for row in rows)):
+            self._message('구독 목록이 변경되었습니다. 다시 확인하세요.')
+            return False
+        urls = [row['url'] for row in rows]
         if not urls:
             return False
         self._batch = urls
@@ -304,7 +338,9 @@ class ReaderHost(AppHost):
         # replacement that would receive the preceding job's notifications.
         if self._future is not future or self._batch is not batch:
             return
-        if batch is None and not failed and not readback_failed:
+        # Only a new subscription requests selection. A refresh preserves the
+        # active query, page, selection and reading mode.
+        if batch is None and not existing and not failed and not readback_failed:
             self.readerFetched.emit(feed)
             if self._future is not future or self._batch is not batch:
                 return

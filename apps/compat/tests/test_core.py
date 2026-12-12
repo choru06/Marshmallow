@@ -121,6 +121,81 @@ class CompatTests(unittest.TestCase):
         with self.assertRaises(core.CompatError):
             self.plan("appimage", invalid)
 
+    def appimage(self):
+        path = self.file("app.AppImage", b"\x7fELF" + b"\0" * 4 + b"AI\x02\0")
+        path.chmod(0o700)
+        return path
+
+    def replace_appimage(self, path):
+        path.rename(self.root / "saved.AppImage")
+        path.write_bytes(b"not an AppImage")
+        path.chmod(0o700)
+
+    def test_appimage_replaced_at_executable_permission_check(self):
+        path = self.appimage()
+        access = os.access
+
+        def replace_at_access(value, mode):
+            if mode == os.X_OK:
+                self.replace_appimage(path)
+            return access(value, mode)
+
+        with patch.object(os, "access", side_effect=replace_at_access):
+            with self.assertRaises(core.CompatError):
+                self.plan("appimage", path)
+        self.assertEqual(path.read_bytes(), b"not an AppImage")
+
+    def test_appimage_replaced_after_header_check_before_plan(self):
+        path = self.appimage()
+        check = core.checked_appimage
+
+        def replace_after_check(value):
+            result = check(value)
+            self.replace_appimage(path)
+            return result
+
+        with patch.object(core, "checked_appimage", side_effect=replace_after_check):
+            with self.assertRaises(core.CompatError):
+                self.plan("appimage", path)
+
+    def test_appimage_in_place_edit_during_permission_check(self):
+        path = self.appimage()
+        access = os.access
+
+        def edit_at_access(value, mode):
+            if mode == os.X_OK:
+                path.write_bytes(b"not an AppImage")
+            return access(value, mode)
+
+        with patch.object(os, "access", side_effect=edit_at_access):
+            with self.assertRaises(core.CompatError):
+                self.plan("appimage", path)
+
+    def test_appimage_plan_retains_checked_identity(self):
+        path = self.appimage()
+        plan = self.plan("appimage", path)
+        self.assertEqual(plan.identities, ((str(path), False, core.optional_fingerprint(path)),))
+        core.validate_plan_identity(plan)
+        self.replace_appimage(path)
+        with self.assertRaises(core.CompatError):
+            core.validate_plan_identity(plan)
+
+    def test_appimage_fifo_rejected_before_read_open(self):
+        path = self.root / "app.AppImage"
+        os.mkfifo(path)
+        real_open = os.open
+        read_opens = []
+
+        def record(value, flags, *args, **kwargs):
+            if not flags & os.O_PATH:
+                read_opens.append(value)
+            return real_open(value, flags, *args, **kwargs)
+
+        with patch.object(os, "open", side_effect=record):
+            with self.assertRaises(core.CompatError):
+                core.checked_appimage(path)
+        self.assertEqual(read_opens, [])
+
     def test_execute_no_shell_or_root(self):
         binary = self.file("wine-engine")
         binary.chmod(0o700)

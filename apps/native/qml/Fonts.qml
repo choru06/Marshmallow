@@ -230,9 +230,9 @@ MallowWindow {
                             objectName: "fontSearch"
                             Layout.fillWidth: true
                             maximumLength: 120
-                            placeholderText: qsTr("글꼴 이름 검색")
+                            placeholderText: qsTr("글꼴 이름·초성 검색")
                             Accessible.name: placeholderText
-                            Accessible.description: qsTr("위·아래 방향키로 결과를 선택하고 Enter로 첫 결과를 선택합니다.")
+                            Accessible.description: qsTr("초성이나 여러 단어로 찾고 큰따옴표로 정확한 구절을 검색합니다. 위·아래 방향키로 결과를 선택하고 Enter로 첫 결과를 선택합니다.")
                             Keys.onUpPressed: event => { event.accepted = root.stepResult(-1) }
                             Keys.onDownPressed: event => { event.accepted = root.stepResult(1) }
                             onAccepted: root.selectFirstResult()

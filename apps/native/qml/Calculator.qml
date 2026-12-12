@@ -14,25 +14,59 @@ MallowWindow {
     property string copyStatus: ""
     // Keep the same input and keypad objects when the window changes orientation.
     readonly property bool wideLayout: scroll.availableWidth >= 680
-    property bool closeApproved: false
+    property var closeIntent: null
+    property var closeApproved: null
     function closeDecision(composing, dirty, approved) {
         if (composing) return "wait"
         if (dirty && !approved) return "confirm"
         return "close"
     }
 
-    onClosing: event => {
-        const decision = closeDecision(notebook.composing, notebook.dirty, closeApproved)
-        if (decision !== "close") {
+    function closeIntentCurrent(intent) {
+        return !!intent && visible && !notebook.composing && !notebook.fileOperationActive
+            && intent.revision === notebook.sourceRevision
+    }
+    function restoreNotebook() {
+        if (!visible || notebook.fileOperationActive) return
+        if (!notebook.visible) notebook.open()
+        Qt.callLater(notebook.focusEditor)
+    }
+    function approveNotebookClose() {
+        closeApproved = closeIntentCurrent(closeIntent) ? closeIntent : null
+    }
+    function finishNotebookClose(intent) {
+        if (!intent || closeApproved !== intent) return false
+        if (!closeIntentCurrent(intent)) {
+            closeApproved = null
+            restoreNotebook()
+            return false
+        }
+        close()
+        return true
+    }
+    function requestWindowClose(event) {
+        if (notebook.fileOperationActive || discardNotebook.visible) {
             event.accepted = false
-            if (decision === "confirm" && !discardNotebook.visible)
-                discardNotebook.open()
             return
         }
-        closeApproved = false
+        const decision = closeDecision(notebook.composing, notebook.dirty,
+            closeIntentCurrent(closeApproved))
+        // Every window close attempt consumes the approval. An uncommitted
+        // input or later source revision can never inherit an older approval.
+        closeApproved = null
+        if (decision !== "close") {
+            event.accepted = false
+            if (decision === "confirm") {
+                closeIntent = {revision: notebook.sourceRevision}
+                discardNotebook.open()
+            }
+            return
+        }
+        closeIntent = null
         host.disableAssistant()
         host.clearCalculationHistory()
     }
+    onClosing: event => requestWindowClose(event)
     MallowConfirmDialog {
         id: discardNotebook
         objectName: "calculatorDiscardNotebookDialog"
@@ -40,22 +74,20 @@ MallowWindow {
         theme: root.theme
         width: Math.min(root.width - 24, 440)
         title: qsTr("저장하지 않은 계산 노트")
-        message: qsTr("앱을 닫으면 저장하지 않은 계산 노트가 사라집니다.")
+        message: root.closeIntentCurrent(root.closeIntent)
+            ? qsTr("앱을 닫으면 저장하지 않은 계산 노트가 사라집니다.")
+            : qsTr("계산 노트가 변경되었습니다. 노트로 돌아가 다시 확인하세요.")
+        confirmationEnabled: root.closeIntentCurrent(root.closeIntent)
         confirmationText: qsTr("저장하지 않고 닫기")
         cancelText: qsTr("노트로 돌아가기")
-        property bool returnToNotebook: false
-        onAboutToShow: returnToNotebook = false
-        onRejected: returnToNotebook = true
-        onAccepted: {
-            root.closeApproved = true
-        }
+        onRejected: root.closeApproved = null
+        onAccepted: root.approveNotebookClose()
         onClosed: {
-            if (root.closeApproved) {
-                Qt.callLater(root.close)
-            } else if (returnToNotebook && root.visible) {
-                notebook.open()
-                Qt.callLater(notebook.focusEditor)
-            }
+            const intent = root.closeIntent
+            root.closeIntent = null
+            if (intent && root.closeApproved === intent)
+                Qt.callLater(() => root.finishNotebookClose(intent))
+            else root.restoreNotebook()
         }
     }
     Loader {

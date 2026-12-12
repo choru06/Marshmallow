@@ -65,6 +65,18 @@ def check_pair(code, variables):
         raise CompatError("서로 다른 일치하는 2MiB/4MiB OVMF CODE/VARS 쌍을 선택해 주세요.")
 
 
+def _verify_copy(target, child, expected, data, links):
+    """Link/unlink changes ctime; verify bytes across that transition."""
+    info = os.fstat(child)
+    receipt = signature(target, info)
+    if (receipt[:-1] != expected[:-1] or info.st_nlink != links
+            or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600
+            or os.pread(child, len(data), 0) != data
+            or signature(target, os.fstat(child)) != receipt):
+        raise CompatError("NVRAM 복사본이 변경되었습니다.")
+    return receipt
+
+
 def create_vars(template, destination):
     if os.geteuid() == 0:
         raise CompatError("관리자(root) 계정에서는 NVRAM을 생성하지 않습니다.")
@@ -72,6 +84,7 @@ def create_vars(template, destination):
     directory = child = None
     temp = ".mallow-vars-" + uuid.uuid4().hex
     created = False
+    owned = written = None
     try:
         if target.parent.resolve(strict=True) != target.parent:
             raise CompatError("정규 대상 폴더가 필요합니다.")
@@ -84,36 +97,43 @@ def create_vars(template, destination):
             data = os.pread(source, MAX_FLASH, 0)
             if len(data) != evidence[5] or signature(Path(template), os.fstat(source)) != evidence:
                 raise CompatError("NVRAM 템플릿이 변경되었습니다.")
-            child = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            child = os.open(temp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                             0o600, dir_fd=directory)
             created = True
+            owned = signature(target, os.fstat(child))
+            # A restrictive umask must not create an unusable VM NVRAM.
+            os.fchmod(child, 0o600)
+            owned = signature(target, os.fstat(child))
             with os.fdopen(child, "wb", closefd=False) as stream:
                 stream.write(data)
                 stream.flush()
-                written = signature(target, os.fstat(child))
+                owned = written = signature(target, os.fstat(child))
                 os.fsync(stream.fileno())
             if (signature(Path(template), os.fstat(source)) != evidence
                     or optional_fingerprint(template) != evidence
                     or optional_fingerprint(target.parent, directory=True) != parent_identity):
                 raise CompatError("NVRAM 템플릿 또는 대상 폴더가 변경되었습니다.")
-            if (signature(target, os.fstat(child)) != written
+            if (_verify_copy(target, child, written, data, 1) != written
                     or signature(target, os.stat(temp, dir_fd=directory, follow_symlinks=False)) != written):
                 raise CompatError("NVRAM 임시 파일이 변경되었습니다.")
             # Publish the exact synced inode; the staging pathname can change.
             os.link(f"/proc/self/fd/{child}", target.name, dst_dir_fd=directory, follow_symlinks=True)
-            cleanup_error = None
-            try:
-                if not os.path.samestat(os.stat(temp, dir_fd=directory, follow_symlinks=False), os.fstat(child)):
-                    raise CompatError("NVRAM 임시 파일이 변경되었습니다.")
-                os.unlink(temp, dir_fd=directory)
-            except (OSError, CompatError) as exc:
-                cleanup_error = exc
+            # Publication happened. Never roll it back or clean up an
+            # unverified stage after this point.
             created = False
-            linked = signature(target, os.fstat(child))
-            os.fsync(directory)
-            if (cleanup_error is not None or linked[:-1] != written[:-1]
-                    or signature(target, os.fstat(child)) != linked
+            linked = _verify_copy(target, child, written, data, 2)
+            if (signature(target, os.stat(temp, dir_fd=directory, follow_symlinks=False)) != linked
                     or optional_fingerprint(target) != linked
+                    or optional_fingerprint(target.parent, directory=True) != parent_identity
+                    or signature(target, os.fstat(child)) != linked):
+                raise CompatError("NVRAM 공개 후 임시 파일 또는 대상이 변경되었습니다.")
+            os.unlink(temp, dir_fd=directory)
+            # Unlink also changes ctime, so prove content again before
+            # capturing the final receipt for directory synchronization.
+            final = _verify_copy(target, child, linked, data, 1)
+            os.fsync(directory)
+            if (signature(target, os.fstat(child)) != final
+                    or optional_fingerprint(target) != final
                     or os.fstat(child).st_nlink != 1
                     or optional_fingerprint(target.parent, directory=True) != parent_identity):
                 raise CompatError("NVRAM 공개 후 대상 폴더가 변경되었습니다.")
@@ -123,9 +143,15 @@ def create_vars(template, destination):
         if directory is not None:
             if created:
                 try:
-                    if os.path.samestat(os.stat(temp, dir_fd=directory, follow_symlinks=False), os.fstat(child)):
+                    # Preserve a modified or replaced stage, even if the
+                    # same inode was edited. A failed partial write may also
+                    # be left for inspection rather than guessing ownership.
+                    if (owned is not None and signature(target, os.fstat(child)) == owned
+                            and os.fstat(child).st_nlink == 1
+                            and (written is None or _verify_copy(target, child, written, data, 1) == owned)
+                            and signature(target, os.stat(temp, dir_fd=directory, follow_symlinks=False)) == owned):
                         os.unlink(temp, dir_fd=directory)
-                except OSError:
+                except (OSError, CompatError):
                     pass
             if child is not None:
                 os.close(child)

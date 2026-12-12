@@ -1,5 +1,6 @@
 """Opt-in user desktop entry for the native task manager; no global installation."""
 import argparse
+from contextlib import contextmanager
 import ctypes
 import errno
 import fcntl
@@ -92,35 +93,77 @@ def _inspect(directory, expected, desktop_id):
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
             or info.st_mode & 0o022 or info.st_nlink != 1 or info.st_size != len(expected)):
         return 'conflict', None
-    fd = os.open(desktop_id, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-                 dir_fd=directory)
-    with os.fdopen(fd, 'rb') as stream:
-        current = os.fstat(stream.fileno())
-        signature = _signature(current)
-        if _signature(info) != signature or stream.read(len(expected)+1) != expected:
+    pinned = os.open(desktop_id, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     dir_fd=directory)
+    try:
+        signature = _signature(os.fstat(pinned))
+        if _signature(info) != signature:
             return 'conflict', None
-        named = _entry_stamp(directory, desktop_id)
-        if (signature != _signature(os.fstat(stream.fileno())) or named is None
-                or signature != _signature(named)):
-            return 'conflict', None
-    return 'registered', signature
+        fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                if _signature(os.fstat(fd)) != signature or stream.read(len(expected)+1) != expected:
+                    return 'conflict', None
+                named = _entry_stamp(directory, desktop_id)
+                if (signature != _signature(os.fstat(fd)) or named is None
+                        or signature != _signature(named)):
+                    return 'conflict', None
+        finally:
+            os.close(fd)
+        return 'registered', signature
+    finally:
+        os.close(pinned)
+
+
+@contextmanager
+def _staging_stream(directory, temporary):
+    fd = os.open(temporary, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 0o600, dir_fd=directory)
+    try:
+        owned = _inode(os.fstat(fd))
+        try:
+            stream = os.fdopen(fd, 'wb', closefd=False)
+        except BaseException as error:
+            # No caller owns the stage yet. Keep the original error and
+            # remove only the name that still identifies our pinned inode.
+            try:
+                named = _entry_stamp(directory, temporary)
+                if named is not None and _inode(named) == owned:
+                    os.unlink(temporary, dir_fd=directory)
+                    os.fsync(directory)
+            except OSError as cleanup:
+                error.add_note(f'staging cleanup failed: {cleanup}')
+            raise
+        with stream:
+            yield stream
+    finally:
+        os.close(fd)
+
+
+def _stage_matches(directory, temporary, stream, expected, signature):
+    # A same-size edit with restored mtime can share the original ctime tick.
+    # Read the pinned inode, then recheck both the descriptor and its name.
+    fd = stream.fileno()
+    if os.pread(fd, len(expected) + 1, 0) != expected or _signature(os.fstat(fd)) != signature:
+        return False
+    staged = _entry_stamp(directory, temporary)
+    return staged is not None and _signature(staged) == signature
 
 
 def _register(folder, directory, expected, desktop_id):
     temporary = '.mallow-task-' + uuid.uuid4().hex
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                 0o600, dir_fd=directory)
-    with os.fdopen(fd, 'wb') as stream:
+    with _staging_stream(directory, temporary) as stream:
         owned = _inode(os.fstat(stream.fileno()))
         published = False
+        written = None
         try:
             stream.write(expected)
             stream.flush()
             os.fchmod(stream.fileno(), 0o644)
+            written = _signature(os.fstat(stream.fileno()))
             os.fsync(stream.fileno())
             _check_directory(folder, directory)
-            staged = _entry_stamp(directory, temporary)
-            if staged is None or _signature(staged) != _signature(os.fstat(stream.fileno())):
+            if not _stage_matches(directory, temporary, stream, expected, written):
                 raise ValueError('launcher staging file changed')
             try:
                 # Publish the pinned, synced inode rather than resolving the
@@ -135,15 +178,32 @@ def _register(folder, directory, expected, desktop_id):
             # Only clean up our own inode, never an observed replacement.
             staged = _entry_stamp(directory, temporary)
             if staged is not None and _inode(staged) == owned:
-                os.unlink(temporary, dir_fd=directory)
-                # Persist the publication and removal of the staging name.
-                os.fsync(directory)
+                signature = _signature(staged)
+                # Publication adds exactly one link and changes ctime.
+                # Before publication require the full stamp.
+                unchanged = signature == written
+                if published:
+                    unchanged = (signature[:4] == written[:4]
+                                 and signature[4] == written[4] + 1
+                                 and signature[5:7] == written[5:7])
+                if written is None or (unchanged and _stage_matches(
+                        directory, temporary, stream, expected, signature)):
+                    os.unlink(temporary, dir_fd=directory)
+                    # Persist the publication and removal of the staging name.
+                    os.fsync(directory)
         _check_directory(folder, directory)
         if published:
             named = _entry_stamp(directory, desktop_id)
             if named is None or _inode(named) != owned:
                 return 'conflict'
-        return _inspect(directory, expected, desktop_id)[0]
+        state, signature = _inspect(directory, expected, desktop_id)
+        _check_directory(folder, directory)
+        if state == 'registered':
+            named = _entry_stamp(directory, desktop_id)
+            if (named is None or _signature(named) != signature
+                    or (published and signature[:2] != owned)):
+                return 'conflict'
+        return state
 
 
 def _exchange_entries(directory, staged_name, desktop_id):
@@ -160,27 +220,26 @@ def _exchange_entries(directory, staged_name, desktop_id):
 
 def _upgrade(folder, directory, expected, desktop_id, previous, signature):
     temporary = '.mallow-upgrade-' + uuid.uuid4().hex
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                 0o600, dir_fd=directory)
-    with os.fdopen(fd, 'wb') as stream:
+    with _staging_stream(directory, temporary) as stream:
         owned = _inode(os.fstat(stream.fileno()))
         written = None
+        exchanged = False
         try:
             stream.write(expected)
             stream.flush()
             os.fchmod(stream.fileno(), 0o644)
-            os.fsync(stream.fileno())
             written = _signature(os.fstat(stream.fileno()))
+            os.fsync(stream.fileno())
             _check_directory(folder, directory)
             if _inspect(directory, previous, desktop_id) != ('registered', signature):
                 return 'conflict'
-            staged = _entry_stamp(directory, temporary)
-            if staged is None or _signature(staged) != written:
+            if not _stage_matches(directory, temporary, stream, expected, written):
                 return 'conflict'
 
             # An exchange retains the displaced entry even if an outside writer
             # changes the live name after the final preflight observation.
             _exchange_entries(directory, temporary, desktop_id)
+            exchanged = True
             state, installed = _inspect(directory, expected, desktop_id)
             if state != 'registered' or installed[:-1] != written[:-1]:
                 return 'conflict'
@@ -202,19 +261,29 @@ def _upgrade(folder, directory, expected, desktop_id, previous, signature):
                     or named is None or _signature(named) != displaced):
                 return 'conflict'
             os.unlink(temporary, dir_fd=directory)
-            return 'registered'
         finally:
             staged = _entry_stamp(directory, temporary)
             if staged is not None and _inode(staged) == owned:
                 # Remove only our own stage. An edited replacement is preserved
                 # even if the editor kept the original inode.
-                if written is None or _signature(staged)[:-1] == written[:-1]:
+                signature = _signature(staged)
+                unchanged = signature == written
+                if exchanged:
+                    unchanged = signature[:-1] == written[:-1]
+                if written is None or (unchanged and _stage_matches(
+                        directory, temporary, stream, expected, signature)):
                     os.unlink(temporary, dir_fd=directory)
                     staged = None
             os.fsync(directory)
             if staged is not None:
                 raise OSError(errno.ESTALE, f'desktop entry preserved as {temporary}')
 
+        # The final cleanup fsync can itself span a pathname replacement.
+        _check_directory(folder, directory)
+        current = _entry_stamp(directory, desktop_id)
+        if current is None or _signature(current) != installed:
+            return 'conflict'
+        return 'registered'
 
 def manage_entry(data, expected, action, *, desktop_id=DESKTOP_ID, managed=None, legacy=()):
     if (desktop_id not in DESKTOP_IDS and desktop_id != 'org.marshmallow.compat.desktop'

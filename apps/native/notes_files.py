@@ -18,8 +18,12 @@ def _check_destination_directory(path, directory, nofollow_parent=False):
 
 @contextmanager
 def publish_new_file(path, *, nofollow_parent=False, expected_directory=None, readable=False,
-                     prefix=".mallow-notes-", before_publish=None):
-    """Write a private temporary file and publish without replacing a name."""
+                     prefix=".mallow-notes-", before_publish=None, before_link=None):
+    """Write privately and publish without replacement.
+
+    before_publish may revalidate the source; before_link is a cheap final
+    cancellation check after the destination/staging observations.
+    """
     path = Path(path)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
     if nofollow_parent:
@@ -48,23 +52,31 @@ def publish_new_file(path, *, nofollow_parent=False, expected_directory=None, re
         cleanup_error = None
         try:
             try:
+                # A restrictive umask must not produce an unreadable backup.
+                os.fchmod(fd, 0o600)
                 # Keep the written inode pinned until the published name is
                 # verified, even after the buffered writer has closed.
                 with os.fdopen(fd, "w+b" if readable else "wb", closefd=False) as target:
                     yield target
                     target.flush()
-                    written = _read_stamp(os.fstat(fd))
+                    info = os.fstat(fd)
+                    if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+                            or info.st_uid != os.geteuid() or info.st_nlink != 1):
+                        raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
+                    written = _publication_stamp(info)
                     os.fsync(target.fileno())
                 # The caller may revalidate its source/cancellation after a
                 # potentially slow fsync, before the irreversible link.
                 if before_publish is not None:
                     before_publish()
                 _check_destination_directory(path, directory, nofollow_parent)
-                if (_read_stamp(os.fstat(fd)) != written
-                        or _read_stamp(os.stat(temporary, dir_fd=directory, follow_symlinks=False)) != written):
+                if (_publication_stamp(os.fstat(fd)) != written
+                        or _publication_stamp(os.stat(temporary, dir_fd=directory, follow_symlinks=False)) != written):
                     raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
                 # Linux linkat with AT_SYMLINK_FOLLOW publishes the pinned
                 # inode, not a potentially replaced staging pathname.
+                if before_link is not None:
+                    before_link()
                 os.link(f'/proc/self/fd/{fd}', path.name, dst_dir_fd=directory,
                         follow_symlinks=True)
                 published = True
@@ -84,15 +96,16 @@ def publish_new_file(path, *, nofollow_parent=False, expected_directory=None, re
             # after publishing and removing the temporary name, on the same fd.
             try:
                 # Linking and unlinking legitimately change ctime. Check
-                # content metadata across publication, then compare the full
-                # stamp during the directory sync, including ctime.
-                linked = _read_stamp(os.fstat(fd))
+                # content, ownership, mode and the restored single link count
+                # across publication. Only ctime may legitimately differ.
+                linked = _publication_stamp(os.fstat(fd))
                 os.fsync(directory)
-                if linked[:4] != written[:4]:
+                if linked[:-1] != written[:-1]:
                     raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
                 _check_destination_directory(path, directory, nofollow_parent)
                 published_info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
-                if _read_stamp(published_info) != linked:
+                if (_publication_stamp(published_info) != linked
+                        or _publication_stamp(os.fstat(fd)) != linked):
                     raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
                 if cleanup_error is not None:
                     raise cleanup_error
@@ -104,6 +117,11 @@ def publish_new_file(path, *, nofollow_parent=False, expected_directory=None, re
             os.close(fd)
     finally:
         os.close(directory)
+
+
+def _publication_stamp(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+            info.st_mode, info.st_uid, info.st_gid, info.st_nlink, info.st_ctime_ns)
 
 
 def _read_stamp(info):

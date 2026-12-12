@@ -178,23 +178,27 @@ def search_pages(documents, pages, query, *, cache=None):
     # A warm search is pure string matching, without contending for the
     # renderer's PDFium lock. Only missing pages need a live document.
     try:
-        if groups:
+        for source_index, entries in groups.items():
+            # PDFium calls are globally serialized, not the detached Python
+            # strings. Keep one document per source, but release the lock
+            # between pages so another window can render or load a file.
             with _LOCK:
-                for source_index, entries in groups.items():
-                    with pdfium.PdfDocument(documents[source_index].data) as doc:
-                        # Extract each missing physical page once, even if a
-                        # cache is absent or refuses admission. Keep only the
-                        # layout indices, not an unbounded temporary text cache.
-                        for number, indices in entries.items():
-                            key = (source_index, number)
-                            with closing(doc[number]) as source, closing(source.get_textpage()) as text:
-                                if text.count_chars() > 200_000:
-                                    raise ValueError('text-limit')
-                                haystack = ' '.join(unicodedata.normalize('NFC', text.get_text_range()).casefold().split())
-                            if cache is not None:
-                                cache.put(key, haystack)
-                            if needle in haystack:
-                                hits.extend(indices)
+                doc = pdfium.PdfDocument(documents[source_index].data)
+            try:
+                for number, indices in entries.items():
+                    key = (source_index, number)
+                    with _LOCK, closing(doc[number]) as source, closing(source.get_textpage()) as text:
+                        if text.count_chars() > 200_000:
+                            raise ValueError('text-limit')
+                        raw = text.get_text_range()
+                    haystack = ' '.join(unicodedata.normalize('NFC', raw).casefold().split())
+                    if cache is not None:
+                        cache.put(key, haystack)
+                    if needle in haystack:
+                        hits.extend(indices)
+            finally:
+                with _LOCK:
+                    doc.close()
     except BaseException:
         if cache is not None:
             cache.clear()

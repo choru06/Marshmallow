@@ -121,13 +121,17 @@ class DiskHostTransactionTests(unittest.TestCase):
         self.complete('/first', entries=17)
         previous = self.host.diskResult
         self.pool.submit.side_effect = RuntimeError('executor unavailable')
-        self.assertFalse(self.host._start('/failed'))
+        replacement = Mock()
+        replacement.submit.side_effect = lambda *a, **kw: Future()
+        with patch.object(self.module, 'ThreadPoolExecutor', return_value=replacement):
+            self.assertFalse(self.host._start('/failed'))
+        self.pool.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
+        self.assertIs(self.host._pool, replacement)
         self.assertFalse(self.host.diskBusy)
         self.assertFalse(self.host._poll.active)
         self.assertIs(self.host.diskResult, previous)
         self.assertEqual(self.host.diskEntries, 17)
         self.assertEqual(self.host._target, '/first')
-        self.pool.submit.side_effect = lambda *a, **kw: Future()
         self.assertTrue(self.host.refreshDisk())
         self.assertEqual(self.host.diskStatus, '분석 중: /first')
 
@@ -153,6 +157,63 @@ class DiskHostTransactionTests(unittest.TestCase):
         self.assertEqual(scanned, ['/accepted'])
         self.assertEqual(self.host.diskResult['path'], '/accepted')
         self.assertEqual(self.host.diskEntries, 3)
+
+    def test_repeated_start_failures_retire_every_rejected_queue(self):
+        self.host._pool = ThreadPoolExecutor(max_workers=1)
+        retired = []
+        scanned = []
+
+        def scan(path, cancelled, progress):
+            scanned.append(path)
+            return result(path)
+
+        with patch.object(self.module, 'scan', side_effect=scan):
+            with patch.object(Thread, 'start', side_effect=RuntimeError("can't start new thread")):
+                for i in range(128):
+                    retired.append(self.host._pool)
+                    self.assertFalse(self.host._start(f'/rejected-{i}'))
+            # CPython retains a queued work item when starting a worker fails.
+            # A retired pool may keep a shutdown sentinel, but not work items.
+            self.assertEqual(len({id(pool) for pool in retired}), 128)
+            self.assertTrue(all(pool._shutdown for pool in retired))
+            self.assertTrue(all(pool._work_queue.qsize() <= 1 for pool in retired))
+            self.assertNotIn(self.host._pool, retired)
+            self.assertEqual(scanned, [])
+            self.assertTrue(self.host._start('/accepted'))
+            self.host._future.result(timeout=3)
+            self.host._finish()
+        self.assertEqual(scanned, ['/accepted'])
+        self.assertEqual(self.host.diskResult['path'], '/accepted')
+
+    def test_oserror_start_failure_releases_queue_before_reentrant_retry(self):
+        self.host._pool = ThreadPoolExecutor(max_workers=1)
+        old = self.host._pool
+        started = []
+        attempts = []
+        real_start = Thread.start
+
+        def start(thread):
+            if not started:
+                started.append(False)
+                raise OSError('resource unavailable')
+            started.append(True)
+            return real_start(thread)
+
+        def retry():
+            if not self.host.diskBusy and '분석을 시작하지 못했습니다' in self.host.diskStatus:
+                attempts.append((old._shutdown, self.host._pool is not old,
+                                 self.host._start('/retry')))
+
+        self.host.diskStateChanged.connect(retry)
+        with patch.object(Thread, 'start', autospec=True, side_effect=start), \
+                patch.object(self.module, 'scan', side_effect=lambda path, *a, **kw: result(path)) as scan:
+            self.assertFalse(self.host._start('/rejected'))
+            self.assertEqual(attempts, [(True, True, True)])
+            self.assertTrue(self.host.diskBusy)
+            self.host._future.result(timeout=3)
+            self.host._finish()
+        self.assertEqual([call.args[0] for call in scan.call_args_list], ['/retry'])
+        self.assertEqual(self.host.diskResult['path'], '/retry')
 
     def test_worker_failure_releases_ownership_before_retry_notification(self):
         self.assertTrue(self.host._start('/first'))
@@ -183,6 +244,46 @@ class DiskHostTransactionTests(unittest.TestCase):
         self.assertEqual(states, [])
         self.assertFalse(self.host.diskBusy)
         self.assertFalse(self.host._poll.active)
+
+    def test_rank_approval_is_scoped_to_published_generation(self):
+        def publish(raw):
+            self.assertTrue(self.host._start('/root'))
+            rows = [dict(path=raw, name=raw.rsplit('/', 1)[-1], directory=False),
+                    dict(path='/root/sub', name='sub', directory=True)]
+            scan = result('/root')
+            scan.update(children=rows, logicalChildren=rows, files=rows[:1], logicalFiles=rows[:1])
+            self.host._future.set_result(scan)
+            self.host._finish()
+
+        clipboard = Mock()
+        globals_ = self.host.copyDiskPath.__func__.__globals__
+        with patch.dict(globals_, {'QGuiApplication': SimpleNamespace(clipboard=lambda: clipboard)}):
+            publish('/root/a\tb')
+            first = self.host.diskResult['generation']
+            self.assertTrue(self.host.copyDiskPath(0, False, True, first))
+            clipboard.setText.assert_called_once_with('/root/a\tb')
+            display_path = self.host.diskResult['files'][0]['path']
+            clipboard.reset_mock()
+            publish('/root/a\ufffdb')
+            second = self.host.diskResult['generation']
+            self.assertEqual(second, first + 1)
+            self.assertEqual(self.host.diskResult['files'][0]['path'], display_path)
+            self.assertFalse(self.host.copyDiskPath(0, False, True, first))
+            clipboard.setText.assert_not_called()
+            self.assertFalse(self.host.drillDiskRank(1, False, first))
+            self.assertFalse(self.host.diskBusy)
+            self.assertTrue(self.host._start('/root'))
+            self.host._future.set_exception(OSError('fixture scan failure'))
+            self.host._finish()
+            self.assertEqual(self.host.diskResult['generation'], second)
+            self.assertTrue(self.host.copyDiskPath(0, False, True, second))
+            clipboard.setText.assert_called_once_with('/root/a\ufffdb')
+            clipboard.setText.side_effect = lambda _value: publish('/root/next')
+            self.assertTrue(self.host.copyDiskPath(0, False, True, second))
+            self.assertEqual(self.host.diskResult['generation'], second + 1)
+            self.assertEqual(self.host.diskStatus, '')
+            self.assertTrue(self.host.drillDiskRank(1, False, second + 1))
+            self.assertEqual(self.host._target, '/root/sub')
 
     def test_completed_future_cannot_be_cancelled_during_publication(self):
         self.assertTrue(self.host._start('/first'))

@@ -144,12 +144,12 @@ def validate_compressed_blend(read_at, size, magic):
         parse_header(read)
 
 
-def read_blend_thumbnail(read_at, size, *, check_cancel=None):
+def read_blend_thumbnail(read_at, size, *, check_cancel=None, raw_above=None):
     """Decode only the bounded prefix needed by the existing thumbnail parser."""
     magic = read_at(0, min(4, size))
     chunks, compression = _compressed_chunks(magic, _Input(read_at, size, check_cancel))
     if chunks is None:
-        return extract_thumbnail(read_at, size, check_cancel=check_cancel)
+        return extract_thumbnail(read_at, size, check_cancel=check_cancel, raw_above=raw_above)
     with closing(chunks):
         # extract_thumbnail reads strictly forward, skipping REND payloads.
         # Retain only the current decompressed chunk and requested bytes.
@@ -177,6 +177,6 @@ def read_blend_thumbnail(read_at, size, *, check_cancel=None):
                 position += take
             return bytes(result)
 
-        result = extract_thumbnail(decoded, MAX_PREFIX, check_cancel=check_cancel)
+        result = extract_thumbnail(decoded, MAX_PREFIX, check_cancel=check_cancel, raw_above=raw_above)
         result['blendCompression'] = compression
         return result

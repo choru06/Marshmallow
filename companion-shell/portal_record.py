@@ -109,7 +109,14 @@ def encode_video(executable, probe, node, remote_fd, output_fd, stopped, alive, 
     # The lease includes suspend time and is independent of wall-clock edits.
     # Obtain it before launching: clock failure cannot orphan an encoder.
     end = time.clock_gettime(time.CLOCK_BOOTTIME) + MAX_SECONDS
-    process = subprocess.Popen(pipeline(executable, node, remote_fd, output_fd),
+    argv = pipeline(executable, node, remote_fd, output_fd)
+    # Preparation can outlive the portal or shell request. A stop before
+    # launch cancels selection; only a stop after launch finalizes video.
+    if not alive():
+        raise ValueError('Recording connection ended')
+    if stopped():
+        raise PortalCancelled()
+    process = subprocess.Popen(argv,
                                pass_fds=(remote_fd, output_fd), start_new_session=True,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
@@ -175,10 +182,11 @@ def save_video(folder, encode, *, alive=lambda: True):
         parent = parent.parent
     folder.mkdir(parents=True, exist_ok=True)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-    directory = os.open(folder, flags)
     token = secrets.token_hex(16)
     stage = '.marshmallow-record-' + token + '.tmp'
     name = datetime.now().strftime('marshmallow-%Y%m%d-%H%M%S-') + token + '.webm'
+    # Name preparation may fail; acquire the directory only afterward.
+    directory = os.open(folder, flags)
     fd = None
     published = False
     try:
@@ -267,19 +275,22 @@ def record_session(connection, Gio, GLib, executable, probe, stopped, *, progres
             if service == PORTAL and old == owner and new != owner:
                 lost = True
 
+    def retired():
+        return lost or not parent_alive() or connection.is_closed()
+
     def alive():
         context = GLib.MainContext.default()
         for _ in range(64):
             if not context.pending():
                 break
             context.iteration(False)
-        return parent_alive() and not lost and not connection.is_closed()
+        return not retired()
 
     def request(method, signature, prefix, options, parser=response_dict):
         if not alive():
             raise ValueError('Portal session ended')
         return request_portal(connection, Gio, GLib, SCREENCAST, 1, method, signature,
-                              prefix, options, parser, lambda: stopped() or not parent_alive(), pinned=identity)
+                              prefix, options, parser, lambda: stopped() or retired(), pinned=identity)
 
     try:
         subscriptions.append(connection.signal_subscribe(owner, SESSION, 'Closed', session, None,
@@ -297,6 +308,11 @@ def record_session(connection, Gio, GLib, executable, probe, stopped, *, progres
             raise PortalCancelled()
         if not alive() or probe_interface(connection, Gio, GLib, SCREENCAST, 1) != identity:
             raise ValueError('Portal changed')
+        # The synchronous owner probe can itself span a session retirement.
+        if stopped():
+            raise PortalCancelled()
+        if not alive():
+            raise ValueError('Portal session ended')
         value, descriptors = connection.call_with_unix_fd_list_sync(
             owner, DESKTOP, SCREENCAST, 'OpenPipeWireRemote', GLib.Variant('(oa{sv})', (session, {})),
             GLib.VariantType('(h)'), Gio.DBusCallFlags.NO_AUTO_START, 2000, None, None)
@@ -308,6 +324,10 @@ def record_session(connection, Gio, GLib, executable, probe, stopped, *, progres
             raise PortalCancelled()
         if not alive() or probe_interface(connection, Gio, GLib, SCREENCAST, 1) != identity:
             raise ValueError('Portal changed')
+        if stopped():
+            raise PortalCancelled()
+        if not alive():
+            raise ValueError('Portal session ended')
         progress('connecting')
         return save_video(recording_folder(), lambda fd: encode_video(executable, probe, node, remote, fd, stopped, alive,
                                                                         progress=progress), alive=alive)

@@ -85,10 +85,13 @@ def selected_uri(response):
 
 
 def dbus_call(connection, Gio, GLib):
-    def call(name, path, interface, method, signature, args, reply, timeout=2000):
+    def call(name, path, interface, method, signature, args, reply, timeout=2000, *, before_send=None):
+        parameters = GLib.Variant(signature, args) if signature else None
+        reply_type = GLib.VariantType(reply)
+        if before_send is not None:
+            before_send()
         return connection.call_sync(name, path, interface, method,
-                                    GLib.Variant(signature, args) if signature else None,
-                                    GLib.VariantType(reply), Gio.DBusCallFlags.NO_AUTO_START,
+                                    parameters, reply_type, Gio.DBusCallFlags.NO_AUTO_START,
                                     timeout, None).unpack()
     return call
 
@@ -177,6 +180,21 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
         # Keep the source registered until finally removes it.
         return True
 
+    def current_request():
+        if cancelled is not None and cancelled():
+            raise PortalCancelled()
+        if owner_lost:
+            raise ValueError('Portal service changed')
+        if time.clock_gettime(time.CLOCK_BOOTTIME) >= deadline:
+            raise ValueError('Portal selection timed out')
+
+    def before_send():
+        nonlocal submitted
+        # Variant construction can span retirement. Mark submission only
+        # after this check, immediately before the actual transport call.
+        current_request()
+        submitted = True
+
     subscription = connection.signal_subscribe(owner, REQUEST, 'Response', path, None,
                                                Gio.DBusSignalFlags.NONE, received, None)
     try:
@@ -192,9 +210,9 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
             raise PortalCancelled()
         options = {**options, 'handle_token': GLib.Variant('s', token)}
         deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + REQUEST_TIMEOUT
-        submitted = True
         handle = single_value(call(owner, DESKTOP, interface, method, signature,
-                                   (*prefix, options), '(o)', timeout=2000 if cancelled is not None else 4000))
+                                   (*prefix, options), '(o)', timeout=2000 if cancelled is not None else 4000,
+                                   before_send=before_send))
         if cancelled is not None and cancelled():
             raise PortalCancelled()
         if handle != path:
@@ -211,16 +229,15 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
             raise ValueError('Invalid portal response')
         if not responses or time.clock_gettime(time.CLOCK_BOOTTIME) >= deadline:
             raise ValueError('Portal selection timed out')
-        # A response and a name change can be queued together. Do not return
-        # a selection from an owner that has already been replaced.
+        result = parse(responses[0])
+        current_request()
+        # A response and a name change can be queued together, including
+        # while parsing. Query the owner only after the result is ready.
         current = single_value(call(BUS, BUS_PATH, BUS, 'GetNameOwner', '(s)', (PORTAL,), '(s)'))
         if current != owner or owner_lost:
             raise ValueError('Portal service changed')
-        if cancelled is not None and cancelled():
-            raise PortalCancelled()
-        if time.clock_gettime(time.CLOCK_BOOTTIME) >= deadline:
-            raise ValueError('Portal selection timed out')
-        return parse(responses[0])
+        current_request()
+        return result
     except (GLib.Error, TypeError, NotImplementedError) as error:
         # A request may already be displayed even if OpenFile raised.
         raise ValueError('Portal selection failed') from error

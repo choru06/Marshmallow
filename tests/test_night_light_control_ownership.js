@@ -3,7 +3,7 @@ const fs=require("node:fs"),path=require("node:path"),test=require("node:test"),
 const source=fs.readFileSync(path.join(__dirname,"../companion-shell/standalone/NightLightState.qml"),"utf8");
 function fixture(){
     const calls=[],later=[];
-    const s={helperGate:{pending:false,launching:false,retiring:false,stopSignal:0},controlGate:{launching:false,finishing:false,expired:false,ownedHelper:false,dispatched:false},destroying:false,settings:{enabled:true},desired:4000,
+    const s={helperGate:{pending:false,launching:false,retiring:false,stopSignal:0,started:false,startExpired:false,settling:false},controlGate:{launching:false,finishing:false,expired:false,ownedHelper:false,dispatched:false},destroying:false,settings:{enabled:true},desired:4000,
         stopProbe(){},
         supported:true,backend:"hyprsunset",liveAdjust:true,programs:{hyprctl:"hyprctl"},applied:0,
         external:false,attachTried:false,gaveUp:false,failures:0,message:"",phase:"off",helperStopping:false,helperReady:false,
@@ -81,7 +81,7 @@ function helperFixture(){
     let running=false;
     s.helper={command:[],processId:1234,signal(n){s.calls.push(["signal",n]);}};
     Object.defineProperty(s.helper,"running",{configurable:true,get:()=>running,set:v=>{running=v;if(v)s.calls.push(["helper",Number(s.helper.command[1])]);}});
-    const names=["helperPending","startHelper","stopHelper","helperExited","giveUp","helperTimedOut","helperStartedProcess","shutdown"].filter(n=>source.includes("    function "+n+"("));
+    const names=["helperPending","startHelper","stopHelper","helperExited","giveUp","helperTimedOut","helperStartedProcess","settleHelper","shutdown"].filter(n=>source.includes("    function "+n+"("));
     const fns=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6);}).join("\n");
     Object.assign(s,new Function("s","with(s){"+fns+";return {"+names.join(",")+"}}")(s));
     return s;
@@ -509,4 +509,90 @@ test("successful external identity before shutdown needs no second reset",()=>{
     s.shutdown();s.finishControl();s.flush();
     assert.equal(s.applied,0);
     assert.deepEqual(s.calls,[["control",0]]);
+});
+
+function settleTick(s) {
+    s.night=s;
+    const timer=source.slice(source.indexOf("    Timer {\n        id: settle"),source.indexOf("    Timer {\n        id: stopDeadline"));
+    const start=timer.indexOf("        onTriggered: ")+21;
+    const rest=timer.slice(start);
+    const body=rest.startsWith("{")?rest.slice(1,rest.indexOf("\n        }")):rest.split("\n")[0];
+    s.settle.running=false;
+    new Function("s","with(s){"+body+"}")(s);
+}
+test("helper launch deadline without started cannot publish a pre-PID filter",()=>{
+    const s=helperFixture();s.helper.processId=0;s.reconcile();
+    settleTick(s);s.flush();
+    assert.equal(s.applied,0);assert.equal(s.helperReady,false);
+    assert.deepEqual(s.calls,[["helper",4000]]);
+    assert.equal(s.helper.running,false);assert.equal(s.failures,1);
+    assert.equal(s.retryTimer.running,true);
+});
+test("a PID without started is still not proof of an active filter",()=>{
+    const s=helperFixture();s.reconcile();
+    settleTick(s);
+    assert.equal(s.applied,0);assert.equal(s.helperReady,false);
+    assert.deepEqual(s.calls,[["helper",4000],["signal",9]]);
+    s.helper.running=false;s.helperExited();s.flush();
+    assert.equal(s.failures,1);assert.equal(s.retryTimer.running,true);
+});
+test("started arms a new full settle interval, then publishes normally",()=>{
+    const s=helperFixture();s.reconcile();
+    assert.equal(s.settle.interval,8000);
+    s.helperStartedProcess();
+    assert.equal(s.settle.interval,1500);assert.equal(s.settle.running,true);
+    assert.equal(s.helperReady,false);assert.equal(s.applied,0);
+    settleTick(s);s.flush();
+    assert.equal(s.helperReady,true);assert.equal(s.applied,4000);assert.equal(s.phase,"on");
+    assert.deepEqual(s.calls,[["helper",4000]]);
+});
+test("late started after pre-PID startup deadline is killed without publication",()=>{
+    const s=helperFixture();s.reconcile();s.helper.processId=0;
+    Object.defineProperty(s.helper,"running",{get:()=>true,set:()=>{}});
+    settleTick(s);assert.deepEqual(s.calls,[["helper",4000]]);
+    s.helper.processId=1234;s.helperStartedProcess();
+    assert.deepEqual(s.calls,[["helper",4000],["signal",9]]);
+    assert.equal(s.helperReady,false);assert.equal(s.applied,0);
+});
+test("shutdown while settling cannot republish an active filter",()=>{
+    const s=helperFixture();s.reconcile();s.helperStartedProcess();
+    during(s,"applied",()=>s.shutdown());
+    settleTick(s);s.flush();
+    assert.equal(s.destroying,true);assert.equal(s.applied,0);
+    assert.equal(s.phase,"off");assert.equal(s.helperReady,false);
+});
+test("retired settle callback cannot claim a helper that is stopping",()=>{
+    const s=helperFixture();s.reconcile();s.helperStartedProcess();
+    s.desired=0;s.reconcile();assert.equal(s.helperStopping,true);
+    settleTick(s);s.flush();
+    assert.equal(s.applied,0);assert.equal(s.helperReady,false);
+    assert.deepEqual(s.calls,[["helper",4000],["signal",15]]);
+});
+
+test("post-reload deferred helper reservation survives until actual start or deadline",()=>{
+    const s=helperFixture();let requested=false;
+    Object.defineProperty(s.helper,"running",{get:()=>false,set:v=>{requested=v;}});
+    s.reconcile();s.flush();
+    assert.equal(requested,true);assert.equal(s.helperGate.pending,true);
+    assert.equal(s.failures,0);assert.equal(s.settle.running,true);
+    settleTick(s);s.flush();
+    assert.equal(requested,false);assert.equal(s.helperGate.pending,false);
+    assert.equal(s.failures,1);assert.equal(s.retryTimer.running,true);
+});
+test("shutdown cancels the post-reload target even without a QProcess",()=>{
+    const s=helperFixture();let requested=false;
+    Object.defineProperty(s.helper,"running",{get:()=>false,set:v=>{requested=v;}});
+    s.reconcile();s.shutdown();s.flush();
+    assert.equal(requested,false);assert.equal(s.applied,0);
+    assert.deepEqual(s.calls,[]);
+});
+
+test("disabling a deferred helper cancels its launch without charging the retry budget",()=>{
+    const s=helperFixture();let requested=false;
+    Object.defineProperty(s.helper,"running",{get:()=>false,set:v=>{requested=v;}});
+    s.reconcile();s.flush();
+    s.settings={enabled:false};s.desired=0;s.reconcile();s.flush();
+    assert.equal(requested,false);assert.equal(s.helperGate.pending,false);
+    assert.equal(s.applied,0);assert.equal(s.phase,"off");
+    assert.equal(s.failures,0);assert.equal(s.retryTimer.running,false);
 });

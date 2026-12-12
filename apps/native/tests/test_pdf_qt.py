@@ -224,6 +224,77 @@ class PdfQtTests(unittest.TestCase):
                 window.close()
                 dispose_native_host(host, engine)
 
+    def test_discard_and_open_intents_follow_the_document_revision(self):
+        from PySide6.QtCore import QObject
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'original.pdf'
+            path.write_bytes(fixture((100, 200), (200, 300)))
+            other = Path(directory) / 'other.pdf'
+            other.write_bytes(fixture((300, 400)))
+            host = make_host('pdf', reduced_motion=True)
+            engine, url = create_engine('pdf', host)
+            warnings = []
+            engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+            engine.load(url)
+            self.assertTrue(engine.rootObjects(), warnings)
+            window = engine.rootObjects()[0]
+            try:
+                window.show()
+                host.openPdf(QUrl.fromLocalFile(str(path)), False)
+                for _ in range(250):
+                    if not host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(host.busy)
+                self.assertEqual(host.count, 2)
+                host.rotate()
+                discard = window.findChild(QObject, 'pdfDiscardDialog')
+                picker = window.findChild(QObject, 'pdfOpenDialog')
+                self.assertIsNotNone(discard)
+                self.assertIsNotNone(picker)
+                self.assertFalse(window.close())
+                QTest.qWait(50)
+                self.assertTrue(discard.property('confirmationEnabled'))
+                host.rotate()
+                self.assertFalse(discard.property('confirmationEnabled'))
+                # Even programmatic acceptance must not use a revoked lease.
+                discard.accept()
+                QTest.qWait(80)
+                self.assertTrue(window.isVisible())
+                self.assertTrue(host.dirty)
+
+                window.openDocument(False)
+                QTest.qWait(50)
+                self.assertTrue(discard.property('confirmationEnabled'))
+                discard.accept()
+                host.rotate()
+                QTest.qWait(80)
+                self.assertFalse(picker.property('visible'))
+                self.assertTrue(window.isVisible())
+                self.assertEqual(host.count, 2)
+
+                # A native picker can outlive a changed document. Selection
+                # must not invoke openPdf with its earlier append permission.
+                window.openDocument(True)
+                QTest.qWait(50)
+                self.assertTrue(picker.property('visible'))
+                host.select(1)
+                host.select(0)
+                self.assertFalse(window.acceptOpenFile(QUrl.fromLocalFile(str(other))))
+                self.assertFalse(host.busy)
+                self.assertEqual(host.count, 2)
+                picker.reject()
+                QTest.qWait(80)
+                self.assertFalse(window.close())
+                QTest.qWait(50)
+                self.assertTrue(discard.property('confirmationEnabled'))
+                discard.accept()
+                QTest.qWait(80)
+                self.assertFalse(window.isVisible())
+                self.assertFalse(warnings, warnings)
+            finally:
+                dispose_native_host(host, engine)
+
     def test_search_clear_does_not_erase_a_reentrant_worker_cache(self):
         from types import SimpleNamespace
         from unittest.mock import Mock

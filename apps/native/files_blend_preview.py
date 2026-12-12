@@ -58,7 +58,7 @@ def parse_header(read):
     return version, offset, block_size, length_offset, length_type, endian
 
 
-def extract_thumbnail(read_at, size, *, check_cancel=None):
+def extract_thumbnail(read_at, size, *, check_cancel=None, raw_above=None):
     """read_at(offset, count) reads from a pinned regular file."""
     def read(offset, count):
         if offset < 0 or count < 0 or offset + count > min(size, MAX_PREFIX):
@@ -87,6 +87,14 @@ def extract_thumbnail(read_at, size, *, check_cancel=None):
         if length != 8 + width * height * 4:
             raise ValueError('invalid thumbnail length')
         rgba = read(offset + 8, width * height * 4)
+        if raw_above is not None and max(width, height) > raw_above:
+            # This internal handoff is used only by the scaled thumbnail lane.
+            # The original rows are bottom-up straight RGBA, not a PNG.
+            if check_cancel is not None:
+                check_cancel()
+            return {'kind': 'image', 'format': 'rgba-bottom-up', 'data': rgba,
+                    'blendVersion': f'{version // 100}.{version % 100}',
+                    'width': width, 'height': height}
         stride = width * 4
         png = b''.join((b'\x89PNG\r\n\x1a\n',
                         _png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)),

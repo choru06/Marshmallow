@@ -148,26 +148,30 @@ def _read_shader_file(path, limit, *, digest=False):
             raise ValueError("invalid shader file")
         identity = _settings_stamp(info)
         fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-        with os.fdopen(fd, "rb") as handle:
-            if _settings_stamp(os.fstat(handle.fileno())) != identity:
-                raise ValueError("shader changed before read")
-            if digest:
-                hasher = hashlib.sha256()
-                remaining = info.st_size
-                while remaining:
-                    chunk = handle.read(min(remaining, 65536))
-                    if not chunk:
-                        raise ValueError("truncated shader")
-                    hasher.update(chunk)
-                    remaining -= len(chunk)
-                value = hasher.hexdigest()
-            else:
-                value = handle.read(info.st_size)
-                if len(value) != info.st_size:
-                    raise ValueError("truncated shader stamp")
-            if (handle.read(1) or _settings_stamp(os.fstat(handle.fileno())) != identity
-                    or _settings_stamp(path.stat()) != identity):
-                raise ValueError("shader changed during read")
+        # Keep ownership even if creating the buffered stream fails.
+        try:
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                if _settings_stamp(os.fstat(handle.fileno())) != identity:
+                    raise ValueError("shader changed before read")
+                if digest:
+                    hasher = hashlib.sha256()
+                    remaining = info.st_size
+                    while remaining:
+                        chunk = handle.read(min(remaining, 65536))
+                        if not chunk:
+                            raise ValueError("truncated shader")
+                        hasher.update(chunk)
+                        remaining -= len(chunk)
+                    value = hasher.hexdigest()
+                else:
+                    value = handle.read(info.st_size)
+                    if len(value) != info.st_size:
+                        raise ValueError("truncated shader stamp")
+                if (handle.read(1) or _settings_stamp(os.fstat(handle.fileno())) != identity
+                        or _settings_stamp(path.stat()) != identity):
+                    raise ValueError("shader changed during read")
+        finally:
+            os.close(fd)
         return value, identity
     finally:
         os.close(pinned)
@@ -288,14 +292,18 @@ def _read_shell_settings(path):
             raise ValueError("invalid settings file")
         stamp = _settings_stamp(info)
         fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-        with os.fdopen(fd, "rb") as source:
-            if _settings_stamp(os.fstat(source.fileno())) != stamp:
-                raise ValueError("settings changed before read")
-            raw = source.read(info.st_size + 1)
-            if (len(raw) != info.st_size
-                    or _settings_stamp(os.fstat(source.fileno())) != stamp
-                    or _settings_stamp(path.stat()) != stamp):
-                raise ValueError("settings changed during read")
+        # Keep ownership even if creating the buffered stream fails.
+        try:
+            with os.fdopen(fd, "rb", closefd=False) as source:
+                if _settings_stamp(os.fstat(source.fileno())) != stamp:
+                    raise ValueError("settings changed before read")
+                raw = source.read(info.st_size + 1)
+                if (len(raw) != info.st_size
+                        or _settings_stamp(os.fstat(source.fileno())) != stamp
+                        or _settings_stamp(path.stat()) != stamp):
+                    raise ValueError("settings changed during read")
+        finally:
+            os.close(fd)
         return raw
     finally:
         os.close(pinned)

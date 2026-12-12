@@ -840,42 +840,107 @@ def ownership_id(identity, digest):
     return hashlib.sha256(json.dumps([identity, digest]).encode()).hexdigest()
 
 
-def stage_file(stack, directory, name, data, mode):
-    tmp = "." + name + "." + secrets.token_hex(12)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+def publication_stamp(info):
+    # Keep the format-2 ownership hash unchanged. The extra fields are a
+    # transient receipt, not a new on-disk manifest format.
+    return (*stat_identity(info), info.st_uid, info.st_gid, info.st_ctime_ns, info.st_nlink)
 
-    def cleanup():
+
+def published_stamp(directory, name):
+    return publication_stamp(os.stat(name, dir_fd=directory, follow_symlinks=False))
+
+
+class StagedInstallFile:
+    def __init__(self, directory, name, fd):
+        self.directory, self.name, self.fd = directory, name, fd
+        self.initial = os.fstat(fd)
+        self.receipt = None
+        self.retired = False
+
+    def cleanup(self):
+        if self.retired:
+            return
         try:
-            os.unlink(tmp, dir_fd=directory)
-        except FileNotFoundError:  # published by rename
+            current = os.stat(self.name, dir_fd=self.directory, follow_symlinks=False)
+            if os.path.samestat(self.initial, current):
+                os.unlink(self.name, dir_fd=self.directory)
+        except FileNotFoundError:
             pass
 
-    stack.callback(cleanup)
-    with os.fdopen(fd, "wb") as handle:
+    def verify(self):
+        if (publication_stamp(os.fstat(self.fd)) != self.receipt
+                or published_stamp(self.directory, self.name) != self.receipt):
+            raise ValueError("설치 임시 파일이 변경되었습니다: " + self.name)
+
+
+def stage_file(stack, directory, name, data, mode, digest):
+    tmp = "." + name + "." + secrets.token_hex(12)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 0o600, dir_fd=directory)
+    stack.callback(os.close, fd)
+    stage = StagedInstallFile(directory, tmp, fd)
+    stack.callback(stage.cleanup)
+    with os.fdopen(fd, "wb", closefd=False) as handle:
         handle.write(data)
         handle.flush()
         os.fchmod(fd, mode)
+        stage.receipt = publication_stamp(os.fstat(fd))
+        if (stage.receipt[-1] != 1 or stage.receipt[5] != os.geteuid()
+                or stat.S_IMODE(stage.receipt[2]) != mode or stage.receipt[3] != len(data)):
+            raise ValueError("설치 임시 파일 권한 또는 크기가 변경되었습니다: " + name)
         os.fsync(fd)
-        return tmp, stat_identity(os.fstat(fd))
+    stage.verify()
+    # A same-size write can fall in the same filesystem timestamp tick.
+    # Check the bytes before recording ownership in the recovery journal.
+    if content_digest(directory, tmp, stage.receipt[:5]) != digest:
+        raise ValueError("설치 임시 파일의 내용이 변경되었습니다: " + name)
+    stage.verify()
+    return stage
 
 
-def publish_file(directory, name, tmp, previous):
+def publish_file(directory, name, stage, previous):
+    if stage.directory != directory:
+        raise ValueError("설치 임시 파일의 디렉터리가 다릅니다: " + name)
+    stage.verify()
+    written = stage.receipt
     if previous is None:
-        os.link(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
+        os.link(f"/proc/self/fd/{stage.fd}", name, dst_dir_fd=directory, follow_symlinks=True)
+        linked = publication_stamp(os.fstat(stage.fd))
+        if (linked[:-2] != written[:-2] or linked[-1] != 2
+                or published_stamp(directory, stage.name) != linked):
+            raise ValueError("공개 중 설치 파일이 변경되었습니다: " + name)
+        os.unlink(stage.name, dir_fd=directory)
     else:
-        if target_identity(directory, name) != previous:
+        if published_stamp(directory, name) != previous:
             raise ValueError("게시 대상이 바뀌었습니다: " + name)
-        os.replace(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
+        # Rename is still a name-based operation. Detect a changed source
+        # receipt after it; do not delete a possibly valuable replacement.
+        os.replace(stage.name, name, src_dir_fd=directory, dst_dir_fd=directory)
+    stage.retired = True
+    receipt = publication_stamp(os.fstat(stage.fd))
+    if receipt[:-2] != written[:-2] or receipt[-1] != 1:
+        raise ValueError("공개된 설치 파일이 변경되었습니다: " + name)
     os.fsync(directory)
+    if (publication_stamp(os.fstat(stage.fd)) != receipt
+            or published_stamp(directory, name) != receipt):
+        raise ValueError("공개된 설치 파일이 변경되었습니다: " + name)
+    return receipt
 
 
 def install_files(prefix, payloads):
     with ExitStack() as stack:
         _, sharedir, bindir = install_dirs(stack, prefix, create=True)
         previous = target_identity(sharedir, MANIFEST_NAME)
-        owned = manifest_ownership(prefix, read_install_manifest(sharedir)) if previous else {}
+        if previous is not None:
+            previous = published_stamp(sharedir, MANIFEST_NAME)
+            owned = manifest_ownership(prefix, read_install_manifest(sharedir))
+            if published_stamp(sharedir, MANIFEST_NAME) != previous:
+                raise ValueError("매니페스트가 바뀌었습니다.")
+        else:
+            owned = {}
         records = {}
         staged = []
+        published = []
         for path, (source, mode) in payloads.items():
             target = path.relative_to(prefix)
             directory = bindir if target.parts[0] == "bin" else sharedir
@@ -886,7 +951,12 @@ def install_files(prefix, payloads):
             if current is not None:
                 if target not in owned or not stat.S_ISREG(current[2]):
                     raise ValueError("소유하지 않은 설치 대상: " + str(path))
+                before = published_stamp(directory, target.name)
+                if before[:5] != current:
+                    raise ValueError("기존 설치 파일이 변경되었습니다: " + str(path))
                 existing = content_digest(directory, target.name, current)
+                if published_stamp(directory, target.name) != before:
+                    raise ValueError("기존 설치 파일이 변경되었습니다: " + str(path))
                 old_id = ownership_id(current, existing)
                 matches_payload = existing == digest and stat.S_IMODE(current[2]) == mode
                 if owned[target] is None:  # compare legacy files against supplied originals
@@ -898,11 +968,13 @@ def install_files(prefix, payloads):
                 identities.append(old_id)
                 if matches_payload:
                     records[str(target)] = identities
+                    published.append((directory, target.name, before))
                     continue
-            tmp, identity = stage_file(stack, directory, target.name, data, mode)
-            identities.append(ownership_id(identity, digest))
+                current = before
+            stage = stage_file(stack, directory, target.name, data, mode, digest)
+            identities.append(ownership_id(stage.receipt[:5], digest))
             records[str(target)] = identities
-            staged.append((directory, target.name, tmp, current))
+            staged.append((directory, target.name, stage, current))
 
         def write_manifest(records, expected):
             manifest = {
@@ -914,17 +986,31 @@ def install_files(prefix, payloads):
                 "ownership": records,
             }
             data = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
-            tmp, identity = stage_file(stack, sharedir, MANIFEST_NAME, data, 0o644)
-            publish_file(sharedir, MANIFEST_NAME, tmp, expected)
-            return identity
+            stage = stage_file(stack, sharedir, MANIFEST_NAME, data, 0o644, hashlib.sha256(data).hexdigest())
+            return publish_file(sharedir, MANIFEST_NAME, stage, expected)
+
+        def verify_published():
+            for directory, name, receipt in published:
+                if published_stamp(directory, name) != receipt:
+                    raise ValueError("설치 결과가 변경되었습니다: " + name)
 
         # Record the precise staged inodes before publishing anything. A retry
         # can recognize either side of an interrupted replacement.
+        for _, _, stage, _ in staged:
+            stage.verify()
+        verify_published()
         journal = write_manifest(records, previous)
-        for directory, name, tmp, current in staged:
-            publish_file(directory, name, tmp, current)
+        for directory, name, stage, current in staged:
+            if published_stamp(sharedir, MANIFEST_NAME) != journal:
+                raise ValueError("매니페스트가 바뀌었습니다.")
+            receipt = publish_file(directory, name, stage, current)
+            published.append((directory, name, receipt))
+        verify_published()
         if any(len(ids) == 2 for ids in records.values()):
-            write_manifest({key: ids[-1:] for key, ids in records.items()}, journal)
+            journal = write_manifest({key: ids[-1:] for key, ids in records.items()}, journal)
+        verify_published()
+        if published_stamp(sharedir, MANIFEST_NAME) != journal:
+            raise ValueError("매니페스트가 바뀌었습니다.")
 
 
 # SHA-256 over each released session script with the installed header and

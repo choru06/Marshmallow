@@ -34,7 +34,7 @@ MallowWindow {
     // One lazy search cache per library observation, never per query.
     readonly property var searchIndex: ({tracks: tracks, keys: []})
     readonly property var filtered: filterTracks(searchIndex, artist, album, query)
-    readonly property bool filtersActive: !!artist || !!album || query.length > 0
+    readonly property bool filtersActive: !!artist || !!album || query.trim().length > 0
     readonly property var trackIndex: {
         const byId = ({})
         for (const track of tracks) byId[track.id] = track
@@ -75,22 +75,91 @@ MallowWindow {
     }
 
     function filterTracks(index, artist, album, query) {
-        const needle = query.normalize("NFC").toLowerCase()
-        const result = []
-        for (let i = 0; i < index.tracks.length; ++i) {
+        const needle = query.normalize("NFC").toLowerCase().trim()
+        if (needle.includes("\u0000")) return []
+        if (!needle && !artist && !album) return index.tracks
+        const terms = musicSearchTerms(needle)
+        const last = index.last
+        // A new filter may reuse the previous candidates only when every
+        // old constraint is implied. Quotes and initials are distinct modes.
+        const narrower = last && (!last.artist || last.artist === artist)
+            && (!last.album || last.album === album)
+            && last.terms.every(old => terms.some(term => !!old.initial === !!term.initial
+                && term.text.includes(old.text)))
+        if (narrower && artist === last.artist && album === last.album
+                && terms.length === last.terms.length && terms.every((term, i) =>
+                    term.text === last.terms[i].text && term.initial === last.terms[i].initial))
+            return last.rows
+        const candidates = narrower ? last.indices : null
+        const count = candidates ? candidates.length : index.tracks.length
+        const result = [], indices = []
+        const singleLiteral = terms.length === 1 && !terms[0].initial ? terms[0].text : ""
+        for (let position = 0; position < count; ++position) {
+            const i = candidates ? candidates[position] : position
             const track = index.tracks[i]
             if ((artist && track.artist !== artist) || (album && track.album !== album)) continue
-            if (needle) {
+            if (terms.length) {
                 let key = index.keys[i]
                 if (key === undefined) {
-                    key = (track.title + " " + track.artist + " " + track.album).normalize("NFC").toLowerCase()
+                    // A boundary cannot manufacture a quoted phrase or join
+                    // Korean initials across unrelated metadata fields.
+                    key = [track.title, track.artist, track.album].join("\u0000").normalize("NFC").toLowerCase()
                     index.keys[i] = key
                 }
-                if (!key.includes(needle)) continue
+                if (singleLiteral ? !key.includes(singleLiteral) : !matchesMusicTerms(index, i, key, terms)) continue
             }
             result.push(track)
+            indices.push(i)
         }
+        index.last = {artist:artist, album:album, terms:terms, indices:indices, rows:result}
         return result
+    }
+    function musicSearchTerms(needle) {
+        if (!needle) return []
+        if (needle.length > 2 && needle.startsWith('"') && needle.endsWith('"'))
+            return [{text:needle.slice(1,-1), initial:""}]
+        if (!/\s/.test(needle)) return [musicSearchTerm(needle)]
+        return [...new Set(needle.split(/\s+/))].map(musicSearchTerm).sort((a,b) => Number(!!a.initial)-Number(!!b.initial)
+                    || b.text.length-a.text.length || (a.text < b.text ? -1 : a.text > b.text ? 1 : 0))
+    }
+    function musicSearchTerm(text) {
+        return {text:text, initial:/^[ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ\u1100-\u1112]+$/.test(text)
+            ? musicInitialKey(text) : ""}
+    }
+    function musicInitialKey(key) {
+        const initials = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+        return key.replace(/[가-힣\u1100-\u1112]/g, ch => {
+            const code = ch.charCodeAt(0)
+            return initials[code >= 0xac00 ? Math.floor((code-0xac00)/588) : code-0x1100]
+        })
+    }
+    function matchesMusicTerms(index, i, key, terms) {
+        for (const term of terms) {
+            if (key.includes(term.text)) continue
+            if (!term.initial) return false
+            if (!index.initials) index.initials = []
+            let projected = index.initials[i]
+            if (projected === undefined) projected = index.initials[i] = musicInitialKey(key)
+            if (!projected.includes(term.initial)) return false
+        }
+        return true
+    }
+    function playSearchResult() {
+        if (!visible || !libraryReady || showQueue || search.inputMethodComposing
+                || search.text !== query || !query.trim() || !filtered.length
+                || openDialog.visible || folderDialog.visible || removeDialog.visible || playlistDialog.visible)
+            return false
+        if (!startTrack(filtered[0].id, true)) return false
+        list.positionViewAtBeginning()
+        return true
+    }
+    function handleSearchKey(event) {
+        event.accepted = false
+        if ((event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
+                || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier
+                || search.inputMethodComposing || !search.text.trim()) return
+        event.accepted = true
+        if (!event.isAutoRepeat) playSearchResult()
     }
 
     function clearFilters() {
@@ -564,8 +633,10 @@ MallowWindow {
                 Layout.columnSpan: root.wide ? 1 : 2
                 Layout.fillWidth: true
                 maximumLength: 120
-                placeholderText: qsTr("제목, 아티스트, 앨범 검색")
-                Accessible.name: placeholderText
+                placeholderText: qsTr("제목·아티스트·앨범·초성")
+                Accessible.name: qsTr("음악 검색")
+                Accessible.description: qsTr("여러 단어와 한글 초성으로 검색합니다. 큰따옴표는 정확한 구절, Enter는 첫 검색 결과 재생입니다.")
+                Keys.onPressed: event => root.handleSearchKey(event)
                 onTextChanged: if (!inputMethodComposing) root.query = text
                 onInputMethodComposingChanged: if (!inputMethodComposing) root.query = text
             }
@@ -599,6 +670,8 @@ MallowWindow {
                 objectName: "musicSearchCount"
                 text: root.filtered.length
                     ? qsTr("%1 / %2곡").arg(root.filtered.length).arg(root.tracks.length)
+                        + (search.activeFocus && root.query.trim() && root.libraryReady && !search.inputMethodComposing
+                            ? qsTr(" · Enter 첫 곡 재생") : "")
                     : qsTr("일치하는 곡이 없습니다")
                 maximumLineCount: 2
                 elide: Text.ElideRight

@@ -16,10 +16,14 @@ MallowWindow {
     property string selectedId: ""
     property var rows: []
     property var detail: ({})
+    property int detailGeneration: -1
+    property int detailRequest: 0
+    property int listRequest: 0
     readonly property bool wide: width >= 760
 
     property string committedQuery: ""
-    readonly property string detailKey: !concealed && detail.id === selectedId ? selectedId : ""
+    readonly property string detailKey: !concealed && detailGeneration === host.clipboardGeneration
+        && detail.id === selectedId ? selectedId : ""
     function retainedSelection(rows, selected) {
         return selected && rows.some(row => row.id === selected) ? selected : ""
     }
@@ -27,14 +31,56 @@ MallowWindow {
         return !!pressed && pressed === current
     }
 
+    function clearDetail() {
+        detailRequest += 1
+        detailGeneration = -1
+        if (detail.id) detail = ({})
+    }
+    function updateDetail(row) {
+        if (!row || concealed || selectedId !== row.id || host.clipboardSeconds <= 0) {
+            clearDetail()
+            return
+        }
+        const generation = host.clipboardGeneration
+        // Entry IDs identify immutable captured bytes. Pinning changes only
+        // the row metadata, not the already displayed text or PNG.
+        if (detailGeneration === generation && detail.id === row.id) {
+            if (detail.pinned !== row.pinned)
+                detail = Object.assign({}, detail, {pinned: row.pinned})
+            return
+        }
+        clearDetail()
+        const request = detailRequest
+        const next = host.clipboardDetail(row.id)
+        if (request !== detailRequest || concealed || selectedId !== row.id
+                || generation !== host.clipboardGeneration || host.clipboardSeconds <= 0
+                || next.id !== row.id) return
+        detailGeneration = generation
+        detail = next
+    }
+    function chooseEntry(id) {
+        const row = rows.find(entry => entry.id === id)
+        selectedId = row ? row.id : ""
+        updateDetail(row)
+    }
     function refresh() {
         debounce.stop()
         // History removal is authoritative even while the IME is composing.
         if (!search.inputMethodComposing) committedQuery = search.text
-        rows = concealed ? host.clipboardHiddenRows(kind, pinned)
-                         : host.clipboardRows(committedQuery, kind, pinned, literal)
-        selectedId = retainedSelection(rows, selectedId)
-        detail = selectedId && !concealed ? host.clipboardDetail(selectedId) : ({})
+        const request = ++listRequest
+        const generation = host.clipboardGeneration
+        const hidden = concealed
+        const next = hidden ? host.clipboardHiddenRows(kind, pinned)
+                            : host.clipboardRows(committedQuery, kind, pinned, literal)
+        // The host can publish expiry synchronously during either read.
+        if (request !== listRequest || hidden !== concealed) return
+        if (generation !== host.clipboardGeneration) {
+            rows = []
+            chooseEntry("")
+            return
+        }
+        rows = next
+        chooseEntry(selectedId)
     }
     function validateTransform() {
         if (!transformDialog.entryId) return
@@ -74,8 +120,9 @@ MallowWindow {
         }
         function onHistoryCleared() {
             if (clearUnpinnedDialog.visible) clearUnpinnedDialog.reject()
+            root.listRequest += 1
             root.selectedId = ""
-            root.detail = ({})
+            root.clearDetail()
             root.rows = []
             transformDialog.revoke()
             search.clear()
@@ -102,28 +149,64 @@ MallowWindow {
         confirmationText: qsTr("가져오기")
         onAccepted: root.capture()
     }
-    MallowConfirmDialog {
+    // Both destructive confirmations own the session selected at open.
+    // The backend checks it again after synchronously publishing expiry.
+    component HistoryClearDialog: MallowConfirmDialog {
+        id: approval
+        property bool keepPinned: false
+        property int generation: -1
+        readonly property bool sessionCurrent: root.visible && generation >= 0
+            && generation === root.host.clipboardGeneration && root.host.clipboardSeconds > 0
+        confirmationEnabled: sessionCurrent && (!keepPinned || root.host.clipboardCanKeepPinned)
+        function requestClear() {
+            if (visible || presentationRequested || !root.visible || root.host.clipboardSeconds <= 0
+                    || (keepPinned && !root.host.clipboardCanKeepPinned)) return
+            generation = root.host.clipboardGeneration
+            open()
+        }
+        function confirmClear() {
+            const approved = generation
+            const valid = presentationRequested && confirmationEnabled
+            // Consume before a synchronous history change can reenter this dialog.
+            generation = -1
+            if (!valid) return
+            if (keepPinned) root.host.clearUnpinnedClipboard(approved)
+            else root.host.clearClipboardHistoryIfCurrent(approved)
+        }
+        onAccepted: confirmClear()
+        onRejected: generation = -1
+        onClosed: generation = -1
+        Connections {
+            target: root
+            function onVisibleChanged() {
+                if (!root.visible) approval.generation = -1
+            }
+        }
+    }
+    HistoryClearDialog {
         id: clearDialog
+        objectName: "clipClearDialog"
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(440, parent.width-24)
         title: qsTr("보관함 비우기")
-        message: qsTr("고정 항목을 포함한 보관 기록을 모두 제거합니다. 시스템 클립보드와 다른 앱의 기록은 변경하지 않습니다.")
+        message: presentationRequested && !confirmationEnabled
+            ? qsTr("보관 기록이 변경되었거나 만료되었습니다. 취소한 뒤 다시 확인하세요.")
+            : qsTr("고정 항목을 포함한 보관 기록을 모두 제거합니다. 시스템 클립보드와 다른 앱의 기록은 변경하지 않습니다.")
         confirmationText: qsTr("모두 지우기")
-        onAccepted: root.host.clearClipboardHistory()
     }
-    MallowConfirmDialog {
+    HistoryClearDialog {
         id: clearUnpinnedDialog
+        objectName: "clipKeepPinnedDialog"
+        keepPinned: true
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(440, parent.width-24)
-        property int generation: -1
         title: qsTr("고정 항목만 남기기")
-        message: qsTr("검색 및 필터에 관계없이 고정하지 않은 모든 항목을 지웁니다. 고정 항목은 원래의 만료 시간까지만 보관하며 시스템 클립보드는 변경하지 않습니다.")
+        message: presentationRequested && !confirmationEnabled
+            ? qsTr("보관 기록이 변경되었거나 만료되었습니다. 취소한 뒤 다시 확인하세요.")
+            : qsTr("검색 및 필터에 관계없이 고정하지 않은 모든 항목을 지웁니다. 고정 항목은 원래의 만료 시간까지만 보관하며 시스템 클립보드는 변경하지 않습니다.")
         confirmationText: qsTr("고정만 남기기")
-        confirmationEnabled: root.host.clipboardCanKeepPinned && root.host.clipboardSeconds > 0
-            && generation === root.host.clipboardGeneration
-        onAccepted: root.host.clearUnpinnedClipboard(generation)
     }
     Dialog {
         id: transformDialog
@@ -230,7 +313,7 @@ MallowWindow {
                 objectName: "clipClear"
                 text: qsTr("비우기")
                 enabled: root.host.clipboardSeconds > 0
-                onClicked: clearDialog.open()
+                onClicked: clearDialog.requestClear()
             }
         }
         MallowLabel {
@@ -253,8 +336,9 @@ MallowWindow {
                     if (root.concealed) {
                         // Replace the content-bearing list before clearing the
                         // search (which may still be composing an IME string).
+                        root.listRequest += 1
                         root.rows = []
-                        root.detail = ({})
+                        root.clearDetail()
                         transformDialog.revoke()
                         search.clear()
                         root.committedQuery = ""
@@ -269,10 +353,7 @@ MallowWindow {
                 Accessible.name: qsTr("고정 항목만 남기고 나머지 지우기")
                 Layout.fillWidth: true
                 enabled: root.host.clipboardCanKeepPinned && root.host.clipboardSeconds > 0
-                onClicked: {
-                    clearUnpinnedDialog.generation = root.host.clipboardGeneration
-                    clearUnpinnedDialog.open()
-                }
+                onClicked: clearUnpinnedDialog.requestClear()
             }
         }
         MallowField {
@@ -359,10 +440,7 @@ MallowWindow {
                     primary: root.selectedId === modelData.id
                     text: (modelData.pinned ? "★ " : "") + (root.concealed ? (modelData.kind === "text" ? qsTr("숨긴 텍스트") : qsTr("숨긴 이미지")) : modelData.summary)
                     Accessible.name: (modelData.kind === "image" ? qsTr("이미지") : qsTr("텍스트")) + " · " + text
-                    onClicked: {
-                        root.selectedId = modelData.id
-                        root.detail = root.concealed ? ({}) : root.host.clipboardDetail(modelData.id)
-                    }
+                    onClicked: root.chooseEntry(modelData.id)
                 }
             }
             MallowCard {

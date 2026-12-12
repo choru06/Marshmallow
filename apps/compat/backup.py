@@ -104,16 +104,18 @@ def stage_matches(root_fd, name, fd):
 
 def publish(root_fd, temporary, final, fd):
     """Linux atomic no-replace publication of the checked staging directory."""
-    private_directory(fd)
-    if not stage_matches(root_fd, temporary, fd):
-        raise CompatError("공개할 임시 작업 폴더가 변경되었습니다.")
     try:
         rename = ctypes.CDLL(None, use_errno=True).renameat2
     except AttributeError as exc:
         raise CompatError("원자적 덮어쓰기 금지 이동을 지원하지 않는 시스템입니다.") from exc
     rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
     rename.restype = ctypes.c_int
-    if rename(root_fd, os.fsencode(temporary), root_fd, os.fsencode(final), 1):
+    source_name, target_name = os.fsencode(temporary), os.fsencode(final)
+    # Complete potentially blocking preparation before the final observations.
+    private_directory(fd)
+    if not stage_matches(root_fd, temporary, fd):
+        raise CompatError("공개할 임시 작업 폴더가 변경되었습니다.")
+    if rename(root_fd, source_name, root_fd, target_name, 1):
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
     os.fsync(root_fd)
@@ -153,8 +155,20 @@ def staging(root_fd, final):
     fd = None
     owned = False
     try:
+        # Observe the newly created name before opening it. Do not adopt a
+        # substituted private directory, even if it is empty and user-owned.
+        created = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
         fd = os.open(name, DIR, dir_fd=root_fd)
-        private_directory(fd)
+        opened = private_directory(fd)
+        if not os.path.samestat(created, opened):
+            raise CompatError("임시 작업 폴더가 변경되었습니다.")
+        # mkdir does not return an inode: also reject pre-observation
+        # substitution carrying unrelated data before taking cleanup ownership.
+        with os.scandir(fd) as entries:
+            if next(entries, None) is not None:
+                raise CompatError("임시 작업 폴더가 비어 있지 않습니다.")
+        if not stage_matches(root_fd, name, fd):
+            raise CompatError("임시 작업 폴더가 변경되었습니다.")
         owned = True
         yield name, fd
     finally:

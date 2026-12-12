@@ -23,6 +23,8 @@ Dialog {
     modal: true
     closePolicy: Popup.NoAutoClose
     padding: 10
+    // Distinguish a newly opened edit session even if all fields match.
+    property int draftGeneration: 0
     property string initialDraft: ""
     readonly property string currentDraft: JSON.stringify([taskId, titleField.text,
         projectField.text, dateField.text, details.text, checklist.text])
@@ -31,6 +33,7 @@ Dialog {
     function focusEditor() { titleField.forceActiveFocus() }
 
     function edit(row, project, planned) {
+        draftGeneration += 1
         taskId = row ? row.id : ""
         revision = row ? row.revision : 0
         titleField.text = row ? row.title : ""

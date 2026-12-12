@@ -3,12 +3,13 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from apps.compat.vm import VMRequest, make_vm_plan, execute_vm
-from apps.compat.firmware import create_vars
+from apps.compat.firmware import create_vars, flash_fd
 from apps.compat.vm_profiles import VMProfiles
 
 
@@ -203,6 +204,74 @@ class UEFITests(unittest.TestCase):
             self.assertEqual(len(kwargs["pass_fds"]), 3)
             for fd, number in zip(kwargs["pass_fds"], (2, 3, 4)):
                 self.assertIn(f"fd={fd},set={number}", args[0])
+
+
+class NVRAMPublicationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.template = self.root / 'template.fd'
+        self.data = b'A' * 131072
+        self.template.write_bytes(self.data)
+        self.target = self.root / 'new.fd'
+        if os.geteuid() == 0:
+            uid = patch('apps.compat.firmware.os.geteuid', return_value=1000)
+            uid.start()
+            self.addCleanup(uid.stop)
+
+    def stage(self):
+        return next(self.root.glob('.mallow-vars-*'))
+
+    def edit(self, path):
+        info = path.stat()
+        with path.open('r+b') as stream:
+            stream.write(b'B')
+        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+    def test_copy_is_usable_under_restrictive_umask(self):
+        old = os.umask(0o777)
+        try:
+            create_vars(str(self.template), str(self.target))
+        finally:
+            os.umask(old)
+        self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o600)
+        with flash_fd(str(self.target), writable=True) as (fd, _):
+            self.assertEqual(os.pread(fd, len(self.data), 0), self.data)
+
+    def test_edit_at_link_with_restored_mtime_is_not_success(self):
+        link = os.link
+        def change(*args, **kwargs):
+            self.edit(self.stage())
+            return link(*args, **kwargs)
+        with patch('apps.compat.firmware.os.link', side_effect=change):
+            with self.assertRaises(ValueError):
+                create_vars(str(self.template), str(self.target))
+        self.assertEqual(self.target.read_bytes(), b'B' + self.data[1:])
+        self.assertEqual(self.stage().read_bytes(), self.target.read_bytes())
+
+    def test_edit_during_unlink_with_restored_mtime_is_not_success(self):
+        unlink = os.unlink
+        def change(name, *args, **kwargs):
+            if str(name).startswith('.mallow-vars-'):
+                self.edit(self.target)
+            return unlink(name, *args, **kwargs)
+        with patch('apps.compat.firmware.os.unlink', side_effect=change):
+            with self.assertRaises(ValueError):
+                create_vars(str(self.template), str(self.target))
+        self.assertEqual(self.target.read_bytes(), b'B' + self.data[1:])
+
+    def test_same_inode_edit_during_stage_sync_is_preserved(self):
+        sync = os.fsync
+        def change(fd):
+            sync(fd)
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                self.edit(self.stage())
+        with patch('apps.compat.firmware.os.fsync', side_effect=change):
+            with self.assertRaises(ValueError):
+                create_vars(str(self.template), str(self.target))
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.stage().read_bytes(), b'B' + self.data[1:])
 
 
 if __name__ == "__main__":

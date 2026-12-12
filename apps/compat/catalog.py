@@ -378,6 +378,51 @@ class Catalog:
         finally:
             os.close(fd)
 
+    def _replace_record(self, fd, name, raw, *, validate):
+        """Verify the staged inode and the installed result under the writer lock."""
+        temp = ".tmp-" + uuid.uuid4().hex
+        child = os.open(temp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                        0o600, dir_fd=fd)
+        published = False
+        try:
+            with os.fdopen(child, "wb", closefd=False) as stream:
+                stream.write(raw)
+                stream.flush()
+                written = self._record_stamp(os.fstat(child))
+                os.fsync(child)
+            validate()
+            self._check_root(fd)
+            if (written[-1] != 1 or self._record_stamp(os.fstat(child)) != written
+                    or self._record_stamp(os.stat(temp, dir_fd=fd, follow_symlinks=False)) != written
+                    or os.pread(child, len(raw) + 1, 0) != raw):
+                raise CompatError("등록 임시 파일이 변경되었습니다.")
+            # The lock serializes cooperating writers, not external same-uid mutation.
+            os.replace(temp, name, src_dir_fd=fd, dst_dir_fd=fd)
+            published = True
+            receipt = self._record_stamp(os.fstat(child))
+            os.fsync(fd)
+            if (receipt[:6] != written[:6] or receipt[-1] != 1
+                    or os.pread(child, len(raw) + 1, 0) != raw
+                    or self._record_stamp(os.fstat(child)) != receipt
+                    or self._record_stamp(os.stat(name, dir_fd=fd, follow_symlinks=False)) != receipt):
+                raise CompatError("등록된 파일의 저장 결과를 확인하지 못했습니다.")
+            self._check_root(fd)
+        except (OSError, CompatError) as exc:
+            if published:
+                raise CompatError("등록은 교체되었으나 저장 완료를 확인하지 못했습니다. 다시 조회해 주세요.") from exc
+            raise
+        finally:
+            try:
+                if not published:
+                    # Never unlink a replacement temporary entry.
+                    try:
+                        if os.path.samestat(os.fstat(child), os.stat(temp, dir_fd=fd, follow_symlinks=False)):
+                            os.unlink(temp, dir_fd=fd)
+                    except OSError:
+                        pass
+            finally:
+                os.close(child)
+
     def configure(self, app_id, expected_revision, recipe):
         name = self.filename(app_id)
         if not isinstance(expected_revision, str) or not ID.fullmatch(expected_revision):
@@ -386,8 +431,6 @@ class Catalog:
         fd = self.open_dir()
         if fd is None:
             raise CompatError("등록된 앱이 없습니다.")
-        temp = ".tmp-" + uuid.uuid4().hex
-        created = False
         try:
             self.lock_write(fd)
             record, before = self._snapshot(fd, app_id)
@@ -404,29 +447,14 @@ class Catalog:
             raw = json.dumps(updated, ensure_ascii=False).encode("utf-8")
             if len(raw) > MAX_RECORD:
                 raise CompatError("등록 정보가 너무 큽니다.")
-            child = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                            0o600, dir_fd=fd)
-            created = True
-            with os.fdopen(child, "wb") as stream:
-                stream.write(raw)
-                stream.flush()
-                os.fsync(stream.fileno())
-            # Coordinating writers hold the directory lock. External same-uid
-            # mutation is not a supported concurrent writer or trust boundary.
-            if self._snapshot(fd, app_id) != (record, before):
-                raise CompatError("저장된 앱 정보가 바뀌었습니다.")
-            os.replace(temp, name, src_dir_fd=fd, dst_dir_fd=fd)
-            created = False
-            os.fsync(fd)
+            def validate():
+                if self._snapshot(fd, app_id) != (record, before):
+                    raise CompatError("저장된 앱 정보가 바뀌었습니다.")
+            self._replace_record(fd, name, raw, validate=validate)
             return {"id": app_id, "revision": updated["revision"], "recipe": recipe, "changed": True}
         except OSError as exc:
             raise CompatError("레시피 저장을 완료하지 못했습니다. 현재 정보를 다시 확인해 주세요.") from exc
         finally:
-            if created:
-                try:
-                    os.unlink(temp, dir_fd=fd)
-                except OSError:
-                    pass
             os.close(fd)
 
     @staticmethod
@@ -559,9 +587,6 @@ class Catalog:
         fd = self.open_dir()
         if fd is None:
             raise CompatError("등록된 앱이 없습니다.")
-        temp = ".tmp-" + uuid.uuid4().hex
-        created = False
-        published = False
         try:
             self.lock_write(fd)
             report, updated, plan, old, before = self._repair(fd, app_id, engine, target, prefix, sysroot, profile)
@@ -577,32 +602,15 @@ class Catalog:
             raw = json.dumps(updated, ensure_ascii=False).encode("utf-8")
             if len(raw) > MAX_RECORD:
                 raise CompatError("등록 정보가 너무 큽니다.")
-            child = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                            0o600, dir_fd=fd)
-            created = True
-            with os.fdopen(child, "wb") as stream:
-                stream.write(raw)
-                stream.flush()
-                os.fsync(stream.fileno())
-            if self._snapshot(fd, app_id) != (old, before):
-                raise CompatError("앱 등록 정보가 변경되었습니다.")
-            validate_plan_identity(plan)
-            self._check_root(fd)
-            os.replace(temp, name, src_dir_fd=fd, dst_dir_fd=fd)
-            created = False
-            published = True
-            os.fsync(fd)
+            def validate():
+                if self._snapshot(fd, app_id) != (old, before):
+                    raise CompatError("앱 등록 정보가 변경되었습니다.")
+                validate_plan_identity(plan)
+            self._replace_record(fd, name, raw, validate=validate)
             return {"id": app_id, "changed": True}
         except OSError as exc:
-            if published:
-                raise CompatError("등록은 교체되었으나 저장 완료를 확인하지 못했습니다. 다시 조회해 주세요.") from exc
             raise CompatError("앱 등록 복구를 완료하지 못했습니다. 다시 확인해 주세요.") from exc
         finally:
-            if created:
-                try:
-                    os.unlink(temp, dir_fd=fd)
-                except OSError:
-                    pass
             os.close(fd)
 
     def experience(self, app_id):
@@ -741,12 +749,23 @@ class Catalog:
             raise CompatError("등록된 앱이 없습니다.")
         try:
             self.lock_write(fd)
-            self._snapshot(fd, app_id)
+            approved = self._snapshot(fd, app_id)
             # Remove only this registration's local history under the same
             # lock; an in-flight invocation cannot recreate a removed ID.
             History.clear_locked(fd, app_id)
+            # History cleanup can block on fsync. Revalidate before removing
+            # the registration name, rather than deleting a replacement.
+            if self._snapshot(fd, app_id) != approved:
+                raise CompatError("앱 등록 정보가 변경되었습니다. 다시 확인해 주세요.")
             os.unlink(name, dir_fd=fd)
             os.fsync(fd)
+            self._check_root(fd)
+            try:
+                os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise CompatError("앱 등록 해제 결과를 확인하지 못했습니다.")
         except OSError as exc:
             raise CompatError("앱 등록 해제를 완료하지 못했습니다. 목록을 확인해 주세요.") from exc
         finally:

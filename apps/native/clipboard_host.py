@@ -294,6 +294,16 @@ class ClipboardHost(AppHost):
         self._message('변환된 텍스트를 복사했습니다. 보관 원문은 유지됩니다.')
         return True
 
+    @Slot(int, result=bool)
+    def clearClipboardHistoryIfCurrent(self, generation):
+        # Expiry may synchronously notify observers that start a new session.
+        # Compare after those callbacks, not just when the dialog was opened.
+        self._expire()
+        if generation != self._history.generation or self._history.deadline is None:
+            return False
+        self.clearClipboardHistory()
+        return True
+
     @Slot(int, result=int)
     def clearUnpinnedClipboard(self, generation):
         self._expire()

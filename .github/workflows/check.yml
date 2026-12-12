@@ -59,6 +59,7 @@ jobs:
           python3 -B tests/test_qml_visual_lookup.py
           python3 -B tests/test_qml_fixture_paths.py
           python3 -B tests/test_qml_test_result.py
+          python3 -B tests/test_qt610_suite_diagnostics.py
           python3 -B tests/test_sugar_evidence.py
           python3 -B tests/test_blur_capability.py
           python3 -B tests/test_session_entry_ime.py
@@ -276,7 +277,7 @@ jobs:
 
   shell-components-qt610:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -297,7 +298,26 @@ jobs:
           qt_environment="$RUNNER_TEMP/marshmallow-qt610"
           python3 -m venv "$qt_environment"
           "$qt_environment/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.10.3
+          # Keep testing the full suites even if a cold-start case fails.
+          isolated_failed=0
+          for case_name in \
+            test_default_apps_requires_explicit_selection_and_confirmed_result \
+            test_startup_apps_explicit_add_remove_and_stale_reply \
+            test_magnifier_explicit_apply_reset_and_stale_response \
+            test_system_time_localized_search_preserves_exact_zone_and_explicit_apply \
+            test_system_time_only_writes_on_explicit_apply_and_checks_observed_state; do
+            if ! timeout --kill-after=5s 25s "$qt_environment/bin/python" -B tests/shell_components.py --require-runtime --suite controls --case "ControlCenterActions::$case_name"; then
+              isolated_failed=1
+            fi
+          done
           "$qt_environment/bin/python" -B tests/shell_components.py --require-runtime --suite accessibility --suite controls 2>&1 | tee "$RUNNER_TEMP/mm-qt610.log"
+          exit "$isolated_failed"
+      - name: Qt 6.10 전체 테스트 문맥 진단 / Full-suite crash backtrace
+        if: failure()
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          bash tests/qt610_suite_diagnostics.sh "$RUNNER_TEMP/mm-qt610.log" "$RUNNER_TEMP/marshmallow-qt610/bin/python"
       - name: Qt 6.10 크래시 스택 수집 / Diagnose native suite crash
         if: failure()
         timeout-minutes: 5
@@ -341,6 +361,22 @@ jobs:
             QV4_FORCE_INTERPRETER=1 timeout --kill-after=5s 90s "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --case "$case_name" --native-backtrace
             echo "Isolated interpreter result: $?"
           fi
+
+      - name: 지연 생성 설정 카드 독립 검증 / Isolated lazy settings cards
+        if: ${{ !cancelled() }}
+        timeout-minutes: 7
+        shell: bash
+        run: |
+          python="$RUNNER_TEMP/marshmallow-qt610/bin/python"
+          test -x "$python"
+          failed=0
+          for case_name in \
+            test_startup_apps_explicit_add_remove_and_stale_reply \
+            test_default_apps_requires_explicit_selection_and_confirmed_result \
+            test_magnifier_explicit_apply_reset_and_stale_response; do
+            "$python" -B tests/shell_components.py --require-runtime --suite controls --case "ControlCenterActions::$case_name" || failed=1
+          done
+          exit "$failed"
 
   shader-pixels:
     runs-on: ubuntu-24.04

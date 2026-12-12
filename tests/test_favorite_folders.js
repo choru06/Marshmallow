@@ -73,7 +73,7 @@ test('launcher favorite opening revalidates membership and the exact reply befor
     const fs = require('node:fs');
     const path = require('node:path');
     const source = fs.readFileSync(path.join(__dirname,'../companion-shell/ScreenShell.qml'),'utf8');
-    const functions = ['hasFavoriteFolder','cancelFilePlace','openFavoriteFolder'].map(name => {
+    const functions = ['hasFavoriteFolder','cancelFilePlace','releaseFilePlaceBusy','filePlaceCurrent','startFilePlace','openFavoriteFolder'].map(name => {
         const start = source.indexOf('    function '+name+'(');
         assert.ok(start >= 0,name);
         const end = source.indexOf('\n    }',start);
@@ -92,6 +92,7 @@ test('launcher favorite opening revalidates membership and the exact reply befor
     const state = {
         theme:{settingsLoaded:true,favoriteFolders:[folder]}, page:'apps',
         filePlaceBusy:false,filePlacePending:false,filePlaceFavorite:'',filePlaceMessage:'',
+        filePlaceGate:{current:null,launching:false,clearing:false}, filePlaceReserved:false,
         Folders:{folderPath,acceptedUri}, qsTr:value=>value,
         Quickshell:{shellPath:value=>value},
         filePlaceRequest:{start(args){calls.push(args);return true;}},
@@ -99,7 +100,7 @@ test('launcher favorite opening revalidates membership and the exact reply befor
         closeSheet(){closed++;}
     };
     const api = new Function('scope','with(scope){const scene=scope;'+functions.join('\n')
-        +'\n scope.hasFavoriteFolder=hasFavoriteFolder; return {openFavoriteFolder,cancelFilePlace,reply:result=>'+handler+'};}')(state);
+        +'\n scope.hasFavoriteFolder=hasFavoriteFolder; scope.filePlaceCurrent=filePlaceCurrent; scope.releaseFilePlaceBusy=releaseFilePlaceBusy; return {openFavoriteFolder,cancelFilePlace,reply:result=>'+handler+'};}')(state);
     const reply = {ok:true,value:{uri}};
     assert.equal(api.openFavoriteFolder('/not-saved'),false);
     assert.equal(api.openFavoriteFolder(folder),true);

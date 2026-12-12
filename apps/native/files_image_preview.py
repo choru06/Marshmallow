@@ -7,7 +7,7 @@ from PySide6.QtGui import QImage, QImageIOHandler, QImageReader
 from .files_preview import (channel_png, check_preview_cancel, read_preview,
                             image_preview_info, MAX_FULL_PIXELS, MAX_JPEG_EDGE,
                             MAX_PREVIEW_EDGE, preview_dimensions_allowed,
-                            jpeg_single_scan_dimensions)
+                            jpeg_single_scan_dimensions, preview_kind)
 from .files_png_preview import png_dimensions, progressive_png_preview, stream_png_preview
 
 MAX_PIXELS = MAX_FULL_PIXELS
@@ -17,8 +17,13 @@ MAX_EDGE = MAX_PREVIEW_EDGE
 def load_preview(path, expected, *, max_edge=MAX_EDGE, publish=None, cancelled=None):
     if type(max_edge) is not int or not 1 <= max_edge <= MAX_EDGE:
         raise ValueError('invalid preview edge')
-    result = read_preview(path, expected, cancelled=cancelled)
+    if max_edge < MAX_EDGE and preview_kind(path) == 'blend':
+        result = read_preview(path, expected, cancelled=cancelled, blend_raw_above=max_edge)
+    else:
+        result = read_preview(path, expected, cancelled=cancelled)
     check_preview_cancel(cancelled)
+    if result.get('format') == 'rgba-bottom-up':
+        return _decode_blend_rgba(result, max_edge, cancelled=cancelled)
     if result['kind'] == 'text':
         return result
     # The BLEND extractor generates a validated RGBA PNG itself. If it
@@ -56,6 +61,38 @@ def load_preview(path, expected, *, max_edge=MAX_EDGE, publish=None, cancelled=N
             check_preview_cancel(cancelled)
             return image_result(decoded, 'box')
     return _decode_raster(result, max_edge, cancelled=cancelled)
+
+
+def _decode_blend_rgba(result, max_edge, *, cancelled=None):
+    # Only validated saved BLEND pixels reach this internal lane. Avoid a
+    # full-size PNG encode/decode round trip; retain the bytes until scaling
+    # has detached the small QImage from their backing storage.
+    width, height = result['width'], result['height']
+    data = result['data']
+    if (not 1 <= width <= MAX_EDGE or not 1 <= height <= MAX_EDGE
+            or len(data) != width * height * 4):
+        raise ValueError('blend thumbnail dimensions')
+    check_preview_cancel(cancelled)
+    picture = QImage(data, width, height, width * 4, QImage.Format.Format_RGBA8888)
+    if picture.isNull():
+        raise ValueError('blend thumbnail decode')
+    target = QSize(width, height).scaled(QSize(max_edge, max_edge), Qt.AspectRatioMode.KeepAspectRatio)
+    # Scale before reversing the bottom-up rows, so only the small image
+    # needs a vertical flip. Keep Qt's smooth resampling for the grid.
+    scaled = picture.scaled(QSize(max(1, target.width()), max(1, target.height())),
+                            Qt.AspectRatioMode.IgnoreAspectRatio,
+                            Qt.TransformationMode.SmoothTransformation)
+    check_preview_cancel(cancelled)
+    picture = scaled.flipped(Qt.Orientation.Vertical)
+    if picture.isNull() or max(picture.width(), picture.height()) > max_edge:
+        raise ValueError('blend thumbnail scaling')
+    encoded = QByteArray()
+    output = QBuffer(encoded)
+    if not output.open(QIODevice.OpenModeFlag.WriteOnly) or not picture.save(output, 'PNG'):
+        raise ValueError('image encoding')
+    check_preview_cancel(cancelled)
+    return {'kind': 'image', 'width': width, 'height': height,
+            'source': 'data:image/png;base64,' + bytes(encoded.toBase64()).decode('ascii')}
 
 
 def _decode_raster(result, max_edge, *, cancelled=None):
