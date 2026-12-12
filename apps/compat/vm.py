@@ -280,6 +280,19 @@ def make_vm_plan(request, lookup=shutil.which, machine=None, kvm_check=kvm_avail
     return VMPlan(request, tuple(argv), tuple(identities))
 
 
+def _verify_launch_media(media):
+    """Recheck all pinned media after the remaining launch preparations."""
+    for value, fd, evidence, private in media:
+        if optional_fingerprint(value) != evidence:
+            raise CompatError("승인한 VM 미디어 경로가 실행 준비 중 변경되었습니다.")
+    # Check every descriptor after all path observations: preparing or
+    # verifying a later medium must not silently retire an earlier one.
+    for value, fd, evidence, private in media:
+        info = os.fstat(fd)
+        if signature(Path(value), info) != evidence or (private and info.st_nlink != 1):
+            raise CompatError("승인한 VM 미디어가 실행 준비 중 변경되었습니다.")
+
+
 def execute_vm(plan, *, monitor_fd=None):
     if os.geteuid() == 0:
         raise CompatError("관리자(root) 계정에서는 가상 머신을 실행하지 않습니다.")
@@ -288,11 +301,11 @@ def execute_vm(plan, *, monitor_fd=None):
     if plan.request.accelerator == "kvm" and vm_status()["kvm"] != "api-available":
         raise CompatError("KVM 상태가 바뀌었습니다. 자동 전환하지 않습니다.")
     with ExitStack() as stack:
-        fds, options, index = [], [], 1
+        fds, options, media, index = [], [], [], 1
         for value, disk, number in ((plan.request.disk, True, 1), (plan.request.iso, False, 2)):
             if not value:
                 continue
-            fd, _ = stack.enter_context(media_fd(value, disk, plan.identities[index]))
+            fd, evidence = stack.enter_context(media_fd(value, disk, plan.identities[index]))
             index += 1
             if disk:
                 try:
@@ -306,33 +319,38 @@ def execute_vm(plan, *, monitor_fd=None):
                     raise CompatError("디스크 잠금 획득 전에 파일이 변경되었습니다. 다시 계획을 확인해 주세요.")
                 if disk_format(value) == "qcow2":
                     qcow_size(fd)
+            media.append((value, fd, evidence, disk))
             fds.append(fd)
             options.extend(("-add-fd", f"fd={fd},set={number}"))
         if plan.request.firmware == "uefi":
             for value, writable, number in ((plan.request.firmware_code, False, 3),
                                             (plan.request.firmware_vars, True, 4)):
-                fd, _ = stack.enter_context(flash_fd(value, writable, plan.identities[index]))
+                fd, evidence = stack.enter_context(flash_fd(value, writable, plan.identities[index]))
                 index += 1
                 if writable:
                     try:
                         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except OSError as exc:
                         raise CompatError("NVRAM이 사용 중이거나 잠글 수 없습니다.") from exc
+                media.append((value, fd, evidence, writable))
                 fds.append(fd)
                 options.extend(("-add-fd", f"fd={fd},set={number}"))
         if optional_fingerprint(plan.argv[0]) != plan.identities[0]:
             raise CompatError("QEMU 실행 파일이 변경되었습니다.")
         argv = plan.argv
         if plan.request.tpm_state:
+            # Do not start even the sidecar if media admission has expired.
+            _verify_launch_media(media)
             backend, state = plan.identities[index:index + 2]
             socket = stack.enter_context(tpm_session(backend[0], plan.request.tpm_state, state, backend))
             argv = tuple("socket,id=chrtpm,path=" + socket if arg == SOCKET_OPTION else arg
                          for arg in argv)
-        if optional_fingerprint(plan.argv[0]) != plan.identities[0]:
-            raise CompatError("QEMU 실행 파일이 변경되었습니다.")
         if monitor_fd is not None:
             options.extend(monitor_options(monitor_fd))
             fds.append(monitor_fd)
+        if optional_fingerprint(plan.argv[0]) != plan.identities[0]:
+            raise CompatError("QEMU 실행 파일이 변경되었습니다.")
+        _verify_launch_media(media)
         try:
             result = subprocess.run((argv[0], *options, *argv[1:]),
                                     pass_fds=tuple(fds), shell=False, check=False)
