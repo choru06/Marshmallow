@@ -10,6 +10,9 @@ Rectangle {
     required property bool selected
     required property bool editable
     signal picked()
+    signal focusEntered()
+    property bool pointerFocusPending: false
+    onActiveFocusChanged: if (activeFocus && visible && enabled && !pointerFocusPending) focusEntered()
     signal moved(int worldX, int worldY)
     signal dragChanged(bool active)
     property real offsetX: 0
@@ -120,7 +123,7 @@ Rectangle {
     y: row.y * zoom + offsetY
     width: row.size * zoom
     height: width
-    z: selected ? 1 : 0
+    z: activeFocus ? 2 : selected ? 1 : 0
     color: theme.card
     border.width: selected ? 2 : 1
     border.color: selected ? theme.accent : theme.tint
@@ -130,8 +133,9 @@ Rectangle {
     Accessible.role: Accessible.Button
     Accessible.name: row.name + (row.groupName ? " · " + row.groupName : "")
     Accessible.onPressAction: if (presentationActive && !contactActive) picked()
-    Keys.onReturnPressed: if (presentationActive && !contactActive) picked()
-    Keys.onSpacePressed: if (presentationActive && !contactActive) picked()
+    Keys.onReturnPressed: event => { if (!event.isAutoRepeat && presentationActive && !contactActive) picked(); }
+    Keys.onEnterPressed: event => { if (!event.isAutoRepeat && presentationActive && !contactActive) picked(); }
+    Keys.onSpacePressed: event => { if (!event.isAutoRepeat && presentationActive && !contactActive) picked(); }
 
     Image {
         anchors.fill: parent
@@ -185,6 +189,30 @@ Rectangle {
         enabled: false
         Accessible.ignored: true
     }
+    // Focus is separate from the accent selection border. Two contrasting
+    // token strokes stay legible on an arbitrary reference image.
+    Rectangle {
+        objectName: "referenceFocusRing"
+        anchors.fill: parent
+        anchors.margins: Math.min(3, card.width / 8)
+        color: "transparent"
+        radius: Math.max(0, card.radius - anchors.margins)
+        border.width: Math.min(2, width / 4)
+        border.color: card.theme.window
+        visible: card.activeFocus && card.visible && card.enabled
+        enabled: false
+        Accessible.ignored: true
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: Math.min(2, parent.width / 8)
+            radius: Math.max(0, parent.radius - anchors.margins)
+            color: "transparent"
+            border.width: Math.min(2, width / 4)
+            border.color: card.theme.ink
+            enabled: false
+            Accessible.ignored: true
+        }
+    }
     MouseArea {
         anchors.fill: parent
         preventStealing: true
@@ -193,7 +221,9 @@ Rectangle {
             const point=mapToItem(card.canvas,mouse.x,mouse.y);
             const intent=card.contactSnapshot(card.row,card.zoom,card.canvas,point.x,point.y);
             if (!card.ownsContact(intent)) { mouse.accepted=false; return; }
-            card.forceActiveFocus();
+            card.pointerFocusPending = true;
+            try { card.forceActiveFocus(Qt.MouseFocusReason); }
+            finally { card.pointerFocusPending = false; }
             if (!card.ownsContact(intent)) { mouse.accepted=false; return; }
             card.picked();
             if (!card.beginContact(intent)) mouse.accepted=false;

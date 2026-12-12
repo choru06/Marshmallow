@@ -170,6 +170,41 @@ MallowWindow {
         select(card.id)
         return true
     }
+    // Keep the current zoom and reveal only the part of the board needed
+    // by keyboard focus. For oversized cards, maximize the visible region.
+    function focusRevealAxis(position, extent, viewportSize, start, span) {
+        if (![position, extent, viewportSize, start, span].every(Number.isFinite)
+                || viewportSize <= 0 || span <= 0 || extent < 0) return null
+        const opposite = start + span - viewportSize
+        const low = Math.min(start, opposite)
+        const high = Math.max(start, opposite)
+        return Math.max(0, Math.min(Math.max(0, extent-viewportSize),
+            Math.max(low, Math.min(high, position))))
+    }
+    function focusedCardCurrent(card) {
+        if (!card || !card.activeFocus || !card.visible || !card.enabled
+                || dragging || card.contactActive) return false
+        const row = card.row
+        return !!row && visibleCards.some(r => r.id === row.id && r.revision === row.revision
+            && r.x === row.x && r.y === row.y && r.size === row.size)
+    }
+    function revealFocusedCard(card) {
+        if (!viewport || !focusedCardCurrent(card)) return false
+        const generation = card.contactGeneration
+        viewport.cancelFlick()
+        if (!focusedCardCurrent(card) || card.contactGeneration !== generation) return false
+        const row = card.row
+        const scale = zoom
+        const x = focusRevealAxis(viewport.contentX, viewport.contentWidth, viewport.width,
+            row.x * scale, row.size * scale)
+        const y = focusRevealAxis(viewport.contentY, viewport.contentHeight, viewport.height,
+            row.y * scale, row.size * scale)
+        if (x === null || y === null) return false
+        if (viewport.contentX !== x) viewport.contentX = x
+        if (!focusedCardCurrent(card) || card.contactGeneration !== generation || zoom !== scale) return false
+        if (viewport.contentY !== y) viewport.contentY = y
+        return true
+    }
     function edit(row, x, y, size, groupName) {
         if (!editable || !row.id) return false
         return host.editBoardCard(row.id, row.revision, Math.max(0,Math.min(4096-size,x)),
@@ -537,6 +572,7 @@ MallowWindow {
                         Repeater {
                             model: cardModel
                             ReferenceCard {
+                                id: cardDelegate
                                 required property string cardKey
                                 required property real cardRevision
                                 required property string cardName
@@ -564,6 +600,7 @@ MallowWindow {
                                 selected: root.selectedId === cardKey
                                 editable: cardPresented && root.host.boardAvailable && !root.host.boardBusy
                                 onPicked: if (cardPresented) root.select(cardKey)
+                                onFocusEntered: root.revealFocusedCard(cardDelegate)
                                 onDragChanged: active => {
                                     if (active) contactFilterRevision = root.filterRevision
                                     root.dragging = active
