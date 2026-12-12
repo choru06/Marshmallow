@@ -44,10 +44,11 @@ def valid_task_date(value):
         return False
 
 
-def text(value, limit, single=False):
-    if type(value) is not str or len(value) > limit or '\0' in value or (single and any(c in value for c in '\r\n')):
+def text(value, limit, single=False, *, decoded=False):
+    if type(value) is not str or len(value) > limit or '\0' in value or (single and ('\r' in value or '\n' in value)):
         raise ValueError('invalid-content')
-    value.encode('utf-8')
+    if not decoded:
+        value.encode('utf-8')
     return value
 
 
@@ -245,7 +246,17 @@ class TaskStore:
         # normalization without keeping any data across edits or queries.
         body_cache = {}
         for row in rows:
-            done, row_project, planned = bool(row['done']), row['project'], row['planned']
+            # Metadata also supplies counts for unselected groups. Validate
+            # it before comparing dates, sorting projects or exposing IDs.
+            identity(row['id'], row['revision'], advance=False)
+            if type(row['done']) is not int or row['done'] not in (0, 1):
+                raise ValueError('invalid-record')
+            title = text(row['title'], 160, True, decoded=True)
+            row_project = text(row['project'], 80, True, decoded=True)
+            planned = text(row['planned'], 10, True, decoded=True)
+            if planned:
+                civil(planned)
+            done = bool(row['done'])
             if done:
                 counts['done'] += 1
             else:
@@ -259,29 +270,24 @@ class TaskStore:
                     counts['today' if planned <= today else 'upcoming'] += 1
             if row['details'] is None:
                 continue
+            details = text(row['details'], 2000, decoded=True)
+            checklist = text(row['checklist'], 4096, decoded=True)
             if terms:
-                title, details, checklist = row['title'], row['details'], row['checklist']
-                if not all(type(value) is str for value in (title, row_project, details, checklist)):
-                    # Preserve the original failure for malformed database fields.
-                    key = search_key(' '.join((title, row_project, details, checklist)))
-                    if not all(term in key for term in terms):
-                        continue
-                else:
-                    metadata = search_key(title + ' ' + row_project)
-                    missing = [term for term in terms if term not in metadata]
-                    if missing:
-                        if len(details) + len(checklist) >= 256 and not (details.isascii() and checklist.isascii()):
-                            key = (details, checklist)
-                            body = body_cache.get(key)
-                            if body is None:
-                                body = search_key(details + ' ' + checklist)
-                                if len(body_cache) >= 16:
-                                    del body_cache[next(iter(body_cache))]
-                                body_cache[key] = body
-                        else:
+                metadata = search_key(title + ' ' + row_project)
+                missing = [term for term in terms if term not in metadata]
+                if missing:
+                    if len(details) + len(checklist) >= 256 and not (details.isascii() and checklist.isascii()):
+                        key = (details, checklist)
+                        body = body_cache.get(key)
+                        if body is None:
                             body = search_key(details + ' ' + checklist)
-                        if not all(term in body for term in missing):
-                            continue
+                            if len(body_cache) >= 16:
+                                del body_cache[next(iter(body_cache))]
+                            body_cache[key] = body
+                    else:
+                        body = search_key(details + ' ' + checklist)
+                    if not all(term in body for term in missing):
+                        continue
             row = dict(row)
             row['done'] = done
             items = checklist_items(row['checklist'])
