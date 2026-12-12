@@ -26,6 +26,18 @@ pub(super) fn on_bus<T>(limit: Duration, work: impl Future<Output = zbus::Result
     runtime.block_on(async { timeout(limit, work).await.ok()?.ok() })
 }
 
+/// Like `on_bus`, but keeps the bus error for the caller to explain.
+/// Err(None) when the deadline passed or no runtime could start.
+pub(super) fn on_bus_error<T>(limit: Duration, work: impl Future<Output = zbus::Result<T>>) -> Result<T, Option<zbus::Error>> {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return Err(None) };
+    runtime.block_on(async {
+        match timeout(limit, work).await {
+            Ok(result) => result.map_err(Some),
+            Err(_) => Err(None),
+        }
+    })
+}
+
 // ---- tools ---------------------------------------------------------------------
 
 /// Everything the child writes before the deadline, or None.
@@ -780,8 +792,12 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["storage-breakdown"] => storage::breakdown(home(), storage::MAX_ENTRIES, storage::SCAN_LIMIT),
         ["open-storage-group", kind, name, token] => storage::open_group(home(), kind, name, token),
         ["external-storage"] => storage::external().map(|listing| listing.value()),
+        ["lock-external-storage", device, token] => storage::lock(device, token),
         ["open-external-storage", device, token] => storage::open_external(device, token),
         ["mount-external-storage", device, token] => storage::mount(device, token),
+        ["power-off-external-storage", device, token] => storage::power_off(device, token),
+        // The passphrase is one line on stdin, never an argument.
+        ["unlock-external-storage", device, token] => storage::unlock(device, token),
         ["unmount-external-storage", device, token] => storage::unmount(device, token),
         ["desktop-shortcut", id] => shortcut(id),
         ["sinks"] => sinks(),
