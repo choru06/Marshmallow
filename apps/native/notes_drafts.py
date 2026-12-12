@@ -53,7 +53,21 @@ class DraftStore:
             except BlockingIOError as exc:
                 raise NotesError("draft-in-use") from exc
             self._check_storage()
-            self._db_pin = _pin_private(private_path(self.path))
+            # The legacy lock name can be removed or replaced while its
+            # original owner still has a live recovery connection. Also lock
+            # the actual database inode, independently of SQLite's POSIX locks.
+            pinned = _pin_private(private_path(self.path))
+            try:
+                self._db_pin = os.open(f"/proc/self/fd/{pinned}", os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+                if not os.path.samestat(os.fstat(pinned), os.fstat(self._db_pin)):
+                    raise NotesError("unsafe-storage")
+            finally:
+                os.close(pinned)
+            self._check_storage()
+            try:
+                fcntl.flock(self._db_pin, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise NotesError("draft-in-use") from exc
             self._check_storage()
             self.db = sqlite3.connect(self.path, timeout=0.2, isolation_level=None)
             self._check_storage()
