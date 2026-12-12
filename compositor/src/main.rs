@@ -7,6 +7,7 @@
 mod a11y_dbus;
 mod a11y_keyboard;
 mod activation;
+mod app_icons;
 mod backend;
 mod cli;
 mod config;

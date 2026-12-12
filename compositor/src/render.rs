@@ -668,6 +668,7 @@ pub struct OverviewPaint {
     ids: [Id; 252],
     labels: crate::overview_text::Labels,
     skins: crate::overview_skin::Skins,
+    icons: crate::app_icons::AppIcons,
     // Fixed per-workspace slots: background, minimized badge, and two
     // identities per projected window (normal/selected).
     minimap_ids: [[Id; 2 + 2 * crate::overview::MINIMAP_WINDOWS]; 9],
@@ -678,6 +679,7 @@ pub struct OverviewPaint {
 impl Default for OverviewPaint {
     fn default() -> Self {
         Self { ids: std::array::from_fn(|_| Id::new()), labels: Default::default(), skins: Default::default(),
+            icons: Default::default(),
             minimap_ids: std::array::from_fn(|_| std::array::from_fn(|_| Id::new())),
             control_ids: std::array::from_fn(|_| std::array::from_fn(|_| Id::new())) }
     }
@@ -690,6 +692,13 @@ fn gallery_solid<R: Renderer + ImportAll + ImportMem + crate::render::rounded_cl
     if opacity <= 0.0 { return; }
     if let Some(rect) = preview_physical_rect(rect, scale) {
         elements.push(SolidColorRenderElement::new(id.clone(), rect, CommitCounter::default(), color * opacity, Kind::Unspecified).into());
+    }
+}
+
+#[cfg(test)]
+impl OverviewPaint {
+    fn with_icon_roots(roots: Vec<std::path::PathBuf>) -> Self {
+        Self { icons: crate::app_icons::AppIcons::with_roots(roots), ..Self::default() }
     }
 }
 
@@ -1009,6 +1018,41 @@ fn append_label<R>(
     }
 }
 
+/// Split a card's title row into an icon square and the remaining text row.
+/// Without room for a readable title beside it, the row is unchanged.
+fn card_title_layout(label: Rectangle<i32, Logical>) -> Option<(Rectangle<i32, Logical>, Rectangle<i32, Logical>)> {
+    const ICON: i32 = crate::app_icons::ICON_SIZE;
+    const GAP: i32 = 4;
+    const MIN_TEXT: i32 = 64;
+    let shift = ICON + GAP;
+    if label.size.h < 22 || label.size.w.checked_sub(shift)? < MIN_TEXT { return None; }
+    let icon = Rectangle::new((label.loc.x.checked_add(3)?, label.loc.y.checked_add((label.size.h - ICON) / 2)?).into(),
+        (ICON, ICON).into());
+    let text = Rectangle::new((label.loc.x.checked_add(shift)?, label.loc.y).into(), (label.size.w - shift, label.size.h).into());
+    Some((icon, text))
+}
+
+/// Card title with the application's icon when one is installed. A missing
+/// icon, an import failure or a narrow card keeps the plain title row.
+fn append_card_title<R>(
+    renderer: &mut R, elements: &mut Vec<SceneElement<R>>, paint: &OverviewPaint,
+    slot: usize, app_id: Option<&str>, text: &str, rect: Rectangle<i32, Logical>, scale: Scale<f64>, opacity: f32,
+) where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
+    let mut text_rect = rect;
+    if let (Some(app_id), Some((icon, shifted)), true) = (app_id, card_title_layout(rect), opacity > 0.0) {
+        if let Some(physical) = preview_physical_rect(icon, scale) {
+            let loc = physical.loc.to_f64();
+            let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+            if let Some(Ok(element)) = paint.icons.with_buffer(app_id, raster_scale, |buffer|
+                MemoryRenderBufferRenderElement::from_buffer(renderer, loc, buffer, Some(opacity), None, None, Kind::Unspecified)) {
+                elements.push(SceneElement::Label(element));
+                text_rect = shifted;
+            }
+        }
+    }
+    append_label(renderer, elements, paint, slot, text, text_rect, scale, opacity);
+}
+
 /// Fit a whole output into a workspace tile while preserving its aspect
 /// ratio. A 22px header remains available for the number and minimized marker.
 fn minimap_frame(area: Rectangle<i32, Logical>, tab: Rectangle<i32, Logical>) -> Option<Rectangle<i32, Logical>> {
@@ -1153,7 +1197,7 @@ where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRen
             let label_rect = Rectangle::new((inner.loc.x, inner.loc.y + inner.size.h - 24).into(), (inner.size.w, 22).into());
             if let Some(label) = view.label(*index) {
                 let label = if armed { format!("Close? Repeat within 4s / Esc: {label}") } else { label };
-                append_label(renderer, &mut decorations, paint, slot, &label, label_rect, scale, opacity);
+                append_card_title(renderer, &mut decorations, paint, slot, view.app_id(*index), &label, label_rect, scale, opacity);
             }
         }
         // Leave a highlighted placeholder at the source during a drag.
@@ -2883,6 +2927,78 @@ mod tests {
         let result = tracker.render_output(&mut renderer, &mut fb, 1, &changed,
             Color32F::new(0.0, 0.0, 0.0, 1.0)).unwrap();
         assert!(result.damage.is_some());
+    }
+
+    #[test]
+    fn pixman_card_title_draws_app_icon_beside_a_readable_title() {
+        use smithay::{backend::renderer::{element::Element as _, pixman::PixmanRenderer, Bind},
+            reexports::pixman::Image};
+        use crate::app_icons::tests::{png, DataDir};
+        let data = DataDir::new();
+        data.desktop("org.example.Editor", "example-editor");
+        data.write("icons/hicolor/48x48/apps/example-editor.png", &png(48, [255, 0, 0, 255]));
+        let paint = OverviewPaint::with_icon_roots(vec![data.0.clone()]);
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let scale = Scale::from(1.0);
+        let rect = Rectangle::new((20, 12).into(), (180, 22).into());
+
+        // No icon, no app ID or a narrow card: exactly today's title row.
+        let mut plain = Vec::new();
+        append_label(&mut renderer, &mut plain, &paint, 1, "Editor", rect, scale, 1.0);
+        assert_eq!(plain.len(), 1);
+        for app_id in [Some("org.example.Missing"), None] {
+            let mut row = Vec::new();
+            append_card_title(&mut renderer, &mut row, &paint, 1, app_id, "Editor", rect, scale, 1.0);
+            assert_eq!(row.len(), 1, "{app_id:?}");
+            assert_eq!(row[0].id(), plain[0].id());
+            assert_eq!(row[0].geometry(scale), plain[0].geometry(scale));
+        }
+        let narrow = Rectangle::new(rect.loc, (80, 22).into());
+        assert!(card_title_layout(narrow).is_none());
+        let mut row = Vec::new();
+        append_card_title(&mut renderer, &mut row, &paint, 2, Some("org.example.Editor"), "Editor", narrow, scale, 1.0);
+        assert_eq!(row.len(), 1);
+        assert_eq!(row[0].geometry(scale).size.w, 80);
+
+        let mut row = Vec::new();
+        append_card_title(&mut renderer, &mut row, &paint, 0, Some("org.example.Editor"), "Editor", rect, scale, 1.0);
+        assert_eq!(row.len(), 2);
+        let icon = row[0].geometry(scale);
+        let text = row[1].geometry(scale);
+        assert_eq!(icon, Rectangle::new((23, 14).into(), (18, 18).into()));
+        assert!(icon.loc.x + icon.size.w <= text.loc.x, "icon must not cover the title");
+        assert_eq!((text.loc.y, text.size.h), (12, 22));
+        assert_eq!(text.loc.x + text.size.w, 200, "title keeps the row's right edge");
+        assert!(text.size.w >= 64);
+        // Cached: the same texture identity on the next frame.
+        let mut again = Vec::new();
+        append_card_title(&mut renderer, &mut again, &paint, 0, Some("org.example.Editor"), "Editor", rect, scale, 1.0);
+        assert_eq!(again[0].id(), row[0].id());
+        assert_eq!(again[1].id(), row[1].id());
+
+        let size: Size<i32, Physical> = (220, 50).into();
+        let mut target: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888,
+            size.to_logical(1).to_buffer(1, Transform::Normal)).unwrap();
+        let mut tracker = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        let mut fb = renderer.bind(&mut target).unwrap();
+        let clear = Color32F::new(0.0, 0.0, 0.0, 1.0);
+        assert!(tracker.render_output(&mut renderer, &mut fb, 0, &row, clear).unwrap().damage.is_some());
+        let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+        let mapping = renderer.copy_framebuffer(&fb, region, Fourcc::Abgr8888).unwrap();
+        let pixels = renderer.map_texture(&mapping).unwrap();
+        let at = |x: i32, y: i32| &pixels[((y * size.w + x) * 4) as usize..((y * size.w + x) * 4 + 4) as usize];
+        assert_eq!(at(icon.loc.x + 9, icon.loc.y + 9), &[255, 0, 0, 255]);
+        let mut glyph_pixels = 0;
+        for y in 0..size.h {
+            for x in 0..size.w {
+                let p = at(x, y);
+                if p[0] > 0 && p[0] == p[1] && p[1] == p[2] {
+                    assert!(x >= text.loc.x && x < text.loc.x + text.size.w, "title pixel at {x},{y}");
+                    glyph_pixels += 1;
+                }
+            }
+        }
+        assert!(glyph_pixels > 20, "title remains visible beside the icon");
     }
 
     #[test]
