@@ -67,17 +67,6 @@ impl Released {
     fn note_wake(&mut self, at: Duration) {
         self.next_wake = Some(self.next_wake.map_or(at, |known| known.min(at)));
     }
-
-    pub fn merge(&mut self, other: Released) {
-        for client in other.clients {
-            if !self.clients.iter().any(|known| known.id() == client.id()) {
-                self.clients.push(client);
-            }
-        }
-        if let Some(at) = other.next_wake {
-            self.note_wake(at);
-        }
-    }
 }
 
 /// The frame being released for, when there is one.
