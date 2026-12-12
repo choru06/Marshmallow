@@ -434,8 +434,8 @@ Hyprland/Niri에서 작업 공간 배치를 기억한 뒤 **배치 이름 바꾸
 
 - 켜진 출력이 내장 패널 하나일 때만 돌립니다. 외부 모니터가 켜져 있으면 `skipped`/`several-outputs`를 내고 아무것도 바꾸지 않습니다.
 - 생성된 관리 세션에서만 돌리고, 수동 화면 변경이 출력 잠금을 쥐고 있으면(15초 확인 중) 2초 간격으로 최대 10번 다시 시도합니다.
-- 가속도계가 없거나 iio-sensor-proxy가 없으면 `unavailable`을 내고 기다립니다. 센서 서비스가 다시 시작되면 다시 요청합니다.
-- 셸은 회전 잠금이 꺼져 있을 때만 이 프로세스를 띄우고, 잠그면 멈춥니다. 표준 입력이 닫히거나 한 바이트가 오면 끝납니다.
-- 출력 기록은 `{"version":1,"kind":"auto-rotate","state":"watching|unavailable|rotated|skipped|failed",...}` 한 줄씩입니다.
+- 잠긴 상태로 시작합니다. 셸이 표준 입력에 `unlock` 줄을 쓰면 가속도계를 요청(`ClaimAccelerometer`)하고 방향을 따르며, `lock` 줄을 쓰면 요청을 풀고(`ReleaseAccelerometer`) 지금 회전을 그대로 둡니다. 잠긴 동안에는 센서를 켜지 않고 `HasAccelerometer`만 읽습니다. 표준 입력이 닫히면 끝납니다.
+- 가속도계가 없거나 iio-sensor-proxy가 없으면 `unavailable`을 냅니다. 분리형 기기처럼 나중에 생기거나 센서 서비스가 다시 시작되면 다시 확인합니다.
+- 출력 기록은 `{"version":1,"kind":"auto-rotate","state":"locked|watching|unavailable|rotated|skipped|failed",...}` 한 줄씩입니다.
 
 실제 가속도계가 달린 태블릿·2-in-1에서의 동작은 아직 확인하지 않았습니다. 단위 테스트는 방향 변환, 내장 패널 판정, 외부 모니터·비관리 세션·출력 잠금 경합, 확인 실패 시 되돌리기를 검사합니다.

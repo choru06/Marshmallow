@@ -144,3 +144,20 @@ fn other_compositors_use_their_own_rotation_commands() {
     let _ = attempt(&mut niri, &session("niri"), "90", free);
     assert_eq!(niri.runs[1], vec!["niri", "msg", "output", "eDP-1", "transform", "90"]);
 }
+
+#[test]
+fn the_shell_locks_and_unlocks_with_one_word_per_line() {
+    assert_eq!(command("lock"), Some(true));
+    assert_eq!(command("unlock\n"), Some(false));
+    for line in ["", "LOCK", "lock now", " unlock", "1"] {
+        assert_eq!(command(line), None, "{line}");
+    }
+}
+
+#[test]
+fn the_sensor_is_claimed_only_while_unlocked() {
+    assert_eq!(sensor_state(false, false), "unavailable");
+    assert_eq!(sensor_state(false, true), "unavailable");
+    assert_eq!(sensor_state(true, true), "locked");
+    assert_eq!(sensor_state(true, false), "watching");
+}

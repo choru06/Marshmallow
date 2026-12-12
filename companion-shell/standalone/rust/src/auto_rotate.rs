@@ -3,9 +3,10 @@
 //!
 //! Reads the accelerometer orientation from iio-sensor-proxy
 //! (`net.hadess.SensorProxy` on the system bus) and applies it with the same
-//! per-compositor output commands as `--outputctl`. The shell starts this
-//! process while its rotation lock is off and stops it when the lock is on,
-//! so the screen keeps whatever rotation it had when the lock was set.
+//! per-compositor output commands as `--outputctl`. The shell keeps this
+//! process running and writes `lock` or `unlock` lines to it. It starts
+//! locked; while locked it only reports whether there is an accelerometer
+//! and leaves the sensor unclaimed, so the screen keeps the rotation it had.
 //!
 //! It rotates only the built-in panel (eDP, LVDS or DSI), only while that
 //! panel is the one enabled output, only in a generated managed session, and
@@ -18,7 +19,7 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::{
     future,
-    io::{self, Read},
+    io::{self, BufRead},
     path::Path,
     thread,
     time::Duration,
@@ -147,24 +148,45 @@ fn state(mut value: Value) -> Value {
     value
 }
 
+/// One line from the shell: `lock` keeps the current rotation and releases
+/// the sensor, `unlock` follows the device again.
+pub(crate) fn command(line: &str) -> Option<bool> {
+    match line.trim_end_matches(['\r', '\n']) {
+        "lock" => Some(true),
+        "unlock" => Some(false),
+        _ => None,
+    }
+}
+
+/// What the shell is told about the sensor. The accelerometer is claimed
+/// (and so powered) only while this is `watching`.
+pub(crate) fn sensor_state(has_accelerometer: bool, locked: bool) -> &'static str {
+    match (has_accelerometer, locked) {
+        (false, _) => "unavailable",
+        (true, true) => "locked",
+        (true, false) => "watching",
+    }
+}
+
 async fn property(conn: &Connection, name: &str) -> zbus::Result<OwnedValue> {
     // Read the property directly, never from a potentially stale proxy cache.
     let proxy = Proxy::new(conn, SENSOR, SENSOR_PATH, PROPERTIES).await?;
     proxy.call("Get", &(SENSOR, name)).await
 }
 
-/// Claims the accelerometer. `false` when there is none.
-async fn claim(conn: &Connection) -> zbus::Result<bool> {
-    time::timeout(QUERY_LIMIT, async {
-        if !bool::try_from(property(conn, "HasAccelerometer").await?)? {
-            return Ok(false);
-        }
+/// Reading the property also starts the D-Bus activated service.
+async fn has_accelerometer(conn: &Connection) -> bool {
+    let read = async { bool::try_from(property(conn, "HasAccelerometer").await?).map_err(zbus::Error::from) };
+    matches!(time::timeout(QUERY_LIMIT, read).await, Ok(Ok(true)))
+}
+
+async fn sensor_call(conn: &Connection, method: &str) -> bool {
+    let call = async {
         let sensor = Proxy::new(conn, SENSOR, SENSOR_PATH, SENSOR).await?;
-        sensor.call::<_, _, ()>("ClaimAccelerometer", &()).await?;
-        Ok(true)
-    })
-    .await
-    .map_err(|_| zbus::Error::Failure("sensor service timed out".into()))?
+        let reply: () = sensor.call(method, &()).await?;
+        Ok::<_, zbus::Error>(reply)
+    };
+    matches!(time::timeout(QUERY_LIMIT, call).await, Ok(Ok(())))
 }
 
 async fn orientation(conn: &Connection) -> Option<&'static str> {
@@ -184,28 +206,46 @@ async fn watch(
     conn: &Connection,
     session: Session,
     emit: fn(&Value) -> io::Result<()>,
-    mut cancel: tokio::sync::oneshot::Receiver<()>,
+    mut commands: tokio::sync::mpsc::UnboundedReceiver<bool>,
 ) -> io::Result<u8> {
-    // Subscribe before claiming so no change between them is lost. A
+    // Subscribe before the first read so no change between them is lost. A
     // restarted sensor service forgets claims, so owner changes reclaim.
     let (owner_rule, change_rule) = rules().map_err(io::Error::other)?;
     let mut owners = MessageStream::for_match_rule(owner_rule, conn, Some(16)).await.map_err(io::Error::other)?;
     let mut changes = MessageStream::for_match_rule(change_rule, conn, Some(64)).await.map_err(io::Error::other)?;
 
+    // Locked until the shell says otherwise: a stale or missing setting
+    // never turns the screen.
+    let mut locked = true;
     let mut claimed = false;
+    let mut reported = "";
     let mut wanted: Option<&'static str> = None;
     let mut due: Option<Instant> = None;
     let mut retries = 0u8;
-    let mut reclaim = true;
+    let mut recheck = true;
     loop {
-        if reclaim {
-            reclaim = false;
-            claimed = claim(conn).await.unwrap_or(false);
-            emit(&state(json!({"state": if claimed { "watching" } else { "unavailable" }})))?;
-            // A fresh claim may report an orientation the device already had.
-            wanted = None;
-            retries = 0;
-            due = claimed.then(Instant::now);
+        if recheck {
+            recheck = false;
+            let has = has_accelerometer(conn).await;
+            let claim = has && !locked;
+            if claim && !claimed {
+                claimed = sensor_call(conn, "ClaimAccelerometer").await;
+                // Follow the orientation the device already has.
+                wanted = None;
+                retries = 0;
+                due = claimed.then(Instant::now);
+            } else if !claim && claimed {
+                claimed = false;
+                sensor_call(conn, "ReleaseAccelerometer").await;
+            }
+            if !claimed {
+                due = None;
+            }
+            let state = if claim && !claimed { "unavailable" } else { sensor_state(has, locked) };
+            if state != reported {
+                reported = state;
+                emit(&self::state(json!({"state": state})))?;
+            }
         }
         let wait = due;
         let deadline = async move {
@@ -216,23 +256,31 @@ async fn watch(
         };
         tokio::select! {
             biased;
-            _ = &mut cancel => return Ok(0),
+            command = commands.recv() => {
+                // EOF: the shell exited or no longer wants this helper.
+                let Some(lock) = command else { return Ok(0) };
+                if lock != locked {
+                    locked = lock;
+                    recheck = true;
+                }
+            }
             change = owners.next() => {
                 if change.is_none() { return Ok(1) }
-                reclaim = true;
+                // A new service owner holds no claim from us.
+                claimed = false;
+                recheck = true;
             }
             change = changes.next() => {
                 if change.is_none() { return Ok(1) }
-                if !claimed {
-                    // HasAccelerometer can turn true later, as on a detachable.
-                    reclaim = true;
-                    continue;
-                }
-                let now = orientation(conn).await;
-                if now.is_some() && now != wanted {
-                    wanted = now;
-                    retries = 0;
-                    due = Some(Instant::now() + SETTLE);
+                // HasAccelerometer can change too, as on a detachable.
+                recheck = true;
+                if claimed {
+                    let now = orientation(conn).await;
+                    if now.is_some() && now != wanted {
+                        wanted = now;
+                        retries = 0;
+                        due = Some(Instant::now() + SETTLE);
+                    }
                 }
             }
             () = deadline => {
@@ -263,11 +311,17 @@ pub fn run(args: &[String], emit: fn(&Value) -> io::Result<()>) -> io::Result<u8
     if !session.standalone {
         return Ok(2);
     }
-    let (stop, cancel) = tokio::sync::oneshot::channel();
+    let (send, commands) = tokio::sync::mpsc::unbounded_channel();
     thread::spawn(move || {
-        // EOF (the shell exits or sets the rotation lock) or any byte stops.
-        let _ = io::stdin().read(&mut [0u8; 1]);
-        let _ = stop.send(());
+        // EOF ends the helper; unknown lines are ignored.
+        for line in io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if let Some(lock) = command(&line) {
+                if send.send(lock).is_err() {
+                    break;
+                }
+            }
+        }
     });
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
@@ -278,7 +332,7 @@ pub fn run(args: &[String], emit: fn(&Value) -> io::Result<()>) -> io::Result<u8
                 return Ok(1);
             }
         };
-        watch(&conn, session, emit, cancel).await
+        watch(&conn, session, emit, commands).await
     })
 }
 
