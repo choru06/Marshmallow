@@ -72,7 +72,7 @@ compositor/
 | 기본 | `wl_compositor` 5, `wl_subcompositor` 1, `wl_shm` 2, `wl_output` 4, `zxdg_output_manager_v1` 3, `wl_seat` 9(키보드·포인터·터치), `zwp_linux_dmabuf_v1` 5(winit와 GLES headless·네이티브 KMS, 렌더 노드를 찾으면 기본 피드백 포함) |
 | 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(앱이 요청한 모드를 따름, 요청이 없으면 `decoration_mode` 기본값인 클라이언트 장식, [창 장식](#창-장식-모드-협상) 참고), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1, `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1 |
 | 클립보드 | `wl_data_device_manager` 3, `zwp_primary_selection_device_manager_v1` 1, `zwlr_data_control_manager_v1` 2, `ext_data_control_manager_v1` 1 |
-| 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_cursor_shape_manager_v1` 2, `wp_linux_drm_syncobj_manager_v1` 1(GLES 렌더러의 DRM 렌더 노드가 timeline syncobj와 syncobj eventfd를 지원할 때만, [explicit sync](#explicit-sync-linux-drm-syncobj-v1) 참고) |
+| 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_fifo_manager_v1` 1·`wp_commit_timing_manager_v1` 1([프레임 장벽](#fifo와-commit-timing) 참고), `wp_cursor_shape_manager_v1` 2, `wp_linux_drm_syncobj_manager_v1` 1(GLES 렌더러의 DRM 렌더 노드가 timeline syncobj와 syncobj eventfd를 지원할 때만, [explicit sync](#explicit-sync-linux-drm-syncobj-v1) 참고) |
 | 포인터 | `zwp_relative_pointer_manager_v1` 1, `zwp_pointer_constraints_v1` 1(위치 잠금·영역 제한, [동작·검증 범위](COMPOSITOR-RUNTIME-QUALITY.ko.md)) |
 | 입력기 | `zwp_text_input_manager_v3` 1, `zwp_text_input_manager_v1` 1([Chrome·Electron용 연결](COMPOSITOR-TEXT-INPUT-V1.ko.md)), `zwp_input_method_manager_v2` 1, `zwp_virtual_keyboard_manager_v1` 1, `zwp_keyboard_shortcuts_inhibit_manager_v1` 1 |
 | 작업 공간 | `ext_workspace_manager_v1` 1, `marshmallow_window_workspace_manager_v1` 1, `marshmallow_group_control_v1` 5(`snap_group_session`·`snap_group_control`을 켜고 `--config` 없이 실행했을 때만) |
@@ -80,7 +80,7 @@ compositor/
 | 입력 장치 | `zwp_pointer_gestures_v1` 3(스와이프·핀치·홀드, [`client_gestures.rs`](../compositor/src/client_gestures.rs)), `zwp_tablet_manager_v2` 1 |
 | 화면·출력 | `ext_background_effect_manager_v1` 1(`[appearance] blur_enabled`가 켜져 있을 때만), `zwlr_screencopy_manager_v1` 3(SHM, GLES 렌더러에서는 dmabuf도, 회전 출력 포함, `copy_with_damage`는 변경이 생길 때까지 대기, [동작 범위](research/SCREENCOPY-DAMAGE-TRANSFORM.ko.md)), `ext_output_image_capture_source_manager_v1` 1·`ext_foreign_toplevel_image_capture_source_manager_v1` 1·`ext_image_copy_capture_manager_v1` 1(출력 단위와 창 단위, SHM과 GLES 렌더러의 dmabuf, 변경이 생길 때까지 대기, 잠금 중 대기, 신뢰된 클라이언트만, [동작 범위](research/SCREENCOPY-DAMAGE-TRANSFORM.ko.md#ext-image-copy-capture-후속)), `zwlr_gamma_control_manager_v1` 1(Night Light), `zwlr_output_manager_v1` 4(모드·배율·변환·위치·VRR `adaptive_sync`), `zwlr_output_power_manager_v1` 1(DPMS 전환을 지원하는 KMS 스캔아웃 출력에서만, winit에는 없음), `zwlr_foreign_toplevel_manager_v1` 3 |
 
-**광고하지 않는 것:** `fifo`·`commit-timing`(장벽 신호 처리 전에는 클라이언트를 멈출 수 있음), `linux-drm-syncobj`(Pixman headless·Mesa 소프트웨어 EGL처럼 DRM 렌더 노드가 없거나 지원하지 않을 때). XWayland는 컴포지터 내장이 아니라 선택 사항인 외부 `xwayland-satellite` 프로세스를 감독하는 방식이며(`--xwayland-satellite` 또는 `[xwayland]` 설정, 기본 꺼짐), X11 클라이언트는 이 프로세스가 일반 Wayland 클라이언트로 접속해 제공합니다.
+**광고하지 않는 것:** `linux-drm-syncobj`(Pixman headless·Mesa 소프트웨어 EGL처럼 DRM 렌더 노드가 없거나 지원하지 않을 때). XWayland는 컴포지터 내장이 아니라 선택 사항인 외부 `xwayland-satellite` 프로세스를 감독하는 방식이며(`--xwayland-satellite` 또는 `[xwayland]` 설정, 기본 꺼짐), X11 클라이언트는 이 프로세스가 일반 Wayland 클라이언트로 접속해 제공합니다.
 
 중첩 호스트의 위치 이벤트는 잠금 중 이전 호스트 위치와의 차이로 전달합니다.
 호스트 창 경계와 호스트 가속의 영향을 받으며, raw libinput 입력이나 무한 시점 회전을
@@ -289,6 +289,24 @@ NVIDIA 독점 드라이버처럼 dmabuf에 implicit fence를 달지 않는 드�
   현재 Smithay main도 같음). 앱이 버퍼를 다시 쓰는 시점은 다음 버퍼가 커밋된 뒤이므로 보통 문제가 없지만,
   실기기에서 확인하지 않았습니다. 향후 직접 스캔아웃은 KMS가 버퍼를 놓을 때까지 `Buffer` 참조를 쥐면
   같은 release 경로를 씁니다.
+
+### fifo와 commit-timing
+
+Mesa의 Vulkan·EGL처럼 `wp_fifo_v1`을 쓰는 앱은 커밋마다 "이전 장벽이 풀릴 때까지 이 커밋을 미뤄 달라"고
+요청하고, `wp_commit_timing_v1`을 쓰는 앱은 커밋에 화면에 나올 목표 시각을 붙입니다. Smithay 0.7이
+관리 모드로 해당 커밋을 붙잡고, 언제 풀지는 [`frame_barriers.rs`](../compositor/src/frame_barriers.rs)가 정합니다.
+
+- **프레임마다:** 한 출력이 프레임을 제출하면(손상이 없어도 frame callback을 보내는 같은 자리) 그 출력이 주
+  스캔아웃 출력인 표면의 fifo 장벽을 풀고, 다음 프레임이 목표 시각에 더 가까운 타이밍 커밋을 풉니다.
+  KMS는 page flip이 끝나야 다음 프레임을 그리므로 실제로는 vblank 간격입니다.
+- **보이지 않는 표면:** 다른 작업 공간의 창, 개요에서 가려진 타일, 꺼지거나 일시 중지된 화면에 있는 표면은
+  frame callback과 같이 1초에 한 번만 풉니다. 장벽을 세운 커밋이 들어오면 1초 뒤 깨어나는 타이머를 걸어,
+  화면이 그려지지 않아도 장벽이 영원히 남지 않습니다.
+- **목표 시각:** 미래 시각을 붙인 커밋이 들어오면 목표보다 두 프레임 앞서 깨어나 한 프레임을 그리게 하므로,
+  화면이 가만히 있어도 커밋이 적용됩니다.
+- **한계:** 목표 시각 정확도와 실제 Vulkan 앱(FIFO 표시 모드)의 프레임 간격은 실기기에서 확인하지 않았습니다.
+  보조 출력은 그 출력에 그릴 것이 생길 때만 프레임을 그리므로, 그 출력에만 있는 fifo 앱은 커밋 자체가 만드는
+  다시 그리기로 진행합니다.
 
 ## 검증 현황과 한계
 

@@ -325,7 +325,8 @@ impl State {
         self.needs_redraw |= animation_pending;
 
         // Frame callbacks are due even when nothing was damaged, otherwise
-        // clients waiting for one would stall.
+        // clients waiting for one would stall. So are fifo barriers.
+        let released;
         {
             // Reconstruct the same scene for both output attribution and callbacks.
             // The mutable backend borrow has ended; no client event interleaves.
@@ -338,6 +339,8 @@ impl State {
                 Some(render::take_presentation_feedback(&scene, states))
             } else { None };
             render::send_frames(&scene, time);
+            let period = output_period(scene.output).unwrap_or(Duration::from_micros(16_667));
+            released = render::release_frame_barriers(&scene, time, period);
             if let Some(mut feedback) = feedback {
                 let refresh = self.presentation_refresh();
                 if let Backend::Headless(backend) = &mut self.backend {
@@ -351,6 +354,7 @@ impl State {
                 }
             }
         }
+        self.finish_barrier_release(released);
         if let Some(mark) = mark {
             if !matches!(&self.backend, Backend::Headless(backend) if backend.is_kms()) {
                 self.frame_stats.presented(&primary_name, mark, Presented::Submitted);
@@ -1142,6 +1146,9 @@ impl State {
             }
         }
         render::send_frames(&scene, time);
+        let period = output_period(scene.output).unwrap_or(Duration::from_micros(16_667));
+        let released = render::release_frame_barriers(&scene, time, period);
+        self.finish_barrier_release(released);
         if let Err(err) = headless::ensure_watchdog(self) {
             self.fail_kms(&err);
             return;

@@ -128,6 +128,7 @@ impl CompositorHandler for State {
         // explicit sync the commit's acquire point is the readiness signal;
         // otherwise the dmabuf's implicit fences are.
         add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
+            state.watch_timed_commit(surface);
             let (dmabuf, acquire_point) = with_states(surface, |data| {
                 let acquire_point = data
                     .cached_state
@@ -208,6 +209,7 @@ impl CompositorHandler for State {
         self.handle_xdg_commit(surface);
         self.handle_layer_commit(surface);
         self.handle_resize_commit(surface);
+        self.watch_fifo_barrier(surface);
         if self.lock.is_locked() && self.lock_surfaces_by_output().any(|(_, root)| root == surface) {
             self.update_focus();
             self.refresh_workspace_pointer();
