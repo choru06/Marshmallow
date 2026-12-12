@@ -76,10 +76,10 @@
 | 번호 | 우선 | 사용자 기능 | 상태와 근거 | 완료 기준 |
 | --- | --- | --- | --- | --- |
 | 12 | P0 | 모니터 연결·분리 | 조건부 · [네이티브 출력](../compositor/src/native_session.rs)과 [창 대피](../compositor/src/shell/output_evacuation.rs)는 같은 GPU 기준 | 케이블 분리 시 창·패널·포인터가 남은 화면으로 이동. 재연결 후 조작 가능 |
-| 13 | P0 | 화면 변경 확인과 자동 원복 | 부분 · [출력 제어](../companion-shell/standalone/rust/src/output_control.rs)는 관리 세션·단일 활성 출력 제약 및 15초 확인 절차 | 일반 로그인에서도 변경 전 검사. 무응답·셸 장애·부분 실패 시 보이는 설정으로 복구 |
+| 13 | P0 | 화면 변경 확인과 자동 원복 | 부분 · [출력 제어](../companion-shell/standalone/rust/src/output_control.rs)는 관리 세션 제약 및 15초 확인 절차. Marshmallow 컴포지터는 여러 활성 출력 중 고른 한 출력만 바꾸고 원복하며, 다른 백엔드는 단일 활성 출력 제약 유지 | 일반 로그인에서도 변경 전 검사. 무응답·셸 장애·부분 실패 시 보이는 설정으로 복구 |
 | 14 | P1 | 화면 배치·복제·주 화면 | 부분 · [자동 확장](../compositor/src/backend/mod.rs) 기반. 복제·주 화면 선택을 한곳에서 하는 UI 미확인 | 왼쪽·위쪽 배치와 발표용 복제를 선택하고 포인터 경계와 창 위치 일치 |
-| 15 | P1 | 해상도·주사율·모니터별 기억 | 부분 · [출력 관리](../compositor/src/handlers/output_management.rs)로 모드 변경 가능. [시작 시 적용](../compositor/src/output_config.rs)은 별도 제약 | 지원 모드만 표시하고 확인한 설정을 같은 모니터 재연결·재로그인 후 복원 |
-| 16 | P1 | 혼합 배율·회전 | 부분 · [출력별 배율](../compositor/src/output_config.rs)과 [입력 변환](../compositor/src/input_mapping.rs) 구현. 셸 편집 범위 제한 | 내장 150%와 외부 100% 사이로 창 이동 후 글자·팝업·캡처·터치 좌표 일치 |
+| 15 | P1 | 해상도·주사율·모니터별 기억 | 부분 · [출력 관리](../compositor/src/handlers/output_management.rs)로 모드 변경 가능. 제어 센터는 출력이 알린 모드만 15초 확인 절차로 선택(Marshmallow 컴포지터). 모니터별 기억과 [시작 시 적용](../compositor/src/output_config.rs)은 별도 제약 | 지원 모드만 표시하고 확인한 설정을 같은 모니터 재연결·재로그인 후 복원 |
+| 16 | P1 | 혼합 배율·회전 | 부분 · [출력별 배율](../compositor/src/output_config.rs)과 [입력 변환](../compositor/src/input_mapping.rs) 구현. 제어 센터에서 출력별 배율·회전 편집(Marshmallow 컴포지터) | 내장 150%와 외부 100% 사이로 창 이동 후 글자·팝업·캡처·터치 좌표 일치 |
 | 17 | P1 | 밝기·야간 색온도 | 조건부 · [밝기 키](../laptop.py)와 [야간 모드](../companion-shell/standalone/NightLightLogic.js)는 외부 도구와 감마 지원에 의존 | 미지원 출력은 이유 표시. 시간대 전환·절전 복귀·끄기 후 원래 색상 확인 |
 | 18 | P2 | 하이브리드 GPU와 외부 포트 | 부분 · [패널 우선 선택](LAPTOP.ko.md)은 있으나 카드가 다른 출력의 동시 사용은 제한 | 연결할 수 없는 포트와 이유를 먼저 알리고 내장 화면 유지. 다중 카드 지원은 별도 검증 |
 | 19 | P2 | 가변 주사율·HDR·색상 프로필 | 부분 · [VRR 제어](../compositor/src/backend/output_features.rs)는 조건부. HDR·ICC 일괄 설정 경로 미확인 | 실제 적용 상태와 지원 여부를 구분하고 실패 시 일반 주사율·SDR로 복귀 |

@@ -1275,14 +1275,86 @@ function profileShortcutMap(raw) {
 
 // Staging never invents a setting. Omit unchanged options (including an
 // existing scale outside the GUI's selectable range) from the helper command.
-function displayChange(original,scale,rotation) {
+// A mode is only ever one the output itself advertised in the preview.
+function displayChange(original,scale,rotation,mode) {
     const rotations=["normal","90","180","270"], scales=[1,1.25,1.5,1.75,2,2.5,3];
     if (!original || typeof original.name!=="string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(original.name)
             || !Number.isFinite(original.scale) || original.scale<0.5 || original.scale>4
             || !rotations.includes(original.rotation) || !rotations.includes(rotation)
             || !Number.isFinite(scale) || (scale!==original.scale && !scales.includes(scale))) return null;
+    const modeChanged=mode!==undefined && mode!==null && mode!==original.mode;
+    if (modeChanged && (typeof mode!=="string" || !displayModeText(mode) || !Array.isArray(original.modes)
+            || !original.modes.includes(mode) || typeof original.mode!=="string")) return null;
     const args=[];
+    if (modeChanged) args.push("--mode",mode);
     if (scale!==original.scale) args.push("--scale",String(scale));
     if (rotation!==original.rotation) args.push("--rotation",rotation);
-    return args.length ? {scale:scale,rotation:rotation,args:args} : null;
+    if (!args.length) return null;
+    const change={scale:scale,rotation:rotation,args:args};
+    if (modeChanged) change.mode=mode;
+    return change;
+}
+
+// `WxH@R` exactly as the helper reports it; R keeps wlr-randr's digits.
+function displayModeText(mode) {
+    const match=typeof mode==="string" && mode.length<=32 ? /^(\d{1,5})x(\d{1,5})@(\d{1,3}(?:\.\d{1,6})?)$/.exec(mode) : null;
+    if (!match) return null;
+    const width=Number(match[1]), height=Number(match[2]), refresh=Number(match[3]);
+    if (width<1 || height<1 || width>65535 || height>65535 || !(refresh>0 && refresh<1000)) return null;
+    return {width:width,height:height,refresh:refresh,refreshText:match[3]};
+}
+
+function displayLabelText(value) {
+    return typeof value==="string" && value.length>0 && value.length<=128
+        && !/[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(value) ? value : "";
+}
+
+// One preview row, or null. Mode details are optional: a row without a
+// current mode among its advertised modes offers only scale and rotation.
+function displayOutputRow(row) {
+    if (!row || typeof row.name!=="string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(row.name)
+            || typeof row.scale!=="number" || !Number.isFinite(row.scale) || row.scale<0.5 || row.scale>4
+            || !["normal","90","180","270"].includes(row.rotation)) return null;
+    const result={name:row.name,scale:row.scale,rotation:row.rotation,make:displayLabelText(row.make),
+        model:displayLabelText(row.model),mode:null,modes:[]};
+    const modes=Array.isArray(row.modes) && row.modes.length<=256 ? row.modes : [];
+    if (typeof row.mode==="string" && modes.includes(row.mode) && modes.every(mode=>displayModeText(mode))
+            && new Set(modes).size===modes.length) {
+        result.mode=row.mode;
+        result.modes=modes.slice();
+    }
+    return result;
+}
+
+// The editable outputs of one preview, or null when any row is unusable:
+// the expected-state token covers every row, so none may be dropped.
+function displayPreviewRows(value) {
+    if (!value || value.canApply!==true || !Array.isArray(value.outputs) || value.outputs.length<1
+            || value.outputs.length>16 || typeof value.expectedState!=="string" || !/^[a-f0-9]{64}$/.test(value.expectedState)) return null;
+    const rows=value.outputs.map(displayOutputRow);
+    if (rows.some(row=>!row) || new Set(rows.map(row=>row.name)).size!==rows.length) return null;
+    if (value.canChangeMode!==true) for (const row of rows) { row.mode=null; row.modes=[]; }
+    return rows;
+}
+
+// Mode choices in the order the output advertised them. Refresh rates are
+// rounded for reading unless two choices of one size would read the same.
+function displayModeChoices(row) {
+    if (!row || !Array.isArray(row.modes) || row.modes.length<2) return [];
+    const parsed=row.modes.map(mode=>({mode:mode,text:displayModeText(mode)})).filter(item=>item.text);
+    const short=item=>String(Math.round(item.text.refresh*100)/100);
+    const full=item=>item.text.refreshText.replace(/(\.\d*?)0+$/,"$1").replace(/\.$/,"");
+    return parsed.map(item=>{
+        const clash=parsed.some(other=>other!==item && other.text.width===item.text.width
+            && other.text.height===item.text.height && short(other)===short(item));
+        return {mode:item.mode,current:item.mode===row.mode,
+            label:item.text.width+" × "+item.text.height+" · "+(clash ? full(item) : short(item))+" Hz"};
+    });
+}
+
+// The name to pick a screen by: its number and connector, then its maker.
+function displayOutputTitle(row,number) {
+    if (!row) return "";
+    const detail=[row.make,row.model].filter(Boolean).join(" ");
+    return (number ? number+" · " : "")+row.name+(detail ? " · "+detail : "");
 }
