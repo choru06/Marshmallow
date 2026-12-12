@@ -328,6 +328,17 @@ Wi-Fi가 연결되어도 NetworkManager의 기존 호스트 전체 연결성 관
 
 독립 설치 번들은 네이티브 앱 코드·QML·디자인 토큰을 포함합니다. 배포판 시스템 Python(/usr/bin/python3)의 PySide6 Qt Quick/Controls2 런타임은 별도 준비해야 합니다. `python3 touch_session.py install --standalone --task-manager --apply`로 관리 런처를 선택적으로 설치하고, 기존 update/remove/recover로 관리합니다. 기존 독립 설치는 update 후 해당 install 옵션을 추가하세요. 수동 등록 및 수정된 런처는 보존되며 Plasma 번들은 변경하지 않습니다. 실행 중인 네이티브 앱은 종료 후 설치 변경을 적용하세요. 자세한 의존성과 제한: [네이티브 앱 README](../apps/native/README.ko.md).
 
+### 시스템·펌웨어 업데이트 상태 조회 (읽기 전용)
+
+`marshmallow-daemon --helper system-updates`는 배포판 패키지(PackageKit)와 펌웨어(fwupd)의 업데이트 상태를 JSON 한 줄(`{"ok":true,"value":{"schemaVersion":1,...}}`)로 출력합니다([OS-03·36](MODERN-OS-FOUNDATION.ko.md)). 셸 번들 갱신([UPDATES.ko.md](UPDATES.ko.md))과는 별개이며, 아직 셸 화면은 없습니다.
+
+- `packages`: 백엔드 이름·PackageKit 버전, 마지막 캐시 갱신 후 경과 시간(`cacheAgeSeconds`, 기록이 없으면 null), `GetUpdates` 결과의 개수와 종류별 집계(security·bugfix·enhancement·important·critical·low·normal·blocked), 중요도순 최대 200개 행(이름·버전·아키텍처·종류·심각도), 오프라인 업데이트 준비·예약 상태(`offline`). 보류(blocked) 항목은 개수에서 뺍니다.
+- `firmware`: fwupd 버전, 서명 검증 없는 펌웨어 거부 여부(`onlyTrusted`), 새 릴리스가 있는 장치별 현재·새 버전, 긴급도, 원격 저장소 이름(`lvfs` 등), fwupd가 확인한 페이로드·메타데이터 서명(`trusted`), 차단 여부, AC 전원 필요·배터리 기준, 재부팅·종료 필요, 현재 전원으로 진행 가능한지(`power`: ok·connect-ac·battery-low), 재부팅을 기다리는 펌웨어(`pendingReboot`).
+- `power`: UPower의 AC·배터리 여부와 배터리 잔량. `reboot`: `/run/reboot-required`(Debian·Ubuntu), 예약된 오프라인 업데이트, 대기 중인 펌웨어 중 보고된 이유. `pending: false`는 "보고된 이유 없음"이며 재부팅이 필요 없다는 보증이 아닙니다.
+- 각 부분의 `state`는 `updates-available`, `up-to-date`, `unavailable`(서비스·인터페이스 없음), `permission-denied`, `timeout`, `failed`(서비스 오류 번호가 있으면 `serviceError`) 중 하나입니다. 한 서비스가 느리거나 없어도 다른 부분은 따로 답합니다. 전체는 약 25초 안에 끝나며 셸의 45초 제한보다 짧습니다.
+
+캐시 갱신(`RefreshCache`), 다운로드, 설치, 예약은 하지 않습니다. PackageKit에는 `cache-age` 최댓값, `background=true`, `interactive=false` 힌트를 주어 네트워크와 인증 창을 쓰지 않게 하지만, 캐시가 아예 없는 백엔드는 첫 조회에서 메타데이터를 받을 수 있습니다. 시간 초과 시 이 조회가 만든 트랜잭션만 취소합니다. 요청할 때마다 PackageKit·fwupd를 D-Bus 활성화하므로 셸이 주기적으로 부르지 말고 사용자가 열 때만 부릅니다. 저장소 이름, 장치 ID·시리얼, 머신 ID, 경로, 오류 문구는 출력하지 않습니다. 열거형 값(PackageKit `PkInfoEnum`·역할 번호, fwupd 장치·문제·릴리스 플래그)은 각 프로젝트의 공개 헤더 기준이며, 실제 PackageKit 백엔드(dnf·apt 등)와 fwupd 장치에서의 결과는 아직 확인하지 않았습니다. 해석 로직은 `system_updates_tests.rs` 단위 테스트로 검사합니다.
+
 ## 반복 시작 실패 보호 및 진단 전용 안전 모드 (OS-08 1단계)
 
 독립 셸의 `standalone/start.sh --run`은 현재 사용자 소유 Wayland 소켓의 식별자를 기준으로 같은 세션의 시작 요청을 직렬화합니다. 30초 이내 비정상 종료가 최근 120초 동안 3번 발생하면 다음 일반 실행은 종료 코드 76으로 거절합니다. 정상 종료, 의도적인 HUP/INT/TERM 종료 및 30초를 초과한 실행은 초기 실패 연속 기록을 해제합니다. 120초가 지난 실패 기록은 다음 조회에서 제외됩니다. 자동 재시작하지 않습니다.
