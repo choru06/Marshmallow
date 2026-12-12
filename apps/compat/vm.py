@@ -182,7 +182,7 @@ def copy_disk(source, destination):
                     warning="디스크만 복제했습니다. 메모리, NVRAM, TPM 상태는 포함하지 않습니다.")
 
 
-def copy_pinned_disk(source, destination, fd, evidence):
+def copy_pinned_disk(source, destination, fd, evidence, *, on_published=None):
     """Internal helper: caller holds exclusive disk flock for the entire copy."""
     fmt = disk_format(source)
     if disk_format(destination) != fmt or source == destination:
@@ -197,8 +197,9 @@ def copy_pinned_disk(source, destination, fd, evidence):
     if fmt == "qcow2":
         args += ["-o", QCOW_OPTIONS]
     args += [f"/proc/self/fd/{fd}", "image"]
+    receipt_callback = {} if on_published is None else {"on_published": on_published}
     return publish_image(Path(destination), fmt, args, size,
-                         source_fd=fd, verify_source=verify)
+                         source_fd=fd, verify_source=verify, **receipt_callback)
 
 
 def block_node(name, number, read_only, fmt="raw"):
