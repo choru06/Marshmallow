@@ -162,6 +162,47 @@ class HostCommitTests(unittest.TestCase):
         self.clipboard.image.assert_not_called()
         self.assertEqual([entry.id for entry in self.host._history.items], [self.old])
 
+    def test_clear_all_approval_rejects_replacement_and_replay(self):
+        generation = self.host.clipboardGeneration
+        self.assertTrue(self.host.pinClipboard(self.old, True))
+        self.assertTrue(self.host.clearClipboardHistoryIfCurrent(generation))
+        self.assertEqual(self.host.clipboardDetail(self.old), {})
+        self.mime.text.return_value = 'replacement'
+        fresh = self.host.captureClipboard()
+        self.assertTrue(fresh)
+        self.host.historyCleared.reset_mock()
+        self.host.historyChanged.reset_mock()
+        self.host._timer.reset_mock()
+        self.assertFalse(self.host.clearClipboardHistoryIfCurrent(generation))
+        self.assertEqual(self.host.clipboardDetail(fresh)['text'], 'replacement')
+        self.host.historyCleared.emit.assert_not_called()
+        self.host.historyChanged.emit.assert_not_called()
+        self.host._timer.stop.assert_not_called()
+        self.clipboard.setText.assert_not_called()
+        self.clipboard.setImage.assert_not_called()
+
+    def test_clear_all_approval_expiry_before_commit(self):
+        generation = self.host.clipboardGeneration
+        self.now = 900
+        self.assertFalse(self.host.clearClipboardHistoryIfCurrent(generation))
+        self.assertEqual(self.host._history.expirations, 1)
+        self.assertEqual(self.host._history.items, [])
+        self.host.historyCleared.emit.assert_called_once_with()
+        self.assertFalse(self.host.clearClipboardHistoryIfCurrent(self.host.clipboardGeneration))
+
+    def test_clear_all_approval_expiry_reentrant_capture(self):
+        generation = self.host.clipboardGeneration
+        self.now = 900
+        self.mime.text.return_value = 'new session'
+        fresh = []
+        self.host.historyCleared.emit.side_effect = lambda: fresh.append(self.host.captureClipboard())
+        self.assertFalse(self.host.clearClipboardHistoryIfCurrent(generation))
+        self.assertEqual(len(fresh), 1)
+        self.assertTrue(fresh[0])
+        self.assertEqual(self.host.clipboardDetail(fresh[0])['text'], 'new session')
+        self.assertEqual(self.host.clipboardSeconds, 900)
+        self.host.historyCleared.emit.assert_called_once_with()
+
     def test_keep_pinned_publishes_once_and_rejects_stale_approval(self):
         self.assertTrue(self.host.pinClipboard(self.old, True))
         self.mime.text.return_value = 'private temporary'

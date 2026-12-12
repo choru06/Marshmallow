@@ -649,6 +649,45 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.host.clipboardDetail(pinned), {})
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_clipboard_clear_confirmation_cannot_delete_replacement_session(self):
+        from PySide6.QtCore import QMimeData, QObject, QMetaObject
+
+        class FixtureClipboard:
+            def __init__(self):
+                self.mime = QMimeData()
+                self.mime.setText("first session")
+            def mimeData(self):
+                return self.mime
+
+        clipboard = FixtureClipboard()
+        now = [0]
+        self.load("clipboard", clipboard=clipboard, clipboard_clock=lambda: now[0])
+        self.window.resize(960, 740)
+        QTest.qWait(60)
+        self.click("clipCapture")
+        self.click("confirmButton")
+        self.click("clipClear")
+        dialog = self.window.findChild(QObject, "clipClearDialog")
+        self.assertIsNotNone(dialog)
+        self.assertTrue(self.item("confirmButton").isEnabled())
+        now[0] = 900
+        # A new explicit capture after expiry is not part of the old approval.
+        clipboard.mime.setText("replacement session")
+        fresh = self.host.captureClipboard()
+        self.assertTrue(fresh)
+        QTest.qWait(60)
+        self.assertFalse(self.item("confirmButton").isEnabled())
+        self.assertIn("만료", dialog.property("message"))
+        # Programmatic acceptance must also be harmless, not just a disabled button.
+        self.assertTrue(QMetaObject.invokeMethod(dialog, "accept"))
+        QTest.qWait(60)
+        self.assertEqual(self.host.clipboardDetail(fresh)["text"], "replacement session")
+        self.click("clipClear")
+        self.click("confirmButton")
+        self.assertEqual(self.host.clipboardDetail(fresh), {})
+        self.assertEqual(clipboard.mime.text(), "replacement session")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_clipboard_session_end_resets_search_filters(self):
         from PySide6.QtCore import QMimeData
 
