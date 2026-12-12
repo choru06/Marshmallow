@@ -166,7 +166,8 @@ impl Backend {
 /// borrowed mutably at the same time.
 macro_rules! scene {
     ($state:expr, $fullscreen:expr, $cursor:expr) => {{
-        let assist = $state.snap_assist_scene();
+        // Snap Assist draws only on the output its anchor is snapped on.
+        let assist = $state.snap_assist_scene_on(&$state.output);
         // Ordinary drag-snap still needs the white outline preview: the
         // frosted drop zone (drop_preview) is inset 6px from the target, so
         // without this the exact snap border is invisible. 156f371 dropped
@@ -225,7 +226,22 @@ macro_rules! scene {
     }};
 }
 
+/// Snap Assist outlines (candidate source, target) and cards for one output.
+type AssistOverlay = (
+    crate::wm::snap_assist::Rect,
+    crate::wm::snap_assist::Rect,
+    Vec<crate::wm::snap_assist::Card<smithay::desktop::Window>>,
+);
+
 impl State {
+    /// Snap Assist as drawn on the extra output at `index`, owned so the
+    /// output's backend can be borrowed mutably while the scene is built.
+    fn virtual_snap_assist(&self, index: usize) -> Option<AssistOverlay> {
+        let output = &self.extra_outputs.get(index)?.output;
+        self.snap_assist_scene_on(output)
+            .map(|(source, target, cards)| (source, target, cards.to_vec()))
+    }
+
     fn cursor_surface(&self) -> Option<(WlSurface, Point<i32, Logical>)> {
         if self.pointer_locked() {
             return None;
@@ -1077,6 +1093,7 @@ impl State {
             osd.opacity(std::time::Instant::now(), self.config.window_animation_ms > 0)
                 .map(|opacity| (&osd.kind, &self.osd_paint, opacity))
         });
+        let assist = self.virtual_snap_assist(index);
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() || extra.backend.halted()
             || (!extra.dirty && !(pending && extra.lock_epoch != Some(epoch))) { return; }
@@ -1096,8 +1113,12 @@ impl State {
             cursor_paint: &self.constraint_cursor_paint,
             cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()),
             dnd_icon: self.dnd_icon.as_ref().map(|icon| (icon, pointer.to_i32_round())),
-            previews: [None, None], switcher, osd, drop_preview: None, zoom: None,
-            assist_cards: Vec::new(),
+            previews: [
+                assist.as_ref().map(|(source, _, _)| (*source, &self.assist_candidate_paint)),
+                assist.as_ref().map(|(_, target, _)| (*target, &self.snap_preview_paint)),
+            ],
+            switcher, osd, drop_preview: None, zoom: None,
+            assist_cards: assist.map_or_else(Vec::new, |(_, _, cards)| cards),
             thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
             overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
@@ -1164,6 +1185,7 @@ impl State {
         let close_frames = self.close_animation_frames();
         let focused_window = self.focused_window();
         let fullscreen = self.extra_outputs.get(index).and_then(|extra| self.fullscreen_window_on(&extra.output));
+        let assist = self.virtual_snap_assist(index);
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         let scene = Scene {
             ssd_titlebars: Some(&self.ssd_titlebars),
@@ -1175,8 +1197,13 @@ impl State {
             fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root)),
             lock: self.lock.is_locked().then_some(extra.lock_surface.as_ref()),
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor,
-            cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()), dnd_icon: None, previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom: None,
-            assist_cards: Vec::new(), thumbnail_paint: &self.assist_thumbnail_paint,
+            cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()), dnd_icon: None,
+            previews: [
+                assist.as_ref().map(|(source, _, _)| (*source, &self.assist_candidate_paint)),
+                assist.as_ref().map(|(_, target, _)| (*target, &self.snap_preview_paint)),
+            ],
+            switcher: None, osd: None, drop_preview: None, zoom: None,
+            assist_cards: assist.map_or_else(Vec::new, |(_, _, cards)| cards), thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
             overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
             wallpaper: Some(&self.wallpaper_paint),
@@ -1241,6 +1268,7 @@ impl State {
         let focused_window = self.focused_window();
         let fullscreen = self.extra_outputs.get(output_index - 1)
             .and_then(|extra| self.fullscreen_window_on(&extra.output));
+        let assist = self.virtual_snap_assist(output_index - 1);
         let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
             return Err("unknown screencopy output index".into());
         };
@@ -1263,8 +1291,12 @@ impl State {
             cursor_paint: &self.constraint_cursor_paint,
             cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()),
             dnd_icon: None,
-            previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom: None,
-            assist_cards: Vec::new(),
+            previews: [
+                assist.as_ref().map(|(source, _, _)| (*source, &self.assist_candidate_paint)),
+                assist.as_ref().map(|(_, target, _)| (*target, &self.snap_preview_paint)),
+            ],
+            switcher: None, osd: None, drop_preview: None, zoom: None,
+            assist_cards: assist.map_or_else(Vec::new, |(_, _, cards)| cards),
             thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
             overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),

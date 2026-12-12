@@ -381,8 +381,8 @@ fn keyboard_snap_tiles_on_the_window_output() {
     assert!(server.state.is_snapped(&window.window));
     assert_eq!(location(&server, &window), target.loc);
     assert_eq!(pending_size(&window), Some(target.size));
-    // The chooser is only offered on the primary output.
-    assert!(!server.state.can_offer_snap_assist());
+    // Snap Assist is offered on the output the window snapped on.
+    assert!(server.state.can_offer_snap_assist());
     // Layout passes keep the snap on its output.
     server.state.output_layout_changed();
     assert_eq!(location(&server, &window), target.loc);
@@ -443,6 +443,148 @@ fn dragging_onto_another_output_edge_snaps_on_that_output() {
     assert!(server.state.is_snapped(&window.window));
     assert_eq!(location(&server, &window), target.loc);
     assert_eq!(pending_size(&window), Some(target.size));
+}
+
+/// The region a Snap Assist offer fills next to a left snap on `output`.
+fn assist_right_target(server: &TestServer, output: &smithay::output::Output) -> smithay::utils::Rectangle<i32, Logical> {
+    use crate::wm::geometry::{snap_rect, SizeLimits, SnapSide};
+    snap_rect(server.state.output_usable_area(output), SnapSide::Right, SizeLimits::default()).expect("right half")
+}
+
+#[test]
+fn snap_assist_on_a_secondary_output_offers_cards_there_and_snaps_the_pick_there() {
+    use crate::wm::geometry::SnapSide;
+    use smithay::backend::input::ButtonState;
+    const LEFT: u32 = 0x110;
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let extra = extra_output(&server);
+    let primary = server.state.output.clone();
+    let elsewhere = server.window(&mut client, 200, 150);
+    let candidate = server.window(&mut client, 200, 150);
+    let anchor = server.window(&mut client, 200, 150);
+    place(&mut server, &elsewhere, 100, 300);
+    place(&mut server, &candidate, 850, 300);
+    place(&mut server, &anchor, 1000, 100);
+    server.state.activate_window(&anchor.window);
+    server.state.snap_window(&anchor.window, SnapSide::Left);
+    assert_eq!(server.state.snap_output_of(&anchor.window), extra);
+
+    server.state.next_snap_assist();
+    let target = assist_right_target(&server, &extra);
+    assert_eq!(target, smithay::utils::Rectangle::new((1120, 0).into(), (320, 480).into()));
+    let (source, offered) = server.state.snap_assist_preview().expect("offer on the snap output");
+    assert_eq!(source, window_rect(&server, &candidate));
+    assert_eq!(offered, target);
+    // A window that only shows on the primary output is not offered here.
+    server.state.next_snap_assist();
+    assert_eq!(server.state.snap_assist_preview(), Some((source, target)));
+
+    // The outlines and cards are drawn on the snap output only.
+    assert!(server.state.snap_assist_scene_on(&primary).is_none());
+    let (_, _, cards) = server.state.snap_assist_scene_on(&extra).expect("cards on the snap output");
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].choice.window, candidate.window);
+    assert!(contained(target, cards[0].rect), "{:?}", cards[0].rect);
+    let card = cards[0].rect;
+    let pixels = server.virtual_screenshot_pixels(0);
+    assert_eq!(pixels.len(), 640 * 480 * 4);
+    let pixel = |x: i32, y: i32| -> [u8; 4] {
+        let offset = ((y * 640 + (x - 800)) * 4) as usize;
+        pixels[offset..offset + 4].try_into().unwrap()
+    };
+    assert_eq!(pixel(target.loc.x + 2, 80), [255, 255, 255, 255], "target outline");
+    assert_eq!(pixel(source.loc.x + 2, source.loc.y + 20), [255, 184, 51, 255], "candidate outline");
+    let center = (card.loc.x + card.size.w / 2, card.loc.y + card.size.h / 2);
+    assert!(pixel(center.0, center.1)[0] > 200, "white client buffer is visible inside the card");
+    assert!(pixel(center.0, card.loc.y + 40)[0] < 90, "the rest of the card has a dark backing");
+
+    // Clicking the card snaps the candidate into the rest of that output.
+    server.state.on_pointer_motion((f64::from(center.0), f64::from(center.1)).into(), 1);
+    server.state.on_pointer_button(LEFT, ButtonState::Pressed, 2);
+    server.state.on_pointer_button(LEFT, ButtonState::Released, 3);
+    assert!(server.state.snap_assist.is_none());
+    assert!(server.state.is_snapped(&candidate.window));
+    assert_eq!(server.state.snap_output_of(&candidate.window), extra);
+    let placed = snap_target(&server, &candidate, &extra, SnapSide::Right);
+    assert_eq!(location(&server, &candidate), placed.loc);
+    assert_eq!(pending_size(&candidate), Some(placed.size));
+    assert_eq!(server.state.focused_window().as_ref(), Some(&candidate.window));
+    assert!(!server.state.is_snapped(&elsewhere.window));
+    assert_eq!(location(&server, &elsewhere), (100, 300).into());
+}
+
+#[test]
+fn snap_assist_moves_a_straddling_pick_onto_the_snap_output_and_keeps_outputs_apart() {
+    use crate::wm::geometry::SnapSide;
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let extra = extra_output(&server);
+    let primary = server.state.output.clone();
+    let on_primary = server.window(&mut client, 200, 150);
+    let straddling = server.window(&mut client, 200, 150);
+    let anchor = server.window(&mut client, 200, 150);
+    place(&mut server, &on_primary, 100, 300);
+    // Mostly on the primary output, but partly shown on the other one.
+    place(&mut server, &straddling, 700, 300);
+    place(&mut server, &anchor, 1000, 100);
+    server.state.activate_window(&anchor.window);
+    server.state.snap_window(&anchor.window, SnapSide::Left);
+
+    server.state.next_snap_assist();
+    let (source, target) = server.state.snap_assist_preview().expect("straddling window is offered");
+    assert_eq!(source, window_rect(&server, &straddling));
+    assert_eq!(target, assist_right_target(&server, &extra));
+    server.state.next_snap_assist();
+    assert_eq!(server.state.snap_assist_preview(), Some((source, target)));
+    server.state.accept_snap_assist();
+    assert!(server.state.is_snapped(&straddling.window));
+    assert_eq!(server.state.snap_output_of(&straddling.window), extra);
+    let placed = snap_target(&server, &straddling, &extra, SnapSide::Right);
+    assert_eq!(location(&server, &straddling), placed.loc);
+    assert_eq!(pending_size(&straddling), Some(placed.size));
+    assert_eq!(server.state.window_output(&straddling.window), extra);
+
+    // Snaps on the other output do not take room on the primary output,
+    // and the primary output keeps its chooser to itself.
+    let primary_anchor = server.window(&mut client, 200, 150);
+    place(&mut server, &primary_anchor, 300, 100);
+    server.state.activate_window(&primary_anchor.window);
+    server.state.snap_window(&primary_anchor.window, SnapSide::Left);
+    assert_eq!(server.state.snap_output_of(&primary_anchor.window), primary);
+    server.state.next_snap_assist();
+    let (source, target) = server.state.snap_assist_preview().expect("offer on the primary output");
+    assert_eq!(source, window_rect(&server, &on_primary));
+    assert_eq!(target, assist_right_target(&server, &primary));
+    assert!(server.state.snap_assist_scene_on(&primary).is_some());
+    assert!(server.state.snap_assist_scene_on(&extra).is_none());
+    server.state.accept_snap_assist();
+    assert!(server.state.is_snapped(&on_primary.window));
+    assert_eq!(server.state.snap_output_of(&on_primary.window), primary);
+    let placed = snap_target(&server, &on_primary, &primary, SnapSide::Right);
+    assert_eq!(location(&server, &on_primary), placed.loc);
+}
+
+#[test]
+fn snap_assist_ends_when_its_output_goes_away() {
+    use crate::wm::geometry::SnapSide;
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let candidate = server.window(&mut client, 200, 150);
+    let anchor = server.window(&mut client, 200, 150);
+    place(&mut server, &candidate, 1200, 300);
+    place(&mut server, &anchor, 1000, 100);
+    server.state.activate_window(&anchor.window);
+    server.state.snap_window(&anchor.window, SnapSide::Left);
+    server.state.next_snap_assist();
+    assert!(server.state.snap_assist_preview().is_some());
+
+    server.state.retire_extra_output(0);
+    assert!(server.state.snap_assist.is_none());
+    assert!(server.state.snap_assist_preview().is_none());
+    assert!(server.state.snap_assist_scene_on(&server.state.output).is_none());
+    server.state.accept_snap_assist();
+    assert!(!server.state.is_snapped(&candidate.window));
 }
 
 mod layer_output {
@@ -523,6 +665,35 @@ mod layer_output {
                     .is_some()
             })
             .collect()
+    }
+
+    #[test]
+    fn snap_assist_on_a_secondary_output_leaves_its_panel_zone_out() {
+        use crate::wm::geometry::SnapSide;
+        let mut server = two_outputs();
+        let extra = extra_output(&server);
+        let mut shell = server.connect();
+        let proxy = output_proxy(&server, &shell, &extra);
+        let (root, layer) = panel(&mut server, &mut shell, Some(&proxy), KeyboardInteractivity::None);
+        map_panel(&mut server, &mut shell, &root, &layer);
+        let usable = server.state.output_usable_area(&extra);
+        assert_eq!(usable, smithay::utils::Rectangle::new((800, 30).into(), (640, 450).into()));
+        assert_eq!(server.state.usable_area().size.h, 600, "the primary output has no panel");
+
+        let mut client = server.connect();
+        let candidate = server.window(&mut client, 200, 150);
+        let anchor = server.window(&mut client, 200, 150);
+        server.state.space.map_element(candidate.window.clone(), (1200, 250), false);
+        server.state.space.map_element(anchor.window.clone(), (1000, 100), false);
+        server.state.activate_window(&anchor.window);
+        server.state.snap_window(&anchor.window, SnapSide::Left);
+        server.state.next_snap_assist();
+        let (_, target) = server.state.snap_assist_preview().expect("offer below the panel");
+        assert_eq!(target, smithay::utils::Rectangle::new((1120, 30).into(), (320, 450).into()));
+        server.state.accept_snap_assist();
+        assert!(server.state.is_snapped(&candidate.window));
+        let placed = server.state.space.element_geometry(&candidate.window).expect("mapped");
+        assert!(placed.loc.y >= 30 && placed.loc.x >= 1120, "{placed:?}");
     }
 
     #[test]

@@ -237,6 +237,12 @@ impl ThumbnailPaint {
     fn elements<R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer>(&self, renderer: &mut R, scene: &Scene<'_>, scale: Scale<f64>)
         -> Vec<SceneElement<R>>
     where R::TextureId: Clone + Texture + Send + 'static {
+        // Every output's scene shares this paint, but only the output the
+        // chooser is on has cards. The others must not reset the identities,
+        // or that output would repaint its cards on every frame.
+        if scene.assist_cards.is_empty() {
+            return Vec::new();
+        }
         let mut previous = std::mem::take(&mut *self.ids.borrow_mut());
         let mut next = HashMap::new();
         let mut result = Vec::new();

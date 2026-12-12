@@ -3126,12 +3126,14 @@ impl State {
         }
     }
 
-    /// Compatibility path for individual snaps and Snap Assist. A toggled-off
-    /// snap reports false, so callers cannot link a now-floating window.
+    /// Individual snap on the primary output, for tests.
+    #[cfg(test)]
     fn apply_snap(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>) -> bool {
         self.apply_snap_on(window, side, original, None)
     }
 
+    /// Individual snaps and Snap Assist. A toggled-off snap reports false,
+    /// so callers cannot link a now-floating window.
     fn apply_snap_on(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>,
         output: Option<&smithay::output::Output>) -> bool
     {

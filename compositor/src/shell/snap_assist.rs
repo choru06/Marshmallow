@@ -3,6 +3,7 @@
 
 use smithay::{
     desktop::Window,
+    output::Output,
     reexports::wayland_server::Resource,
     utils::{Logical, Point},
     wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
@@ -18,10 +19,13 @@ use crate::{
 
 use super::{window_frame_limits, window_is_fullscreen, with_extra, Hit};
 
-#[derive(PartialEq, Eq)]
+/// The snapped window the chooser fills around. `output` is the output the
+/// anchor is snapped on: the chooser divides, draws and places only there.
+#[derive(PartialEq)]
 struct Anchor {
     window: Window,
     side: SnapSide,
+    output: Output,
     usable: Rect,
 }
 
@@ -61,13 +65,24 @@ impl State {
         }
     }
 
+    /// The chooser's output left the layout: nothing is left to draw or
+    /// place there, so the offer ends instead of moving to another output.
+    pub(super) fn clear_snap_assist_on(&mut self, output: &Output) {
+        if self
+            .snap_assist
+            .as_ref()
+            .is_some_and(|session| session.anchor.output == *output)
+        {
+            self.clear_snap_assist();
+        }
+    }
+
     fn assist_anchor(&self) -> Option<Anchor> {
         if !self.can_toggle_desktop()
             || self.seat.keyboard_shortcuts_inhibited()
             || self.overview.is_some()
             || self.overview_exit.is_some()
             || self.drag_snap.is_some()
-            || self.top_fullscreen_window().is_some()
             || self.touch_input.has_contacts()
             || self
                 .seat
@@ -81,14 +96,17 @@ impl State {
             return None;
         }
         let side = with_extra(&window, |extra| extra.placement.side())?;
-        // The chooser is drawn on the primary output only.
-        if self.snap_output_of(&window) != self.output {
+        // The chooser opens on the output the anchor is snapped on. A
+        // fullscreen window only hides the chooser on its own output.
+        let output = self.snap_output_of(&window);
+        if !self.is_mapped_output(&output) || self.fullscreen_window_on(&output).is_some() {
             return None;
         }
         Some(Anchor {
             window,
             side,
-            usable: self.usable_area(),
+            usable: self.snap_area_on(&output, side),
+            output,
         })
     }
 
@@ -96,13 +114,13 @@ impl State {
         self.assist_anchor().is_some()
     }
 
-    fn assist_occupied(&self, usable: Rect) -> impl Iterator<Item = Rect> + '_ {
+    fn assist_occupied<'a>(&'a self, output: &'a Output, usable: Rect) -> impl Iterator<Item = Rect> + 'a {
         self.stack
             .visible_bottom_to_top()
             .filter_map(move |window| {
                 let side = with_extra(window, |extra| extra.placement.side())?;
                 // Snaps on other outputs do not occupy this output's regions.
-                if self.snap_output_of(window) != self.output {
+                if self.snap_output_of(window) != *output {
                     return None;
                 }
                 // Reserve the requested snap geometry while the previous buffer is still attached.
@@ -114,6 +132,8 @@ impl State {
             })
     }
 
+    /// A floating window that shows on the anchor's output, even partly.
+    /// Accepting it moves it onto that output.
     fn assist_candidate(&self, window: &Window, usable: Rect) -> Option<Candidate<Window>> {
         if !self.can_move_floating(window) || !window.toplevel()?.wl_surface().is_alive() {
             return None;
@@ -136,7 +156,7 @@ impl State {
             self.clear_snap_assist();
             return;
         };
-        let occupied: Vec<_> = self.assist_occupied(anchor.usable).collect();
+        let occupied: Vec<_> = self.assist_occupied(&anchor.output, anchor.usable).collect();
         let sides = snap_assist::family(anchor.side, self.config.snap_zones.values().copied());
         let targets = snap_assist::vacant(anchor.usable, sides, &occupied);
         let candidates: Vec<_> = self
@@ -191,7 +211,7 @@ impl State {
         };
         if !target_exists
             || self
-                .assist_occupied(anchor.usable)
+                .assist_occupied(&anchor.output, anchor.usable)
                 .any(|rect| snap_assist::overlaps(selected.target, rect))
         {
             return None;
@@ -238,6 +258,15 @@ impl State {
         ))
     }
 
+    /// The chooser as drawn on `output`: only the output the anchor is
+    /// snapped on shows the outlines and cards.
+    pub(crate) fn snap_assist_scene_on(&self, output: &Output) -> Option<(Rect, Rect, &[Card<Window>])> {
+        if self.snap_assist.as_ref()?.anchor.output != *output {
+            return None;
+        }
+        self.snap_assist_scene()
+    }
+
     /// Shell layers sit above the chooser in both rendering and hit testing.
     pub(crate) fn assist_card_at(&self, point: Point<f64, Logical>) -> Option<Card<Window>> {
         let card = self
@@ -260,25 +289,28 @@ impl State {
                 .cards
                 .iter()
                 .find(|current| **current == card)
-                .map(|current| (session.anchor.window.clone(), current.choice.clone()))
+                .map(|current| {
+                    (session.anchor.window.clone(), session.anchor.output.clone(), current.choice.clone())
+                })
         });
         self.accept_assist_choice(selected);
     }
 
     pub(crate) fn accept_snap_assist(&mut self) {
-        let selected = self
-            .valid_snap_assist()
-            .map(|session| (session.anchor.window.clone(), session.selected.clone()));
+        let selected = self.valid_snap_assist().map(|session| {
+            (session.anchor.window.clone(), session.anchor.output.clone(), session.selected.clone())
+        });
         self.accept_assist_choice(selected);
     }
 
-    fn accept_assist_choice(&mut self, choice: Option<(Window, Suggestion<Window>)>) {
+    fn accept_assist_choice(&mut self, choice: Option<(Window, Output, Suggestion<Window>)>) {
         self.clear_snap_assist();
-        let Some((anchor, selected)) = choice else {
+        let Some((anchor, output, selected)) = choice else {
             return;
         };
-        // The shared snap path records the original floating geometry.
-        if self.apply_snap(&selected.window, selected.side, None) {
+        // The shared snap path records the original floating geometry and
+        // moves a window that is partly on another output onto the anchor's.
+        if self.apply_snap_on(&selected.window, selected.side, None, Some(&output)) {
             self.snap_groups
                 .link(self.stack.active_workspace(), &anchor, &selected.window);
             self.activate_window(&selected.window);
