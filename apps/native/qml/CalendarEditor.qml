@@ -36,6 +36,8 @@ Dialog {
     height: Math.min(610, parent.height - 16)
     padding: 12
 
+    // Distinguish a newly opened edit session even if all fields match.
+    property int draftGeneration: 0
     property string initialDraft: ""
     readonly property string currentDraft: JSON.stringify([eventId, titleField.text,
         dayField.text, allDay.checked, startField.text, endField.text, detailsField.text,
@@ -45,6 +47,7 @@ Dialog {
     function focusEditor() { titleField.forceActiveFocus() }
 
     function edit(event, day) {
+        draftGeneration += 1
         eventId = event ? event.id : ""
         revision = event ? event.revision : 0
         titleField.text = event ? event.title : ""
