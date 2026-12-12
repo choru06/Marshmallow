@@ -46,6 +46,7 @@ use smithay::{
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
     utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
+        dmabuf::DmabufFeedback,
         fractional_scale::with_fractional_scale, session_lock::LockSurface,
         seat::WaylandFocus,
         shell::wlr_layer::Layer,
@@ -2039,6 +2040,24 @@ pub fn send_frames(scene: &Scene<'_>, time: Duration) {
     }
     for (surface, _) in scene.pointer_overlays().into_iter().flatten() {
         send_frames_surface_tree(surface, output, time, throttle, surface_primary_scanout_output);
+    }
+}
+
+/// Sends dmabuf feedback to the windows shown on this output. The
+/// fullscreen window gets `scanout`, everything else `default`, so a client
+/// leaving fullscreen goes back to the render node's formats. Smithay only
+/// resends feedback that changed, and only to surfaces that asked for it.
+pub fn send_dmabuf_feedback(scene: &Scene<'_>, default: &DmabufFeedback, scanout: &DmabufFeedback) {
+    let output = scene.output;
+    let fullscreen = scene.fullscreen.first().copied();
+    for window in &scene.windows {
+        let chosen = if fullscreen == Some(*window) { scanout } else { default };
+        window.send_dmabuf_feedback(output, surface_primary_scanout_output, |_, _| chosen);
+    }
+    if let Some(window) = fullscreen {
+        if !scene.windows.contains(&window) {
+            window.send_dmabuf_feedback(output, surface_primary_scanout_output, |_, _| scanout);
+        }
     }
 }
 

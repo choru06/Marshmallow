@@ -1066,6 +1066,9 @@ fn register_with_handle(state: &mut State, handle: &LoopHandle<'static, State>) 
     // Explicit sync needs the GLES renderer's DRM node; decided after the
     // backend borrow ends.
     let mut syncobj_node = None;
+    // The primary plane of a native output, for the scanout tranche.
+    let kms_plane = backend.vkms.as_ref().and_then(|vkms| Some((vkms.kms_node()?, vkms.plane_formats().to_vec())));
+    let mut scanout_feedback = None;
     match &mut backend.target {
         RenderTarget::Pixman { renderer, .. } => state.shm_state.update_formats(renderer.shm_formats()),
         RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } => {
@@ -1074,6 +1077,9 @@ fn register_with_handle(state: &mut State, handle: &LoopHandle<'static, State>) 
             if !formats.indexset().is_empty() {
                 let node = EGLDevice::device_for_display(renderer.egl_context().display())
                     .and_then(|device| device.try_get_render_node()).ok().flatten();
+                if let (Some(render_node), Some((kms_node, plane_formats))) = (node.as_ref(), kms_plane.as_ref()) {
+                    scanout_feedback = super::output_features::scanout_feedback(render_node, kms_node, &formats, plane_formats);
+                }
                 let global = match node.as_ref().and_then(|node| DmabufFeedbackBuilder::new(node.dev_id(), formats.clone()).build().ok()) {
                     Some(feedback) => state.dmabuf_state.create_global_with_default_feedback::<State>(&state.display_handle, &feedback),
                     None => state.dmabuf_state.create_global::<State>(&state.display_handle, formats),
@@ -1104,6 +1110,7 @@ fn register_with_handle(state: &mut State, handle: &LoopHandle<'static, State>) 
     if let Some(node) = syncobj_node {
         state.advertise_drm_syncobj(node);
     }
+    state.scanout_feedback = scanout_feedback;
 
     Ok(())
 }

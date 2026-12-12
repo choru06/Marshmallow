@@ -7,7 +7,8 @@ use std::hash::{Hash, Hasher};
 
 use smithay::{
     backend::{
-        allocator::{dmabuf::Dmabuf, Buffer as _, Fourcc},
+        allocator::{dmabuf::Dmabuf, format::FormatSet, Buffer as _, Format, Fourcc, Modifier},
+        drm::DrmNode,
         renderer::utils::{with_renderer_surface_state, Buffer as RendererBuffer, RendererSurfaceStateUserData},
     },
     desktop::{layer_map_for_output, Window},
@@ -15,7 +16,12 @@ use smithay::{
     output::Output,
     utils::{Rectangle, Transform},
     reexports::wayland_server::Resource,
-    wayland::{dmabuf::get_dmabuf, seat::WaylandFocus, shell::wlr_layer::Layer},
+    reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags,
+    wayland::{
+        dmabuf::{get_dmabuf, DmabufFeedback, DmabufFeedbackBuilder},
+        seat::WaylandFocus,
+        shell::wlr_layer::Layer,
+    },
 };
 use tracing::{debug, warn};
 
@@ -282,6 +288,45 @@ pub(crate) fn direct_scanout_verdict(
     evaluate_direct_scanout(&facts, window.as_ref(), (mode.size.w, mode.size.h), plane_formats)
 }
 
+/// Dmabuf feedback for the primary output of a native KMS session. Every
+/// surface gets `render` (the render node's formats). The fullscreen window
+/// gets `scanout`, which first offers the formats the primary plane can show
+/// so the client allocates a buffer the planner can hand to KMS.
+pub(crate) struct ScanoutFeedback {
+    pub(crate) render: DmabufFeedback,
+    pub(crate) scanout: DmabufFeedback,
+}
+
+/// Primary-plane formats the renderer can also import. A client buffer in
+/// the scanout tranche has to work on both paths, because any frame with an
+/// overlay is composited from it.
+pub(crate) fn scanout_tranche(plane_formats: &[(u32, u64)], renderer_accepts: impl Fn(&Format) -> bool) -> Vec<Format> {
+    let mut tranche: Vec<Format> = Vec::new();
+    for &(code, modifier) in plane_formats {
+        let Ok(code) = Fourcc::try_from(code) else { continue };
+        let format = Format { code, modifier: Modifier::from(modifier) };
+        if renderer_accepts(&format) && !tranche.contains(&format) {
+            tranche.push(format);
+        }
+    }
+    tranche
+}
+
+/// Build both feedbacks. `None` when the plane shares no format with the
+/// renderer, so clients keep the default feedback alone.
+pub(crate) fn scanout_feedback(render_node: &DrmNode, kms_node: &DrmNode, renderer_formats: &FormatSet, plane_formats: &[(u32, u64)]) -> Option<ScanoutFeedback> {
+    let tranche = scanout_tranche(plane_formats, |format| renderer_formats.indexset().contains(format));
+    if tranche.is_empty() {
+        return None;
+    }
+    let render = DmabufFeedbackBuilder::new(render_node.dev_id(), renderer_formats.clone()).build().ok()?;
+    let scanout = DmabufFeedbackBuilder::new(render_node.dev_id(), renderer_formats.clone())
+        .add_preference_tranche(kms_node.dev_id(), Some(TrancheFlags::Scanout), tranche)
+        .build()
+        .ok()?;
+    Some(ScanoutFeedback { render, scanout })
+}
+
 /// Identity of a client buffer. The object id includes the protocol
 /// object's serial, so a destroyed buffer whose number is reused differs.
 #[cfg_attr(not(feature = "native-session"), allow(dead_code))]
@@ -310,6 +355,19 @@ mod tests {
 
     fn config(name: &str, mode: Option<AdaptiveSyncMode>) -> OutputConfig {
         OutputConfig { name: name.into(), scale: None, transform: None, position: None, mode: None, adaptive_sync: mode }
+    }
+
+    #[test]
+    fn scanout_tranche_keeps_plane_formats_the_renderer_imports_once() {
+        let xrgb = Fourcc::Xrgb8888 as u32;
+        let argb = Fourcc::Argb8888 as u32;
+        let linear = u64::from(Modifier::Linear);
+        let plane = [(xrgb, linear), (argb, linear), (xrgb, linear), (0xdead_beef, linear), (xrgb, 7)];
+        // The renderer imports linear buffers only, and not ARGB.
+        let tranche = scanout_tranche(&plane, |format| format.modifier == Modifier::Linear && format.code != Fourcc::Argb8888);
+        assert_eq!(tranche, vec![Format { code: Fourcc::Xrgb8888, modifier: Modifier::Linear }]);
+        assert!(scanout_tranche(&plane, |_| false).is_empty());
+        assert!(scanout_tranche(&[], |_| true).is_empty());
     }
 
     #[test]

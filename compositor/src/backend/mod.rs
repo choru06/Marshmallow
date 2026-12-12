@@ -39,6 +39,7 @@ use crate::{
 };
 
 pub(crate) use primary_output::PrimaryOff;
+pub(crate) use output_features::ScanoutFeedback;
 
 /// Session-local recording buffers; only the active backend populates one.
 #[derive(Default)]
@@ -368,6 +369,9 @@ impl State {
                 Some(render::take_direct_scanout_feedback(&scene, window))
             } else { None };
             render::send_frames(&scene, time);
+            if let Some(dmabuf) = &self.scanout_feedback {
+                render::send_dmabuf_feedback(&scene, &dmabuf.render, &dmabuf.scanout);
+            }
             if let Some(mut feedback) = feedback {
                 let refresh = self.presentation_refresh();
                 if let Backend::Headless(backend) = &mut self.backend {

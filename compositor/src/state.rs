@@ -323,6 +323,10 @@ pub struct State {
     pub dmabuf_state: DmabufState,
     /// Only the GLES backend can import dmabufs; headless has no global.
     pub dmabuf_global: Option<DmabufGlobal>,
+    /// Feedback with a scanout tranche for the primary output's fullscreen
+    /// window; only a native KMS output whose plane shares formats with the
+    /// renderer has one.
+    pub(crate) scanout_feedback: Option<crate::backend::ScanoutFeedback>,
     /// Explicit sync; only when a GLES renderer's render node supports
     /// timeline syncobjs (`handlers/drm_syncobj.rs`).
     pub drm_syncobj_state: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
@@ -681,6 +685,7 @@ impl State {
             shm_state,
             dmabuf_state: DmabufState::new(),
             dmabuf_global: None,
+            scanout_feedback: None,
             drm_syncobj_state: None,
             seat_state,
             data_device_state,
