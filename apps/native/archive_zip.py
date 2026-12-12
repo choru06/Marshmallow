@@ -97,6 +97,23 @@ def _source(path, expected, directory=False):
         os.close(fd)
 
 
+def _open_staged_directory(path, *, dir_fd=None):
+    # Do not adopt a different directory substituted between observation
+    # and open. Creation itself cannot provide an atomic inode receipt.
+    observed = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
+    if not stat.S_ISDIR(observed.st_mode):
+        raise ValueError('staging directory changed')
+    expected = directory_identity(observed)
+    fd = os.open(path, FLAGS, dir_fd=dir_fd)
+    try:
+        if directory_identity(os.fstat(fd)) != expected:
+            raise ValueError('staging directory changed')
+        return fd, expected
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def _check_stage_root(stage, name, staged_root):
     if directory_identity(os.stat(name, dir_fd=stage, follow_symlinks=False)) != directory_identity(os.fstat(staged_root)):
         raise ValueError('staging output changed')
@@ -143,10 +160,9 @@ def _publish(destination, destination_id, name, cancel, build, *, before_publish
         published = False
         durable = True
         try:
-            stage = os.open(stage_path, FLAGS)
-            stage_id = directory_identity(os.fstat(stage))
+            stage, stage_id = _open_staged_directory(stage_path)
             os.mkdir(name, 0o700, dir_fd=stage)
-            staged_root = os.open(name, FLAGS, dir_fd=stage)
+            staged_root, _ = _open_staged_directory(name, dir_fd=stage)
             # Keep writes anchored to the output we created, not a name
             # that can be replaced while the archive is being extracted.
             build(f'/proc/self/fd/{staged_root}/.')
