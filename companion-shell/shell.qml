@@ -230,6 +230,15 @@ ShellRoot {
         source: Quickshell.shellPath("standalone/NightLightState.qml")
         Binding { target: nightLightChoice.item; property: "theme"; value: palette; when: nightLightChoice.item !== null }
     }
+    // Rotation lock for a tablet's own panel, standalone managed sessions only.
+    // The daemon helper reads the accelerometer and turns the panel; the
+    // tile appears only on a device that reports one.
+    Loader {
+        id: autoRotateChoice
+        active: root.standaloneMode && Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== ""
+        source: Quickshell.shellPath("standalone/AutoRotateState.qml")
+        Binding { target: autoRotateChoice.item; property: "theme"; value: palette; when: autoRotateChoice.item !== null }
+    }
     NotifierState {
         id: notifier
         standaloneMode: root.standaloneMode
@@ -582,6 +591,7 @@ ShellRoot {
             powerPolicy: root.standaloneMode ? autoPower : null
             autoLockState: automaticLock.item
             nightLight: nightLightChoice.item
+            autoRotate: autoRotateChoice.item
             appLab: appLaboratory
             sharedAppLauncher: rootAppLauncher
             weather: currentWeather
