@@ -1078,7 +1078,7 @@ impl State {
                 .map(|opacity| (&osd.kind, &self.osd_paint, opacity))
         });
         // A drag snap (edge or custom zone) on this output shows its outline
-        // and drop zone here, from the same candidate the drop applies.
+        // and drop zone here, at the rectangle the drop applies.
         let drop_preview = if locked { None } else {
             self.extra_outputs.get(index).and_then(|extra| self.drag_snap_scene_on(&extra.output))
         };
@@ -1170,6 +1170,11 @@ impl State {
         let close_frames = self.close_animation_frames();
         let focused_window = self.focused_window();
         let fullscreen = self.extra_outputs.get(index).and_then(|extra| self.fullscreen_window_on(&extra.output));
+        // Drag-snap previews, exactly as `render_virtual` draws them.
+        let drop_preview = if self.lock.is_locked() { None } else {
+            self.extra_outputs.get(index).and_then(|extra| self.drag_snap_scene_on(&extra.output))
+        };
+        let snap_preview = drop_preview.as_ref().map(|(_, rect)| (*rect, &self.snap_preview_paint));
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         let scene = Scene {
             ssd_titlebars: Some(&self.ssd_titlebars),
@@ -1181,7 +1186,7 @@ impl State {
             fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root)),
             lock: self.lock.is_locked().then_some(extra.lock_surface.as_ref()),
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor,
-            cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()), dnd_icon: None, previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom: None,
+            cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()), dnd_icon: None, previews: [None, snap_preview], switcher: None, osd: None, drop_preview, zoom: None,
             assist_cards: Vec::new(), thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
             overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
@@ -1247,6 +1252,10 @@ impl State {
         let focused_window = self.focused_window();
         let fullscreen = self.extra_outputs.get(output_index - 1)
             .and_then(|extra| self.fullscreen_window_on(&extra.output));
+        // Drag-snap previews, exactly as `render_virtual` draws them.
+        let drop_preview = self.extra_outputs.get(output_index - 1)
+            .and_then(|extra| self.drag_snap_scene_on(&extra.output));
+        let snap_preview = drop_preview.as_ref().map(|(_, rect)| (*rect, &self.snap_preview_paint));
         let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
             return Err("unknown screencopy output index".into());
         };
@@ -1269,7 +1278,7 @@ impl State {
             cursor_paint: &self.constraint_cursor_paint,
             cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()),
             dnd_icon: None,
-            previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom: None,
+            previews: [None, snap_preview], switcher: None, osd: None, drop_preview, zoom: None,
             assist_cards: Vec::new(),
             thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
