@@ -13,13 +13,19 @@ MallowWindow {
     height: 620
     readonly property bool gridMode: host.gridMode
     property bool splitOpen: false
+    // No hidden right-hand controls at startup. Once requested, keep the
+    // pane alive across close/resize so its editing and navigation survive.
+    property bool splitEverOpened: false
+    onSplitOpenChanged: if (splitOpen) splitEverOpened = true
+    readonly property bool splitComposing: !!splitLoader.item && splitLoader.item.composing
     readonly property bool splitVisible: splitOpen && width >= 720 && height >= 720
     function toggleSplit() {
+        const hadSplitFocus = !!splitLoader.item && splitLoader.item.activeFocus
         splitOpen = !splitOpen
         if (splitOpen) {
             placesOpen = false
             if (!host.splitPath) host.refreshSplit()
-        } else if (splitPane.activeFocus) {
+        } else if (hadSplitFocus) {
             listing.forceActiveFocus(Qt.TabFocusReason)
         }
     }
@@ -119,7 +125,7 @@ MallowWindow {
         if (canProperties && host.requestProperties(propertiesTarget)) propertiesDialog.open()
     }
     function showBetween(path, fromRight, moving) {
-        if (!canChangeTabs || host.copySelectionMode || splitPane.composing) return
+        if (!canChangeTabs || host.copySelectionMode || root.splitComposing) return
         const token = host.prepareBetween(path, fromRight, moving)
         if (!token) return
         transferDialog.between = true
@@ -144,7 +150,7 @@ MallowWindow {
     readonly property bool trashEligible: selectedFile && listing.currentItem?.modelData?.canTrash === true
         && host.trashPathSupported(host.trashStore, selectedPath)
     readonly property bool canTrash: canMutate && trashEligible
-        && !pathField.inputMethodComposing && !searchField.inputMethodComposing && !splitPane.composing
+        && !pathField.inputMethodComposing && !searchField.inputMethodComposing && !root.splitComposing
     readonly property bool canRename: canMutate && !!listing.currentItem
         && ["file", "directory"].includes(listing.currentItem.modelData.kind)
     function askName(rename) {
@@ -169,7 +175,7 @@ MallowWindow {
     readonly property bool canCopySelected: canSelectCopy && host.copySelectionMode
         && host.copySelectionPaths.length > 0
     readonly property bool canTrashSelected: canSelectCopy && host.copySelectionMode && host.trashSelectionReady
-        && !pathField.inputMethodComposing && !searchField.inputMethodComposing && !splitPane.composing
+        && !pathField.inputMethodComposing && !searchField.inputMethodComposing && !root.splitComposing
     readonly property bool canPasteFile: listingActionsReady && !host.copySelectionMode && host.copiedName.length > 0
         && host.copyDestinationReady
     function pasteSelected() {
@@ -203,7 +209,7 @@ MallowWindow {
         trashConfirm.open()
     }
     function showTrash() {
-        if (!canChangeTabs || host.copySelectionMode || splitPane.composing) return
+        if (!canChangeTabs || host.copySelectionMode || root.splitComposing) return
         trashDialog.open()
         if (!host.listTrash()) trashDialog.close()
     }
@@ -574,12 +580,12 @@ MallowWindow {
     Shortcut { sequence: "Ctrl+W"; autoRepeat: false; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
     Shortcut { sequence: "Ctrl+Shift+T"; autoRepeat: false; enabled: root.canChangeTabs && root.host.canReopenTab
         && !root.host.copySelectionMode && !pathField.inputMethodComposing && !searchField.inputMethodComposing
-        && !splitPane.composing; onActivated: root.host.reopenTab() }
+        && !root.splitComposing; onActivated: root.host.reopenTab() }
     Shortcut { sequence: "Ctrl+Alt+Left"; enabled: root.canChangeTabs && root.host.activeTab > 0
-        && !pathField.inputMethodComposing && !searchField.inputMethodComposing && !splitPane.composing
+        && !pathField.inputMethodComposing && !searchField.inputMethodComposing && !root.splitComposing
         && !tabActions.visible; onActivated: root.moveTab(-1) }
     Shortcut { sequence: "Ctrl+Alt+Right"; enabled: root.canChangeTabs && root.host.activeTab + 1 < root.host.tabs.length
-        && !pathField.inputMethodComposing && !searchField.inputMethodComposing && !splitPane.composing
+        && !pathField.inputMethodComposing && !searchField.inputMethodComposing && !root.splitComposing
         && !tabActions.visible; onActivated: root.moveTab(1) }
     Shortcut { sequence: "Ctrl+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(1) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(-1) }
@@ -615,7 +621,7 @@ MallowWindow {
                 objectName: "filesSplit"
                 theme: root.theme
                 visible: root.width >= 720 && root.height >= 720
-                enabled: root.canChangeTabs && !root.host.copySelectionMode && !splitPane.composing
+                enabled: root.canChangeTabs && !root.host.copySelectionMode && !root.splitComposing
                 text: root.splitOpen ? qsTr("분할 닫기") : qsTr("분할 보기")
                 checkable: true
                 checked: root.splitOpen
@@ -686,7 +692,7 @@ MallowWindow {
                 text: "…"
                 Accessible.name: qsTr("탭 관리")
                 enabled: root.canChangeTabs && !pathField.inputMethodComposing
-                    && !searchField.inputMethodComposing && !splitPane.composing
+                    && !searchField.inputMethodComposing && !root.splitComposing
                 onClicked: tabActions.open()
                 Menu {
                     id: tabActions
@@ -989,7 +995,7 @@ MallowWindow {
                                 theme: root.theme
                                 Layout.fillWidth: true
                                 text: qsTr("휴지통")
-                                enabled: root.canChangeTabs && !root.host.copySelectionMode && !splitPane.composing
+                                enabled: root.canChangeTabs && !root.host.copySelectionMode && !root.splitComposing
                                 onClicked: root.showTrash()
                             }
                         }
@@ -1553,18 +1559,26 @@ MallowWindow {
                     }
                 }
             }
-            FilesSplitPane {
-                id: splitPane
-                theme: root.theme
-                host: root.host
-                selectedLeftPath: root.selectedFile ? root.selectedPath : ""
-                onTransferRequested: (path, fromRight, moving) => root.showBetween(path, fromRight, moving)
+            Loader {
+                id: splitLoader
+                objectName: "filesSplitLoader"
+                active: root.splitEverOpened
+                asynchronous: false
                 visible: root.splitVisible
                 enabled: visible
                 Accessible.ignored: !visible
                 Layout.fillWidth: true
                 Layout.preferredWidth: Math.floor(root.width / 2)
                 Layout.fillHeight: true
+                sourceComponent: Component {
+                    FilesSplitPane {
+                        theme: root.theme
+                        host: root.host
+                        selectedLeftPath: root.selectedFile ? root.selectedPath : ""
+                        onTransferRequested: (path, fromRight, moving) => root.showBetween(path, fromRight, moving)
+                        Accessible.ignored: !root.splitVisible
+                    }
+                }
             }
         }
         MallowLabel {
