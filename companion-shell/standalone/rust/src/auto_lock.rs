@@ -30,7 +30,7 @@ const SWAYLOCK_LIMIT: Duration = Duration::from_secs(8);
 // bridge.py lock_standalone() defaults; the automatic lock never passed colors.
 const SWAYLOCK_COLOR: &str = "f9eef1";
 const SWAYLOCK_RING: &str = "a64368";
-const SWAYLOCK_BACKENDS: [&str; 5] = ["wayfire", "labwc", "hyprland", "niri", "kwin"];
+const SWAYLOCK_BACKENDS: [&str; 6] = ["marshmallow", "wayfire", "labwc", "hyprland", "niri", "kwin"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Failure { pub code: &'static str, pub message: &'static str }
@@ -67,12 +67,20 @@ pub(crate) enum Plan { Kwin, Swaylock }
 
 /// Select one known locker kind. Never a desktop-wide logout service, and on
 /// KWin never an automatic switch to a second locking service.
-pub(crate) fn locker_plan(wayland: &str, choice: &str, backend: &str) -> Option<Plan> {
+fn locker_plan(wayland: &str, choice: &str, backend: &str) -> Option<Plan> {
     if wayland.is_empty() || !matches!(choice, "" | "kwin" | "swaylock") { return None; }
     if choice == "kwin" || (choice.is_empty() && backend == "kwin") {
         return (backend == "kwin").then_some(Plan::Kwin);
     }
     SWAYLOCK_BACKENDS.contains(&backend).then_some(Plan::Swaylock)
+}
+
+/// An absent choice selects the default. An invalid provider name must never
+/// be interpreted as permission to run the default locker.
+pub(crate) fn configured_locker_plan(backend: &str) -> Option<Plan> {
+    let display = env::var("WAYLAND_DISPLAY").ok()?;
+    let choice = env::var_os("MARSHMALLOW_LOCKER").unwrap_or_default();
+    locker_plan(&display, choice.to_str()?, backend)
 }
 
 /// Everything the request needs from the session, so the policy is testable.
@@ -408,8 +416,8 @@ impl Host for Live {
         });
         if sleeping.map_err(|_| UNCONFIRMED)? || shutdown.map_err(|_| UNCONFIRMED)? { return Err(POWER_STATE); }
         let locked = locked.map_err(|_| LOCKED_UNKNOWN)?;
-        let var = |key: &str| env::var(key).unwrap_or_default();
-        let locker = match locker_plan(&var("WAYLAND_DISPLAY"), &var("MARSHMALLOW_LOCKER"), &var("MARSHMALLOW_COMPOSITOR")) {
+        let backend = env::var("MARSHMALLOW_COMPOSITOR").unwrap_or_default();
+        let locker = match configured_locker_plan(&backend) {
             Some(Plan::Kwin) => self.kwin_locker(&context),
             Some(Plan::Swaylock) => executable("swaylock").map(Locker::Swaylock),
             None => None,

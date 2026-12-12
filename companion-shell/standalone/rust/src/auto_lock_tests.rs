@@ -227,8 +227,19 @@ fn locker_plan_matches_the_supported_sessions() {
     assert_eq!(locker_plan("wayland-1", "kwin", "kwin"), Some(Plan::Kwin));
     // KWin is chosen only on KWin, and never falls back to a second locker.
     assert_eq!(locker_plan("wayland-1", "kwin", "niri"), None);
-    assert_eq!(locker_plan("wayland-1", "", "marshmallow"), None);
+    assert_eq!(locker_plan("wayland-1", "", "unknown"), None);
     assert_eq!(locker_plan("wayland-1", "gtklock", "niri"), None);
+}
+
+#[test]
+fn marshmallow_selects_only_swaylock_on_wayland() {
+    for choice in ["", "swaylock"] {
+        assert_eq!(locker_plan("wayland-1", choice, "marshmallow"), Some(Plan::Swaylock));
+        assert_eq!(locker_plan("", choice, "marshmallow"), None);
+    }
+    for choice in ["kwin", "gtklock", "native", "/tmp/swaylock"] {
+        assert_eq!(locker_plan("wayland-1", choice, "marshmallow"), None, "{choice}");
+    }
 }
 
 fn bind_endpoint(dir: &TestDir) -> (PathBuf, UnixListener) {

@@ -157,6 +157,64 @@ async fn private_bus_release_before_result_and_rearm_only_after_resume() {
 
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires a private dbus-daemon; explicitly run in CI"]
+async fn private_bus_recheck_locks_once_for_queued_prepare() {
+    recheck_during_sleep(true).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires a private dbus-daemon; explicitly run in CI"]
+async fn private_bus_recheck_releases_without_locking_for_property_alone() {
+    recheck_during_sleep(false).await;
+}
+
+async fn recheck_during_sleep(send_prepare: bool) {
+    let bus = PrivateBus::start();
+    let state = State::new(5_000_000);
+    let server = fixture(&bus, &state).await;
+    let client = bus.client().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut locker = FakeLocker { calls: calls.clone(), ready: true };
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn({
+        let state = state.clone();
+        let server = server.clone();
+        async move {
+            let probes = AtomicUsize::new(0);
+            let probe = || async {
+                // The second probe runs inside the first periodic recheck, before scope().
+                if probes.fetch_add(1, Ordering::SeqCst) == 1 {
+                    state.sleeping.store(true, Ordering::SeqCst);
+                    if send_prepare {
+                        event(&server, true).await;
+                        event(&server, true).await;
+                    }
+                }
+                true
+            };
+            watch(&client, &mut locker, probe, |v| tx.send(v.clone()).map_err(io::Error::other)).await
+        }
+    });
+    state_record(&mut rx, "armed").await;
+    let result = time::timeout(Duration::from_secs(9), rx.recv()).await.unwrap();
+    released(&state, 0).await;
+    assert_eq!(calls.load(Ordering::SeqCst), usize::from(send_prepare));
+    if send_prepare {
+        assert_eq!(result, Some(record("lock-confirmed")));
+        state.sleeping.store(false, Ordering::SeqCst);
+        event(&server, false).await;
+        state_record(&mut rx, "armed").await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        released(&state, 1).await;
+    } else {
+        assert_eq!(result, None);
+        assert!(task.await.unwrap().is_err());
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires a private dbus-daemon; explicitly run in CI"]
 async fn private_bus_lease_is_not_inherited_by_locker() {
     let bus = PrivateBus::start();
     let state = State::new(5_000_000);

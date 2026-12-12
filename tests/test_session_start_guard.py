@@ -2,6 +2,7 @@ import importlib.util
 import os
 from pathlib import Path
 import selectors
+import shutil
 import signal
 import socket
 import subprocess
@@ -228,6 +229,114 @@ finally:
 '''
         subprocess.run([sys.executable, '-B', '-c', code, str(MODULE)], check=True, timeout=20)
 
+
+
+class NativeShellRecoveryTests(unittest.TestCase):
+    """Run both real launchers and the private supervisor, without a desktop."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.display = self.root / 'wayland-test'
+        wayland = socket.socket(socket.AF_UNIX)
+        self.addCleanup(wayland.close)
+        wayland.bind(str(self.display))
+        self.key = guard.session_key(self.display)
+        self.shell = self.root / 'companion-shell'
+        standalone = self.shell / 'standalone'
+        standalone.mkdir(parents=True)
+        for name in ('start.sh', 'session_start_guard.py'):
+            shutil.copyfile(MODULE.with_name(name), standalone / name)
+        (self.shell / 'bridge.py').symlink_to(MODULE.parents[1] / 'bridge.py')
+        # Exercise the original shared launcher's wait/exit propagation, while
+        # keeping the recovery UI and qs entirely inside this fixture.
+        (self.shell / 'start.sh').write_text('exec /bin/sh "$SHARED" "$@"\n')
+        (standalone / 'recovery_ui.py').write_text('''import os, sys
+from session_start_guard import session_key, settings_lock, status
+runtime = os.environ['XDG_RUNTIME_DIR']
+with settings_lock(runtime, exclusive=True):
+    print('RECOVERY', *status(runtime, session_key(sys.argv[1])))
+''')
+        for tool in ('python3', 'dirname', 'sh'):
+            (self.root / tool).symlink_to(sys.executable if tool == 'python3' else shutil.which(tool))
+        for name in ('marshmallow-daemon', 'busctl'):
+            (self.root / name).symlink_to('/bin/false')
+        self.env = dict(PATH=str(self.root), XDG_RUNTIME_DIR=str(self.root), WAYLAND_DISPLAY=self.display.name,
+                        MARSHMALLOW_COMPOSITOR='marshmallow', MARSHMALLOW_COMPOSITOR_BIN='/bin/false',
+                        SHARED=str(MODULE.parents[1] / 'start.sh'))
+
+    def launch(self, body, mode='--run', **overrides):
+        qs = self.root / 'qs'
+        qs.write_text('''#!/bin/sh
+[ "$1" = --no-duplicate ] && [ "$2" = --path ] && [ -S "$MARSHMALLOW_SESSION_CONTROL" ] || exit 55
+echo SHELL
+if [ -n "${QS_DISABLE_CRASH_HANDLER:-}" ]; then echo SUPERVISED; fi
+''' + body + '\n')
+        qs.chmod(0o700)
+        program = '''import os, sys
+sys.path.insert(0, sys.argv[1])
+from session_supervisor import supervise
+sys.exit(supervise(sys.argv[2:], os.environ['XDG_RUNTIME_DIR']))
+'''
+        return subprocess.run([sys.executable, '-B', '-c', program, str(MODULE.parent), '/bin/sh',
+                               str(self.shell / 'standalone/start.sh'), mode],
+                              env={**self.env, **overrides}, capture_output=True, text=True, timeout=12)
+
+    def test_killed_qs_restarts_and_clean_exit_clears_failures(self):
+        result = self.launch('if [ ! -e "$XDG_RUNTIME_DIR/once" ]; then\n'
+                             '    : > "$XDG_RUNTIME_DIR/once"; kill -KILL $$\nfi\nexit 0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines().count('SHELL'), 2)
+        self.assertEqual(result.stdout.splitlines().count('SUPERVISED'), 2)
+        self.assertNotIn('RECOVERY', result.stdout)
+        self.assertEqual(guard.status(self.root, self.key), ('ready', 0))
+
+    def test_crash_loop_opens_recovery_once_after_unlocking_and_stays_blocked(self):
+        result = self.launch('exit 7')
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertEqual(result.stdout.splitlines().count('SHELL'), 3)
+        self.assertEqual(result.stdout.splitlines().count('RECOVERY blocked 3'), 1, result.stderr)
+        self.assertEqual(guard.status(self.root, self.key), ('blocked', 3))
+        blocked = self.launch('exit 0')
+        self.assertEqual(blocked.returncode, 76, blocked.stderr)
+        self.assertNotIn('SHELL', blocked.stdout)
+        self.assertNotIn('RECOVERY', blocked.stdout)
+        retry = self.launch('exit 9', '--retry')
+        self.assertEqual(retry.returncode, 9, retry.stderr)
+        self.assertEqual(retry.stdout.splitlines().count('SHELL'), 1)
+        self.assertNotIn('SUPERVISED', retry.stdout)
+        self.assertNotIn('RECOVERY', retry.stdout)
+        self.assertEqual(guard.status(self.root, self.key), ('blocked', 3))
+
+    def test_other_launchers_and_intentional_termination_are_one_shot(self):
+        for env, body, code in (({'MARSHMALLOW_PROFILE_SHORTCUTS': '2'}, 'exit 7', 7),
+                                ({'MARSHMALLOW_COMPOSITOR': 'labwc'}, 'exit 7', 7),
+                                ({}, 'kill -TERM $$', 143)):
+            with self.subTest(env=env):
+                result = self.launch(body, **env)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(result.stdout.splitlines().count('SHELL'), 1)
+                if env:
+                    self.assertNotIn('SUPERVISED', result.stdout)
+                self.assertNotIn('RECOVERY', result.stdout)
+        self.assertEqual(guard.status(self.root, self.key), ('ready', 0))
+
+    def test_replaced_wayland_socket_never_gets_the_old_shell(self):
+        result = self.launch('''exec python3 -B -c '
+import os, socket
+path = os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"])
+os.unlink(path)
+with socket.socket(socket.AF_UNIX) as sock:
+    sock.bind(path)
+raise SystemExit(7)'
+''')
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertEqual(result.stdout.splitlines().count('SHELL'), 1)
+        self.assertNotIn('RECOVERY', result.stdout)
+        self.assertNotEqual(guard.session_key(self.display), self.key)
+        self.assertEqual(guard.status(self.root, self.key), ('ready', 1))
+        self.assertEqual(guard.status(self.root, guard.session_key(self.display)), ('ready', 0))
 
 
 class GuardPidfdTests(unittest.TestCase):

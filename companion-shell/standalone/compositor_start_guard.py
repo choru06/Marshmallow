@@ -299,6 +299,14 @@ def run_child(command, env, log_fd):
             signal.signal(sig, handler)
 
 
+def run_managed_child(command, env, log_fd):
+    # Own one control socket per attempt, never reusing a failed login's
+    # endpoint or leases when restarting with the safe configuration.
+    from session_supervisor import run_session
+    code, stopped = run_session(command, env["XDG_RUNTIME_DIR"], env, log_fd=log_fd)
+    return (0 if stopped else code), stopped
+
+
 def _clock_text(stamp):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(stamp))
 
@@ -509,6 +517,7 @@ def main(argv=None):
     start.add_argument("--log", help="session log path (rotated to PATH.prev)")
     start.add_argument("--note", help="launcher message to write at the top of the session log")
     start.add_argument("--safe-mode", action="store_true", help="start in safe mode now")
+    start.add_argument("--managed", action="store_true", help="own the control socket for this native login")
     start.add_argument("command", nargs=argparse.REMAINDER)
     sub.add_parser("status", help="print the recovery record as JSON")
     sub.add_parser("reset", help="forget recorded failures so the next login starts normally")
@@ -536,6 +545,17 @@ def main(argv=None):
         except (OSError, ValueError) as error:
             print("marshmallow-session: start recovery unavailable: %s" % error, file=sys.stderr)
             return 1
+    runner = run_child
+    if args.managed:
+        from session_supervisor import runtime_directory
+        if os.getuid() == 0 or os.getuid() != os.geteuid() or any(os.environ.get(name) for name in
+                ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY")):
+            parser.error("start the native session as an ordinary user outside a graphical session")
+        try:
+            runtime_directory(os.environ.get("XDG_RUNTIME_DIR", ""))
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+        runner = run_managed_child
     try:
         store = Store(state_dir())
         store.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -543,6 +563,9 @@ def main(argv=None):
         # Without a usable state directory, start exactly as the launcher did
         # before this helper existed rather than refusing the login.
         print("marshmallow-session: start recovery unavailable: %s" % error, file=sys.stderr)
+        if args.safe_mode:
+            print("marshmallow-session: cannot prepare the requested safe configuration", file=sys.stderr)
+            return 1
         try:
             log_fd = open_log(args.log)
         except OSError:
@@ -552,8 +575,10 @@ def main(argv=None):
             os.dup2(log_fd, 2)
         if args.note:
             log_line(log_fd, args.note)
+        if args.managed:
+            return exit_status(runner(command, os.environ, log_fd)[0])
         os.execvp(command[0], command)
-    launcher = Launcher(store, args.log, os.environ, notifier=background_notifier, note=args.note)
+    launcher = Launcher(store, args.log, os.environ, run_child=runner, notifier=background_notifier, note=args.note)
     try:
         return exit_status(launcher.run(command, force_safe=args.safe_mode))
     except OSError as error:

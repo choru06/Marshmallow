@@ -3,7 +3,7 @@
 //! power off, and what the control center may offer. KWin keeps bridge.py.
 //! Nothing suspends unless the lock is confirmed, immediately before the request.
 use super::{shell_helpers::{on_bus, refusal, which, Refusal, Reply}, LOGIN_MANAGER, LOGIN_PATH};
-use crate::{auto_lock::{local_session, locker_plan, managed_endpoint, managed_ready, managed_request, swaylock, timed, Context, Plan}, capture};
+use crate::{auto_lock::{configured_locker_plan, local_session, managed_endpoint, managed_ready, managed_request, swaylock, timed, Context, Plan}, capture};
 use serde_json::{json, Value};
 use std::{env, ffi::CString, fs::{File, OpenOptions}, io, os::{fd::{AsRawFd, FromRawFd}, unix::{fs::{FileExt, MetadataExt, OpenOptionsExt},
           process::CommandExt}}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, thread, time::{Duration, Instant}};
@@ -26,7 +26,7 @@ pub(super) fn control() -> (PathBuf, PathBuf) {
 pub(super) fn managed() -> bool { let (runtime, endpoint) = control(); managed_ready(&runtime, &endpoint) }
 
 fn locker() -> Option<PathBuf> {
-    let plan = locker_plan(&variable("WAYLAND_DISPLAY"), &variable("MARSHMALLOW_LOCKER"), &variable("MARSHMALLOW_COMPOSITOR"));
+    let plan = configured_locker_plan(&variable("MARSHMALLOW_COMPOSITOR"));
     if plan == Some(Plan::Swaylock) { which("swaylock") } else { None }
 }
 

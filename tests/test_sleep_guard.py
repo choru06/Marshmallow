@@ -2,6 +2,7 @@
 """Sleep guard tests without a compositor, real logind or a system sleep."""
 import os
 from pathlib import Path
+import shlex
 import signal
 import subprocess
 import sys
@@ -13,9 +14,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'companion-shell'))
-# The guard needs just the existing same-UID supervisor probe.
-sys.modules.setdefault('bridge', types.SimpleNamespace(managed_session_request=lambda _: False))
 import sleep_guard as guard
+from standalone import compositor_ipc
 
 
 class GuardTests(unittest.TestCase):
@@ -37,8 +37,27 @@ class GuardTests(unittest.TestCase):
             with self.subTest(key=key), patch.dict(self.env, {key: value}):
                 self.assertFalse(guard.enabled(self.env))
 
+    def test_managed_marshmallow_requires_opt_in_and_supervisor(self):
+        self.env['MARSHMALLOW_COMPOSITOR'] = 'marshmallow'
+        self.assertTrue(guard.enabled(self.env))
+        for name in ('MARSHMALLOW_STANDALONE', 'MARSHMALLOW_SLEEP_GUARD', 'MARSHMALLOW_SESSION_CONTROL',
+                     'WAYLAND_DISPLAY'):
+            with self.subTest(name=name):
+                self.assertFalse(guard.enabled({**self.env, name: ''}))
+        with patch.dict(os.environ, self.env, clear=True), \
+             patch.object(guard, 'shell_ipc', side_effect=AssertionError('unmanaged lock')):
+            self.assertFalse(guard.before_sleep(self.context))
+
+    def test_marshmallow_bridge_can_select_only_the_supported_external_locker(self):
+        self.env['MARSHMALLOW_COMPOSITOR'] = 'marshmallow'
+        for choice in ('', 'swaylock', 'kwin', 'other'):
+            with self.subTest(choice=choice), \
+                 patch.dict(os.environ, {**self.env, 'MARSHMALLOW_LOCKER': choice}, clear=True), \
+                 patch.object(guard.shutil, 'which', side_effect={'swaylock': '/fixture/swaylock'}.get):
+                expected = ('swaylock', '/fixture/swaylock') if choice in ('', 'swaylock') else None
+                self.assertEqual(guard.bridge.standalone_locker(), expected)
+
     def test_command_uses_fixed_config_and_quoted_callback(self):
-        import shlex
         argv = guard.watcher_command('/tmp/swayidle', '/tmp/python space', '/tmp/guard; test.py')
         self.assertEqual(argv[:5], ['/tmp/swayidle', '-C', '/dev/null', '-w', 'before-sleep'])
         self.assertEqual(shlex.split(argv[5]), ['/tmp/python space', '-B', '/tmp/guard; test.py', 'before-sleep'])
@@ -369,6 +388,119 @@ time.sleep(20)
         finally:
             if child.poll() is None:
                 child.kill(); child.wait(timeout=2)
+
+
+class MarshmallowEventTests(unittest.TestCase):
+    """Run swayidle's two callbacks with only the external services replaced."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='mm-session-')
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.context = (':1.5', '/org/freedesktop/login1/session/_1')
+        self.display = 'wayland-fixture'
+        env = {'MARSHMALLOW_STANDALONE': '1', 'MARSHMALLOW_SLEEP_GUARD': '1',
+               'MARSHMALLOW_COMPOSITOR': 'marshmallow', 'WAYLAND_DISPLAY': self.display,
+               'MARSHMALLOW_SESSION_CONTROL': str(self.directory / 'control'),
+               'MARSHMALLOW_GUARD_OWNER': self.context[0], 'MARSHMALLOW_GUARD_SESSION': self.context[1]}
+        self.replace(patch.dict(os.environ, env, clear=True))
+        self.replace(patch.object(guard.os, 'getuid', return_value=os.getuid() or 1000))
+        self.replace(patch.object(guard, 'BUDGET', 0.4))
+        self.replace(patch.object(guard.shutil, 'which', side_effect={'swaylock': '/fixture/swaylock'}.get))
+        self.probe = self.replace(patch.object(guard.bridge, 'managed_session_request', return_value=True))
+        self.session = self.replace(patch.object(guard, 'active_session', return_value=self.context))
+        self.status = self.replace(patch.object(compositor_ipc, 'status', return_value=self.snapshot(False)))
+        self.ipc = self.replace(patch.object(guard, 'shell_ipc', return_value='unavailable'))
+        self.locker = self.replace(patch.object(guard, 'lock_before_deadline', return_value=True))
+
+    def replace(self, replacement):
+        self.addCleanup(replacement.stop)
+        return replacement.start()
+
+    def snapshot(self, locked):
+        return {'ok': True, 'socket': self.display, 'locked': locked}
+
+    def methods(self):
+        return [call.args[0] for call in self.ipc.call_args_list]
+
+    def test_watcher_quotes_a_separate_resume_callback(self):
+        argv = guard.watcher_command('/bin/swayidle', '/tmp/python space', '/tmp/guard; test.py')
+        self.assertEqual(argv[4::2], ['before-sleep', 'after-resume'])
+        for event, callback in zip(argv[4::2], argv[5::2]):
+            self.assertEqual(shlex.split(callback), ['/tmp/python space', '-B', '/tmp/guard; test.py', event])
+
+    def test_held_menu_suspend_lock_is_observed_without_launching_another_locker(self):
+        with guard.singleton(self.directory / 'suspend.lock'):
+            self.assertEqual(guard.main(['before-sleep']), 1)
+        self.assertNotIn('lockForSleep', self.methods())
+        self.locker.assert_not_called()
+
+    def test_existing_pending_lock_is_observed_until_secure_without_a_new_request(self):
+        self.status.return_value = self.snapshot(True)
+        self.ipc.side_effect = ['pending', 'secure', 'secure']
+        self.assertEqual(guard.main(['before-sleep']), 0)
+        self.assertEqual(set(self.methods()), {'lockState'})
+        self.locker.assert_not_called()
+
+    def test_locked_hint_includes_pending_and_does_not_confirm_or_race_an_external_locker(self):
+        self.status.return_value = self.snapshot(True)
+        for event in ('before-sleep', 'after-resume'):
+            with self.subTest(event=event):
+                self.assertEqual(guard.main([event]), 1)
+        self.assertNotIn('lockForSleep', self.methods())
+        self.locker.assert_not_called()
+
+    def test_resume_checks_a_live_lock_and_only_retries_an_unprotected_session(self):
+        self.status.return_value = self.snapshot(True)
+        self.ipc.return_value = 'secure'
+        self.assertEqual(guard.main(['after-resume']), 0)
+        self.assertEqual(set(self.methods()), {'lockState'})
+        self.ipc.reset_mock()
+        self.status.side_effect = [self.snapshot(False), self.snapshot(True)]
+        self.ipc.side_effect = ['pending', 'secure', 'secure']
+        self.assertEqual(guard.main(['after-resume']), 0)
+        self.assertEqual(self.methods().count('lockForSleep'), 1)
+        self.locker.assert_not_called()
+
+    def test_secure_shell_requires_a_final_lock_on_the_same_display(self):
+        for event in ('before-sleep', 'after-resume'):
+            for final in (self.snapshot(False), {**self.snapshot(True), 'socket': 'other'},
+                          self.snapshot(1), {'ok': False}):
+                with self.subTest(event=event, final=final):
+                    self.status.side_effect = [self.snapshot(True), final]
+                    self.ipc.side_effect = ['secure', 'secure']
+                    self.assertEqual(guard.main([event]), 1)
+        self.assertNotIn('lockForSleep', self.methods())
+        self.locker.assert_not_called()
+
+    def test_resume_never_dispatches_on_unknown_foreign_or_malformed_status(self):
+        for snapshot in ({'ok': False}, self.snapshot(0), {**self.snapshot(False), 'socket': 'other'},
+                         {**self.snapshot(False), 'ok': 1}):
+            with self.subTest(snapshot=snapshot):
+                self.status.return_value = snapshot
+                self.assertEqual(guard.main(['after-resume']), 1)
+        self.assertNotIn('lockForSleep', self.methods())
+        self.locker.assert_not_called()
+
+    def test_session_or_supervisor_loss_during_preparation_invalidates_confirmation(self):
+        self.ipc.return_value = 'secure'
+        self.status.return_value = self.snapshot(True)
+        for service, first in ((self.session, self.context), (self.probe, True)):
+            with self.subTest(service=service):
+                service.side_effect = [first, None]
+                self.assertEqual(guard.main(['before-sleep']), 1)
+                service.side_effect = None
+        self.locker.assert_not_called()
+
+    def test_lost_native_lock_before_return_is_unconfirmed(self):
+        self.ipc.side_effect = ['secure', 'unlocked']
+        self.assertEqual(guard.main(['before-sleep']), 1)
+        self.locker.assert_not_called()
+
+    def test_a_lock_appearing_during_shell_fallback_is_not_replaced(self):
+        self.status.side_effect = [self.snapshot(False), self.snapshot(True)]
+        self.assertEqual(guard.main(['before-sleep']), 1)
+        self.locker.assert_not_called()
 
 
 class SuspendDeadlineTests(unittest.TestCase):

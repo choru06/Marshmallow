@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Guard repeated early standalone shell failures, without restarting or resetting settings."""
+"""Guard standalone shell startup and supervise the native login's shell."""
 import argparse
 from contextlib import contextmanager, ExitStack
 import errno
@@ -23,6 +23,7 @@ import uuid
 EARLY_SECONDS = 30
 WINDOW_SECONDS = 120
 LIMIT = 3
+RESTART_DELAYS = (0.5, 1.0)
 BUSY = 75
 BLOCKED = 76
 MAX_RECORD = 1024
@@ -270,6 +271,7 @@ def _save(directory, failures, expected):
                 or published[5:7] != written[5:7]
                 or _stamp(os.fstat(fd)) != published or _current_stamp(directory) != published):
             raise ValueError('startup failure record changed after save')
+        return published
     finally:
         os.close(fd)
 
@@ -284,7 +286,7 @@ def status(runtime, key):
         return 'active', None
 
 
-def _child(command):
+def _child(command, *, env=None):
     stopping = False
     child = None
     sent = False
@@ -314,7 +316,7 @@ def _child(command):
         try:
             if stopping:
                 return 143, True
-            child = subprocess.Popen(command)
+            child = subprocess.Popen(command, env=env)
             if timeout is not None:
                 # pidfd becomes readable even if the child already exited;
                 # no signal-mask change and no PID-based signal dispatch.
@@ -349,7 +351,23 @@ def _child(command):
                 child.wait()
 
 
-def run(runtime, key, command, *, retry=False):
+def _session_ready(display, key):
+    # The compositor may be shutting down, or a new login may have reused
+    # the Wayland socket name. Never follow it into a different session.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    try:
+        from bridge import managed_session_state
+    except ImportError:
+        return False
+    finally:
+        sys.path.pop(0)
+    try:
+        return managed_session_state() == 'ready' and session_key(display) == key
+    except (OSError, ValueError):
+        return False
+
+
+def run(runtime, key, command, *, retry=False, restart_display=None):
     try:
         with settings_lock(runtime, exclusive=False), session_directory(runtime, key, create=True) as directory:
             start = _now()
@@ -357,12 +375,37 @@ def run(runtime, key, command, *, retry=False):
             if len(failures) >= LIMIT and not retry:
                 print('셸 시작 실패가 반복되었습니다. --safe-mode로 점검하고 --retry로 한 번 다시 실행하세요.', file=sys.stderr)
                 return BLOCKED
-            code, interrupted = _child(command)
-            failures = record_outcome(failures, start, _now(), code, interrupted)
-            _save(directory, failures, expected)
-            if len(failures) >= LIMIT:
-                print('반복 시작 실패를 감지했습니다. 다음 일반 시작을 제한합니다.', file=sys.stderr)
-            return code if code >= 0 else 128 - code
+            # Keep both locks across restarts. The finite per-launch budget
+            # also bounds crashes after the early failure window has expired.
+            supervise = restart_display is not None and not retry
+            # Quickshell can exec itself after a crash, bypassing wait() and
+            # our restart budget. Only the supervised launcher opts out.
+            env = dict(os.environ, QS_DISABLE_CRASH_HANDLER='1') if supervise else None
+            restarts = 0
+            while True:
+                code, interrupted = _child(command, env=env)
+                failures = record_outcome(failures, start, _now(), code, interrupted)
+                expected = _save(directory, failures, expected)
+                result = code if code >= 0 else 128 - code
+                if len(failures) >= LIMIT:
+                    print('반복 시작 실패를 감지했습니다. 다음 일반 시작을 제한합니다.', file=sys.stderr)
+                if not supervise or interrupted or code in STOP_CODES:
+                    return result
+                if len(failures) >= LIMIT or restarts >= len(RESTART_DELAYS):
+                    break
+                print(f'셸이 비정상 종료되었습니다({result}). 셸만 다시 시작합니다 '
+                      f'({restarts + 1}/{len(RESTART_DELAYS)}).', file=sys.stderr)
+                time.sleep(RESTART_DELAYS[restarts])
+                if not _session_ready(restart_display, key):
+                    return result
+                restarts += 1
+                start = _now()
+        # Recovery needs read access to the failure count and exclusive
+        # settings access for restores. Its explicit --retry stays one-shot.
+        if _session_ready(restart_display, key):
+            print('셸 자동 재시작을 중단하고 복구 화면을 엽니다.', file=sys.stderr)
+            _child(['/bin/sh', str(Path(__file__).with_name('start.sh')), '--recovery-ui'])
+        return result
     except GuardBusy:
         print('이 Wayland 세션의 셸 실행 또는 점검이 이미 진행 중입니다.', file=sys.stderr)
         return BUSY
@@ -385,7 +428,17 @@ def main(argv=None):
         if os.getuid() == 0 or os.getuid() != os.geteuid():
             raise ValueError('run as the ordinary desktop user')
         command = ['/bin/sh', str(Path(__file__).resolve().parents[1] / 'start.sh'), '--run']
-        return run(runtime, key, command, retry=args.action == 'retry')
+        # marshmallow-session.sh exports the resolved binary for native
+        # logins. Generated profiles advertise their own shortcut bindings
+        # and must retain the original single-run policy even with an override.
+        native_login = (os.environ.get('MARSHMALLOW_STANDALONE') == '1'
+                        and os.environ.get('MARSHMALLOW_COMPOSITOR') == 'marshmallow'
+                        and os.path.isabs(os.environ.get('MARSHMALLOW_COMPOSITOR_BIN', ''))
+                        and not os.environ.get('MARSHMALLOW_PROFILE_SHORTCUTS')
+                        and os.environ.get('MARSHMALLOW_SESSION_CONTROL')
+                        and not os.environ.get('WAYLAND_SOCKET'))
+        return run(runtime, key, command, retry=args.action == 'retry',
+                   restart_display=args.display if native_login else None)
     except (OSError, ValueError, OverflowError) as error:
         print('셸 시작 보호 상태를 확인할 수 없습니다. 설정을 변경하지 않았습니다: ' + str(error), file=sys.stderr)
         return 1

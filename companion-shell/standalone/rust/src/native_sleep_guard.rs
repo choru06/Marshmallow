@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Explicit, experimental logind delay inhibitor. Never requests system sleep.
+use crate::auto_lock::{configured_locker_plan, Plan};
 use crate::session_lifecycle::{boolean, owner, session_path};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -115,6 +116,7 @@ where F: Fn() -> Fut, Fut: Future<Output = bool> {
     let mut lease = Some(arm(conn, &name, &session).await?);
     emit(&record("armed"))?;
     let mut recheck = time::interval_at(Instant::now() + Duration::from_secs(5), Duration::from_secs(5));
+    let mut expect_prepare = false;
     loop {
         tokio::select! {
             biased;
@@ -137,6 +139,7 @@ where F: Fn() -> Fut, Fut: Future<Output = bool> {
                             let (sleeping,) = message.body().deserialize::<(bool,)>().map_err(io::Error::other)?;
                             if sleeping {
                                 let Some((fd, budget)) = lease.take() else { continue; };
+                                expect_prepare = false;
                                 // The delay FD is retained only while the bounded
                                 // preparation runs. Never send Suspend ourselves.
                                 let deadline = Instant::now() + budget;
@@ -184,14 +187,15 @@ where F: Fn() -> Fut, Fut: Future<Output = bool> {
                     }
                 }
             }
+            // The biased select drains signals queued during the recheck first.
+            // Without a matching prepare, release the stale lease without locking.
+            _ = std::future::ready(()), if expect_prepare => return Err(invalid()),
             _ = recheck.tick() => {
                 if !valid_runtime().await { return Err(invalid()); }
                 locker.reap()?;
                 let sleeping = time::timeout(Duration::from_secs(1), scope(conn, &name, &session))
                     .await.map_err(io::Error::other)?.map_err(io::Error::other)?;
-                // A missed prepare signal must not leave a stale armed lease.
-                // Do not start a locker based only on a periodic observation.
-                if sleeping && lease.is_some() { return Err(invalid()); }
+                expect_prepare = sleeping && lease.is_some();
             }
         }
     }
@@ -322,11 +326,10 @@ fn executable() -> Option<PathBuf> {
 }
 
 pub fn run(emit: fn(&Value) -> io::Result<()>) -> io::Result<u8> {
+    let backend = env::var("MARSHMALLOW_COMPOSITOR").unwrap_or_default();
     let enabled = env::var("MARSHMALLOW_STANDALONE").ok().as_deref() == Some("1")
-        && matches!(env::var("MARSHMALLOW_COMPOSITOR").ok().as_deref(), Some("niri" | "hyprland" | "wayfire" | "labwc"))
-        && matches!(env::var("MARSHMALLOW_LOCKER").unwrap_or_default().as_str(), "" | "swaylock")
-        && env::var("MARSHMALLOW_SLEEP_GUARD").ok().as_deref() != Some("1")
-        && env::var("WAYLAND_DISPLAY").is_ok_and(|s| !s.is_empty());
+        && backend != "kwin" && configured_locker_plan(&backend) == Some(Plan::Swaylock)
+        && env::var("MARSHMALLOW_SLEEP_GUARD").ok().as_deref() != Some("1");
     let uid = fs::metadata("/proc/self")?.uid();
     let runtime = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").unwrap_or_default());
     let control = PathBuf::from(env::var_os("MARSHMALLOW_SESSION_CONTROL").unwrap_or_default());

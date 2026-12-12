@@ -39,6 +39,7 @@ Environment:
   MARSHMALLOW_COMPOSITOR_BIN  path to marshmallow-compositor (default: shell's bin, then PATH)
   MARSHMALLOW_SHELL_DIR       companion-shell directory containing start.sh
   MARSHMALLOW_DAEMON          optional path to marshmallow-daemon
+  MARSHMALLOW_SLEEP_GUARD     set to 0 if another service handles sleep locking
 EOF
 }
 
@@ -139,6 +140,13 @@ start_guard=$shell_dir/standalone/compositor_start_guard.py
 if [ -z "$SHELL_START" ] || [ ! -f "$start_guard" ] || [ ! -r "$start_guard" ]; then
     start_guard=
 fi
+managed=
+if [ "$mode" = native ] && [ -n "$start_guard" ] &&
+        [ -r "$shell_dir/standalone/session_supervisor.py" ] &&
+        [ -r "$shell_dir/standalone/session_start_guard.py" ] &&
+        [ -r "$shell_dir/standalone/start.sh" ]; then
+    managed=--managed
+fi
 if [ -n "$recovery" ]; then
     [ -n "$start_guard" ] || { echo 'Start recovery helper not found (set MARSHMALLOW_SHELL_DIR).' >&2; exit 1; }
     command -v python3 >/dev/null 2>&1 || { echo 'python3 is required for start recovery.' >&2; exit 1; }
@@ -204,7 +212,7 @@ if [ "$check" = 1 ]; then
         ready=1
     fi
     for tool in qs python3 busctl; do report_required "$tool" "$tool"; done
-    for tool in xwayland-satellite xdg-desktop-portal-wlr wlr-randr grim slurp gammastep wlsunset; do
+    for tool in swaylock swayidle xwayland-satellite xdg-desktop-portal-wlr wlr-randr grim slurp gammastep wlsunset; do
         if location=$(command -v "$tool" 2>/dev/null); then
             printf 'optional: %s: %s\n' "$tool" "$location"
         elif [ "$tool" = xwayland-satellite ]; then
@@ -242,6 +250,10 @@ if [ "$check" = 1 ]; then
             printf '%s\n' 'required: start recovery: missing (standalone/compositor_start_guard.py under MARSHMALLOW_SHELL_DIR)'
             ready=1
         fi
+        if [ -z "$managed" ]; then
+            printf '%s\n' 'required: session control: missing (check standalone/start.sh, session_supervisor.py and session_start_guard.py)'
+            ready=1
+        fi
     else
         cards=0
         for card in /dev/dri/card*; do
@@ -265,6 +277,14 @@ export XDG_SESSION_DESKTOP=marshmallow
 export XDG_SESSION_TYPE=wayland
 export MARSHMALLOW_STANDALONE=1
 export MARSHMALLOW_COMPOSITOR=marshmallow
+# No new session may control its parent, including a nested test session.
+unset MARSHMALLOW_SESSION_CONTROL MARSHMALLOW_STARTUP_APPS MARSHMALLOW_SESSION_SAFE_MODE
+if [ -n "$managed" ]; then
+    SHELL_START=$shell_dir/standalone/start.sh
+    export MARSHMALLOW_SLEEP_GUARD="${MARSHMALLOW_SLEEP_GUARD:-1}"
+else
+    unset MARSHMALLOW_SLEEP_GUARD
+fi
 # Set again below only when this launch has no X11 support; never inherit it.
 unset MARSHMALLOW_XWAYLAND_MISSING
 # Cursor size default (a user-supplied value wins); the theme is propagated only when set.
@@ -329,6 +349,7 @@ set -- "$@" --spawn "$spawn"
 
 if [ "$dry" = 1 ]; then
     printf 'mode=%s\n' "$mode"
+    printf 'session_control=%s\n' "${managed:-none}"
     printf '%s\n' "XDG_CURRENT_DESKTOP=$XDG_CURRENT_DESKTOP" "XDG_SESSION_DESKTOP=$XDG_SESSION_DESKTOP" \
         "XDG_SESSION_TYPE=$XDG_SESSION_TYPE" "MARSHMALLOW_STANDALONE=$MARSHMALLOW_STANDALONE" \
         "MARSHMALLOW_COMPOSITOR=$MARSHMALLOW_COMPOSITOR" "SHELL_START=$SHELL_START"
@@ -354,9 +375,9 @@ if [ "$mode" = native ] && [ -n "$start_guard" ] && command -v python3 >/dev/nul
     # The guard rotates the log, so it also writes the missing-XWayland warning.
     [ "$xwayland_state" = missing ] || xwayland_warning=
     if [ "$safe" = 1 ]; then
-        exec python3 -B "$start_guard" run --log "$log_path" --note "$xwayland_warning" --safe-mode -- "$compositor" "$@"
+        exec python3 -B "$start_guard" run ${managed:+"$managed"} --log "$log_path" --note "$xwayland_warning" --safe-mode -- "$compositor" "$@" </dev/null
     fi
-    exec python3 -B "$start_guard" run --log "$log_path" --note "$xwayland_warning" -- "$compositor" "$@"
+    exec python3 -B "$start_guard" run ${managed:+"$managed"} --log "$log_path" --note "$xwayland_warning" -- "$compositor" "$@" </dev/null
 fi
 if [ "$safe" = 1 ]; then
     echo 'Safe mode needs python3 and the start recovery helper (set MARSHMALLOW_SHELL_DIR).' >&2
