@@ -267,6 +267,10 @@ def main(argv=None):
                "시작할 때 stats reset으로 누적 프레임 통계를 초기화합니다.")
     measure = actions.add_parser("benchmark", help=summary, description=summary, allow_abbrev=False)
     measure.add_argument("--duration", type=float, default=15, help="측정 시간(초), 1~300초, 기본 15초")
+    about = ("문제를 알릴 때 공유할 진단 보고서를 만듭니다. 사용자 경로·이름, 창·앱 제목, 네트워크 이름, "
+             "주소, 비밀값을 가리고 어디에도 업로드하지 않습니다.")
+    report = actions.add_parser("report", help=about, description=about, allow_abbrev=False)
+    report.add_argument("--output", type=Path, help="새 파일(권한 0600)로 저장. 기존 파일은 덮어쓰지 않음")
     args = parser.parse_args(argv)
     action = args.action
     if action != "check" and os.geteuid() == 0:
@@ -275,6 +279,12 @@ def main(argv=None):
         if not 1 <= args.duration <= 300:
             measure.error("--duration은 1~300초 사이여야 합니다.")
         benchmark(args.duration)
+        return
+    if action == "report":
+        import diagnostic_report
+        options = ["--data-home", str(DATA)] + (["--output", str(args.output)] if args.output else [])
+        if diagnostic_report.main(options):
+            raise ValueError("보고서를 저장하지 못했습니다.")
         return
     if action in ("status", "remove", "recover"):
         manage(action)
