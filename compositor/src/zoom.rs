@@ -67,13 +67,16 @@ impl crate::state::State {
         self.needs_redraw = true;
     }
 
-    /// Magnification and the global pointer position for the primary
-    /// output's scene. `None` while locked, at 100%, or when the pointer is
-    /// on another output.
-    pub(crate) fn zoom_scene(&self) -> Option<(f64, smithay::utils::Point<f64, smithay::utils::Logical>)> {
+    /// Magnification and the global pointer position for `output`'s scene.
+    /// There is one zoom level, and it belongs to the output under the
+    /// pointer: moving the pointer to another display carries the
+    /// magnification there and the display it left returns to 100%. `None`
+    /// while locked, at 100%, or when the pointer is not on `output`.
+    pub(crate) fn zoom_scene_on(&self, output: &smithay::output::Output)
+        -> Option<(f64, smithay::utils::Point<f64, smithay::utils::Logical>)> {
         if self.lock.is_locked() || !is_zoomed(self.zoom_factor) { return None; }
         let pointer = self.seat.get_pointer()?.current_location();
-        self.output_geometry().to_f64().contains(pointer).then_some((clamp(self.zoom_factor), pointer))
+        self.space.output_geometry(output)?.to_f64().contains(pointer).then_some((clamp(self.zoom_factor), pointer))
     }
 }
 

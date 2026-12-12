@@ -184,7 +184,7 @@ macro_rules! scene {
                 .filter(|_| !$state.lock.is_locked() && $state.overview.is_none())
                 .map(|switcher| (switcher, &$state.switcher_paint)),
             drop_preview: if assist.is_none() && !$state.lock.is_locked() { $state.drop_preview_scene() } else { None },
-            zoom: $state.zoom_scene(),
+            zoom: $state.zoom_scene_on(&$state.output),
             output: &$state.output,
             space: &$state.space,
             usable: $state.usable_area(),
@@ -385,6 +385,7 @@ impl State {
             let mut scene = scene!(self, None, None);
             scene.output = &extra.output;
             scene.lock = self.lock.is_locked().then_some(extra.lock_surface.as_ref());
+            scene.zoom = self.zoom_scene_on(&extra.output);
             render::send_occluded_frames(&scene, time);
         }
     }
@@ -1066,6 +1067,8 @@ impl State {
         let close_frames = self.close_animation_frames();
         let focused_window = self.focused_window();
         let fullscreen = self.extra_outputs.get(index).and_then(|extra| self.fullscreen_window_on(&extra.output));
+        // The magnifier follows the pointer onto this display.
+        let zoom = self.extra_outputs.get(index).and_then(|extra| self.zoom_scene_on(&extra.output));
         // While the primary display is out of the layout, the output that
         // took its role shows the window switcher and on-screen messages.
         let hosts_overlays = self.space.output_geometry(&self.output).is_none()
@@ -1096,7 +1099,7 @@ impl State {
             cursor_paint: &self.constraint_cursor_paint,
             cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()),
             dnd_icon: self.dnd_icon.as_ref().map(|icon| (icon, pointer.to_i32_round())),
-            previews: [None, None], switcher, osd, drop_preview: None, zoom: None,
+            previews: [None, None], switcher, osd, drop_preview: None, zoom,
             assist_cards: Vec::new(),
             thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
@@ -1164,6 +1167,7 @@ impl State {
         let close_frames = self.close_animation_frames();
         let focused_window = self.focused_window();
         let fullscreen = self.extra_outputs.get(index).and_then(|extra| self.fullscreen_window_on(&extra.output));
+        let zoom = self.extra_outputs.get(index).and_then(|extra| self.zoom_scene_on(&extra.output));
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         let scene = Scene {
             ssd_titlebars: Some(&self.ssd_titlebars),
@@ -1175,7 +1179,7 @@ impl State {
             fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root)),
             lock: self.lock.is_locked().then_some(extra.lock_surface.as_ref()),
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor,
-            cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()), dnd_icon: None, previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom: None,
+            cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()), dnd_icon: None, previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom,
             assist_cards: Vec::new(), thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
             overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
@@ -1241,6 +1245,8 @@ impl State {
         let focused_window = self.focused_window();
         let fullscreen = self.extra_outputs.get(output_index - 1)
             .and_then(|extra| self.fullscreen_window_on(&extra.output));
+        let zoom = self.extra_outputs.get(output_index - 1)
+            .and_then(|extra| self.zoom_scene_on(&extra.output));
         let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
             return Err("unknown screencopy output index".into());
         };
@@ -1263,7 +1269,7 @@ impl State {
             cursor_paint: &self.constraint_cursor_paint,
             cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()),
             dnd_icon: None,
-            previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom: None,
+            previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom,
             assist_cards: Vec::new(),
             thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),

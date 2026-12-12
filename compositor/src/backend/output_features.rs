@@ -164,7 +164,7 @@ impl State {
                 size: (image.width, image.height),
                 transformed: output.current_transform() != Transform::Normal,
                 confined_or_zoomed: self.pointer_constrained() || self.pointer_locked()
-                    || crate::zoom::is_zoomed(self.zoom_factor),
+                    || self.zoom_scene_on(&output).is_some(),
                 forced_software: std::env::var_os("MARSHMALLOW_SOFTWARE_CURSOR").is_some_and(|value| value != "0"),
             })
         });

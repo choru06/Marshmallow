@@ -34,6 +34,57 @@ fn output_routing_respects_boundary_and_rejects_points_outside_all_outputs() {
     assert!(server.state.output_at((800.0, 480.0).into()).is_none());
 }
 
+/// RGBA of one pixel in a 640-pixel-wide secondary capture.
+fn second_pixel(pixels: &[u8], x: usize, y: usize) -> [u8; 4] {
+    let i = (y * 640 + x) * 4;
+    [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+}
+
+#[test]
+fn zoom_magnifies_the_secondary_output_under_the_pointer_and_leaves_the_primary_alone() {
+    let mut server = two_outputs();
+    server.state.config.window_animation_ms = 0;
+    let mut client = server.connect();
+    let window = server.window(&mut client, 200, 150);
+    let red_buffer = server.buffer_color(&client, 200, 150, 0xffff_0000);
+    window.surface.attach(Some(&red_buffer), 0, 0);
+    window.surface.damage_buffer(0, 0, 200, 150);
+    window.surface.commit();
+    server.roundtrip(&mut client);
+    // Output-local 200..400 x 100..250 on the 640x480 display at x = 800.
+    place(&mut server, &window, 1000, 100);
+    // The pointer sits on the window's centre, output-local (300, 175).
+    server.pointer_motion((1100.0, 175.0).into());
+    let red = [255, 0, 0, 255];
+    // Away from the cursor: outside the window at 100%, inside it at 200%.
+    let samples = [(130, 175), (300, 60), (440, 290)];
+
+    let primary_plain = server.screenshot_pixels();
+    let second_plain = server.virtual_screenshot_pixels(0);
+    assert_eq!(second_pixel(&second_plain, 380, 230), red, "the window is on the second output");
+    for (x, y) in samples {
+        assert_ne!(second_pixel(&second_plain, x, y), red, "({x},{y}) is outside the window at 100%");
+    }
+
+    server.state.zoom_factor = 2.0;
+    let second = server.state.extra_outputs[0].output.clone();
+    assert!(server.state.zoom_scene_on(&second).is_some());
+    assert!(server.state.zoom_scene_on(&server.state.output).is_none());
+    let second_zoomed = server.virtual_screenshot_pixels(0);
+    for (x, y) in samples {
+        assert_eq!(second_pixel(&second_zoomed, x, y), red, "({x},{y}) is magnified window content");
+    }
+    assert_eq!(server.screenshot_pixels(), primary_plain, "the primary output is not magnified");
+
+    // The pointer leaves: the second output is drawn at 100% again.
+    server.pointer_motion((400.0, 300.0).into());
+    let second_left = server.virtual_screenshot_pixels(0);
+    for (x, y) in samples {
+        assert_ne!(second_pixel(&second_left, x, y), red, "({x},{y}) is back at 100%");
+    }
+    assert!(server.state.zoom_scene_on(&server.state.output).is_some(), "the zoom moved to the primary");
+}
+
 #[test]
 fn rescue_leaves_reachable_windows_and_recovers_offscreen_ones() {
     let mut server = two_outputs();
