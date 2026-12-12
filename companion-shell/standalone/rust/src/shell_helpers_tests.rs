@@ -152,7 +152,10 @@ fn a_shortcut_links_the_first_matching_entry_and_never_overwrites() {
 
 #[test]
 fn only_exact_requests_are_dispatched() {
-    for bad in [&[][..], &["storage", "x"], &["lock"], &["volume", "101"], &["mic", "off"], &["recording", "delete", "/x"], &["time-settings", "zone"], &["file-place"]] {
+    for bad in [&[][..], &["storage", "x"], &["lock"], &["volume", "101"], &["mic", "off"], &["recording", "delete", "/x"], &["time-settings", "zone"], &["file-place"],
+                &["wifi-connectivity", "check"], &["wifi-hotspot", "on"], &["wifi-hotspot", "stop", "now"], &["wifi-hotspot", "start"],
+                &["wifi-hotspot", "start", "--confirm", "--password", "secret123"], &["wifi-hotspot", "start", "--confirm", "--ssid"],
+                &["wifi-hotspot", "start", "--confirm", "--confirm"], &["wifi-hotspot", "start", "--ssid", "Cafe"]] {
         assert!(dispatch(&bad.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()).is_none(), "{bad:?}");
     }
 }

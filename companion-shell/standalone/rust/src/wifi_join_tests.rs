@@ -5,7 +5,7 @@
 use super::*;
 use super::tests::{path, text, PrivateBus, FAKE_PROFILE, FAKE_WIFI};
 use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
-use super::wifi_join::{failure, key_management, valid_passphrase, valid_ssid_name, CLEANUP_RESERVE};
+use super::wifi_join::{failure, hidden_security, key_management, valid_hidden_passphrase, valid_passphrase, valid_ssid_name, CLEANUP_RESERVE};
 use std::sync::Mutex;
 
 const PASSWORD: &str = "correct horse 7";
@@ -31,6 +31,14 @@ fn join_request(name: &str, bssid: &str, password: &str) -> Value {
            "setting":{"name":name,"bssid":bssid,"password":password}})
 }
 fn join(name: &str, bssid: &str) -> RadioRequest { RadioRequest::parse(&join_request(name, bssid, PASSWORD)).unwrap() }
+fn hidden_request(setting: Value) -> Value {
+    json!({"version":1,"kind":"device-action","requestId":8,"verb":"wifi-join-hidden","setting":setting})
+}
+fn hidden(name: &str, security: &str) -> RadioRequest {
+    let setting = if security == "open" { json!({"name":name,"security":"open"}) }
+        else { json!({"name":name,"security":security,"password":PASSWORD}) };
+    RadioRequest::parse(&hidden_request(setting)).unwrap()
+}
 
 #[test]
 fn join_request_validates_passphrase_name_and_shape() {
@@ -58,6 +66,48 @@ fn join_request_validates_passphrase_name_and_shape() {
     let mut flat = join_request("Home", HOME, PASSWORD);
     flat["setting"] = json!("Home");
     assert!(RadioRequest::parse(&flat).is_none());
+}
+
+#[test]
+fn hidden_join_request_names_its_security_and_validates_the_rest() {
+    let req = hidden("Back room", "wpa-psk");
+    assert_eq!((req.service, req.target.as_deref()), (NM, Some("Back room")));
+    let target = req.join.as_ref().unwrap();
+    assert_eq!((target.hidden, target.bssid.as_str(), target.password()), (Some("wpa-psk"), "", PASSWORD));
+    assert_eq!(hidden("Lobby", "open").join.unwrap().password(), "");
+    assert_eq!(hidden("Modern", "sae").join.unwrap().hidden, Some("sae"));
+    assert!(!format!("{req:?}").contains(PASSWORD));
+    assert_eq!([hidden_security("open"), hidden_security("wpa-psk"), hidden_security("sae")], [Some("open"), Some("wpa-psk"), Some("sae")]);
+    let raw_psk = "0123456789abcdef".repeat(4);
+    assert!(valid_hidden_passphrase("wpa-psk", &raw_psk));
+    assert!(!valid_hidden_passphrase("sae", &raw_psk), "SAE takes a password, not a raw key");
+    assert!(!valid_hidden_passphrase("open", PASSWORD));
+    for setting in [
+        json!({"name":"Lobby","security":"open","password":PASSWORD}),
+        json!({"name":"Lobby","security":"open","password":""}),
+        json!({"name":"Back room","security":"wpa-psk"}),
+        json!({"name":"Back room","security":"wpa-psk","password":"short"}),
+        json!({"name":"Back room","security":"wpa-eap","password":PASSWORD}),
+        json!({"name":"Back room","security":"none"}),
+        json!({"name":"Back room","security":"wep","password":PASSWORD}),
+        json!({"name":"","security":"open"}),
+        json!({"name":"가".repeat(11),"security":"open"}),
+        json!({"name":"bad\nname","security":"open"}),
+        json!({"name":"Lobby","security":"open","bssid":HOME}),
+        json!({"name":"Lobby"}),
+        json!("Lobby"),
+    ] {
+        let request = hidden_request(setting.clone());
+        assert!(RadioRequest::parse(&request).is_none(), "{setting}");
+        assert_eq!(invalid_radio(&request)["service"], "network");
+    }
+    // A scanned join never turns into a hidden one, nor the other way round.
+    assert_eq!(join("Home", HOME).join.unwrap().hidden, None);
+    let mut scanned_shape = hidden_request(json!({"name":"Home","bssid":HOME,"password":PASSWORD}));
+    assert!(RadioRequest::parse(&scanned_shape).is_none());
+    scanned_shape["verb"] = json!("wifi-join-secure");
+    assert!(RadioRequest::parse(&scanned_shape).is_some());
+    assert_eq!(failure(Some(53)), "network-not-found");
 }
 
 #[test]
@@ -103,6 +153,7 @@ struct JoinState {
     scan_fixture: AtomicBool,
     duplicate_point: AtomicBool,
     missing_profile: AtomicBool,
+    hidden: Mutex<Option<bool>>,
     ap_reads: ReadMeter,
     profile_reads: ReadMeter,
 }
@@ -156,6 +207,7 @@ impl FakeJoinNm {
         }).unwrap_or_default();
         *self.0.received.lock().unwrap() = Some((text("802-11-wireless-security", "key-mgmt"),
             text("802-11-wireless-security", "psk"), ssid, device.to_string(), specific.to_string()));
+        *self.0.hidden.lock().unwrap() = field("802-11-wireless", "hidden").and_then(|v| bool::try_from(v).ok());
         self.0.adds.fetch_add(1, Ordering::SeqCst);
         let uuid = text("connection","uuid");
         assert_eq!(uuid.len(),36);
@@ -522,4 +574,44 @@ async fn private_bus_wifi_join_cleanup_never_deletes_concurrent_same_name_profil
         assert_eq!(state.deletes.load(Ordering::SeqCst),deletes,"{mode}");
         assert!(!state.created.load(Ordering::SeqCst),"{mode}");
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires private dbus-daemon"]
+async fn private_bus_hidden_join_probes_by_name_and_cleans_up_like_a_scanned_join() {
+    let bus = PrivateBus::start();
+    let state = Arc::new(JoinState::default());
+    *state.mode.lock().unwrap() = "ok";
+    let _server = serve(&bus, &state).await;
+    let client = bus.client().await;
+    // "Home" has no saved profile; it is joined without an access point.
+    let req = hidden("Home", "wpa-psk");
+    let (value, error) = join_action(&client, &req).await;
+    assert_eq!(error, "");
+    assert_eq!(value.as_ref().unwrap()["wifi"]["name"], "Home");
+    assert_eq!(value.as_ref().unwrap()["hiddenJoinControl"], true);
+    let (mgmt, psk, ssid, device, point) = state.received.lock().unwrap().clone().unwrap();
+    assert_eq!((mgmt.as_str(), psk.as_str(), ssid.as_slice()), ("wpa-psk", PASSWORD, b"Home".as_slice()));
+    assert_eq!((device.as_str(), point.as_str()), (FAKE_WIFI, "/"));
+    assert_eq!(*state.hidden.lock().unwrap(), Some(true));
+    assert!(!published(&req, &value, error).contains(PASSWORD));
+
+    // An open hidden network sends no security setting at all.
+    state.active.store(false, Ordering::SeqCst);
+    state.created.store(false, Ordering::SeqCst);
+    assert_eq!(join_action(&client, &hidden("Home", "open")).await.1, "");
+    let (mgmt, psk, ..) = state.received.lock().unwrap().clone().unwrap();
+    assert_eq!((mgmt.as_str(), psk.as_str()), ("", ""));
+
+    // A saved name is still refused, and a failed handshake removes the profile.
+    let adds = state.adds.load(Ordering::SeqCst);
+    assert_eq!(join_action(&client, &hidden("Saved WiFi", "sae")).await.1, "profile-exists");
+    assert_eq!(state.adds.load(Ordering::SeqCst), adds);
+    state.active.store(false, Ordering::SeqCst);
+    state.created.store(false, Ordering::SeqCst);
+    *state.mode.lock().unwrap() = "wrong";
+    let deletes = state.deletes.load(Ordering::SeqCst);
+    assert_eq!(join_action(&client, &hidden("Home", "wpa-psk")).await.1, "wrong-password");
+    assert_eq!(state.deletes.load(Ordering::SeqCst), deletes + 1);
+    assert!(!state.created.load(Ordering::SeqCst));
 }

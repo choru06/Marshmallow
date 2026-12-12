@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! Join one scanned WPA/WPA2/WPA3-Personal network that has no saved profile.
+//! Join one scanned WPA/WPA2/WPA3-Personal network that has no saved profile,
+//! or one network that does not broadcast its name (open or personal), named
+//! and classified by the person because no scan result describes it.
 //!
 //! The passphrase arrives on the shell's private stdin pipe and leaves this
 //! process only inside one NetworkManager AddAndActivateConnection call. It is
@@ -29,7 +31,9 @@ const JOIN_READS: usize = 8;
 /// A passphrase that cannot be printed and is overwritten when dropped.
 pub(super) struct Secret(Vec<u8>);
 impl Secret {
-    fn as_str(&self) -> &str { std::str::from_utf8(&self.0).unwrap_or("") }
+    /// Takes ownership so that the only copy is overwritten on drop.
+    pub(super) fn new(bytes: Vec<u8>) -> Self { Self(bytes) }
+    pub(super) fn as_str(&self) -> &str { std::str::from_utf8(&self.0).unwrap_or("") }
 }
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("Secret(<redacted>)") }
@@ -44,8 +48,12 @@ impl Drop for Secret {
 #[derive(Debug)]
 pub(super) struct JoinTarget {
     pub(super) name: String,
+    /// Empty for a hidden network, which is joined without an access point.
     pub(super) bssid: String,
+    /// Empty for an open hidden network.
     secret: Secret,
+    /// "open", "wpa-psk" or "sae" for a hidden network; None for a scanned one.
+    pub(super) hidden: Option<&'static str>,
 }
 
 /// An SSID is at most 32 bytes; it must also be a usable profile name.
@@ -65,10 +73,39 @@ impl JoinTarget {
         let bssid = fields.get("bssid")?.as_str()?;
         let password = fields.get("password")?.as_str()?;
         if !valid_ssid_name(name) || !valid_mac(bssid) || !valid_passphrase(password) { return None; }
-        Some(Self { name: name.to_owned(), bssid: bssid.to_ascii_uppercase(), secret: Secret(password.as_bytes().to_vec()) })
+        Some(Self { name: name.to_owned(), bssid: bssid.to_ascii_uppercase(), secret: Secret(password.as_bytes().to_vec()), hidden: None })
+    }
+    /// `{"name", "security":"open"}` or `{"name", "security":"wpa-psk"|"sae", "password"}`.
+    pub(super) fn parse_hidden(setting: &Value) -> Option<Self> {
+        let fields = setting.as_object()?;
+        let name = fields.get("name")?.as_str()?;
+        let security = hidden_security(fields.get("security")?.as_str()?)?;
+        let password = match (security, fields.get("password")) {
+            ("open", None) if fields.len() == 2 => "",
+            ("open", _) => return None,
+            (_, Some(value)) if fields.len() == 3 => value.as_str().filter(|p| valid_hidden_passphrase(security, p))?,
+            _ => return None,
+        };
+        if !valid_ssid_name(name) { return None; }
+        Some(Self { name: name.to_owned(), bssid: String::new(), secret: Secret(password.as_bytes().to_vec()), hidden: Some(security) })
     }
     #[cfg(test)]
     pub(super) fn password(&self) -> &str { self.secret.as_str() }
+}
+
+/// Security a person may choose for a hidden network. Enterprise (802.1X),
+/// WEP and OWE are not offered here.
+pub(super) fn hidden_security(value: &str) -> Option<&'static str> {
+    match value { "open" => Some("open"), "wpa-psk" => Some("wpa-psk"), "sae" => Some("sae"), _ => None }
+}
+
+/// SAE takes a password, never a 64-digit raw PSK.
+pub(super) fn valid_hidden_passphrase(security: &str, value: &str) -> bool {
+    match security {
+        "wpa-psk" => valid_passphrase(value),
+        "sae" => value.len() != 64 && valid_passphrase(value),
+        _ => false,
+    }
 }
 
 // NM 802.11 access point security flags (NM80211ApSecurityFlags).
@@ -94,6 +131,8 @@ pub(super) fn failure(reason: Option<u32>) -> &'static str {
         // SUPPLICANT_DISCONNECT: the access point dropped us during the handshake.
         Some(7 | 8) => "wrong-password",
         Some(11) => "auth-timeout",
+        // SSID_NOT_FOUND: nothing answered a probe for this name.
+        Some(53) => "network-not-found",
         _ => "join-failed",
     }
 }
@@ -154,6 +193,22 @@ async fn find_access_point_with_limit(conn: &Connection, owner: &str, target: &J
     }
 }
 
+/// The only Wi-Fi device; a hidden network has no access point to choose it.
+async fn hidden_point(conn: &Connection, owner: &str, security: &'static str) -> Result<Point, &'static str> {
+    let nm = Proxy::new(conn, owner, NM_PATH, NM).await.map_err(|_| "unavailable")?;
+    let devices: Vec<OwnedObjectPath> = nm.call("GetDevices", &()).await.map_err(|_| "unavailable")?;
+    let mut found = Vec::new();
+    for device in devices.iter().take(128) {
+        if get_u32(conn, owner, device.as_str(), DEVICE, "DeviceType").await? == 2 { found.push(device.clone()); }
+    }
+    let access_point = OwnedObjectPath::try_from("/").map_err(|_| "unavailable")?;
+    match found.len() {
+        0 => Err("target-unavailable"),
+        1 => Ok(Point { device: found.remove(0), access_point, key_management: Ok(security) }),
+        _ => Err("ambiguous-target"),
+    }
+}
+
 /// Wi-Fi profiles for this SSID or name, and every profile path seen.
 async fn profiles(conn: &Connection, owner: &str, target: &JoinTarget) -> Result<(Vec<OwnedObjectPath>, HashSet<OwnedObjectPath>), &'static str> {
     profiles_with_limit(conn, owner, target, JOIN_READS).await
@@ -199,7 +254,10 @@ struct Prepared { point: Point, key_management: &'static str, known: HashSet<Own
 async fn prepare(conn: &Connection, owner: &str, target: &JoinTarget) -> Result<Prepared, &'static str> {
     let current = network(conn, owner).await.map_err(|_| "unavailable")?;
     if current["wifi"]["enabled"] != true { return Err("blocked"); }
-    let point = find_access_point(conn, owner, target).await?;
+    let point = match target.hidden {
+        Some(security) => hidden_point(conn, owner, security).await?,
+        None => find_access_point(conn, owner, target).await?,
+    };
     let key_management = point.key_management?;
     let (existing, known) = profiles(conn, owner, target).await?;
     // A saved profile is activated by name instead; never add a second one.
@@ -332,11 +390,18 @@ pub(super) async fn join(conn: &Connection, owner: &str, target: &JoinTarget, de
         let mut wireless = HashMap::new();
         wireless.insert("ssid", Variant::from(target.name.as_bytes().to_vec()));
         wireless.insert("mode", Variant::from("infrastructure"));
-        let mut security = HashMap::new();
-        security.insert("key-mgmt", Variant::from(prepared.key_management));
-        security.insert("psk", Variant::from(target.secret.as_str()));
-        let settings: HashMap<&str, HashMap<&str, Variant<'_>>> = HashMap::from([
-            ("connection", connection), ("802-11-wireless", wireless), ("802-11-wireless-security", security)]);
+        // A hidden network is probed for by name: NetworkManager must not wait
+        // for it to appear in a scan.
+        if target.hidden.is_some() { wireless.insert("hidden", Variant::from(true)); }
+        let mut settings: HashMap<&str, HashMap<&str, Variant<'_>>> = HashMap::from([
+            ("connection", connection), ("802-11-wireless", wireless)]);
+        // An open network has no security setting at all ("none" would mean WEP).
+        if prepared.key_management != "open" {
+            let mut security = HashMap::new();
+            security.insert("key-mgmt", Variant::from(prepared.key_management));
+            security.insert("psk", Variant::from(target.secret.as_str()));
+            settings.insert("802-11-wireless-security", security);
+        }
         tokio::time::timeout_at(deadline.into(), nm.call::<_, _, (OwnedObjectPath, OwnedObjectPath)>(
             "AddAndActivateConnection", &(settings, &prepared.point.device, &prepared.point.access_point))).await
     };
