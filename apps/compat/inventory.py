@@ -6,6 +6,7 @@ import selectors
 import shutil
 import subprocess
 import time
+from threading import Event
 import unicodedata
 
 from .core import CompatError, PACKAGE, command, valid_flatpak_ref, valid_id
@@ -116,12 +117,41 @@ def flatpak_inventory(lookup=shutil.which, runner=bounded_query, *, scopes=('use
     # limits and merge results in scope order, regardless of completion order.
     def argv(scope):
         return (binary, "list", "--app", "--" + scope, "--columns=ref:full")
+    def read(scope):
+        try:
+            return runner(argv(scope))
+        except (OSError, ValueError, RuntimeError):
+            return "query-failed", ""
+
     if len(scopes) == 1:
-        results = {scopes[0]: runner(argv(scopes[0]))}
+        results = {scopes[0]: read(scopes[0])}
     else:
-        with ThreadPoolExecutor(max_workers=len(scopes)) as pool:
-            pending = {scope: pool.submit(runner, argv(scope)) for scope in scopes}
-            results = {scope: future.result() for scope, future in pending.items()}
+        # One auxiliary worker is sufficient for two independent queries.
+        # A failed submit can have queued a task before starting its thread.
+        # Do not let that task query anything until submission is acknowledged.
+        accepted = False
+        gate = Event()
+
+        def auxiliary():
+            gate.wait()
+            return read(scopes[1]) if accepted else ("query-failed", "")
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                try:
+                    pending = pool.submit(auxiliary)
+                except (OSError, RuntimeError):
+                    pending = None
+                else:
+                    accepted = True
+            finally:
+                gate.set()
+            if pending is None:
+                # Cancel any unstarted rejected task before serial fallback.
+                pool.shutdown(wait=True, cancel_futures=True)
+                results = {scope: read(scope) for scope in scopes}
+            else:
+                results = {scopes[0]: read(scopes[0]), scopes[1]: pending.result()}
     sources, apps = {}, []
     for scope in scopes:
         status, raw = results[scope]
