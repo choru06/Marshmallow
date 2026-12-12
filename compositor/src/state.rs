@@ -537,6 +537,8 @@ impl State {
         info!(socket = ?socket_name, "listening");
 
         let a11y = crate::a11y_keyboard::Shared::new(config.accessibility.keyboard_monitor.clone());
+        // One app icon cache for the Overview and the Alt+Tab switcher.
+        let app_icons = std::rc::Rc::new(crate::app_icons::AppIcons::default());
         let mut state = Self {
             a11y,
             a11y_bus: None,
@@ -647,7 +649,7 @@ impl State {
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
             switcher: None,
-            switcher_paint: crate::switcher::SwitcherPaint::default(),
+            switcher_paint: crate::switcher::SwitcherPaint::with_icons(app_icons.clone()),
             osd: None,
             osd_paint: crate::osd::OsdPaint::default(),
             hot_corner: crate::hot_corner::HotCorner::default(),
@@ -657,7 +659,7 @@ impl State {
             overview_input_epoch: 0,
             overview_exit: None,
             overview_editing: false,
-            overview_paint: crate::render::OverviewPaint::default(),
+            overview_paint: crate::render::OverviewPaint::with_icons(app_icons),
             overview_scroll: crate::overview::OverviewScroll::default(),
             overview_buttons: Vec::new(),
             overview_pointer_press: None,

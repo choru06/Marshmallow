@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Application icons for Overview cards, resolved from the window's app ID.
+//! Application icons for Overview cards and the Alt+Tab switcher, resolved
+//! from the window's app ID.
 //!
 //! Only standard XDG data directories are consulted: `applications/<id>.desktop`
 //! supplies `Icon=`, then the hicolor theme's PNG sizes and `pixmaps/` are
 //! searched. The app ID is client-controlled, so it is validated as a single
 //! file-name component and never used as a path. SVG-only icons are skipped
 //! (no SVG decoder is bundled). Each app ID is resolved and decoded at most once
-//! while it stays in a small LRU cache; misses are cached too.
+//! while it stays in a small LRU cache; misses are cached too. One cache is
+//! shared by both paints, so an app shown in either is decoded only once.
 
 use std::{
     cell::RefCell,
@@ -25,14 +27,17 @@ use smithay::{
 
 /// Logical edge of the square icon drawn beside a card title.
 pub const ICON_SIZE: i32 = 18;
+/// Largest logical edge a caller may ask for (the switcher's 48 px badge).
+const MAX_EDGE: i32 = 64;
 /// Resolved app IDs (hits and misses) kept at once.
 const MAX_ENTRIES: usize = 32;
 const MAX_DESKTOP_BYTES: u64 = 64 * 1024;
 const MAX_PNG_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_PNG_DIMENSION: u32 = 1024;
-/// Decoded sources are reduced to this edge; Overview needs at most 18x4 px.
+/// Decoded sources are reduced to this edge; rasters are at most 48x4 px
+/// (the switcher badge at scale 4), so larger ones are upscaled from here.
 const MAX_SOURCE_EDGE: u32 = 128;
-/// Preferred hicolor sizes: closest to the 18..72 px raster first.
+/// Preferred hicolor sizes: closest to the 18..192 px rasters first.
 const HICOLOR_SIZES: [u32; 10] = [48, 64, 32, 96, 128, 256, 24, 22, 16, 512];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,6 +244,7 @@ pub(crate) fn load(roots: &[PathBuf], app_id: &str) -> Option<Image> {
 }
 
 struct Raster {
+    edge: i32,
     scale: i32,
     buffer: MemoryRenderBuffer,
 }
@@ -246,7 +252,8 @@ struct Raster {
 struct Entry {
     app_id: Box<str>,
     image: Option<Image>,
-    // Two most recent raster scales, as for the overview label slots.
+    // Two most recent (edge, scale) rasters: the overview title icon and the
+    // switcher badge at one output scale both stay resident.
     rasters: [Option<Raster>; 2],
 }
 
@@ -263,17 +270,29 @@ impl Default for AppIcons {
 }
 
 impl AppIcons {
+    /// File-system resolutions so far (cache misses of the LRU itself).
+    #[cfg(test)]
+    pub(crate) fn lookups(&self) -> usize { self.lookups.get() }
+
     pub(crate) fn with_roots(roots: Vec<PathBuf>) -> Self {
         Self { roots, entries: RefCell::default(),
             #[cfg(test)]
             lookups: std::cell::Cell::new(0) }
     }
 
-    /// The cached icon texture for `app_id` at `scale` (1..=4), or None when
-    /// the app has no usable PNG icon. Never touches the file system again
-    /// for an app ID that is still cached, whether it was found or not.
+    /// The cached [`ICON_SIZE`] icon texture for `app_id` at `scale` (1..=4).
     pub fn with_buffer<T>(&self, app_id: &str, scale: i32, f: impl FnOnce(&MemoryRenderBuffer) -> T) -> Option<T> {
+        self.with_sized_buffer(app_id, ICON_SIZE, scale, f)
+    }
+
+    /// The cached icon texture for `app_id`, `edge` logical pixels square at
+    /// `scale` (1..=4), or None when the app has no usable PNG icon. Never
+    /// touches the file system again for an app ID that is still cached,
+    /// whether it was found or not; other sizes reuse the decoded source.
+    pub fn with_sized_buffer<T>(&self, app_id: &str, edge: i32, scale: i32,
+        f: impl FnOnce(&MemoryRenderBuffer) -> T) -> Option<T> {
         if !valid_app_id(app_id) { return None; }
+        let edge = edge.clamp(1, MAX_EDGE);
         let scale = scale.clamp(1, 4);
         let mut entries = self.entries.borrow_mut();
         if let Some(index) = entries.iter().position(|entry| entry.app_id.as_ref() == app_id) {
@@ -290,15 +309,16 @@ impl AppIcons {
         }
         let entry = entries.front_mut()?;
         let image = entry.image.as_ref()?;
-        if let Some(index) = entry.rasters.iter().position(|raster| raster.as_ref().is_some_and(|r| r.scale == scale)) {
+        if let Some(index) = entry.rasters.iter()
+            .position(|raster| raster.as_ref().is_some_and(|r| r.edge == edge && r.scale == scale)) {
             entry.rasters.swap(0, index);
         } else {
-            let px = ICON_SIZE * scale;
+            let px = edge * scale;
             let pixels = resample(image, px as u32);
             let buffer = MemoryRenderBuffer::from_slice(&pixels, Fourcc::Abgr8888, (px, px), scale,
                 Transform::Normal, None);
             entry.rasters[1] = entry.rasters[0].take();
-            entry.rasters[0] = Some(Raster { scale, buffer });
+            entry.rasters[0] = Some(Raster { edge, scale, buffer });
         }
         entry.rasters[0].as_ref().map(|raster| f(&raster.buffer))
     }
@@ -490,5 +510,29 @@ pub(crate) mod tests {
         assert_ne!(one.id(), two.id());
         assert_eq!(element(1).id(), one.id());
         assert_eq!(element(2).id(), two.id());
+    }
+
+    #[test]
+    fn title_and_badge_sizes_share_one_decoded_source() {
+        use smithay::backend::renderer::{element::{memory::MemoryRenderBufferRenderElement, Element, Kind},
+            pixman::PixmanRenderer};
+        use smithay::utils::{Physical, Scale, Size};
+        let data = DataDir::new();
+        data.write("pixmaps/tool.png", &png(48, [0, 0, 255, 255]));
+        let icons = AppIcons::with_roots(vec![data.0.clone()]);
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let mut element = |edge: i32| icons.with_sized_buffer("tool", edge, 2, |buffer|
+            MemoryRenderBufferRenderElement::from_buffer(&mut renderer, (0.0, 0.0), buffer, None, None, None,
+                Kind::Unspecified).unwrap()).unwrap();
+        let title = element(ICON_SIZE);
+        let badge = element(48);
+        let scale = Scale::from(2.0);
+        assert_eq!(title.geometry(scale).size, Size::<i32, Physical>::from((ICON_SIZE * 2, ICON_SIZE * 2)));
+        assert_eq!(badge.geometry(scale).size, Size::<i32, Physical>::from((96, 96)));
+        assert_ne!(title.id(), badge.id());
+        // Alternating between the two sizes reuses both rasters.
+        assert_eq!(element(ICON_SIZE).id(), title.id());
+        assert_eq!(element(48).id(), badge.id());
+        assert_eq!(icons.lookups(), 1, "both sizes come from one resolution");
     }
 }

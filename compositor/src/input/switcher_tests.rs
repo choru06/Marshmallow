@@ -347,3 +347,10 @@ fn drag_snap_drop_preview_is_visible_only_while_a_candidate_is_active() {
     assert!(with_preview[2] > without[2] || with_preview[0] > without[0]);
     assert!(with_preview[2] >= with_preview[1], "lavender leans blue over green: {with_preview:?}");
 }
+
+#[test]
+fn overview_and_switcher_share_one_app_icon_cache() {
+    let server = TestServer::new();
+    assert!(std::rc::Rc::ptr_eq(&server.state.overview_paint.icons, &server.state.switcher_paint.icons),
+        "an app shown in both is resolved and decoded once");
+}
