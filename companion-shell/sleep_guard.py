@@ -21,13 +21,14 @@ import tempfile
 import time
 
 import bridge
+from standalone import compositor_ipc
 
 LOGIN1 = 'org.freedesktop.login1'
 MANAGER = LOGIN1 + '.Manager'
 SESSION = LOGIN1 + '.Session'
 LOGIN_PATH = '/org/freedesktop/login1'
 BUDGET = 3.0
-BACKENDS = ('wayfire', 'labwc', 'hyprland', 'niri')
+BACKENDS = ('wayfire', 'labwc', 'hyprland', 'niri', 'marshmallow')
 SHELL = Path(__file__).resolve().parent / 'shell.qml'
 
 
@@ -88,8 +89,13 @@ def active_session(deadline):
 def watcher_command(executable, python, helper):
     # swayidle executes event commands through a shell. Only fixed arguments
     # and quoted absolute executable paths belong in that command.
-    callback = shlex.join([python, '-B', helper, 'before-sleep'])
-    return [executable, '-C', '/dev/null', '-w', 'before-sleep', callback]
+    events = ['before-sleep']
+    if os.environ.get('MARSHMALLOW_COMPOSITOR') == 'marshmallow':
+        events.append('after-resume')
+    command = [executable, '-C', '/dev/null', '-w']
+    for event in events:
+        command.extend([event, shlex.join([python, '-B', helper, event])])
+    return command
 
 
 @contextmanager
@@ -105,7 +111,7 @@ def singleton(path):
         os.close(fd)
 
 
-def lock_before_deadline(executable, deadline):
+def lock_before_deadline(executable, deadline, *, validate=None):
     if deadline_clock() >= deadline:
         return False
     try:
@@ -122,7 +128,9 @@ def lock_before_deadline(executable, deadline):
             while deadline_clock() < deadline and child.poll() is None:
                 data = os.pread(fd, 2, 0)
                 if data:
-                    return data == b'\n' and child.poll() is None and deadline_clock() < deadline
+                    return (data == b'\n' and deadline_clock() < deadline
+                            and (validate is None or validate())
+                            and child.poll() is None and deadline_clock() < deadline)
                 time.sleep(min(.05, max(0, deadline - deadline_clock())))
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
@@ -141,7 +149,7 @@ def shell_ipc(method, deadline):
     return result.stdout.strip() if result.returncode == 0 else ''
 
 
-def native_lock_before_deadline(deadline):
+def native_lock_before_deadline(deadline, *, observe_only=False):
     """Lock with the shell's Marshmallow lock when it is the chosen provider.
 
     Returns None when it is not (swaylock keeps the request), otherwise
@@ -152,7 +160,7 @@ def native_lock_before_deadline(deadline):
         return False
     uncertain = False
     try:
-        state = shell_ipc('lockForSleep', deadline)
+        state = shell_ipc('lockState' if observe_only else 'lockForSleep', deadline)
     except subprocess.TimeoutExpired:
         # The request may already have reached the native locker. Observe
         # its state instead of immediately starting a competing locker.
@@ -187,11 +195,56 @@ def native_lock_before_deadline(deadline):
     return state == 'secure' and deadline_clock() < deadline
 
 
-def before_sleep(expected):
+def compositor_locked(deadline):
+    """True includes pending locks. Only a matching display may authorize a resume retry."""
+    remaining = deadline - deadline_clock()
+    if remaining <= 0:
+        return None
+    reply = compositor_ipc.status(timeout=min(.35, remaining))
+    if (deadline_clock() >= deadline or reply.get('ok') is not True
+            or reply.get('socket') != os.environ['WAYLAND_DISPLAY']
+            or type(reply.get('locked')) is not bool):
+        return None
+    return reply['locked']
+
+
+def marshmallow_lock(expected, deadline, resumed):
+    def still_current():
+        return (deadline_clock() < deadline and bridge.managed_session_request('probe')
+                and active_session(deadline) == expected and deadline_clock() < deadline)
+
+    # The shell and Rust session helper hold this same lock through Suspend.
+    # A concurrent callback may observe a live lock but must not compete for it.
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(singleton(Path(os.environ['MARSHMALLOW_SESSION_CONTROL']).parent / 'suspend.lock'))
+        except BlockingIOError:
+            observe_only = True
+        else:
+            locked = compositor_locked(deadline)
+            observe_only = locked is True or (resumed and locked is not False)
+        native = native_lock_before_deadline(deadline, observe_only=observe_only)
+        if native is True:
+            return (still_current() and shell_ipc('lockState', deadline) == 'secure'
+                    and compositor_locked(deadline) is True and deadline_clock() < deadline)
+        if native is False or observe_only or deadline_clock() >= deadline:
+            return False
+        # Another locker could have arrived while the shell was answering.
+        executable = shutil.which('swaylock')
+        if not executable or compositor_locked(deadline) is not False:
+            return False
+        return lock_before_deadline(executable, deadline, validate=still_current)
+
+
+def before_sleep(expected, *, resumed=False):
     deadline = deadline_clock() + BUDGET
     if not enabled(os.environ) or not bridge.managed_session_request('probe'):
         return False
     if not expected or active_session(deadline) != expected or deadline_clock() >= deadline:
+        return False
+    if os.environ.get('MARSHMALLOW_COMPOSITOR') == 'marshmallow':
+        return marshmallow_lock(expected, deadline, resumed)
+    if resumed:
         return False
     native = native_lock_before_deadline(deadline)
     if native is not None:
@@ -296,9 +349,9 @@ def main(args):
     try:
         if args == ['watch']:
             return watch()
-        if args == ['before-sleep']:
+        if args in (['before-sleep'], ['after-resume']):
             expected = (os.environ.get('MARSHMALLOW_GUARD_OWNER'), os.environ.get('MARSHMALLOW_GUARD_SESSION'))
-            return 0 if before_sleep(expected) else 1
+            return 0 if before_sleep(expected, resumed=args == ['after-resume']) else 1
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     return 1

@@ -162,6 +162,43 @@ fn premultiplied(color: [f32; 3], alpha: f32, out: &mut [u8]) {
     out[3] = alpha8;
 }
 
+// For qx <= 0 the SDF is max(qx, qy) - r. If the x term wins
+// here, every relevant coverage/falloff is already saturated. Otherwise
+// only qy matters. Use the exact sample coordinates, including when one
+// axis was capped at MAX_EDGE: opposite pixels need not round symmetrically.
+fn flat_x(px: f32, hw: f32, hh: f32, radius: f32, depth: f32) -> bool {
+    let r = radius.max(0.0).min(hw).min(hh);
+    let qx = px.abs() - (hw - r);
+    qx <= 0.0 && qx - r < -depth
+}
+
+fn flat_columns(width: i32, flat: impl Fn(i32) -> bool) -> std::ops::Range<i32> {
+    let start = (0..width).find(|&x| flat(x)).unwrap_or(width);
+    let end = (start..width).rfind(|&x| flat(x)).map_or(start, |x| x + 1);
+    start..end
+}
+
+// Rows start zeroed. Touch the uniform middle only if it carries colour.
+fn render_row(row: &mut [u8], flat: &std::ops::Range<i32>, sample: impl Fn(i32, &mut [u8])) {
+    let (left, rest) = row.split_at_mut(flat.start as usize * 4);
+    let (middle, right) = rest.split_at_mut(flat.len() * 4);
+    for (x, pixel) in left.chunks_exact_mut(4).enumerate() {
+        sample(x as i32, pixel);
+    }
+    if !middle.is_empty() {
+        let mut rgba = [0; 4];
+        sample(flat.start, &mut rgba);
+        if rgba != [0; 4] {
+            for pixel in middle.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&rgba);
+            }
+        }
+    }
+    for (x, pixel) in right.chunks_exact_mut(4).enumerate() {
+        sample(flat.end + x as i32, pixel);
+    }
+}
+
 /// Two-layer soft shadow: a tight ambient contact layer plus a wide diffused
 /// layer shifted down by `offset_y`. The window interior is punched out
 /// (with an anti-aliased edge) so translucent windows are not double-darkened.
@@ -185,14 +222,19 @@ pub fn render_window_shadow_rgba(
     let strength = opacity * params.color[3];
     let rgb = [params.color[0], params.color[1], params.color[2]];
     let mut pixels = vec![0u8; rw as usize * rh as usize * 4];
-    for row in 0..rh {
+    let x_at = |col: i32| (col as f32 + 0.5) * dx - margin as f32 - half_w;
+    // Both layers reach full strength at -radius / 2. Their vertical
+    // offsets change qy only, even for negative offsets.
+    let depth = aa.max(0.5 * radius).max(0.5 * ambient_radius);
+    let flat = flat_columns(rw, |x| flat_x(x_at(x), half_w, half_h, corner, depth));
+    for (row, line) in pixels.chunks_exact_mut(rw as usize * 4).enumerate() {
         let py = (row as f32 + 0.5) * dy - margin as f32 - half_h;
-        for col in 0..rw {
-            let px = (col as f32 + 0.5) * dx - margin as f32 - half_w;
+        render_row(line, &flat, |col, pixel| {
+            let px = x_at(col);
             let d_win = rounded_rect_sdf(px, py, half_w, half_h, corner);
             // Hidden beneath the window itself: stay transparent.
             if d_win < -aa {
-                continue;
+                return;
             }
             let diffuse = falloff(rounded_rect_sdf(px, py - offset, half_w, half_h, corner), radius);
             let ambient = 0.6 * falloff(
@@ -200,11 +242,10 @@ pub fn render_window_shadow_rgba(
             let combined = 1.0 - (1.0 - diffuse) * (1.0 - ambient);
             let alpha = combined * strength * (d_win / aa + 0.5).clamp(0.0, 1.0);
             if alpha <= 0.0 {
-                continue;
+                return;
             }
-            let i = (row as usize * rw as usize + col as usize) * 4;
-            premultiplied(rgb, alpha, &mut pixels[i..i + 4]);
-        }
+            premultiplied(rgb, alpha, pixel);
+        });
     }
     Some(Raster { pixels, width: rw, height: rh, margin })
 }
@@ -238,7 +279,13 @@ pub fn render_rounded_focus_ring_rgba(
     let (out_hw, out_hh) = (win_w as f32 * 0.5 + outset_f, win_h as f32 * 0.5 + outset_f);
     let fade_len = (corner * 2.0).max(10.0) + outset_f;
     let mut pixels = vec![0u8; rw as usize * rh as usize * 4];
-    for row in 0..rh {
+    let x_at = |col: i32| (col as f32 + 0.5) * dx - total_w as f32 * 0.5;
+    let flat = flat_columns(rw, |x| {
+        let px = x_at(x);
+        flat_x(px, out_hw, out_hh, corner + outset_f, aa)
+            && flat_x(px, hole_hw, hole_hh, corner + gap_f, aa)
+    });
+    for (row, line) in pixels.chunks_exact_mut(rw as usize * 4).enumerate() {
         let ly = (row as f32 + 0.5) * dy;
         let py = ly - total_h as f32 * 0.5;
         let glint = if specular {
@@ -247,22 +294,21 @@ pub fn render_rounded_focus_ring_rgba(
         } else {
             0.0
         };
-        for col in 0..rw {
-            let px = (col as f32 + 0.5) * dx - total_w as f32 * 0.5;
+        render_row(line, &flat, |col, pixel| {
+            let px = x_at(col);
             let outer = coverage(rounded_rect_sdf(px, py, out_hw, out_hh, corner + outset_f), aa);
             if outer <= 0.0 {
-                continue;
+                return;
             }
             let hole = coverage(rounded_rect_sdf(px, py, hole_hw, hole_hh, corner + gap_f), aa);
             let ring = outer * (1.0 - hole);
             if ring <= 0.0 {
-                continue;
+                return;
             }
             let lift = |c: f32| ((c + (1.0 - c) * glint) * (1.0 + glint)).min(1.0);
             let rgb = [lift(color[0]), lift(color[1]), lift(color[2])];
-            let i = (row as usize * rw as usize + col as usize) * 4;
-            premultiplied(rgb, ring * color[3], &mut pixels[i..i + 4]);
-        }
+            premultiplied(rgb, ring * color[3], pixel);
+        });
     }
     Some(Raster { pixels, width: rw, height: rh, margin: outset })
 }
@@ -273,14 +319,15 @@ fn render_modal_scrim_rgba(win_w: i32, win_h: i32, radius: i32, color: [f32; 4],
     let (dx, dy) = (win_w as f32 / rw as f32, win_h as f32 / rh as f32);
     let (hw, hh) = (win_w as f32 * 0.5, win_h as f32 * 0.5);
     let mut pixels = vec![0; rw as usize * rh as usize * 4];
-    for row in 0..rh {
-        for col in 0..rw {
-            let d = rounded_rect_sdf((col as f32 + 0.5) * dx - hw,
-                (row as f32 + 0.5) * dy - hh, hw, hh, radius as f32);
-            let i = (row as usize * rw as usize + col as usize) * 4;
-            premultiplied([color[0], color[1], color[2]], coverage(d, dx.max(dy)) * color[3],
-                &mut pixels[i..i + 4]);
-        }
+    let aa = dx.max(dy);
+    let x_at = |col: i32| (col as f32 + 0.5) * dx - hw;
+    let flat = flat_columns(rw, |x| flat_x(x_at(x), hw, hh, radius as f32, aa));
+    for (row, line) in pixels.chunks_exact_mut(rw as usize * 4).enumerate() {
+        let py = (row as f32 + 0.5) * dy - hh;
+        render_row(line, &flat, |col, pixel| {
+            let d = rounded_rect_sdf(x_at(col), py, hw, hh, radius as f32);
+            premultiplied([color[0], color[1], color[2]], coverage(d, aa) * color[3], pixel);
+        });
     }
     Some(Raster { pixels, width: rw, height: rh, margin: 0 })
 }
@@ -442,8 +489,11 @@ impl WindowEffectsCache {
             if bytes > CACHE_BYTE_BUDGET {
                 return None;
             }
-            // The slot's previous buffer (older size or parameters) is stale.
-            entries.retain(|e| !(e.key.layer == key.layer && e.key.slot == key.slot));
+            // The active window and first inactive window both use slot 0.
+            // They also need independent raster scales on a mixed-DPI desk.
+            // Evicting a sibling here changes the damage ID on every frame.
+            entries.retain(|e| !(e.key.layer == key.layer && e.key.slot == key.slot
+                && e.key.active == key.active && e.key.scale == key.scale));
             // Evict before copying the new raster into MemoryRenderBuffer.
             // A count cap alone admits 64 * 64 MiB of RGBA payload.
             let mut retained_bytes: usize = entries.iter().map(Entry::byte_len).sum();
@@ -519,6 +569,201 @@ mod tests {
     fn px(r: &Raster, x: i32, y: i32) -> [u8; 4] {
         let i = ((y * r.width + x) * 4) as usize;
         [r.pixels[i], r.pixels[i + 1], r.pixels[i + 2], r.pixels[i + 3]]
+    }
+
+    // Full per-pixel scans from 1781e5c0, kept independent of the span optimization.
+    fn reference_shadow(
+        win_w: i32, win_h: i32, params: &ShadowParams, scale: i32, active: bool,
+    ) -> Option<Raster> {
+        let (radius, opacity) = params.effective(active);
+        if radius <= 0.0 || !(opacity > 0.0) {
+            return None;
+        }
+        let margin = params.margin(active);
+        let total_w = i64::from(win_w) + 2 * i64::from(margin);
+        let total_h = i64::from(win_h) + 2 * i64::from(margin);
+        let (rw, rh) = raster_dims(total_w, total_h, scale).filter(|_| win_w > 0 && win_h > 0)?;
+        let (dx, dy) = (total_w as f32 / rw as f32, total_h as f32 / rh as f32);
+        let aa = dx.max(dy);
+        let (half_w, half_h) = (win_w as f32 * 0.5, win_h as f32 * 0.5);
+        let corner = params.corner_radius as f32;
+        let offset = params.offset_y as f32;
+        let ambient_radius = (radius * 0.18).max(2.0);
+        let strength = opacity * params.color[3];
+        let rgb = [params.color[0], params.color[1], params.color[2]];
+        let mut pixels = vec![0u8; rw as usize * rh as usize * 4];
+        for row in 0..rh {
+            let py = (row as f32 + 0.5) * dy - margin as f32 - half_h;
+            for col in 0..rw {
+                let px = (col as f32 + 0.5) * dx - margin as f32 - half_w;
+                let d_win = rounded_rect_sdf(px, py, half_w, half_h, corner);
+                // Hidden beneath the window itself: stay transparent.
+                if d_win < -aa {
+                    continue;
+                }
+                let diffuse = falloff(rounded_rect_sdf(px, py - offset, half_w, half_h, corner), radius);
+                let ambient = 0.6 * falloff(
+                    rounded_rect_sdf(px, py - offset * 0.25, half_w, half_h, corner), ambient_radius);
+                let combined = 1.0 - (1.0 - diffuse) * (1.0 - ambient);
+                let alpha = combined * strength * (d_win / aa + 0.5).clamp(0.0, 1.0);
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let i = (row as usize * rw as usize + col as usize) * 4;
+                premultiplied(rgb, alpha, &mut pixels[i..i + 4]);
+            }
+        }
+        Some(Raster { pixels, width: rw, height: rh, margin })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reference_ring(
+        win_w: i32, win_h: i32, corner_radius: i32, width: i32, gap: i32,
+        color: [f32; 4], scale: i32, specular: bool,
+    ) -> Option<Raster> {
+        if win_w <= 0 || win_h <= 0 || width <= 0 || color[3] <= 0.0 {
+            return None;
+        }
+        let outset = ring_outset(width, gap);
+        let total_w = i64::from(win_w) + 2 * i64::from(outset);
+        let total_h = i64::from(win_h) + 2 * i64::from(outset);
+        let (rw, rh) = raster_dims(total_w, total_h, scale)?;
+        let (dx, dy) = (total_w as f32 / rw as f32, total_h as f32 / rh as f32);
+        let aa = dx.max(dy);
+        let corner = corner_radius.max(0) as f32;
+        let gap_f = gap.max(0) as f32;
+        let outset_f = outset as f32;
+        let (hole_hw, hole_hh) = (win_w as f32 * 0.5 + gap_f, win_h as f32 * 0.5 + gap_f);
+        let (out_hw, out_hh) = (win_w as f32 * 0.5 + outset_f, win_h as f32 * 0.5 + outset_f);
+        let fade_len = (corner * 2.0).max(10.0) + outset_f;
+        let mut pixels = vec![0u8; rw as usize * rh as usize * 4];
+        for row in 0..rh {
+            let ly = (row as f32 + 0.5) * dy;
+            let py = ly - total_h as f32 * 0.5;
+            let glint = if specular {
+                let t = (1.0 - ly / fade_len).clamp(0.0, 1.0);
+                SPECULAR_STRENGTH * t * t
+            } else {
+                0.0
+            };
+            for col in 0..rw {
+                let px = (col as f32 + 0.5) * dx - total_w as f32 * 0.5;
+                let outer = coverage(rounded_rect_sdf(px, py, out_hw, out_hh, corner + outset_f), aa);
+                if outer <= 0.0 {
+                    continue;
+                }
+                let hole = coverage(rounded_rect_sdf(px, py, hole_hw, hole_hh, corner + gap_f), aa);
+                let ring = outer * (1.0 - hole);
+                if ring <= 0.0 {
+                    continue;
+                }
+                let lift = |c: f32| ((c + (1.0 - c) * glint) * (1.0 + glint)).min(1.0);
+                let rgb = [lift(color[0]), lift(color[1]), lift(color[2])];
+                let i = (row as usize * rw as usize + col as usize) * 4;
+                premultiplied(rgb, ring * color[3], &mut pixels[i..i + 4]);
+            }
+        }
+        Some(Raster { pixels, width: rw, height: rh, margin: outset })
+    }
+
+    /// Parent-only modal veil with the same antialiased corner cutout as its ring.
+    fn reference_scrim(win_w: i32, win_h: i32, radius: i32, color: [f32; 4], scale: i32) -> Option<Raster> {
+        let (rw, rh) = raster_dims(i64::from(win_w), i64::from(win_h), scale)?;
+        let (dx, dy) = (win_w as f32 / rw as f32, win_h as f32 / rh as f32);
+        let (hw, hh) = (win_w as f32 * 0.5, win_h as f32 * 0.5);
+        let mut pixels = vec![0; rw as usize * rh as usize * 4];
+        for row in 0..rh {
+            for col in 0..rw {
+                let d = rounded_rect_sdf((col as f32 + 0.5) * dx - hw,
+                    (row as f32 + 0.5) * dy - hh, hw, hh, radius as f32);
+                let i = (row as usize * rw as usize + col as usize) * 4;
+                premultiplied([color[0], color[1], color[2]], coverage(d, dx.max(dy)) * color[3],
+                    &mut pixels[i..i + 4]);
+            }
+        }
+        Some(Raster { pixels, width: rw, height: rh, margin: 0 })
+    }
+
+    fn assert_same_raster(actual: Raster, expected: Raster) {
+        assert_eq!((actual.width, actual.height, actual.margin),
+            (expected.width, expected.height, expected.margin));
+        assert_eq!(actual.pixels.len(), expected.pixels.len());
+        if let Some(i) = actual.pixels.iter().zip(&expected.pixels).position(|(a, b)| a != b) {
+            let x = (i / 4) as i32 % actual.width;
+            let y = (i / 4) as i32 / actual.width;
+            panic!("pixel ({x},{y}) differs: {:?} vs {:?}", px(&actual, x, y), px(&expected, x, y));
+        }
+    }
+
+    #[test]
+    fn effects_match_full_scans_byte_for_byte() {
+        let color = [0.9568, 0.7137, 0.7608, 0.63];
+        // Odd and tiny windows, clamped radii, both offset directions, fractional
+        // samples at 3x, and independent MAX_EDGE clipping on each axis.
+        for (w, h, corner, radius, offset, width, gap, scale) in [
+            (1, 1, 99, 1, -3, 1, 0, 4),
+            (5, 29, 18, 11, 14, 4, 3, 2),
+            (107, 45, 0, 1, -16, 1, 0, 1),
+            (151, 83, 2, 37, -11, 3, 5, 3),
+            (160, 97, 18, 23, 0, 2, 0, 4),
+            (311, 104, 12, 30, 13, 2, 7, 2),
+            (4103, 31, 7, 7, -5, 2, 1, 1),
+            (51, 2051, 0, 3, 0, 3, 0, 2),
+            (125, 65003, 6, 9, -7, 2, 4, 1),
+        ] {
+            let p = ShadowParams { corner_radius: corner, radius, offset_y: offset, color, ..params() };
+            for active in [true, false] {
+                assert_same_raster(render_window_shadow_rgba(w, h, &p, scale, active).unwrap(),
+                    reference_shadow(w, h, &p, scale, active).unwrap());
+                assert_same_raster(
+                    render_rounded_focus_ring_rgba(w, h, corner, width, gap, color, scale, active).unwrap(),
+                    reference_ring(w, h, corner, width, gap, color, scale, active).unwrap());
+            }
+            assert_same_raster(render_modal_scrim_rgba(w, h, corner, color, scale).unwrap(),
+                reference_scrim(w, h, corner, color, scale).unwrap());
+        }
+    }
+
+    #[test]
+    #[ignore = "release-mode comparison of uncached window effect rasters"]
+    fn bench_window_effects_resize() {
+        use std::{hint::black_box, time::Instant};
+
+        fn compare(name: &str, reference: impl Fn() -> Raster, optimized: impl Fn() -> Raster) {
+            assert_same_raster(optimized(), reference());
+            let measure = |render: &dyn Fn() -> Raster| {
+                let start = Instant::now();
+                black_box(render());
+                start.elapsed().as_secs_f64() * 1000.0
+            };
+            let mut before = [0.0; 7];
+            let mut after = [0.0; 7];
+            for i in 0..before.len() {
+                if i % 2 == 0 {
+                    before[i] = measure(&reference);
+                    after[i] = measure(&optimized);
+                } else {
+                    after[i] = measure(&optimized);
+                    before[i] = measure(&reference);
+                }
+            }
+            before.sort_unstable_by(f64::total_cmp);
+            after.sort_unstable_by(f64::total_cmp);
+            eprintln!("{name} median: {:.3} -> {:.3} ms ({:.2}x)", before[3], after[3], before[3] / after[3]);
+        }
+
+        let p = params();
+        let color = [0.9568, 0.7137, 0.7608, 0.63];
+        let (w, h) = (1920, 1200);
+        compare("shadow",
+            || reference_shadow(w, h, &p, 1, true).unwrap(),
+            || render_window_shadow_rgba(w, h, &p, 1, true).unwrap());
+        compare("ring",
+            || reference_ring(w, h, 16, 2, 0, color, 1, true).unwrap(),
+            || render_rounded_focus_ring_rgba(w, h, 16, 2, 0, color, 1, true).unwrap());
+        compare("scrim",
+            || reference_scrim(w, h, 16, color, 1).unwrap(),
+            || render_modal_scrim_rgba(w, h, 16, color, 1).unwrap());
     }
 
     #[test]
@@ -711,6 +956,21 @@ mod tests {
         c.corner_radius = 8;
         c.focus_ring_width = 0;
         assert!(!rounded_ring_applies(&c));
+    }
+
+    #[test]
+    fn active_and_inactive_slot_zero_keep_independent_effects_across_scales() {
+        let cache = WindowEffectsCache::default();
+        let p = params();
+        for _ in 0..3 {
+            for scale in [1, 2] {
+                for active in [true, false] {
+                    cache.with_shadow(0, 180, 90, &p, scale, active, |_, _| ()).unwrap();
+                    cache.with_ring(0, 180, 90, 12, 2, 0, [1.0; 4], scale, active, |_, _| ()).unwrap();
+                }
+            }
+            assert_eq!(cache.generated(), 8, "an unchanged frame must reuse all eight effect identities");
+        }
     }
 
     #[test]

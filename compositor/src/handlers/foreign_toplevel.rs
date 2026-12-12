@@ -79,7 +79,30 @@ use smithay::{
         },
     },
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, hash::Hash};
+
+const INLINE_ROWS: usize = 8;
+
+// One immutable index per refresh, shared by all managers. Small stacks
+// scan the existing slice without allocating or hashing window identities.
+fn row_lookup<'a, K: Eq + Hash + 'a>(
+    keys: impl ExactSizeIterator<Item = &'a K> + Clone + 'a,
+) -> impl Fn(&K) -> Option<usize> + 'a {
+    let index = (keys.len() > INLINE_ROWS).then(|| {
+        keys.clone().enumerate().map(|(i, key)| (key, i)).collect::<HashMap<_, _>>()
+    });
+    move |key: &K| match &index {
+        Some(index) => index.get(key).copied(),
+        None => keys.clone().position(|candidate| candidate == key),
+    }
+}
+
+#[derive(Clone)]
+enum RowHandle {
+    New,
+    Retired,
+    Live(ObjectId),
+}
 
 struct Entry {
     window: Window,
@@ -145,13 +168,13 @@ fn overlaps_visible_area(
     r > l && b > t
 }
 
-fn window_outputs(state: &State, window: &Window, usable: Rectangle<i32, Logical>) -> Vec<Output> {
-    if !state.stack.is_visible(window) { return Vec::new(); }
-    let Some(bounds) = state.space.element_bbox(window) else { return Vec::new(); };
+fn window_outputs(state: &State, window: &Window, usable: Rectangle<i32, Logical>, visible: bool) -> Vec<Output> {
+    if !visible { return Vec::new(); }
     // Advertise committed placement rather than transient Overview thumbnails,
     // fades or viewport slide offsets. Parked viewport cells are clipped.
     let clip = crate::shell::viewport_clip(window, usable, 0);
     if clip == ViewportClip::Hidden { return Vec::new(); }
+    let Some(bounds) = state.space.element_bbox(window) else { return Vec::new(); };
     state.outputs().filter(|output| state.space.output_geometry(output)
         .is_some_and(|geometry| overlaps_visible_area(bounds, clip, geometry)))
         .cloned().collect()
@@ -209,45 +232,54 @@ fn send_changes(
 }
 
 impl Subscription {
-    fn refresh(&mut self, dh: &DisplayHandle, windows: &[WindowSnapshot]) -> bool {
+    fn refresh(
+        &mut self,
+        dh: &DisplayHandle,
+        windows: &[WindowSnapshot],
+        lookup: &impl Fn(&Window) -> Option<usize>,
+        slots: &mut [RowHandle],
+    ) -> bool {
         if !self.manager.is_alive() {
             return false;
         }
         let Some(client) = self.manager.client() else {
             return false;
         };
-        self.retired
-            .retain(|window| windows.iter().any(|row| &row.window == window));
-        self.handles.retain(|_, entry| {
-            if !windows.iter().any(|row| row.window == entry.window) {
+        // Clear even after a previous manager failed partway through publication.
+        slots.fill(RowHandle::New);
+        self.retired.retain(|window| {
+            let Some(i) = lookup(window) else { return false; };
+            slots[i] = RowHandle::Retired;
+            true
+        });
+        self.handles.retain(|id, entry| {
+            let Some(i) = lookup(&entry.window) else {
                 if entry.handle.is_alive() {
                     entry.handle.closed();
                 }
                 return false;
-            }
+            };
             if !entry.handle.is_alive() {
                 self.retired.push(entry.window.clone());
+                slots[i] = RowHandle::Retired;
                 return false;
             }
+            slots[i] = RowHandle::Live(id.clone());
             true
         });
-        for row in windows {
-            if self.retired.contains(&row.window) {
-                continue;
-            }
-            let next = row.for_client(&client, self.manager.version());
-            if let Some(entry) = self
-                .handles
-                .values_mut()
-                .find(|entry| entry.window == row.window)
-            {
+        let version = self.manager.version();
+        for (row, slot) in windows.iter().zip(slots.iter()) {
+            if matches!(slot, RowHandle::Retired) { continue; }
+            let next = row.for_client(&client, version);
+            if let RowHandle::Live(id) = slot {
+                let Some(entry) = self.handles.get_mut(id) else { continue; };
                 send_changes(&entry.handle, &next, Some(&entry.snapshot));
                 entry.snapshot = next;
             } else {
                 let Ok(handle) = client
                     .create_resource::<ZwlrForeignToplevelHandleV1, HandleData, State>(
                         dh,
-                        self.manager.version(),
+                        version,
                         HandleData {
                             manager: self.manager.clone(),
                         },
@@ -282,41 +314,42 @@ impl State {
     /// Reconcile after window, focus, lock, workspace, output or committed XDG state changes.
     pub fn refresh_wlr_foreign_toplevels(&mut self) {
         if self.wlr_foreign_toplevel.subscribers.is_empty() { return; }
-        let focused = self.focused_window();
+        let focused = if self.lock.is_locked() { None } else { self.focused_window() };
         let usable = self.usable_area();
+        let active = self.stack.active_workspace();
         let windows: Vec<_> = self
             .stack
-            .all_with_workspace()
-            .map(|(window, _)| {
+            .overview_entries()
+            .map(|(window, workspace, minimized)| {
                 let (title, app_id) = crate::shell::title_and_app_id(window);
+                let states = window.toplevel().map(|toplevel| toplevel.current_state().states);
                 let flags = Flags {
-                    maximized: window.toplevel().is_some_and(|toplevel| {
-                        toplevel
-                            .current_state()
-                            .states
-                            .contains(xdg_toplevel::State::Maximized)
-                    }),
-                    minimized: self.stack.is_minimized(window),
-                    activated: !self.lock.is_locked() && focused.as_ref() == Some(window),
-                    fullscreen: window.toplevel().is_some_and(|toplevel| {
-                        toplevel
-                            .current_state()
-                            .states
-                            .contains(xdg_toplevel::State::Fullscreen)
-                    }),
+                    maximized: states.as_ref().is_some_and(|s| s.contains(xdg_toplevel::State::Maximized)),
+                    minimized,
+                    activated: focused.as_ref() == Some(window),
+                    fullscreen: states.as_ref().is_some_and(|s| s.contains(xdg_toplevel::State::Fullscreen)),
                 };
                 WindowSnapshot {
                     window: window.clone(),
                     title,
                     app_id,
                     flags,
-                    outputs: window_outputs(self, window, usable),
+                    outputs: window_outputs(self, window, usable, workspace == active && !minimized),
                 }
             })
             .collect();
+        let lookup = row_lookup(windows.iter().map(|row| &row.window));
+        let mut inline = [const { RowHandle::New }; INLINE_ROWS];
+        let mut heap;
+        let slots = if windows.len() <= INLINE_ROWS {
+            &mut inline[..windows.len()]
+        } else {
+            heap = vec![RowHandle::New; windows.len()];
+            &mut heap[..]
+        };
         self.wlr_foreign_toplevel
             .subscribers
-            .retain_mut(|sub| sub.refresh(&self.display_handle, &windows));
+            .retain_mut(|sub| sub.refresh(&self.display_handle, &windows, &lookup, slots));
     }
 }
 
@@ -412,7 +445,10 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, HandleData> for State {
             handle::Request::UnsetMinimized => state.restore(&window),
             handle::Request::SetMaximized => state.set_maximized(&window, true),
             handle::Request::UnsetMaximized => state.set_maximized(&window, false),
-            handle::Request::SetFullscreen { output: _ } => state.set_fullscreen(&window, true),
+            handle::Request::SetFullscreen { output } => {
+                let output = output.as_ref().and_then(smithay::output::Output::from_resource);
+                state.set_fullscreen_on(&window, true, output.as_ref());
+            }
             handle::Request::UnsetFullscreen => state.set_fullscreen(&window, false),
             handle::Request::Close => {
                 if let Some(toplevel) = window.toplevel() {
@@ -429,6 +465,117 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, HandleData> for State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_lookup_skips_small_hashes_and_scales_linearly() {
+        use std::{cell::Cell, hash::{Hash, Hasher}};
+
+        struct Key<'a>(usize, &'a Cell<usize>, &'a Cell<usize>);
+        impl PartialEq for Key<'_> {
+            fn eq(&self, other: &Self) -> bool {
+                self.1.set(self.1.get() + 1);
+                self.0 == other.0
+            }
+        }
+        impl Eq for Key<'_> {}
+        impl Hash for Key<'_> {
+            fn hash<H: Hasher>(&self, h: &mut H) {
+                self.2.set(self.2.get() + 1);
+                self.0.hash(h);
+            }
+        }
+
+        for n in [0, 1, 4, INLINE_ROWS, INLINE_ROWS + 1, 256, 1024] {
+            let comparisons = Cell::new(0);
+            let hashes = Cell::new(0);
+            let key = |i| Key(i, &comparisons, &hashes);
+            let rows: Vec<_> = (0..n).rev().map(key).collect();
+            let lookup = row_lookup(rows.iter());
+            for i in 0..n {
+                assert_eq!(lookup(&key(i)), Some(n - 1 - i));
+            }
+            assert_eq!(lookup(&key(n)), None);
+            if n <= INLINE_ROWS {
+                assert_eq!(hashes.get(), 0);
+            }
+            assert!(comparisons.get() <= 8 * n);
+        }
+    }
+
+    mod subscriptions {
+        use crate::test_support::{TestClientState, TestServer};
+        use std::sync::{Arc, Mutex};
+        use wayland_client::{protocol::wl_registry::{self, WlRegistry}, Connection, Dispatch, QueueHandle};
+        use wayland_protocols_wlr::foreign_toplevel::v1::client::{
+            zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1 as Handle,
+            zwlr_foreign_toplevel_manager_v1::{self as manager, ZwlrForeignToplevelManagerV1 as Manager},
+        };
+
+        #[derive(Clone, Default)]
+        struct Watch(Arc<Mutex<Vec<Handle>>>);
+
+        impl Dispatch<WlRegistry, Watch> for TestClientState {
+            fn event(_: &mut Self, registry: &WlRegistry, event: wl_registry::Event,
+                     watch: &Watch, _: &Connection, qh: &QueueHandle<Self>) {
+                if let wl_registry::Event::Global { name, interface, .. } = event {
+                    if interface == "zwlr_foreign_toplevel_manager_v1" {
+                        let _: Manager = registry.bind(name, 3, qh, watch.clone());
+                    }
+                }
+            }
+        }
+        impl Dispatch<Manager, Watch> for TestClientState {
+            fn event(_: &mut Self, _: &Manager, event: manager::Event,
+                     watch: &Watch, _: &Connection, _: &QueueHandle<Self>) {
+                if let manager::Event::Toplevel { toplevel } = event {
+                    watch.0.lock().unwrap().push(toplevel);
+                }
+            }
+            wayland_client::event_created_child!(TestClientState, Manager, [
+                manager::EVT_TOPLEVEL_OPCODE => (Handle, ())
+            ]);
+        }
+        wayland_client::delegate_noop!(TestClientState: ignore Handle);
+
+        #[test]
+        fn retirement_is_local_and_ends_on_unmap_after_reordering() {
+            for count in [3, 12] {
+                let mut server = TestServer::new();
+                let mut client = server.connect();
+                let windows: Vec<_> = (0..count).map(|_| server.window(&mut client, 80, 60)).collect();
+                let a = Watch::default();
+                let b = Watch::default();
+                for watch in [&a, &b] {
+                    client.connection.display().get_registry(&client.queue.handle(), watch.clone());
+                }
+                server.roundtrip(&mut client);
+                server.roundtrip(&mut client);
+                assert_eq!(a.0.lock().unwrap().len(), count);
+                assert_eq!(b.0.lock().unwrap().len(), count);
+                a.0.lock().unwrap()[0].destroy();
+                server.roundtrip(&mut client);
+                let first = &windows[0].window;
+                server.state.activate_window(first);
+                server.roundtrip(&mut client);
+                let old = b.0.lock().unwrap()[0].clone();
+                old.set_minimized();
+                server.roundtrip(&mut client);
+                assert!(server.state.stack.is_minimized(first));
+                assert_eq!(a.0.lock().unwrap().len(), count);
+                assert_eq!(b.0.lock().unwrap().len(), count);
+
+                server.state.unmap_window(first);
+                server.roundtrip(&mut client);
+                server.state.map_window(first.clone());
+                server.roundtrip(&mut client);
+                assert_eq!(a.0.lock().unwrap().len(), count + 1);
+                assert_eq!(b.0.lock().unwrap().len(), count + 1);
+                old.set_minimized();
+                server.roundtrip(&mut client);
+                assert!(!server.state.stack.is_minimized(first));
+            }
+        }
+    }
 
     #[test]
     fn output_membership_intersects_bounds_clip_and_output() {
@@ -460,7 +607,9 @@ mod tests {
         let primary = server.state.output.clone();
         let secondary = server.state.extra_outputs[0].output.clone();
         let right = server.state.space.output_geometry(&secondary).unwrap().loc.x;
-        let outputs = |state: &State| window_outputs(state, &window.window, state.usable_area());
+        let outputs = |state: &State| window_outputs(
+            state, &window.window, state.usable_area(), state.stack.is_visible(&window.window),
+        );
         for (x, expected) in [(100, vec![primary.clone()]),
             (right-50, vec![primary.clone(), secondary.clone()]),
             (right, vec![secondary.clone()]), (right+640, vec![])] {

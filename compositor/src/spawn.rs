@@ -118,6 +118,35 @@ pub fn spawn_with_env(
     }
 }
 
+/// Set to `1` by the login session's start guard when it restarts the
+/// compositor in safe mode after a failed start.
+pub const SESSION_SAFE_MODE_ENV: &str = "MARSHMALLOW_SESSION_SAFE_MODE";
+
+/// Whether the session asked for safe mode (`MARSHMALLOW_SESSION_SAFE_MODE=1`).
+pub fn session_safe_mode(value: Option<&OsStr>) -> bool {
+    value == Some(OsStr::new("1"))
+}
+
+/// The programs started once at compositor start, in launch order: the
+/// config's `autostart` entries, then the `--spawn` commands (the shell).
+///
+/// `autostart` is skipped with `--no-autostart`, and in session safe mode,
+/// because an autostarted program may be what made the previous start fail.
+/// The `--spawn` commands always run so safe mode still gets a shell.
+pub fn startup_commands(
+    autostart: &[Vec<String>],
+    run_autostart: bool,
+    safe_mode: bool,
+    spawn: &[String],
+) -> Vec<Vec<String>> {
+    let mut commands = Vec::new();
+    if run_autostart && !safe_mode {
+        commands.extend(autostart.iter().cloned());
+    }
+    commands.extend(spawn.iter().map(|command| shell_argv(command)));
+    commands
+}
+
 /// `--spawn` strings are run through `sh -c` for convenience.
 pub fn shell_argv(command: &str) -> Vec<String> {
     vec!["/bin/sh".into(), "-c".into(), command.into()]
@@ -199,6 +228,39 @@ mod tests {
         });
         assert!(result.is_err());
         worker.unwrap().join().unwrap();
+    }
+
+    fn argv(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| word.to_string()).collect()
+    }
+
+    #[test]
+    fn startup_runs_autostart_before_spawned_shell() {
+        let autostart = [argv(&["fcitx5"]), argv(&["nm-applet", "--indicator"])];
+        let commands = startup_commands(&autostart, true, false, &["sh start.sh --run".into()]);
+        assert_eq!(commands, vec![
+            argv(&["fcitx5"]),
+            argv(&["nm-applet", "--indicator"]),
+            argv(&["/bin/sh", "-c", "sh start.sh --run"]),
+        ]);
+    }
+
+    #[test]
+    fn no_autostart_and_safe_mode_keep_only_the_shell() {
+        let autostart = [argv(&["fcitx5"])];
+        let shell = ["sh start.sh --run".to_string()];
+        let only_shell = vec![argv(&["/bin/sh", "-c", "sh start.sh --run"])];
+        assert_eq!(startup_commands(&autostart, false, false, &shell), only_shell);
+        assert_eq!(startup_commands(&autostart, true, true, &shell), only_shell);
+        assert!(startup_commands(&autostart, true, true, &[]).is_empty());
+    }
+
+    #[test]
+    fn safe_mode_is_only_the_exact_value_one() {
+        assert!(session_safe_mode(Some(OsStr::new("1"))));
+        for value in [None, Some(""), Some("0"), Some("true"), Some(" 1")] {
+            assert!(!session_safe_mode(value.map(OsStr::new)), "{value:?}");
+        }
     }
 
     #[test]

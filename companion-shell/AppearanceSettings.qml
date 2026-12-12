@@ -4,6 +4,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "motion.js" as Recipes
 import "SettingsSchema.js" as SettingsSchema
+import "ThemeCatalog.js" as Catalog
 
 ColumnLayout {
     id: settings
@@ -99,7 +100,6 @@ ColumnLayout {
     }
     component SettingsRecovery: Rectangle {
         id: card
-        objectName: "settingsRecovery"
         required property var theme
         readonly property bool needed: theme.settingsQuarantined === true
         // The second tap within a few seconds confirms starting over.
@@ -107,7 +107,7 @@ ColumnLayout {
         visible: needed
         Layout.fillWidth: true
         implicitHeight: needed ? column.implicitHeight + 32 : 0
-        radius: Math.max(4, Math.min(theme.radius, 20))
+        radius: theme.radius
         color: theme.card
         border.width: 2
         border.color: theme.berry
@@ -243,8 +243,19 @@ ColumnLayout {
     }
 
     // An unreadable settings file comes first: nothing below can be saved until then.
-    SettingsRecovery {
-        theme: settings.theme
+    Item {
+        objectName: "settingsRecovery"
+        Layout.fillWidth: true
+        readonly property alias item: recovery.item
+        visible: recovery.active
+        // A Loader retains its last implicit size after unloading the card.
+        implicitHeight: item ? item.implicitHeight : 0
+        Loader {
+            id: recovery
+            width: parent.width
+            active: settings.theme.settingsQuarantined === true
+            sourceComponent: SettingsRecovery { theme: settings.theme }
+        }
     }
 
     Rectangle {
@@ -269,6 +280,7 @@ ColumnLayout {
     TabBar {
         id: sections
         objectName: "customizationSections"
+        readonly property real trackRadius: Math.min(height / 2, settings.theme.radius)
         Layout.fillWidth: true
         Accessible.name: "꾸미기 영역"
         readonly property var options: [["appearance", "테마"], ["widgets", "바탕 화면 카드"],
@@ -281,7 +293,7 @@ ColumnLayout {
             settings.selectedSection = options[next][0];
             itemAt(next).forceActiveFocus(Qt.TabFocusReason);
         }
-        background: Rectangle { radius: 20; color: settings.theme.card }
+        background: Rectangle { radius: sections.trackRadius; color: settings.theme.card }
         Repeater {
             model: sections.options
             TabButton {
@@ -297,7 +309,7 @@ ColumnLayout {
                 Keys.onLeftPressed: sections.selectTab(sections.currentIndex + (mirrored ? 1 : -1))
                 Keys.onRightPressed: sections.selectTab(sections.currentIndex + (mirrored ? -1 : 1))
                 background: Rectangle {
-                    radius: 16
+                    radius: Math.max(0, sections.trackRadius - sections.padding)
                     color: tab.checked ? settings.theme.tint : tab.hovered ? settings.theme.hover : "transparent"
                     border.width: tab.visualFocus ? 2 : 0
                     border.color: settings.theme.berry
@@ -404,7 +416,7 @@ ColumnLayout {
                             color: settings.theme.ink
                         }
                         background: Rectangle {
-                            radius: Math.max(4,Math.min(14,settings.theme.radius))
+                            radius: Catalog.controlRadius(settings.theme)
                             color: settings.theme.card
                             border.width: packChoice.activeFocus ? 2 : 1
                             border.color: packChoice.activeFocus ? settings.theme.berry : settings.theme.stroke

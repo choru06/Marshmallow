@@ -88,9 +88,18 @@ async fn fixture(bus: &PrivateBus, state: &State) -> (Connection, Connection) {
 
 async fn assert_released(state: &State) {
     let mut peer = state.peer.lock().unwrap().take().unwrap();
-    // The service may still hold the sent reply's FD briefly.
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+    // The service may still hold the sent reply's FD briefly. Its tasks share
+    // this thread, so a blocking read would keep them from ever closing it.
+    peer.set_nonblocking(true).unwrap();
+    let released = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match peer.read(&mut [0]) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => tokio::time::sleep(Duration::from_millis(5)).await,
+                result => return result,
+            }
+        }
+    }).await.expect("the inhibitor is released");
+    assert_eq!(released.unwrap(), 0);
 }
 
 #[test]

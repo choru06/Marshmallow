@@ -33,6 +33,7 @@ fn flags(number: u8, active: u8) -> workspace::State {
 
 impl State {
     pub fn refresh_workspace_subscribers(&mut self) {
+        if self.workspace_subscribers.is_empty() { return; }
         let active = self.stack.active_workspace();
         let outputs: Vec<_> = self.outputs().cloned().collect();
         self.workspace_subscribers.retain_mut(|sub| {

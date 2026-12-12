@@ -124,7 +124,7 @@ Scope {
         finishing:false,output:"",exitOk:false})
     function probe() {
         if (destroying || !standalone || compositor === "kwin" || probeGate.active || prober.running) return false;
-        const command = Logic.probeCommand(programs);
+        const command = Logic.probeCommand(programs, Quickshell.env("MARSHMALLOW_DAEMON") || "");
         if (!command) { installed = null; return false; }
         probeGate.active = true;
         probeGate.launching = true;

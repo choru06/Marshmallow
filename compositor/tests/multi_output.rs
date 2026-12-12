@@ -88,6 +88,17 @@ struct Compositor {
 
 impl Compositor {
     fn start(extra_args: &[&str]) -> Self {
+        Self::spawn(extra_args, None)
+    }
+
+    /// Like `start`, but with info-level logs written to `log` so a test can
+    /// wait for backend state changes that have no protocol-visible event.
+    #[cfg(feature = "native-session")]
+    fn start_logged(extra_args: &[&str], log: &Path) -> Self {
+        Self::spawn(extra_args, Some(log))
+    }
+
+    fn spawn(extra_args: &[&str], log: Option<&Path>) -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
         let runtime_dir =
             std::env::temp_dir().join(format!("mm-compositor-test-{}-{id}", std::process::id()));
@@ -102,8 +113,12 @@ impl Compositor {
             .args(extra_args)
             .env("XDG_RUNTIME_DIR", &runtime_dir)
             .env_remove("WAYLAND_DISPLAY")
-            .env("RUST_LOG", "warn")
+            .env("RUST_LOG", if log.is_some() { "info" } else { "warn" })
             .stdin(Stdio::null())
+            .stderr(match log {
+                Some(path) => Stdio::from(File::create(path).expect("create compositor log")),
+                None => Stdio::inherit(),
+            })
             .spawn()
             .expect("start compositor");
         let socket = runtime_dir.join("wayland-test");
@@ -194,10 +209,16 @@ struct Client {
     layer_configure: Option<(u32, u32, u32)>,
     lock_configure: Option<(u32, u32, u32)>,
     locked: bool,
+    #[cfg(feature = "native-session")]
+    lock_finished: bool,
     frame_callbacks: usize,
     presentation: Option<WpPresentation>,
     presentation_sequences: Vec<u64>,
     presentation_refreshes: Vec<u32>,
+    #[cfg(feature = "native-session")]
+    presentation_discarded: usize,
+    #[cfg(feature = "native-session")]
+    feedback_requested: usize,
     foreign_titles: Vec<String>,
     pending_title: Option<String>,
 }
@@ -329,8 +350,11 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for Client {
 
 impl Dispatch<ExtSessionLockV1, ()> for Client {
     fn event(state: &mut Self, _: &ExtSessionLockV1, event: ext_session_lock_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let ext_session_lock_v1::Event::Locked = event {
-            state.locked = true;
+        match event {
+            ext_session_lock_v1::Event::Locked => state.locked = true,
+            #[cfg(feature = "native-session")]
+            ext_session_lock_v1::Event::Finished => state.lock_finished = true,
+            _ => {}
         }
     }
 }
@@ -433,9 +457,14 @@ impl Dispatch<WlCallback, ()> for Client {
 
 impl Dispatch<WpPresentationFeedback, ()> for Client {
     fn event(state: &mut Self, _: &WpPresentationFeedback, event: wp_presentation_feedback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let wp_presentation_feedback::Event::Presented { seq_hi, seq_lo, refresh, .. } = event {
-            state.presentation_sequences.push((u64::from(seq_hi) << 32) | u64::from(seq_lo));
-            state.presentation_refreshes.push(refresh);
+        match event {
+            wp_presentation_feedback::Event::Presented { seq_hi, seq_lo, refresh, .. } => {
+                state.presentation_sequences.push((u64::from(seq_hi) << 32) | u64::from(seq_lo));
+                state.presentation_refreshes.push(refresh);
+            }
+            #[cfg(feature = "native-session")]
+            wp_presentation_feedback::Event::Discarded => state.presentation_discarded += 1,
+            _ => {}
         }
     }
 }
@@ -740,6 +769,185 @@ fn assert_native_commits(extra: &[&str]) {
     }
     assert!(client.presentation_sequences.windows(2).all(|pair| pair[0] < pair[1]));
     compositor.wait();
+}
+
+/// Runs one step of the native-session scenario through the harness's
+/// privileged helper (`vt-away`, `vt-back`, `unplug`, `replug`). The helper
+/// owns VT switching and connector forcing; this test only drives clients.
+#[cfg(feature = "native-session")]
+fn native_control(action: &str) {
+    let helper = std::env::var("MARSHMALLOW_TEST_NATIVE_CONTROL").expect("set native control helper");
+    let status = Command::new(&helper).arg(action).status().expect("run native control helper");
+    assert!(status.success(), "native control {action} failed: {status}");
+}
+
+/// Prints the compositor log when an assertion fails, before cleanup.
+#[cfg(feature = "native-session")]
+struct LogOnPanic(PathBuf);
+
+#[cfg(feature = "native-session")]
+impl Drop for LogOnPanic {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            eprintln!("--- compositor log {} ---\n{}", self.0.display(), fs::read_to_string(&self.0).unwrap_or_default());
+        }
+    }
+}
+
+/// Waits until the compositor log has `needle` at least `count` times, while
+/// keeping the client connection serviced.
+#[cfg(feature = "native-session")]
+fn wait_for_log(queue: &mut EventQueue<Client>, client: &mut Client, log: &Path, needle: &str, count: usize) {
+    let deadline = Instant::now() + TIMEOUT;
+    while fs::read_to_string(log).unwrap_or_default().matches(needle).count() < count {
+        assert!(Instant::now() < deadline, "timed out waiting for compositor log: {needle}");
+        queue.roundtrip(client).expect("compositor connection");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Keeps the connection serviced for `duration` and asserts that nothing was
+/// presented meanwhile: a paused or disconnected output must not scan out.
+#[cfg(feature = "native-session")]
+fn assert_nothing_presented(queue: &mut EventQueue<Client>, client: &mut Client, duration: Duration, why: &str) {
+    let before = client.presentation_sequences.len();
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        queue.roundtrip(client).expect("compositor connection");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(client.presentation_sequences.len(), before, "{why}");
+}
+
+#[cfg(feature = "native-session")]
+fn present_color(queue: &mut EventQueue<Client>, client: &mut Client, surface: &WlSurface, size: (i32, i32), argb: u32) {
+    let qh = queue.handle();
+    let buffer = client.buffer(&qh, size.0, size.1, argb);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage_buffer(0, 0, size.0, size.1);
+    let _feedback = Client::global(&client.presentation, "wp_presentation").feedback(surface, &qh, ());
+    client.feedback_requested += 1;
+    surface.commit();
+}
+
+/// Waits until every requested presentation feedback was answered, so a
+/// late `presented` event cannot be mistaken for a frame shown after the
+/// next VT switch or unplug.
+#[cfg(feature = "native-session")]
+fn settle_feedback(queue: &mut EventQueue<Client>, client: &mut Client) {
+    wait_until(queue, client, "outstanding presentation feedback", |c| {
+        c.presentation_sequences.len() + c.presentation_discarded == c.feedback_requested
+    });
+}
+
+/// Regression scenario for native start-up takeover, VT round trips, session
+/// lock across VT switches and primary connector unplug/replug. CI runs it in
+/// a QEMU guest on virtio-gpu (`tests/native-session-vm.sh`), where fbcon
+/// leaves the CRTC active at start and again whenever the session returns to
+/// its VT.
+#[cfg(feature = "native-session")]
+#[test]
+#[ignore = "requires a seat daemon on an active VT, a test DRM device and MARSHMALLOW_TEST_NATIVE_CONTROL"]
+fn native_session_survives_vt_switches_lock_and_hotplug() {
+    let device = std::env::var("MARSHMALLOW_TEST_NATIVE_DEVICE").expect("set DRM primary node");
+    let connector = std::env::var("MARSHMALLOW_TEST_NATIVE_CONNECTOR").expect("set native connector");
+    let render = std::env::var("MARSHMALLOW_TEST_RENDER_NODE").expect("set render node");
+    let log = std::env::temp_dir().join(format!("mm-native-session-{}.log", std::process::id()));
+    let _dump = LogOnPanic(log.clone());
+    let compositor = Compositor::start_logged(&["--native-output", &device, &connector, "--headless-gles",
+        "--render-node", &render, "--native-resume", "--exit-after", "300"], &log);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let window = create_toplevel(&client, &qh, "native session");
+    map_toplevel(&mut queue, &mut client, &window, (320, 240), 0xff_ff_00_00);
+
+    // 1. Start-up (taking over whatever the console left on the CRTC).
+    for (index, color) in [0xff_00_ff_00, 0xff_00_00_ff].into_iter().enumerate() {
+        present_color(&mut queue, &mut client, &window.surface, (320, 240), color);
+        wait_until(&mut queue, &mut client, "start-up presentation", |c| c.presentation_sequences.len() > index);
+    }
+
+    // 2. Two VT round trips. Away, nothing is scanned out; back, the
+    //    compositor takes the CRTC over from the console again.
+    for round in 1..=2 {
+        settle_feedback(&mut queue, &mut client);
+        native_control("vt-away");
+        wait_for_log(&mut queue, &mut client, &log, "native session suspended", round);
+        present_color(&mut queue, &mut client, &window.surface, (320, 240), 0xff_ff_ff_00);
+        assert_nothing_presented(&mut queue, &mut client, Duration::from_millis(800), "presented while the VT was away");
+        let presented = client.presentation_sequences.len();
+        native_control("vt-back");
+        wait_for_log(&mut queue, &mut client, &log, "native session resumed with fresh KMS buffers", round);
+        present_color(&mut queue, &mut client, &window.surface, (320, 240), 0xff_00_ff_ff);
+        wait_until(&mut queue, &mut client, "presentation after VT return", |c| c.presentation_sequences.len() > presented);
+    }
+
+    // 3. A lock requested while the VT is away is confirmed only after the
+    //    session is back and a locked frame was shown; a VT round trip while
+    //    locked keeps the lock.
+    let lock_manager = Client::global(&client.lock_manager, "ext_session_lock_manager_v1");
+    settle_feedback(&mut queue, &mut client);
+    native_control("vt-away");
+    wait_for_log(&mut queue, &mut client, &log, "native session suspended", 3);
+    let lock = lock_manager.lock(&qh, ());
+    assert_nothing_presented(&mut queue, &mut client, Duration::from_millis(800), "presented while the VT was away");
+    assert!(!client.locked, "lock confirmed while the VT was away");
+    native_control("vt-back");
+    wait_until(&mut queue, &mut client, "lock confirmed after VT return", |c| c.locked);
+    let output = Client::global(&client.output, "wl_output");
+    let lock_surface = Client::global(&client.compositor, "wl_compositor").create_surface(&qh, ());
+    let lock_role = lock.get_lock_surface(&lock_surface, &output, &qh, ());
+    wait_until(&mut queue, &mut client, "lock surface configure", |c| c.lock_configure.is_some());
+    let (serial, width, height) = client.lock_configure.take().unwrap();
+    lock_role.ack_configure(serial);
+    let lock_size = (width as i32, height as i32);
+    let presented = client.presentation_sequences.len();
+    present_color(&mut queue, &mut client, &lock_surface, lock_size, 0xff_20_20_20);
+    wait_until(&mut queue, &mut client, "lock surface presented", |c| c.presentation_sequences.len() > presented);
+    settle_feedback(&mut queue, &mut client);
+    native_control("vt-away");
+    wait_for_log(&mut queue, &mut client, &log, "native session suspended", 4);
+    native_control("vt-back");
+    wait_for_log(&mut queue, &mut client, &log, "native session resumed with fresh KMS buffers", 4);
+    let presented = client.presentation_sequences.len();
+    present_color(&mut queue, &mut client, &lock_surface, lock_size, 0xff_40_40_40);
+    wait_until(&mut queue, &mut client, "lock surface presented after VT return", |c| c.presentation_sequences.len() > presented);
+    assert!(!client.lock_finished, "session lock was dropped across the VT switch");
+    lock_role.destroy();
+    lock.unlock_and_destroy();
+    queue.roundtrip(&mut client).expect("unlock roundtrip");
+
+    // 4. Unplugging the primary display keeps the session: nothing is
+    //    presented, a lock is still confirmed without a screen, and the same
+    //    display coming back is driven again.
+    settle_feedback(&mut queue, &mut client);
+    native_control("unplug");
+    wait_for_log(&mut queue, &mut client, &log, "primary display disconnected", 1);
+    present_color(&mut queue, &mut client, &window.surface, (320, 240), 0xff_ff_00_ff);
+    assert_nothing_presented(&mut queue, &mut client, Duration::from_millis(800), "presented while the display was unplugged");
+    client.locked = false;
+    let lock = lock_manager.lock(&qh, ());
+    wait_until(&mut queue, &mut client, "lock confirmed without a display", |c| c.locked);
+    lock.unlock_and_destroy();
+    queue.roundtrip(&mut client).expect("unlock roundtrip");
+    let presented = client.presentation_sequences.len();
+    native_control("replug");
+    wait_for_log(&mut queue, &mut client, &log, "primary display reconnected", 1);
+    present_color(&mut queue, &mut client, &window.surface, (320, 240), 0xff_00_00_ff);
+    wait_until(&mut queue, &mut client, "presentation after replug", |c| c.presentation_sequences.len() > presented);
+
+    // 5. One more VT round trip after the hotplug cycle.
+    settle_feedback(&mut queue, &mut client);
+    native_control("vt-away");
+    wait_for_log(&mut queue, &mut client, &log, "native session suspended", 5);
+    native_control("vt-back");
+    wait_for_log(&mut queue, &mut client, &log, "native session resumed with fresh KMS buffers", 5);
+    let presented = client.presentation_sequences.len();
+    present_color(&mut queue, &mut client, &window.surface, (320, 240), 0xff_ff_ff_ff);
+    wait_until(&mut queue, &mut client, "final presentation", |c| c.presentation_sequences.len() > presented);
+    assert!(client.presentation_sequences.windows(2).all(|pair| pair[0] < pair[1]), "presentation sequence went backwards");
+    drop(compositor);
+    let _ = fs::remove_file(&log);
 }
 
 #[test]

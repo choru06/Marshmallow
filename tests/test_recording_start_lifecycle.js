@@ -4,7 +4,7 @@ const test=require("node:test");
 const fs=require("node:fs");
 const path=require("node:path");
 const History=require("./qml_js_loader.js")("CaptureHistory.js");
-const source=fs.readFileSync(path.join(__dirname,"../companion-shell/RecordingState.qml"),"utf8");
+const source=fs.readFileSync(path.join(__dirname,"../companion-shell/RecordingState.qml"),"utf8").replace(/\r\n/g,"\n");
 function fixture(){
     const timer=()=>({running:false,restart(){this.running=true},start(){this.running=true},stop(){this.running=false}});
     const s={resultBusy:false,resultInfo:null,resultGate:{attempt:null},nativeMode:false,allowed:true,phase:"idle",generation:0,launchGate:{attempt:null},stopGate:{manual:false,expired:false},aborting:false,exitSeen:false,

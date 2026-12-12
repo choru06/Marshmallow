@@ -2,7 +2,10 @@
 # Example for $XDG_CONFIG_HOME/marshmallow/compositor.toml
 # (default ~/.config/marshmallow/compositor.toml). Every key is optional.
 
-# Commands started once the compositor's socket is ready, in argv form.
+# Commands started once the compositor's socket is ready, in argv form,
+# before any --spawn command (the shell). This also applies to the login
+# session (marshmallow-session --native). They are skipped with
+# --no-autostart and when MARSHMALLOW_SESSION_SAFE_MODE=1 (safe-mode restart).
 # They get WAYLAND_DISPLAY of this compositor; DISPLAY is removed.
 autostart = [
     # ["sh", "-c", "MARSHMALLOW_STANDALONE=1 MARSHMALLOW_COMPOSITOR=ext-toplevel ~/.local/share/marshmallow-standalone/0.1.0/companion-shell/standalone/start.sh --run"],
@@ -31,6 +34,7 @@ autostart = [
 # Super+Alt+= / Super+Alt+- / Super+Alt+0: zoom the screen in/out (25% steps, 100%..400%) or reset.
 #   The view follows the pointer, the lock screen is never magnified, and the
 #   hardware cursor plane and direct scanout stay off while zoomed.
+# Super+Alt+S: start or stop the screen reader (see [accessibility] below).
 # Super+Shift+H/J/K/L moves a floating window left/down/up/right by 32 logical px.
 # Add Ctrl for fine movement (8 logical px).
 # Super+Ctrl+1/2/3 requests 50/75/90% of usable width and height.
@@ -132,6 +136,21 @@ options = "korean:ralt_hangul,korean:rctrl_hanja"
 # repeat_delay = 200
 # repeat_rate = 25
 # repeat_delay: 0..60000 milliseconds; repeat_rate: 0..1000 Hz (0 disables repeat).
+
+# Per-device libinput preferences, applied to native-session devices on
+# connect and on config reload. Unset keys keep the libinput default.
+# [input]
+# natural_scroll = false
+# tap_to_click = true
+# tap_and_drag = true
+# tap_button_map = "left-right-middle" # or "left-middle-right"
+# disable_while_typing = true
+# left_handed = false
+# accel_speed = 0.0 # -1.0..=1.0
+# accel_profile = "adaptive" # or "flat"
+# scroll_method = "two-finger" # or "none", "edge", "on-button-down"
+# click_method = "button-areas" # or "clickfinger"
+# middle_emulation = false
 
 [[binding]]
 keys = "Super+Return"
@@ -263,11 +282,46 @@ action = "quit"
 # blur = true
 # decoration_mode = "server"
 
-# Per-output preferences (exact connector name first, then name = "*").
+# Which output a touchscreen, pen or absolute pointer draws on (native
+# session). Exact libinput device names (see `libinput list-devices`) come
+# before name = "*". Without an entry, built-in touchscreens and pens follow
+# the built-in panel (eDP, LVDS, DSI), a plugged-in touchscreen follows a
+# display that is not the built-in panel, and everything else uses the first
+# output. While the chosen output is unplugged or off, the device falls back
+# to the next choice and returns when the output comes back.
+# [[input_device]]
+# name = "ELAN9008:00 04F3:2C82"
+# map_to_output = "eDP-1"
+
+# The first matching rule wins by priority: published name, the native
+# primary's connector name (e.g. eDP-1 for NATIVE-1), then name = "*".
+# Rules aren't merged. Position coordinates are in -65536..=65536.
 # adaptive_sync: "off" (default), "on" (always variable refresh) or
 # "fullscreen" (only while a fullscreen window is on top and the session is
 # unlocked). It has an effect only on native KMS outputs whose connector
 # advertises `vrr_capable`; other outputs ignore it.
+# mode = "WIDTHxHEIGHT[@HZ]" resizes virtual outputs. Native KMS outputs keep
+# the mode they started with; there it only picks the mode used when a
+# replugged display no longer offers the one it was lit with.
 # [[output]]
 # name = "DP-1"
 # adaptive_sync = "fullscreen"
+
+# Screen reader (Orca) keyboard integration. On a native session the
+# compositor offers org.freedesktop.a11y.KeyboardMonitor on the session bus,
+# which Orca uses on Wayland to hear keys and claim its own shortcuts.
+# Super+Alt+S (toggle-screen-reader) starts or stops `screen_reader`.
+# keyboard_monitor decides who may use the interface:
+#   "launched" (default): only the screen reader this compositor started
+#     (and processes it starts). Orca started any other way gets no keys.
+#   "bus-name": any process owning one of allowed_bus_names (default
+#     org.gnome.Orca.KeyboardMonitor), like GNOME and KDE. Any program in your
+#     session can claim that name, so prefer "launched".
+#   "off": nobody.
+# Nothing is reported or grabbed while the session is locked, and VT
+# switching, quit and toggle-screen-reader are never grabbed.
+[accessibility]
+keyboard_monitor = "launched"
+screen_reader = ["orca"]
+screen_reader_autostart = false
+# allowed_bus_names = ["org.gnome.Orca.KeyboardMonitor"]

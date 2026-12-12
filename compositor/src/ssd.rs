@@ -82,6 +82,15 @@ fn raster_bytes(width: i32, scale: i32) -> Option<usize> {
 
 fn over(pixel: &mut [u8], rgb: [u8; 3], alpha: f32) {
     let alpha = alpha.clamp(0.0, 1.0);
+    // Most samples are empty glyph space or the opaque titlebar base.
+    if alpha == 0.0 { return; }
+    if alpha == 1.0 {
+        pixel[..3].copy_from_slice(&rgb);
+        pixel[3] = 255;
+        return;
+    }
+    #[cfg(test)]
+    tests::BLENDS.set(tests::BLENDS.get() + 1);
     let a = (alpha * 255.0).round() as u8;
     for (dst, color) in pixel[..3].iter_mut().zip(rgb) {
         *dst = (f32::from(color) * alpha + f32::from(*dst) * (1.0 - alpha)).round() as u8;
@@ -333,6 +342,37 @@ mod tests {
     fn pixel(pixels: &[u8], width: i32, x: i32, y: i32) -> &[u8] {
         let offset = ((y * width + x) * 4) as usize;
         &pixels[offset..offset + 4]
+    }
+
+    thread_local! {
+        pub(super) static BLENDS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn titlebar_blends_only_partial_coverage() {
+        BLENDS.set(0);
+        let rgba = render_titlebar_rgba("Marshmallow", 1280, 2, 12, true, false,
+            Some(SsdButton::Close), &mut Glyphs::default()).unwrap();
+        let blends = BLENDS.get();
+        let mut hash = DefaultHasher::new();
+        rgba.hash(&mut hash);
+        eprintln!("1280x32 @2x: {blends} blends, RGBA hash {:016x}", hash.finish());
+        assert_eq!(pixel(&rgba, 2560, 400, 32), &[251, 247, 251, 255]);
+        assert!(blends > 0 && blends < rgba.len() / 4 / 10, "{blends} blends");
+    }
+
+    #[test]
+    fn transparent_and_opaque_sources_preserve_exact_rgba() {
+        for (alpha, expected) in [
+            (0.0, [0, 255, 0, 255]),
+            (1.0 / 255.0, [1, 254, 0, 255]),
+            (254.0 / 255.0, [254, 1, 0, 255]),
+            (1.0, [255, 0, 0, 255]),
+        ] {
+            let mut dst = [0, 255, 0, 255];
+            over(&mut dst, [255, 0, 0], alpha);
+            assert_eq!(dst, expected, "alpha {alpha}");
+        }
     }
 
     #[test]

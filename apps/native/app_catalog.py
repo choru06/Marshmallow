@@ -40,7 +40,8 @@ _IMAGE = ("PIL.Image", "Pillow==12.3.0")
 
 _SHIPPED = (
     App("files", "Files.qml", "Files", "파일", "File Manager", "system-file-manager",
-        "System;FileTools;FileManager;", "File;Folder;Explorer;파일;폴더;"),
+        "System;FileTools;FileManager;", "File;Folder;Explorer;파일;폴더;",
+        local_file_types=("inode/directory",)),
     App("notes", "Notes.qml", "Notes", "메모", "Notes", "accessories-text-editor",
         "Office;", "Note;Markdown;메모;문서;"),
     App("calendar", "Calendar.qml", "Calendar", "캘린더", "Calendar", "office-calendar",

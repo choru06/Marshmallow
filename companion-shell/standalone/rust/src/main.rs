@@ -7,6 +7,7 @@ mod capture;
 mod clipboard;
 mod compositor_probe;
 mod idle;
+mod kimpanel;
 mod session_lifecycle;
 mod native_sleep_guard;
 mod shell_bus;
@@ -63,6 +64,9 @@ fn run() -> io::Result<u8> {
     }
     if args.first().is_some_and(|arg| arg == "--lock-capability") {
         return if args.len() == 1 { compositor_probe::run_lock(emit) } else { Ok(2) };
+    }
+    if args.first().is_some_and(|arg| arg == "--kimpanel") {
+        return if args.len() == 1 { kimpanel::run(emit) } else { Ok(2) };
     }
     if args.first().is_some_and(|arg| arg == "--blur-watch") {
         return if args.len() == 1 { compositor_probe::run_blur() } else { Ok(2) };

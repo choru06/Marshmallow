@@ -15,7 +15,7 @@ MaterialSurface {
     property bool strong: false
     // Only surfaces that float above the page cast a shadow. Controls inside a sheet stay flat.
     property bool raised: false
-    property real curve: Catalog.roleRadius(theme,"control",theme.radius)
+    property real curve: Catalog.controlRadius(theme)
     readonly property color foreground: strong ? theme.paper : selected && !visualPressed && !keyboardFocus ? theme.berry : theme.ink
     property color baseColor: filled ? theme.card : theme.paper
     surfaceRole: "control"
@@ -41,12 +41,9 @@ MaterialSurface {
     onPaintActiveChanged: if (!paintActive) snapPresentation()
     readonly property color targetColor: strong ? (visualPressed ? theme.pressedStrong || theme.berry : theme.berry) : keyboardFocus || visualPressed ? theme.pressed
         : selected ? theme.tint : hovered ? theme.hover : baseColor
-    MotionStyle {
-        id: motion
-        theme: surface.theme
-        channel: "controls"
-        onSignatureChanged: surface.snapPresentation()
-    }
+    readonly property alias motion: pull.controlMotion
+    readonly property alias motionSignature: pull.motionSignature
+    onMotionSignatureChanged: snapPresentation()
 
     readonly property bool animatePress: motion.spatial && paintActive
     onAnimatePressChanged: if (!animatePress) snapPresentation()
@@ -56,9 +53,11 @@ MaterialSurface {
     readonly property bool rippleRunning: rippleMotion.running
     // The contact/contour envelope does not depend on animation phase. Qt
     // reuses it for the entire ripple unless geometry or contact changes.
-    readonly property var rippleEnvelope: Motion.rippleEnvelope(width, height, radius,
-        pull.contactPosition.x, pull.contactPosition.y)
-    readonly property var ripplePose: Motion.rippleFromEnvelope(rippleEnvelope, ripplePhase, rippleStrength)
+    readonly property var rippleEnvelope: rippleStrength > 0
+        ? Motion.rippleEnvelope(width, height, radius, pull.contactPosition.x, pull.contactPosition.y) : null
+    readonly property var ripplePose: rippleEnvelope
+        ? Motion.rippleFromEnvelope(rippleEnvelope, ripplePhase, rippleStrength)
+        : ({x: 0, y: 0, radius: 0, opacity: 0})
     function stopRipple() { if (rippleMotion) rippleMotion.stop(); ripplePhase = 1; }
     function startRipple() {
         if (!rippleEnabled || pull.suppressed || !visible || !enabled) return;
@@ -112,8 +111,8 @@ MaterialSurface {
     readonly property real rimPress: tactileRimAllowed ? responsePressure : 0
     readonly property real rimLift: tactileRimAllowed
         ? Math.max(responseHover, Math.max(0, Math.min(1, -effectivePressure * 2))) * (1 - rimPress) : 0
-    readonly property real rimGloss: setting(glossOverride, "glossStrength", 60) / 100
-    readonly property real rimTexture: setting(textureOverride, "textureStrength", 45) / 100
+    readonly property real rimGloss: effectiveGloss
+    readonly property real rimTexture: effectiveTexture
     // Reuse the normalized contact frozen by PointerPull. The release uses
     // the same location until the shared pressure reaches rest. Keyboard and
     // synthetic presses use its centred fallback.
@@ -147,10 +146,11 @@ MaterialSurface {
             angle: surface.responseRotation
         }
     ]
-    // Press and hover change colour quickly on the way in and ease back out.
+    // Keep all three Behavior animations anonymous so Qt can defer their
+    // construction until the corresponding value actually changes.
     Behavior on color {
         enabled: motion.enabled && surface.paintActive && !surface.snappingMotion
-        ColorAnimation { id: colorAnimation; duration: motion && motion.times ? (surface.visualPressed ? motion.times.press : motion.times.fade) : 0 }
+        ColorAnimation { duration: surface.visualPressed ? motion.times.press : motion.times.fade }
     }
     PointerPull {
         id: pull
@@ -208,7 +208,14 @@ MaterialSurface {
         visible: (surface.rimPress > 0.005 || surface.rimLift > 0.005)
                  && (surface.rimGloss > 0 || surface.rimTexture > 0)
         readonly property real edgeFraction: Math.min(0.16, 6 / Math.max(1, height))
-        gradient: Gradient {
+        // Instantiate the colour stops synchronously on the first painted
+        // frame. Most buttons never receive a contact while on screen.
+        gradient: verticalGradient.item
+    }
+    Loader {
+        id: verticalGradient
+        active: tactileRim.visible
+        sourceComponent: Gradient {
             GradientStop {
                 position: 0
                 color: surface.rimTone(surface.rimPose.topLight, surface.rimPose.topShade)
@@ -235,7 +242,12 @@ MaterialSurface {
         visible: tactileRim.visible && Math.max(surface.rimPose.leftLight,
             surface.rimPose.leftShade, surface.rimPose.rightLight, surface.rimPose.rightShade) > 0.002
         readonly property real edgeFraction: Math.min(0.16, 6 / Math.max(1, width))
-        gradient: Gradient {
+        gradient: horizontalGradient.item
+    }
+    Loader {
+        id: horizontalGradient
+        active: sideRim.visible
+        sourceComponent: Gradient {
             orientation: Gradient.Horizontal
             GradientStop {
                 position: 0
@@ -263,20 +275,17 @@ MaterialSurface {
         opacity: surface.ripplePose.opacity
     }
     Behavior on pressure {
-        id: pressureBehavior
         enabled: surface.animatePress && !surface.snappingMotion
         NumberAnimation {
-            id: pressureAnimation
-            duration: pressureBehavior.targetValue > 0 ? motion.times.press : motion.times.release
-            easing.type: motion.easing(pressureBehavior.targetValue > 0 ? "press" : "release")
-            easing.bezierCurve: motion.bezierCurve(pressureBehavior.targetValue > 0 ? "press" : "release")
+            duration: surface.targetPressure > 0 ? motion.times.press : motion.times.release
+            easing.type: motion.easing(surface.targetPressure > 0 ? "press" : "release")
+            easing.bezierCurve: motion.bezierCurve(surface.targetPressure > 0 ? "press" : "release")
             easing.overshoot: motion.overshoot
         }
     }
     Behavior on hoverPhase {
         enabled: surface.animatePress && !surface.snappingMotion
         NumberAnimation {
-            id: hoverAnimation
             duration: surface.hovered ? motion.times.press : motion.times.release
             easing.type: motion.easing(surface.hovered ? "press" : "release")
             easing.bezierCurve: motion.bezierCurve(surface.hovered ? "press" : "release")

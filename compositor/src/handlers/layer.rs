@@ -33,14 +33,27 @@ use tracing::{debug, warn};
 
 use crate::state::State;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mapping {
+    Pending,
+    Visible,
+    // The client still has an acknowledged buffer, but no output can show it.
+    Suspended,
+}
+
 /// A layer protocol object outlives its mapped buffer and its configure epoch.
 pub(crate) struct LayerEntry {
     pub(super) surface: LayerSurface,
     pub(super) output: Output,
     initial_layer: Layer,
-    mapped: bool,
+    mapping: Mapping,
     /// Earliest configure that can authorize a buffer in this mapping epoch.
     first_configure: Option<Serial>,
+    /// The client named this output. Such a surface stays with its output;
+    /// one that named none follows the layout when its output goes away.
+    named_output: bool,
+    /// Name of the output this surface was moved off, while it is away.
+    home: Option<String>,
 }
 
 impl WlrLayerShellHandler for State {
@@ -55,8 +68,6 @@ impl WlrLayerShellHandler for State {
         layer: Layer,
         namespace: String,
     ) {
-        let output = wl_output.as_ref().and_then(Output::from_resource)
-            .unwrap_or_else(|| self.output.clone());
         if has_buffer(surface.wl_surface()) || has_pending_buffer(surface.wl_surface()) {
             surface.shell_surface().post_error(
                 zwlr_layer_surface_v1::Error::InvalidSurfaceState,
@@ -64,13 +75,29 @@ impl WlrLayerShellHandler for State {
             );
             return;
         }
+        let output = if let Some(resource) = &wl_output {
+            // A client may still hold a wl_output after global removal. A
+            // stale explicit request must never land on the focused display.
+            let Some(output) = Output::from_resource(resource)
+                .filter(|output| self.outputs().any(|known| known == output))
+            else {
+                surface.shell_surface().closed();
+                return;
+            };
+            output
+        } else {
+            self.focused_output()
+        };
         debug!(namespace, ?layer, "new unmapped layer surface");
+        super::set_tree_scale(surface.wl_surface(), output.current_scale().fractional_scale());
         self.layer_surfaces.push(LayerEntry {
             surface: LayerSurface::new(surface, namespace),
             output,
             initial_layer: layer,
-            mapped: false,
+            mapping: Mapping::Pending,
             first_configure: None,
+            named_output: wl_output.is_some(),
+            home: None,
         });
     }
 
@@ -105,78 +132,122 @@ impl State {
         let Some(index) = self.layer_surfaces.iter().position(|entry| entry.surface.wl_surface() == surface) else {
             return;
         };
-        let layer = self.layer_surfaces[index].surface.clone();
-        let output = self.layer_surfaces[index].output.clone();
-        let buffered = has_buffer(surface);
-
-        if !buffered && self.layer_surfaces[index].mapped {
-            self.layer_surfaces[index].mapped = false;
-            self.layer_surfaces[index].first_configure = None;
-            layer_map_for_output(&output).unmap_layer(&layer);
-            self.release_layer_input(surface);
-            reset_layer_state(surface, self.layer_surfaces[index].initial_layer);
-            self.layers_changed();
-            self.refresh_workspace_pointer();
-            return;
-        }
-
-        if !buffered {
-            // Arrange only the pending layer's configure size. Temporarily
-            // mapping it would also resize other layers and maximized windows.
-            let cached = layer.cached_state();
-            let bounds = if cached.exclusive_zone == ExclusiveZone::DontCare {
-                self.space.output_geometry(&output).unwrap_or_default().size
-            } else {
-                layer_map_for_output(&output).non_exclusive_zone().size
-            };
-            if cached.size.w < 0 || cached.size.h < 0 {
-                layer.layer_surface().shell_surface().post_error(
-                    zwlr_layer_surface_v1::Error::InvalidSize,
-                    "layer dimensions exceed the supported coordinate range",
-                );
+        let entry = &mut self.layer_surfaces[index];
+        let geometry = self.space.output_geometry(&entry.output);
+        if !has_buffer(surface) {
+            if entry.mapping == Mapping::Pending {
+                entry.configure_pending(geometry.map(|rect| rect.size));
                 return;
             }
-            layer.layer_surface().with_pending_state(|state| {
-                state.size = Some(unmapped_configure_size(bounds, &cached));
-            });
-            let serial = layer.layer_surface().send_pending_configure();
-            if self.layer_surfaces[index].first_configure.is_none() {
-                self.layer_surfaces[index].first_configure = serial;
+            // A client detach ends the configure epoch even while suspended.
+            let visible = entry.suspend();
+            entry.mapping = Mapping::Pending;
+            entry.first_configure = None;
+            reset_layer_state(surface, entry.initial_layer);
+            if visible {
+                self.release_layer_input(surface);
+                self.layers_changed();
+                self.refresh_workspace_pointer();
             }
             return;
         }
 
-        let first = self.layer_surfaces[index].first_configure;
+        let first = entry.first_configure;
         let valid_ack = with_states(surface, |states| {
             states.data_map.get::<LayerSurfaceData>().and_then(|data| data.lock().ok())
                 .is_some_and(|data| data.configured && first.zip(data.configure_serial)
                     .is_some_and(|(first, ack)| ack.is_no_older_than(&first)))
         });
         if !valid_ack {
-            layer.layer_surface().shell_surface().post_error(
+            entry.surface.layer_surface().shell_surface().post_error(
                 zwlr_layer_surface_v1::Error::InvalidSurfaceState,
                 "a layer buffer requires an acknowledged configure from the current mapping",
             );
             return;
         }
-        {
-            let mut map = layer_map_for_output(&output);
-            if self.layer_surfaces[index].mapped {
-                map.arrange();
-            } else if let Err(err) = map.map_layer(&layer) {
-                warn!(%err, "cannot map layer surface");
-                return;
-            } else {
-                self.layer_surfaces[index].mapped = true;
-            }
+        let first_buffer = entry.mapping == Mapping::Pending;
+        if geometry.is_none() {
+            let visible = entry.suspend();
+            entry.mapping = Mapping::Suspended;
+            if visible { self.release_layer_input(surface); }
+            if first_buffer { self.layer_surfaces[index..].rotate_left(1); }
+            return;
         }
-        if layer.cached_state().keyboard_interactivity == KeyboardInteractivity::None
+        if entry.mapping == Mapping::Visible {
+            layer_map_for_output(&entry.output).arrange();
+        } else if !entry.map() {
+            return;
+        }
+        if entry.surface.cached_state().keyboard_interactivity == KeyboardInteractivity::None
             && self.requested_layer.as_ref() == Some(surface)
         {
             self.requested_layer = None;
         }
+        // Preserve buffer mapping order, even if roles were created in a
+        // different order. Relighting an output replays this list.
+        if first_buffer { self.layer_surfaces[index..].rotate_left(1); }
         self.layers_changed();
         self.refresh_workspace_pointer();
+    }
+
+    /// Pending panels aren't in LayerMap yet. Refresh their first size and
+    /// scale after visible panels have reserved their parts of the output.
+    pub(crate) fn refresh_pending_layers(&mut self) {
+        for entry in &mut self.layer_surfaces {
+            if entry.mapping != Mapping::Pending { continue; }
+            let Some(geometry) = self.space.output_geometry(&entry.output) else { continue };
+            super::set_tree_scale(entry.surface.wl_surface(), entry.output.current_scale().fractional_scale());
+            if entry.first_configure.is_some() {
+                entry.configure_pending(Some(geometry.size));
+            }
+        }
+    }
+
+    /// Keep the protocol mapping alive without reserving space or owning
+    /// input. The last display may stay dark for several dispatches.
+    pub(crate) fn suspend_layer_surfaces(&mut self, output: &Output) {
+        for index in 0..self.layer_surfaces.len() {
+            let entry = &mut self.layer_surfaces[index];
+            if entry.output != *output { continue; }
+            if !entry.named_output {
+                entry.home.get_or_insert_with(|| output.name());
+            }
+            if entry.suspend() {
+                let surface = entry.surface.wl_surface().clone();
+                self.release_layer_input(&surface);
+            }
+        }
+    }
+
+    /// Transfer unnamed layers without interrupting their input. The caller
+    /// refits windows after evacuation, once both layer maps are final.
+    pub(crate) fn move_layer_surfaces(&mut self, from: &Output, to: &Output) {
+        if from == to { return; }
+        if let Some(geometry) = self.space.output_geometry(to) {
+            for entry in self.layer_surfaces.iter_mut().filter(|entry| entry.output == *from && !entry.named_output) {
+                entry.home.get_or_insert_with(|| from.name());
+                entry.place_on(to, geometry.size);
+            }
+        }
+        self.suspend_layer_surfaces(from);
+    }
+
+    /// Hotplug may create a new Output for the same connector. Only unnamed
+    /// surfaces may use another display while their home is missing.
+    pub(crate) fn return_layer_surfaces(&mut self, output: &Output) {
+        let Some(geometry) = self.space.output_geometry(output) else { return };
+        let name = output.name();
+        for entry in &mut self.layer_surfaces {
+            let returning_home = entry.home.as_ref() == Some(&name);
+            if entry.named_output {
+                if entry.output.name() != name { continue; }
+            } else if !returning_home && self.space.output_geometry(&entry.output).is_some() && entry.output != *output {
+                continue;
+            }
+            if entry.place_on(output, geometry.size) && returning_home {
+                entry.home = None;
+            }
+        }
     }
 
     /// Covers wl_surface destruction even while its layer protocol object lives.
@@ -184,10 +255,8 @@ impl State {
         let Some(index) = self.layer_surfaces.iter().position(|entry| entry.surface.wl_surface() == surface) else {
             return;
         };
-        let entry = self.layer_surfaces.remove(index);
-        if entry.mapped {
-            layer_map_for_output(&entry.output).unmap_layer(&entry.surface);
-        }
+        let mut entry = self.layer_surfaces.remove(index);
+        if !entry.suspend() { return; }
         self.release_layer_input(surface);
         self.layers_changed();
         self.refresh_workspace_pointer();
@@ -237,6 +306,59 @@ impl State {
         for (popup, _) in popups {
             let _ = PopupManager::dismiss_popup(surface, &popup);
         }
+    }
+}
+
+impl LayerEntry {
+    /// Size a pending layer without briefly taking space from other clients.
+    fn configure_pending(&mut self, output_size: Option<Size<i32, Logical>>) {
+        let cached = self.surface.cached_state();
+        let layer = self.surface.layer_surface();
+        if cached.size.w < 0 || cached.size.h < 0 {
+            layer.shell_surface().post_error(
+                zwlr_layer_surface_v1::Error::InvalidSize,
+                "layer dimensions exceed the supported coordinate range",
+            );
+            return;
+        }
+        let bounds = output_size.filter(|_| cached.exclusive_zone == ExclusiveZone::DontCare)
+            .unwrap_or_else(|| layer_map_for_output(&self.output).non_exclusive_zone().size);
+        layer.with_pending_state(|state| {
+            state.size = Some(unmapped_configure_size(bounds, &cached));
+        });
+        let serial = layer.send_pending_configure();
+        if self.first_configure.is_none() {
+            self.first_configure = serial;
+        }
+    }
+
+    fn suspend(&mut self) -> bool {
+        if self.mapping != Mapping::Visible { return false; }
+        layer_map_for_output(&self.output).unmap_layer(&self.surface);
+        self.mapping = Mapping::Suspended;
+        true
+    }
+
+    fn map(&mut self) -> bool {
+        if let Err(err) = layer_map_for_output(&self.output).map_layer(&self.surface) {
+            warn!(%err, "cannot map layer surface");
+            return false;
+        }
+        self.mapping = Mapping::Visible;
+        true
+    }
+
+    fn place_on(&mut self, output: &Output, size: Size<i32, Logical>) -> bool {
+        if self.output != *output {
+            self.suspend();
+            self.output = output.clone();
+        }
+        match self.mapping {
+            Mapping::Pending if self.first_configure.is_some() => self.configure_pending(Some(size)),
+            Mapping::Suspended => return self.map(),
+            _ => {}
+        }
+        true
     }
 }
 

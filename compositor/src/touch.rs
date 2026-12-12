@@ -23,7 +23,7 @@ pub(crate) struct TouchInputState {
     /// A cancelled gesture ends only once every physical contact has lifted.
     /// New contacts during that interval belong to the same discarded gesture.
     draining: bool,
-    finished_window_drop: Option<(Window, SnapSide, Rectangle<i32, Logical>)>,
+    finished_window_drop: Option<(Window, SnapSide, Rectangle<i32, Logical>, smithay::output::Output)>,
 }
 
 struct Contact {
@@ -131,8 +131,10 @@ impl State {
         self.touch_input.finished_window_drop = None;
     }
 
-    pub(crate) fn queue_touch_window_drop(&mut self, window: Window, side: SnapSide, original: Rectangle<i32, Logical>) {
-        self.touch_input.finished_window_drop = Some((window, side, original));
+    pub(crate) fn queue_touch_window_drop(&mut self, window: Window, side: SnapSide, original: Rectangle<i32, Logical>,
+        output: smithay::output::Output)
+    {
+        self.touch_input.finished_window_drop = Some((window, side, original, output));
     }
 
     pub(crate) fn remember_touch_origin(&mut self, surface: &WlSurface) {
@@ -224,8 +226,8 @@ impl State {
         if let Some(touch) = self.seat.get_touch() {
             touch.up(self, &UpEvent { slot, serial: SERIAL_COUNTER.next_serial(), time });
         }
-        if let Some((window, side, original)) = self.touch_input.finished_window_drop.take() {
-            self.snap_window_from_drag(&window, side, original);
+        if let Some((window, side, original, output)) = self.touch_input.finished_window_drop.take() {
+            self.snap_window_from_drag(&window, side, original, &output);
         }
     }
 

@@ -3,8 +3,9 @@
 //!
 //! The registered manager synchronizes observed outputs and accepts logical
 //! position, scale and transform changes. Native displays also accept any
-//! mode they offer and, except the primary output, being turned off and on;
-//! the backend relights the display before the new state is published. Other
+//! mode they offer and being turned off and on, the primary output included
+//! while another output stays on; the backend relights the display before the
+//! new state is published. Other
 //! outputs have fixed render targets, so Test and Apply reject mode and
 //! enable changes for them rather than publishing unsupported physical state.
 
@@ -29,10 +30,9 @@ use smithay::{
         },
     },
     utils::Transform,
-    wayland::fractional_scale::with_fractional_scale,
 };
 
-use crate::{output_config::AdaptiveSyncMode, state::State};
+use crate::{drm_probe::plan::OfferedMode, output_config::AdaptiveSyncMode, state::State};
 use validation::{add_plan, resolve_kms_mode, validate_plan, validate_fixed_target, Head, ModeSpec, Plan, PlanError};
 
 #[derive(Clone, PartialEq)]
@@ -60,6 +60,21 @@ fn mode_spec(mode: Mode) -> ModeSpec {
     (mode.size.w, mode.size.h, mode.refresh)
 }
 
+fn protocol_modes(output: &Output, offered: Option<Vec<OfferedMode>>) -> (Vec<ModeSpec>, Option<ModeSpec>) {
+    let Some(offered) = offered else {
+        return (output.modes().into_iter().map(mode_spec).collect(), output.preferred_mode().map(mode_spec));
+    };
+    let mut preferred = None;
+    let mut modes = Vec::with_capacity(offered.len());
+    for mode in offered {
+        let ((w, h), refresh) = mode.spec;
+        let spec = (w, h, refresh);
+        if mode.preferred && preferred.is_none() { preferred = Some(spec); }
+        modes.push(spec);
+    }
+    (modes, preferred)
+}
+
 fn snapshots(state: &State) -> Vec<Snapshot> {
     std::iter::once(&state.output)
         .chain(state.extra_outputs.iter().map(|extra| &extra.output))
@@ -70,6 +85,8 @@ fn snapshots(state: &State) -> Vec<Snapshot> {
                 .output_geometry(output)
                 .map_or_else(|| output.current_location(), |geometry| geometry.loc);
             let (vrr_capable, vrr_enabled) = state.output_vrr(output);
+            let offered = state.output_backend(output).and_then(|backend| backend.native_mode_choices());
+            let (modes, preferred) = protocol_modes(output, offered);
             Snapshot {
                 vrr_capable,
                 vrr_enabled,
@@ -80,8 +97,8 @@ fn snapshots(state: &State) -> Vec<Snapshot> {
                 physical_size: (physical.size.w, physical.size.h),
                 make: physical.make,
                 model: physical.model,
-                modes: output.modes().into_iter().map(mode_spec).collect(),
-                preferred: output.preferred_mode().map(mode_spec),
+                modes,
+                preferred,
                 current: output.current_mode().map(mode_spec),
                 enabled: state.space.outputs().any(|mapped| mapped == output),
                 position: (position.x, position.y),
@@ -312,6 +329,7 @@ pub struct OutputManagementState {
     initialized: bool,
     snapshots: Vec<Snapshot>,
     subscribers: Vec<Subscription>,
+    pending_configurations: usize,
 }
 
 impl Default for OutputManagementState {
@@ -321,6 +339,7 @@ impl Default for OutputManagementState {
             initialized: false,
             snapshots: Vec::new(),
             subscribers: Vec::new(),
+            pending_configurations: 0,
         }
     }
 }
@@ -360,6 +379,16 @@ struct Transaction {
     invalid: bool,
 }
 
+impl Transaction {
+    fn mark_used(&mut self, management: &mut OutputManagementState) {
+        // Destroy and the resource teardown callback can both follow Test or Apply.
+        if !self.used {
+            self.used = true;
+            management.pending_configurations -= 1;
+        }
+    }
+}
+
 /// Single-use configuration shared with its per-head configuration resources.
 pub struct ConfigurationData {
     pending: Mutex<Transaction>,
@@ -380,6 +409,31 @@ pub fn register(dh: &DisplayHandle) {
 /// Reconcile after backend resize, hotplug, layout, scale or transform changes.
 pub fn sync_outputs(state: &mut State) {
     OutputManagementState::sync_outputs(state);
+}
+
+/// Bind and explicit topology changes always take a fresh snapshot. A pending
+/// configuration can outlive its manager and must observe transient changes.
+pub(crate) fn poll_outputs(state: &mut State) {
+    let management = &state.output_management;
+    if !management.subscribers.is_empty() || management.pending_configurations != 0 {
+        sync_outputs(state);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn idle_dispatch_does_not_enumerate_modes_before_output_management_is_used() {
+    let mut server = crate::test_support::TestServer::new();
+    server.state.refresh();
+    assert!(server.state.output_management.snapshots.is_empty());
+    // Bind and configuration requests always perform a synchronous refresh.
+    sync_outputs(&mut server.state);
+    assert_eq!(server.state.output_management.snapshots.len(), 1);
+    let initial = server.state.output_management.serial;
+    server.state.output.change_current_state(None, None, Some(Scale::Integer(2)), None);
+    sync_outputs(&mut server.state);
+    assert_ne!(server.state.output_management.serial, initial);
+    assert_eq!(server.state.output_management.snapshots[0].scale, 2.0);
 }
 
 fn broadcast(state: &mut State, force: bool) {
@@ -510,6 +564,7 @@ impl Dispatch<ZwlrOutputManagerV1, ()> for State {
             }
             manager::Request::CreateConfiguration { id, serial } => {
                 sync_outputs(state);
+                state.output_management.pending_configurations += 1;
                 init.init(
                     id,
                     ConfigurationData {
@@ -587,7 +642,7 @@ fn finish_configuration(
         );
         return;
     }
-    pending.used = true;
+    pending.mark_used(&mut state.output_management);
     if pending.serial != state.output_management.serial {
         resource.cancelled();
         return;
@@ -653,31 +708,23 @@ fn finish_configuration(
     // mode or enabled-state change alone cannot fulfill that hardware
     // request. Test and Apply must reject it before any head is mutated.
     // Native displays accept any mode they offer.
-    if pending.plans.iter().any(|(index, plan)| {
+    let mut steps = Vec::new();
+    for (index, plan) in &pending.plans {
         let row = &current[*index];
         if row.reconfigurable {
-            plan.enabled && resolve_kms_mode(&row.modes, row.current, plan).is_none()
-        } else {
-            !validate_fixed_target(row.enabled, row.current, plan)
+            let Some(step) = HardwareStep::from_plan(row, plan) else {
+                resource.failed();
+                return;
+            };
+            steps.push(step);
+        } else if !validate_fixed_target(row.enabled, row.current, plan) {
+            resource.failed();
+            return;
         }
-    }) {
-        resource.failed();
-        return;
     }
-    // Hardware steps for native displays, decided before anything changes.
-    let steps: Vec<HardwareStep> = pending.plans.iter()
-        .filter(|(index, _)| current[*index].reconfigurable)
-        .map(|(index, plan)| {
-            let row = &current[*index];
-            HardwareStep {
-                output: row.output.clone(),
-                was_enabled: row.enabled,
-                enabled: plan.enabled,
-                current: row.current,
-                target: if plan.enabled { resolve_kms_mode(&row.modes, row.current, plan) } else { None },
-            }
-        })
-        .collect();
+    // Light displays before turning others off, so the output that takes over
+    // the primary role is already in the layout when the primary goes dark.
+    steps.sort_by_key(|step| !step.enabled);
     if !apply {
         resource.succeeded();
         return;
@@ -687,13 +734,16 @@ fn finish_configuration(
     drop(pending);
     // Relight native displays first: this is the only fallible part. On a
     // failure, undo what already changed and leave the layout untouched.
-    if let Err(err) = apply_hardware_steps(state, &steps) {
+    if let Err(err) = state.with_deferred_lid_policy(|state| apply_hardware_steps(state, &steps)) {
         tracing::warn!(%err, "output configuration could not be applied");
         broadcast(state, true);
         resource.failed();
         return;
     }
     // All validation precedes mutation. Smithay's following setters are infallible.
+    let pointer = state.prepare_output_moves(plans.iter().filter_map(|(index, plan)| {
+        plan.position.filter(|_| plan.enabled).map(|position| (&outputs[*index], position))
+    }));
     for (index, plan) in &plans {
         let output = &outputs[*index];
         if !plan.enabled {
@@ -709,9 +759,15 @@ fn finish_configuration(
                 Scale::Fractional(scale)
             }
         });
+        let transform = plan.transform.and_then(from_wl_transform);
+        if scale.is_some_and(|value| value.fractional_scale() != output.current_scale().fractional_scale())
+            || transform.is_some_and(|value| value != output.current_transform())
+        {
+            state.cancel_window_grabs_for_output(output);
+        }
         output.change_current_state(
             None,
-            plan.transform.and_then(from_wl_transform),
+            transform,
             scale,
             plan.position.map(Into::into),
         );
@@ -724,41 +780,7 @@ fn finish_configuration(
         }
     }
     state.refresh_adaptive_sync();
-    state.output_layout_changed();
-    state.space.refresh();
-    // The renderer refines this choice using primary scanout on the next frame.
-    // Update mapped windows immediately, including all subsurfaces and popups.
-    for window in state.space.elements() {
-        let scale = state
-            .space
-            .outputs_for_element(window)
-            .into_iter()
-            .map(|output| output.current_scale().fractional_scale())
-            .fold(None::<f64>, |max, scale| {
-                Some(max.map_or(scale, |max| max.max(scale)))
-            })
-            .unwrap_or_else(|| state.output.current_scale().fractional_scale());
-        window.with_surfaces(|_, data| {
-            with_fractional_scale(data, |fractional| fractional.set_preferred_scale(scale));
-        });
-    }
-    for output in state.space.outputs() {
-        let scale = output.current_scale().fractional_scale();
-        for layer in layer_map_for_output(output).layers() {
-            layer.with_surfaces(|_, data| {
-                with_fractional_scale(data, |fractional| fractional.set_preferred_scale(scale));
-            });
-        }
-    }
-    // Pending and unmapped top-levels use the primary output until first map.
-    for window in &state.unmapped {
-        window.with_surfaces(|_, data| {
-            with_fractional_scale(data, |fractional| {
-                fractional.set_preferred_scale(state.output.current_scale().fractional_scale());
-            });
-        });
-    }
-    state.needs_redraw = true;
+    state.finish_output_layout(pointer);
     broadcast(state, true);
     resource.succeeded();
 }
@@ -768,8 +790,25 @@ struct HardwareStep {
     output: Output,
     was_enabled: bool,
     enabled: bool,
-    current: Option<ModeSpec>,
     target: Option<ModeSpec>,
+}
+
+impl HardwareStep {
+    fn from_plan(row: &Snapshot, plan: &Plan) -> Option<Self> {
+        // Enabling may negotiate a different mode. Only an explicit request
+        // asks the backend to switch away from the mode it just negotiated.
+        let target = if plan.enabled && (plan.mode.is_some() || plan.custom_mode.is_some()) {
+            Some(resolve_kms_mode(&row.modes, plan)?)
+        } else {
+            None
+        };
+        Some(Self {
+            output: row.output.clone(),
+            was_enabled: row.enabled,
+            enabled: plan.enabled,
+            target,
+        })
+    }
 }
 
 /// Turn displays on or off and switch modes. Stops at the first failure and
@@ -786,8 +825,13 @@ fn apply_hardware_steps(state: &mut State, steps: &[HardwareStep]) -> Result<(),
             }
             done.push(Done::Enabled(step.output.clone(), step.was_enabled));
         }
-        if let (true, Some(target), Some(current)) = (step.enabled, step.target, step.current) {
+        if let Some(target) = step.target {
+            let Some(current) = step.output.current_mode().map(mode_spec) else {
+                result = Err("enabled output has no current mode".into());
+                break;
+            };
             if target != current {
+                state.cancel_window_grabs_for_output(&step.output);
                 if let Err(err) = state.switch_output_mode(&step.output, target) {
                     result = Err(err);
                     break;
@@ -804,6 +848,13 @@ fn apply_hardware_steps(state: &mut State, steps: &[HardwareStep]) -> Result<(),
             };
             if let Err(err) = reverted {
                 tracing::warn!(%err, "reverting an output configuration step failed");
+            }
+        }
+    } else {
+        // Only committed enable-state changes supersede a pending lid restore.
+        for change in done {
+            if let Done::Enabled(output, _) = change {
+                state.forget_lid_restore_for(&output);
             }
         }
     }
@@ -831,7 +882,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigurationData> for State {
             }
             configuration::Request::Destroy => {
                 let children = if let Ok(mut pending) = data.pending.lock() {
-                    pending.used = true;
+                    pending.mark_used(&mut state.output_management);
                     pending.destroyed = true;
                     std::mem::take(&mut pending.children)
                 } else {
@@ -904,13 +955,13 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigurationData> for State {
     }
 
     fn destroyed(
-        _: &mut Self,
+        state: &mut Self,
         _: ClientId,
         _: &ZwlrOutputConfigurationV1,
         data: &ConfigurationData,
     ) {
         if let Ok(mut pending) = data.pending.lock() {
-            pending.used = true;
+            pending.mark_used(&mut state.output_management);
             pending.destroyed = true;
             pending.children.clear();
         }
@@ -1022,6 +1073,268 @@ mod tests {
     use super::*;
 
     #[test]
+    fn idle_dispatch_skips_modes_after_explicit_sync_without_subscribers() {
+        let mut server = crate::test_support::TestServer::new();
+        sync_outputs(&mut server.state);
+        let initial = server.state.output_management.serial;
+        let mode = Mode { size: (640, 480).into(), refresh: 60_000 };
+        server.state.output.add_mode(mode);
+        server.state.refresh();
+        assert_eq!(server.state.output_management.serial, initial);
+        assert!(!server.state.output_management.snapshots[0].modes.contains(&(640, 480, 60_000)));
+
+        sync_outputs(&mut server.state);
+        assert_ne!(server.state.output_management.serial, initial);
+        assert!(server.state.output_management.snapshots[0].modes.contains(&(640, 480, 60_000)));
+    }
+
+    mod subscriptions {
+        use crate::test_support::{TestClient, TestClientState, TestServer};
+        use smithay::output::Scale;
+        use std::sync::{Arc, OnceLock, atomic::{AtomicU32, Ordering}};
+        use wayland_client::{protocol::wl_registry::{self, WlRegistry}, Connection, Dispatch, QueueHandle};
+        use wayland_protocols_wlr::output_management::v1::client::{
+            zwlr_output_configuration_head_v1::ZwlrOutputConfigurationHeadV1 as ConfigHead,
+            zwlr_output_configuration_v1::{self as config, ZwlrOutputConfigurationV1 as Config},
+            zwlr_output_head_v1::{self as head, ZwlrOutputHeadV1 as Head},
+            zwlr_output_manager_v1::{self as manager, ZwlrOutputManagerV1 as Manager},
+            zwlr_output_mode_v1::ZwlrOutputModeV1 as Mode,
+        };
+
+        #[derive(Default)]
+        struct Watch {
+            head: OnceLock<Head>,
+            serial: AtomicU32,
+        }
+
+        #[derive(Clone, Default)]
+        struct Binding {
+            manager: Arc<OnceLock<Manager>>,
+            watch: Arc<Watch>,
+        }
+
+        impl Dispatch<WlRegistry, Binding> for TestClientState {
+            fn event(_: &mut Self, registry: &WlRegistry, event: wl_registry::Event,
+                     binding: &Binding, _: &Connection, qh: &QueueHandle<Self>) {
+                if let wl_registry::Event::Global { name, interface, .. } = event {
+                    if interface == "zwlr_output_manager_v1" {
+                        let _ = binding.manager.set(registry.bind(name, 4, qh, binding.watch.clone()));
+                    }
+                }
+            }
+        }
+        impl Dispatch<Manager, Arc<Watch>> for TestClientState {
+            fn event(_: &mut Self, _: &Manager, event: manager::Event,
+                     watch: &Arc<Watch>, _: &Connection, _: &QueueHandle<Self>) {
+                match event {
+                    manager::Event::Head { head } => { let _ = watch.head.set(head); }
+                    manager::Event::Done { serial } => watch.serial.store(serial, Ordering::Relaxed),
+                    _ => {}
+                }
+            }
+            wayland_client::event_created_child!(TestClientState, Manager, [
+                manager::EVT_HEAD_OPCODE => (Head, ())
+            ]);
+        }
+        impl Dispatch<Head, ()> for TestClientState {
+            fn event(_: &mut Self, _: &Head, _: head::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+            wayland_client::event_created_child!(TestClientState, Head, [
+                head::EVT_MODE_OPCODE => (Mode, ())
+            ]);
+        }
+        impl Dispatch<Config, Arc<OnceLock<config::Event>>> for TestClientState {
+            fn event(_: &mut Self, _: &Config, event: config::Event,
+                     result: &Arc<OnceLock<config::Event>>, _: &Connection, _: &QueueHandle<Self>) {
+                let _ = result.set(event);
+            }
+        }
+        wayland_client::delegate_noop!(TestClientState: ignore Mode);
+        wayland_client::delegate_noop!(TestClientState: ignore ConfigHead);
+
+        fn bind(server: &mut TestServer, client: &mut TestClient) -> (Manager, Arc<Watch>) {
+            let binding = Binding::default();
+            client.connection.display().get_registry(&client.queue.handle(), binding.clone());
+            server.roundtrip(client);
+            server.roundtrip(client);
+            (binding.manager.get().unwrap().clone(), binding.watch)
+        }
+
+        #[test]
+        fn polling_stops_with_the_last_manager_and_rebind_gets_current_outputs() {
+            let mut server = TestServer::new();
+            let mut client = server.connect();
+            let (first, _) = bind(&mut server, &mut client);
+            let (last, watch) = bind(&mut server, &mut client);
+            first.stop();
+            server.roundtrip(&mut client);
+            let initial = watch.serial.load(Ordering::Relaxed);
+            server.state.output.change_current_state(None, None, Some(Scale::Integer(2)), None);
+            server.state.refresh();
+            server.roundtrip(&mut client);
+            let updated = watch.serial.load(Ordering::Relaxed);
+            assert_ne!(updated, initial);
+
+            last.stop();
+            server.roundtrip(&mut client);
+            server.state.output.change_current_state(None, None, Some(Scale::Integer(1)), None);
+            server.state.refresh();
+            assert_eq!(server.state.output_management.serial, updated);
+            let (_, rebound) = bind(&mut server, &mut client);
+            assert!(rebound.serial.load(Ordering::Relaxed) > updated);
+            assert_eq!(server.state.output_management.snapshots[0].scale, 1.0);
+        }
+
+        #[test]
+        fn pending_configuration_detects_transient_changes_after_stop() {
+            let mut server = TestServer::new();
+            let mut client = server.connect();
+            let (manager, watch) = bind(&mut server, &mut client);
+            let qh = client.queue.handle();
+            let result = Arc::new(OnceLock::new());
+            let serial = watch.serial.load(Ordering::Relaxed);
+            let abandoned = manager.create_configuration(serial, &qh, Arc::default());
+            let config = manager.create_configuration(serial, &qh, result.clone());
+            config.enable_head(watch.head.get().unwrap(), &qh, ());
+            manager.stop();
+            abandoned.destroy();
+            server.roundtrip(&mut client);
+
+            // A final synchronous refresh alone would miss the round trip.
+            for scale in [2, 1] {
+                server.state.output.change_current_state(None, None, Some(Scale::Integer(scale)), None);
+                server.state.refresh();
+            }
+            config.test();
+            server.roundtrip(&mut client);
+            assert!(matches!(result.get(), Some(config::Event::Cancelled)));
+        }
+
+        #[test]
+        fn tested_and_destroyed_configurations_do_not_keep_polling() {
+            let mut server = TestServer::new();
+            let mut client = server.connect();
+            let (manager, watch) = bind(&mut server, &mut client);
+            let qh = client.queue.handle();
+            let serial = watch.serial.load(Ordering::Relaxed);
+            let result = Arc::new(OnceLock::new());
+            let config = manager.create_configuration(serial, &qh, result.clone());
+            config.enable_head(watch.head.get().unwrap(), &qh, ());
+            let abandoned = manager.create_configuration(serial, &qh, Arc::default());
+            manager.stop();
+            config.test();
+            abandoned.destroy();
+            server.roundtrip(&mut client);
+            assert!(matches!(result.get(), Some(config::Event::Succeeded)));
+
+            server.state.output.change_current_state(None, None, Some(Scale::Integer(2)), None);
+            server.state.refresh();
+            assert_eq!(server.state.output_management.serial, serial);
+        }
+    }
+
+    #[cfg(feature = "native-session")]
+    fn lid_owned_panel() -> (crate::test_support::TestServer, Output) {
+        let mut server = crate::test_support::TestServer::new();
+        let state = &mut server.state;
+        let extras = crate::backend::headless::virtual_outputs(&state.output, &[((640, 480), 60_000); 2]).unwrap();
+        state.add_extra_outputs(extras);
+        let panel = state.extra_outputs[0].output.clone();
+        state.set_output_enabled(&panel, false).unwrap();
+        state.primary_off.lid_closed = true;
+        state.primary_off.lid_output = Some(panel.name());
+        (server, panel)
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn lid_restore_yields_only_to_a_committed_panel_enable_change() {
+        let (mut server, panel) = lid_owned_panel();
+        let state = &mut server.state;
+        let step = |was_enabled, enabled| HardwareStep {
+            output: panel.clone(), was_enabled, enabled, target: None,
+        };
+        let other = HardwareStep {
+            output: state.extra_outputs[1].output.clone(), was_enabled: true, enabled: false, target: None,
+        };
+        apply_hardware_steps(state, &[other, step(false, false)]).unwrap();
+        assert_eq!(state.primary_off.lid_output, Some(panel.name()), "restating off retains lid ownership");
+
+        apply_hardware_steps(state, &[step(false, true)]).unwrap();
+        assert!(state.primary_off.lid_output.is_none(), "a committed enable supersedes lid ownership");
+        apply_hardware_steps(state, &[step(true, false)]).unwrap();
+        state.set_lid_closed(false);
+        assert!(state.space.output_geometry(&panel).is_none(), "the user's later disable must survive lid open");
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn lid_restore_survives_rollback_after_a_later_head_rejects_its_mode() {
+        let (mut server, panel) = lid_owned_panel();
+        let state = &mut server.state;
+        let enable = HardwareStep { output: panel.clone(), was_enabled: false, enabled: true, target: None };
+        // The virtual extra can be remapped, but the fixed headless primary
+        // cannot perform this native modeset. Rollback disables the extra.
+        let fail = HardwareStep {
+            output: state.output.clone(), was_enabled: true, enabled: true, target: Some((1024, 768, 60_000)),
+        };
+        assert!(apply_hardware_steps(state, &[enable, fail]).is_err());
+        assert!(state.space.output_geometry(&panel).is_none());
+        assert_eq!(state.primary_off.lid_output, Some(panel.name()));
+        state.set_lid_closed(false);
+        assert!(state.space.output_geometry(&panel).is_some(), "lid open restores the rolled-back panel");
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn lid_restore_waits_for_rollback_when_a_broken_head_is_retired() {
+        let (mut server, panel) = lid_owned_panel();
+        let state = &mut server.state;
+        state.primary_off.lid_closed = false;
+        state.with_deferred_lid_policy(|state| {
+            state.set_output_enabled(&panel, true).unwrap();
+            // A modeset on the next head loses scanout. Retirement calls
+            // apply_lid_policy synchronously, before the first enable is undone.
+            state.retire_extra_output(1);
+            state.set_output_enabled(&panel, false).unwrap();
+        });
+        assert!(state.space.output_geometry(&panel).is_some(), "retry against the rolled-back layout");
+        assert!(state.primary_off.lid_output.is_none());
+    }
+
+    #[test]
+    fn reprobed_inventory_replaces_boot_modes_and_preference_even_when_empty() {
+        let server = crate::test_support::TestServer::new();
+        let output = &server.state.output;
+        assert_eq!(protocol_modes(output, None), (vec![(800, 600, 60_000)], Some((800, 600, 60_000))));
+        let offered = vec![
+            OfferedMode { spec: ((1280, 720), 60_000), preferred: false },
+            OfferedMode { spec: ((1920, 1080), 59_940), preferred: true },
+        ];
+        assert_eq!(protocol_modes(output, Some(offered)),
+            (vec![(1280, 720, 60_000), (1920, 1080, 59_940)], Some((1920, 1080, 59_940))));
+        assert_eq!(protocol_modes(output, Some(vec![])), (vec![], None));
+    }
+
+    #[test]
+    fn enable_honors_an_explicit_mode_but_keeps_the_negotiated_mode_when_unspecified() {
+        let mut server = crate::test_support::TestServer::new();
+        let mut before = snapshots(&server.state).remove(0);
+        before.enabled = false;
+        let implicit = Plan { enabled: true, ..Plan::default() };
+        let explicit = Plan { mode: before.current, ..implicit.clone() };
+        let explicit = HardwareStep::from_plan(&before, &explicit).expect("advertised mode");
+        let implicit = HardwareStep::from_plan(&before, &implicit).expect("unspecified mode");
+
+        // Model the already relit output. Its new mode differs from the one
+        // captured by the configuration, and this fixed backend cannot switch back.
+        let negotiated = Mode { size: (640, 480).into(), refresh: 60_000 };
+        before.output.change_current_state(Some(negotiated), None, None, None);
+        assert!(apply_hardware_steps(&mut server.state, &[implicit]).is_ok());
+        assert!(apply_hardware_steps(&mut server.state, &[explicit]).is_err());
+        assert_eq!(before.output.current_mode(), Some(negotiated));
+    }
+
+    #[test]
     fn transform_conversion_roundtrips_all_eight_variants() {
         for (wayland, smithay) in [
             (wl_output::Transform::Normal, Transform::Normal),
@@ -1097,10 +1410,9 @@ mod validation {
         plan.mode.map_or(true, |mode| mode == (w,h,r))
     }
 
-    /// The mode a plan asks of a native display: an advertised mode, a custom
-    /// mode equal in size to an advertised one (refresh 0 picks the fastest
-    /// of that size), or the current mode. `None` if it is not offered.
-    pub(super) fn resolve_kms_mode(modes: &[ModeSpec], current: Option<ModeSpec>, plan: &Plan) -> Option<ModeSpec> {
+    /// Resolve an explicit native mode request against the advertised modes.
+    /// A custom refresh of zero picks the fastest mode of the requested size.
+    pub(super) fn resolve_kms_mode(modes: &[ModeSpec], plan: &Plan) -> Option<ModeSpec> {
         if let Some(mode) = plan.mode {
             return modes.contains(&mode).then_some(mode);
         }
@@ -1109,7 +1421,7 @@ mod validation {
                 .filter(|&(w, h, r)| w == width && h == height && (refresh == 0 || r == refresh))
                 .max_by_key(|&(_, _, r)| r);
         }
-        current
+        None
     }
 
     pub(super) fn validate_plan(
@@ -1132,11 +1444,8 @@ mod validation {
             }
             seen[*index] = true;
             if !plan.enabled {
-                // State::output owns the primary backend. No safe backend/seat
-                // promotion exists yet, even with a mapped secondary output.
-                if *index == 0 {
-                    return Err(PlanError::Invalid);
-                }
+                // The primary display may go dark too: the layout hands its
+                // role to an output that stays on (see output_evacuation).
                 continue;
             }
             enabled += 1;
@@ -1164,6 +1473,9 @@ mod validation {
                 return Err(PlanError::Invalid);
             }
             let (x, y) = plan.position.unwrap_or(head.position);
+            if plan.position.is_some() && !crate::output_config::valid_position([x, y]) {
+                return Err(PlanError::Invalid);
+            }
             let (width, height) = if plan.transform.unwrap_or(head.transform) % 2 == 1 {
                 (height, width)
             } else {
@@ -1238,15 +1550,14 @@ mod validation {
         fn native_display_accepts_only_modes_it_offers() {
             let modes = [(1920, 1080, 60_000), (1920, 1080, 144_000), (1280, 720, 60_000)];
             let current = Some((1920, 1080, 60_000));
-            let pick = |plan: Plan| resolve_kms_mode(&modes, current, &plan);
-            assert_eq!(pick(enabled()), current);
+            let pick = |plan: Plan| resolve_kms_mode(&modes, &plan);
+            assert_eq!(pick(enabled()), None);
             assert_eq!(pick(Plan { mode: Some((1280, 720, 60_000)), ..enabled() }), Some((1280, 720, 60_000)));
             assert_eq!(pick(Plan { mode: Some((2560, 1440, 60_000)), ..enabled() }), None);
             assert_eq!(pick(Plan { custom_mode: Some((1920, 1080, 0)), ..enabled() }), Some((1920, 1080, 144_000)));
             assert_eq!(pick(Plan { custom_mode: Some((1920, 1080, 60_000)), ..enabled() }), current);
             assert_eq!(pick(Plan { custom_mode: Some((1920, 1080, 75_000)), ..enabled() }), None);
             assert_eq!(pick(Plan { custom_mode: Some((800, 600, 0)), ..enabled() }), None);
-            assert_eq!(resolve_kms_mode(&modes, None, &enabled()), None);
         }
 
         #[test]
@@ -1282,13 +1593,23 @@ mod validation {
         }
 
         #[test]
-        fn primary_disable_is_fail_closed_without_backend_promotion() {
+        fn primary_disable_is_accepted_while_another_output_stays_on() {
             assert_eq!(
                 validate_plan(
                     1,
                     1,
                     &[head(), head()],
                     &[(0, Plan::default()), (1, enabled())]
+                ),
+                Ok(())
+            );
+            // Turning every output off at once is still refused.
+            assert_eq!(
+                validate_plan(
+                    1,
+                    1,
+                    &[head(), head()],
+                    &[(0, Plan::default()), (1, Plan::default())]
                 ),
                 Err(PlanError::Invalid)
             );
@@ -1313,6 +1634,14 @@ mod validation {
                     validate_plan(1, 1, &[head()], &[(0, plan)]),
                     Err(PlanError::Invalid)
                 );
+            }
+        }
+
+        #[test]
+        fn unsafe_coordinate_offsets_are_rejected_before_moving_a_display() {
+            for position in [(i32::MIN, 0), (0, i32::MIN), (0, i32::MAX - 2000)] {
+                let plan = Plan { position: Some(position), ..enabled() };
+                assert_eq!(validate_plan(1, 1, &[head()], &[(0, plan)]), Err(PlanError::Invalid));
             }
         }
 

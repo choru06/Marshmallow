@@ -232,6 +232,10 @@ Scope {
                     case Qt.Key_Backtab: switcher.step(-1); break;
                     case Qt.Key_Right: switcher.step(strip.effectiveLayoutDirection === Qt.RightToLeft ? -1 : 1); break;
                     case Qt.Key_Left: switcher.step(strip.effectiveLayoutDirection === Qt.RightToLeft ? 1 : -1); break;
+                    case Qt.Key_Down: switcher.step(1); break;
+                    case Qt.Key_Up: switcher.step(-1); break;
+                    case Qt.Key_PageDown: strip.page(1); break;
+                    case Qt.Key_PageUp: strip.page(-1); break;
                     case Qt.Key_Home: switcher.select(0); break;
                     case Qt.Key_End: switcher.select(switcher.rows.length - 1); break;
                     case Qt.Key_Return: case Qt.Key_Enter: case Qt.Key_Select: case Qt.Key_Space:
@@ -272,6 +276,21 @@ Scope {
                     readonly property real cardWidth: metrics.cardWidth
                     readonly property real cardHeight: metrics.cardHeight
                     readonly property real gap: metrics.gap
+                    readonly property bool stacked: metrics.stacked
+                    // Resolve the same desktop entry as the icon, only for
+                    // visible delegates. Never present a guessed app name.
+                    function detail(row) {
+                        const id = (row.appId || row.icon).replace(/\.desktop$/, "");
+                        const entry = id && (Artwork.AppIcons.exactEntries[id] || Artwork.AppIcons.entries[id.toLowerCase()]);
+                        const name = entry && entry.name;
+                        if (!name) return row.context;
+                        const title = row.title.trim().toLowerCase();
+                        const app = name.toLowerCase();
+                        // A title like "Skate" does not identify the app Kate.
+                        if (title === app || (title.endsWith(app)
+                                && /[\s–—|·-]/.test(title[title.length - app.length - 1]))) return row.context;
+                        return row.context ? name + " · " + row.context : name;
+                    }
                     width: metrics.panelWidth
                     height: metrics.panelHeight
                     anchors.centerIn: parent
@@ -286,28 +305,50 @@ Scope {
                     // Taps on the panel itself are not taps on the veil.
                     TapHandler {}
 
+                    // Keep the document name and its suffix readable even
+                    // when the workspace and connector names are long.
                     Text {
-                        id: header
-                        objectName: "nativeSwitcherHeader"
-                        visible: switcher.rows.length > 0 && height > 0
+                        objectName: "nativeSwitcherSelectedTitle"
+                        visible: header.visible && !!switcher.currentRow
                         x: panel.pad + 4
                         y: panel.pad
-                        width: Math.max(0, panel.width - 2 * panel.pad - 8)
-                        height: panel.metrics.headerHeight
+                        width: Math.max(0, header.x - x - 8)
+                        height: header.height
                         clip: true
                         verticalAlignment: Text.AlignVCenter
-                        text: switcher.currentRow
-                            ? (switcher.currentIndex + 1) + "/" + switcher.rows.length + " · "
-                                + (switcher.currentRow.context ? switcher.currentRow.context + " · " : "")
-                                + switcher.currentRow.title
-                            : switcher.message
+                        text: switcher.currentRow ? switcher.currentRow.title : ""
                         textFormat: Text.PlainText
-                        elide: Text.ElideRight
+                        elide: Text.ElideMiddle
                         color: switcher.theme.ink
                         font.family: switcher.theme.fontFamily
                         font.variableAxes: switcher.theme.fontAxes(Font.Bold)
                         font.weight: Font.Bold
                         font.pixelSize: switcher.theme.typeScale.body + 1
+                        Accessible.ignored: true
+                    }
+                    Text {
+                        id: header
+                        objectName: "nativeSwitcherHeader"
+                        visible: switcher.rows.length > 0 && height > 0
+                        readonly property real available: Math.max(0, panel.width - 2 * panel.pad - 8)
+                        readonly property string detail: !panel.stacked && switcher.currentRow
+                            ? panel.detail(switcher.currentRow) : ""
+                        x: panel.pad + 4 + available - width
+                        y: panel.pad
+                        width: switcher.currentRow ? Math.min(Math.ceil(implicitWidth), available / 2) : available
+                        height: panel.metrics.headerHeight
+                        clip: true
+                        verticalAlignment: Text.AlignVCenter
+                        text: switcher.currentRow
+                            ? (switcher.currentIndex + 1) + "/" + switcher.rows.length
+                                + (detail ? " · " + detail : "")
+                            : switcher.message
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: switcher.theme.secondary
+                        font.family: switcher.theme.fontFamily
+                        font.variableAxes: switcher.theme.fontAxes(Font.Normal)
+                        font.pixelSize: switcher.theme.typeScale.caption
                         Accessible.ignored: !!switcher.currentRow
                         Accessible.role: Accessible.StaticText
                         Accessible.name: text
@@ -349,7 +390,7 @@ Scope {
                         readonly property var marker: Layout.selectionMarker(width, switcher.rows.length,
                             switcher.currentIndex, strip.effectiveLayoutDirection === Qt.RightToLeft)
                         visible: header.visible && panel.metrics.headerGap >= height
-                            && strip.contentWidth > strip.width && marker.width > 0
+                            && strip.interactive && marker.width > 0
                         enabled: false
                         Accessible.ignored: true
                         Rectangle {
@@ -369,18 +410,28 @@ Scope {
                         x: panel.pad
                         y: panel.pad + header.height + panel.metrics.headerGap
                         width: Math.max(0, panel.width - 2 * panel.pad)
-                        height: panel.cardHeight
-                        orientation: ListView.Horizontal
+                        height: panel.metrics.stripHeight
+                        orientation: panel.stacked ? ListView.Vertical : ListView.Horizontal
                         spacing: panel.gap
                         clip: true
-                        interactive: contentWidth > width
+                        interactive: panel.stacked ? contentHeight > height : contentWidth > width
                         boundsBehavior: Flickable.StopAtBounds
-                        model: switcher.rows
+                        // Retain the ListView and focus scope across opens, but
+                        // release the icons and press surfaces after the exit.
+                        model: switcher.shown || !revealPose.restingClosed ? switcher.rows : null
                         currentIndex: switcher.currentIndex
                         highlightFollowsCurrentItem: false
                         keyNavigationEnabled: false
                         Accessible.role: Accessible.List
                         Accessible.name: "열린 창"
+                        function page(direction) {
+                            if (!count) return;
+                            const span = panel.stacked ? height : width;
+                            const size = panel.stacked ? panel.cardHeight : panel.cardWidth;
+                            const step = Math.max(1, Math.floor((span + spacing) / (size + spacing)));
+                            if (switcher.currentIndex < 0) switcher.step(direction);
+                            else switcher.select(Math.max(0, Math.min(count - 1, switcher.currentIndex + direction * step)));
+                        }
                         // Defer until the model and viewport have both settled. The
                         // same callback is coalesced across selection/geometry changes.
                         function queueReveal() { Qt.callLater(strip.revealSelection); }
@@ -393,18 +444,21 @@ Scope {
                         }
                         onCurrentIndexChanged: queueReveal()
                         onWidthChanged: queueReveal()
+                        onHeightChanged: queueReveal()
+                        onOrientationChanged: queueReveal()
                         onCountChanged: queueReveal()
                         delegate: Item {
                             id: card
                             required property var modelData
                             required property int index
                             readonly property bool selected: index === switcher.currentIndex
+                            readonly property string detail: panel.detail(modelData)
                             width: panel.cardWidth
                             height: panel.cardHeight
                             objectName: "nativeSwitcherCard-" + index
                             Accessible.role: Accessible.ListItem
                             Accessible.name: modelData.title + (modelData.active ? ", 지금 보는 창" : "")
-                                + (modelData.context ? ", " + modelData.context : "")
+                                + (detail ? ", " + detail : "")
                                 + ", " + (index + 1) + "/" + switcher.rows.length
                             Accessible.selected: selected
                             Accessible.description: modelData.geometry
@@ -449,7 +503,8 @@ Scope {
                                 // This scope owns a single selection ring;
                                 // PressSurface's outer keyboard ring would clip.
                                 keyboardFocus: false
-                                curve: 20
+                                baseColor: panel.stacked && !switcher.theme.highContrast ? "transparent" : switcher.theme.card
+                                curve: panel.stacked ? 16 : 20
                                 scale: card.paintScale
                             }
                             Rectangle {
@@ -457,7 +512,7 @@ Scope {
                                 objectName: "nativeSwitcherSelectionRing"
                                 anchors.fill: parent
                                 anchors.margins: 2
-                                radius: Math.max(0, Math.min(18, width / 2, height / 2))
+                                radius: Math.max(0, face.radius - 2)
                                 color: "transparent"
                                 border.width: switcher.theme.highContrast ? 3 : 2
                                 border.color: switcher.theme.berry
@@ -466,18 +521,23 @@ Scope {
                                 Accessible.ignored: true
                                 antialiasing: true
                             }
-                            Column {
+                            Item {
+                                id: content
                                 objectName: "nativeSwitcherCardContent"
                                 anchors.centerIn: parent
                                 anchors.verticalCenterOffset: panel.metrics.badgeBand / 2
                                 width: Math.max(0, parent.width - 2 * panel.metrics.cardInset)
-                                spacing: 0
+                                height: panel.stacked ? parent.height - 2 * panel.metrics.cardInset
+                                    : windowSlot.height + panel.metrics.iconGap + title.height
+                                        + panel.metrics.contextGap + panel.metrics.contextHeight
+                                readonly property real textInset: panel.stacked ? windowSlot.width + 8 : 0
                                 scale: face.scale
                                 Item {
                                     id: windowSlot
                                     objectName: "nativeSwitcherWindowSlot"
-                                    width: parent.width
-                                    height: panel.metrics.iconSize
+                                    width: panel.stacked ? height : parent.width
+                                    height: panel.stacked ? panel.metrics.leadingIconSize : panel.metrics.iconSize
+                                    y: panel.stacked ? (parent.height - height) / 2 : 0
                                     visible: height > 0
                                     readonly property var framePose: CandyFrame.pose(width, height, card.modelData.geometry)
                                     readonly property bool shaded: framePose !== null
@@ -537,47 +597,45 @@ Scope {
                                         Accessible.ignored: true
                                     }
                                 }
-                                Item {
-                                    width: 1
-                                    height: panel.metrics.iconGap
-                                    visible: height > 0
-                                }
                                 Text {
+                                    id: title
                                     objectName: "nativeSwitcherCardTitle"
-                                    width: parent.width
-                                    height: Math.min(implicitHeight, panel.metrics.titleHeight)
+                                    x: content.textInset
+                                    y: panel.stacked ? (parent.height - height - context.height) / 2
+                                        : windowSlot.height + panel.metrics.iconGap
+                                    width: parent.width - x
+                                    height: panel.metrics.titleHeight
                                     clip: true
-                                    horizontalAlignment: Text.AlignHCenter
+                                    horizontalAlignment: panel.stacked ? Text.AlignLeft : Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                     text: Layout.cardTitle(card.modelData.title,
                                         card.modelData.active, panel.metrics.showBadge,
                                         !panel.metrics.contextHeight && !panel.metrics.headerHeight
-                                            ? card.modelData.context : "")
+                                            ? card.detail : "")
                                     textFormat: Text.PlainText
-                                    wrapMode: Text.Wrap
+                                    wrapMode: panel.stacked ? Text.NoWrap : Text.Wrap
                                     maximumLineCount: panel.metrics.titleLines
-                                    elide: Text.ElideRight
+                                    elide: panel.stacked ? Text.ElideMiddle : Text.ElideRight
                                     color: switcher.theme.ink
                                     font.family: switcher.theme.fontFamily
                                     font.variableAxes: switcher.theme.fontAxes(card.selected ? Font.Bold : Font.Normal)
+                                    font.weight: card.selected ? Font.Bold : Font.Normal
                                     font.pixelSize: switcher.theme.typeScale.control
                                 }
-                                Item {
-                                    width: 1
-                                    height: panel.metrics.contextGap
-                                    visible: height > 0 && !!card.modelData.context
-                                }
                                 Text {
+                                    id: context
                                     objectName: "nativeSwitcherCardContext"
-                                    visible: panel.metrics.contextHeight > 0 && !!card.modelData.context
-                                    width: parent.width
-                                    height: panel.metrics.contextHeight
+                                    visible: height > 0
+                                    x: content.textInset
+                                    y: title.y + title.height + panel.metrics.contextGap
+                                    width: title.width
+                                    height: card.detail ? panel.metrics.contextHeight : 0
                                     clip: true
-                                    horizontalAlignment: Text.AlignHCenter
+                                    horizontalAlignment: title.horizontalAlignment
                                     verticalAlignment: Text.AlignVCenter
-                                    text: card.modelData.context
+                                    text: card.detail
                                     textFormat: Text.PlainText
-                                    elide: Text.ElideRight
+                                    elide: Text.ElideMiddle
                                     color: switcher.theme.secondary
                                     font.family: switcher.theme.fontFamily
                                     font.variableAxes: switcher.theme.fontAxes(Font.Normal)

@@ -11,6 +11,9 @@ use std::{
 };
 
 use crate::{recording::MAX_SECONDS, recording_lease::RecordingLease, render::capture_id, state::State};
+use smithay::reexports::calloop::{
+    generic::Generic, timer::{TimeoutAction, Timer}, Interest, Mode, PostAction, RegistrationToken,
+};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const CONSENT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -70,6 +73,71 @@ pub struct Control {
     path: PathBuf,
     identity: (u64, u64),
     lease: Option<Lease>,
+    source: Option<(Watch, RegistrationToken)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Watch {
+    Listener,
+    Client,
+    Capture,
+}
+
+fn dispatch(state: &mut State) {
+    if let Some(mut control) = state.recording_control.take() {
+        control.poll(state);
+        state.recording_control = Some(control);
+    }
+}
+
+/// Reconcile after dispatch, including lock revocation and keyboard approval.
+/// While a lease exists the listening socket must not wake the loop for a
+/// queued second client. Only an active or draining encoder needs ticks.
+pub fn sync_source(state: &mut State) -> io::Result<()> {
+    let Some(control) = state.recording_control.as_mut() else { return Ok(()) };
+    let watch = if state.recording.is_some() {
+        Watch::Capture
+    } else if control.lease.is_some() {
+        Watch::Client
+    } else {
+        Watch::Listener
+    };
+    if control.source.as_ref().is_some_and(|(active, _)| *active == watch) {
+        return Ok(());
+    }
+    let handle = &state.loop_handle;
+    if let Some((_, token)) = control.source.take() {
+        handle.remove(token);
+    }
+    let token = match watch {
+        Watch::Listener => handle.insert_source(
+            Generic::new(control.listener.try_clone()?, Interest::READ, Mode::Level),
+            |_, _, state| {
+                dispatch(state);
+                Ok(PostAction::Continue)
+            },
+        ).map_err(|err| invalid(&err.to_string()))?,
+        Watch::Client => {
+            let peer = control.lease.as_ref().ok_or_else(|| invalid("missing recording client"))?;
+            handle.insert_source(
+                Generic::new(peer.stream.try_clone()?, Interest::READ, Mode::Level),
+                |_, _, state| {
+                    // A lock or timeout can revoke the lease earlier in this
+                    // same dispatch. Do not accept a new peer on the old fd.
+                    if state.recording_control.as_ref().is_some_and(|c| c.lease.is_some()) {
+                        dispatch(state);
+                    }
+                    Ok(PostAction::Continue)
+                },
+            ).map_err(|err| invalid(&err.to_string()))?
+        }
+        Watch::Capture => handle.insert_source(Timer::immediate(), |_, _, state| {
+            dispatch(state);
+            TimeoutAction::ToDuration(Duration::from_millis(20))
+        }).map_err(|err| invalid(&err.to_string()))?,
+    };
+    control.source = Some((watch, token));
+    Ok(())
 }
 
 impl Control {
@@ -87,7 +155,7 @@ impl Control {
         // Never unlink an existing path to take over another session's socket.
         let listener = UnixListener::bind(&path)?;
         let info = fs::symlink_metadata(&path)?;
-        let control = Self { listener, path, identity: (info.dev(), info.ino()), lease: None };
+        let control = Self { listener, path, identity: (info.dev(), info.ino()), lease: None, source: None };
         fs::set_permissions(&control.path, fs::Permissions::from_mode(0o600))?;
         control.listener.set_nonblocking(true)?;
         Ok(control)
@@ -95,6 +163,16 @@ impl Control {
 
     pub fn awaiting_confirmation(&self) -> bool {
         self.lease.as_ref().is_some_and(|lease| lease.awaiting_confirmation(Instant::now()))
+    }
+
+    /// The existing maintenance heartbeat releases silent peers. Command
+    /// handling and keyboard confirmation still check the exact deadline.
+    pub fn expire_request(&mut self) {
+        if self.lease.as_ref().is_some_and(|lease| {
+            matches!(lease.phase, Phase::Request | Phase::Consent) && Instant::now() >= lease.deadline
+        }) {
+            self.revoke();
+        }
     }
 
     pub fn revoke(&mut self) {
@@ -149,8 +227,8 @@ impl Control {
         }
     }
 
-    /// One nonblocking step per existing event loop dispatch, no new idle
-    /// timer. At most one client and one recording; queued connections cannot
+    /// One nonblocking step per readiness event or capture tick.
+    /// At most one client and one recording; queued connections cannot
     /// approve each other. A missing client always revokes an active capture.
     pub fn poll(&mut self, state: &mut State) {
         if self.lease.is_none() {

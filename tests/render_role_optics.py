@@ -14,12 +14,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 os.environ.setdefault("QT_SCALE_FACTOR", "1")
 
-from PySide6.QtCore import QObject, QUrl, qVersion
+from PySide6.QtCore import QUrl, qVersion
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
 from render_atelier import distribution, finish_save, settings_store
-from sugar_evidence import EvidenceWarnings, render_scene
+from sugar_evidence import EvidenceWarnings, find_visual_item, render_scene
 
 ROLES = ("panel", "dock", "widget", "control")
 CHANNELS = ("glossStrength", "textureStrength")
@@ -121,9 +121,9 @@ def diff_pixels(before, after):
 def read_roles(root, contrast):
     result = {}
     for role in ROLES:
-        surface = root.findChild(QObject, "evidenceRole_" + role)
-        if surface is None:
-            raise RuntimeError("Missing actual MaterialSurface: " + role)
+        # Repeater delegates belong to the visual tree. Require exactly one
+        # matching surface, even when its QObject owner is outside the scene.
+        surface = find_visual_item(root, "evidenceRole_" + role)
         ready = surface.property("rasterReady")
         requested = surface.property("finishRequested")
         if contrast:

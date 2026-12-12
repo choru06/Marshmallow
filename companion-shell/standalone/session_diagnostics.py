@@ -184,7 +184,12 @@ def ownership(name, owner):
             expected = (proc / "exe").resolve(strict=True).name == "fcitx5"
         elif name == "impanel":
             expected = False
-            if (proc / "exe").resolve(strict=True).name.startswith("python"):
+            exe = (proc / "exe").resolve(strict=True)
+            if exe.name == "marshmallow-daemon":
+                daemon = os.environ.get("MARSHMALLOW_DAEMON", "")
+                args = (proc / "cmdline").read_bytes().split(b"\0")
+                expected = bool(daemon) and exe == Path(daemon).resolve() and args[1:2] == [b"--kimpanel"]
+            elif exe.name.startswith("python"):
                 args = (proc / "cmdline").read_bytes().split(b"\0")
                 helper = os.fsencode(Path(__file__).resolve().parents[1] / "kimpanel_bridge.py")
                 expected = helper in args[1:3]

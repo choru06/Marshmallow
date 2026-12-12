@@ -87,6 +87,10 @@ pub enum IpcRequest {
     Workspaces,
     Reload,
     Subscribe,
+    /// Per-output frame timing since the last reset.
+    Stats,
+    /// Start a new frame timing window.
+    StatsReset,
     Action(String),
 }
 
@@ -100,6 +104,8 @@ pub fn parse_request(line: &str) -> Result<IpcRequest, String> {
         "workspaces" => Ok(IpcRequest::Workspaces),
         "reload" => Ok(IpcRequest::Reload),
         "subscribe" => Ok(IpcRequest::Subscribe),
+        "stats" => Ok(IpcRequest::Stats),
+        "stats reset" => Ok(IpcRequest::StatsReset),
         _ => {
             if let Some(name) = line.strip_prefix("action ") {
                 let name = name.trim_matches(|character: char| character.is_ascii_whitespace());
@@ -110,7 +116,7 @@ pub fn parse_request(line: &str) -> Result<IpcRequest, String> {
                 }
                 Ok(IpcRequest::Action(name.to_owned()))
             } else {
-                Err("unknown request: expected status, outputs, windows, workspaces, reload, subscribe or action <name>".into())
+                Err("unknown request: expected status, outputs, windows, workspaces, reload, subscribe, stats, stats reset or action <name>".into())
             }
         }
     }
@@ -125,6 +131,8 @@ pub fn format_request(req: &IpcRequest) -> String {
         IpcRequest::Workspaces => "workspaces".into(),
         IpcRequest::Reload => "reload".into(),
         IpcRequest::Subscribe => "subscribe".into(),
+        IpcRequest::Stats => "stats".into(),
+        IpcRequest::StatsReset => "stats reset".into(),
         IpcRequest::Action(name) => format!("action {name}"),
     }
 }
@@ -535,7 +543,6 @@ impl IpcServer {
     }
 
     /// Number of live subscriber streams (closed ones are pruned on the next broadcast).
-    #[cfg(test)]
     pub fn subscriber_count(&self) -> usize {
         self.subscribers.borrow().len()
     }
@@ -763,6 +770,8 @@ mod tests {
             ("workspaces", IpcRequest::Workspaces),
             ("reload", IpcRequest::Reload),
             ("subscribe", IpcRequest::Subscribe),
+            ("stats", IpcRequest::Stats),
+            ("stats reset", IpcRequest::StatsReset),
             ("action focus-next", IpcRequest::Action("focus-next".into())),
             ("action 창 전환", IpcRequest::Action("창 전환".into())),
         ] {
@@ -779,6 +788,9 @@ mod tests {
             "unknown",
             "STATUS",
             "status extra",
+            "stats extra",
+            "stats  reset",
+            "STATS",
             "action",
             "action ",
             "action a\tb",

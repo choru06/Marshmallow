@@ -86,6 +86,8 @@ Item {
         Shell.Island { id: island; theme: theme; timer: countdown }
     }
     Component { id: paletteFactory; Shell.PalettePicker { width: 400 } }
+    Component { id: faceFactory; Shell.PressSurface { width: 96; height: 48 } }
+    Component { id: buttonFactory; Shell.TouchButton { width: 160; height: 48; text: "보관함" } }
     SignalSpy { id: chosen; target: segmented; signalName: "chosen" }
     SignalSpy { id: settled; target: adjust; signalName: "settled" }
     SignalSpy { id: level; target: bar; signalName: "settled" }
@@ -458,6 +460,42 @@ Item {
             compare(Math.round(bar.value), 0);
             compare(level.signalArguments[level.count - 1][0], 0);
             bar.level = 40;
+        }
+
+        function test_button_creates_glyph_only_for_a_symbol() {
+            const sample = createTemporaryObject(buttonFactory, root, {theme: theme});
+            verify(!!sample);
+            compare(findChild(sample, "shellGlyphImage"), null);
+            const labelWidth = sample.implicitWidth;
+            sample.symbol = "home";
+            const image = findChild(sample, "shellGlyphImage");
+            verify(!!image);
+            tryCompare(image, "status", Image.Ready);
+            tryCompare(sample, "implicitWidth", labelWidth + sample.iconSize + 8);
+            sample.iconSize = 28;
+            tryCompare(image, "width", 28);
+            sample.symbol = "";
+            tryCompare(sample, "implicitWidth", labelWidth);
+            tryVerify(() => !findChild(sample, "shellGlyphImage"));
+        }
+
+        function test_button_and_face_share_concentric_default_curve() {
+            const face = createTemporaryObject(faceFactory, root, {theme: theme});
+            const sample = createTemporaryObject(buttonFactory, root, {theme: theme});
+            verify(!!face && !!sample);
+            try {
+                for (const [outer, expected] of [[10, 8], [14, 10], [24, 12]]) {
+                    theme.radius = outer;
+                    compare(face.radius, expected);
+                    compare(sample.background.radius, expected);
+                }
+                sample.circular = true;
+                compare(sample.background.radius, 24);
+                sample.curve = 17;
+                compare(sample.background.radius, 17);
+            } finally {
+                theme.radius = 16;
+            }
         }
 
         function test_button_reports_clicks_only_when_enabled() {

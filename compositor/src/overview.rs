@@ -1027,8 +1027,9 @@ impl State {
 
     fn capture_overview_exit(&self) -> Option<crate::render::ExitSnapshot> {
         if !self.config.overview_animations { return None; }
+        let output = self.layout_primary();
         self.overview.as_ref().and_then(|view|
-            crate::render::capture_exit_snapshot(&self.space, &self.output, view))
+            crate::render::capture_exit_snapshot(&self.space, &output, view))
     }
 
     fn start_overview_exit(&mut self, snapshot: Option<crate::render::ExitSnapshot>) {

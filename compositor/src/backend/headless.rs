@@ -29,7 +29,18 @@ use smithay::{
 };
 
 use super::{buffer_age::BufferAges, kms_recovery::RecoveryBudget, Backend, PendingPresentation};
-use crate::{drm_probe::{FlipCompletion, VkmsOutput}, render, state::State};
+use crate::{drm_probe::{plan::OfferedMode, FlipCompletion, VkmsOutput}, render, state::State};
+#[cfg(feature = "native-session")]
+use crate::drm_probe::plan::{fallback_mode, ConnectorStatus, FallbackReason, ModeSpec, ModeWish};
+
+/// A display mode chosen after the display stopped offering the previous one.
+#[cfg(feature = "native-session")]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ModeRefit {
+    pub(crate) previous: ModeSpec,
+    pub(crate) chosen: ModeSpec,
+    pub(crate) reason: FallbackReason,
+}
 
 /// The target is declared before the renderer so GPU storage is dropped first.
 enum RenderTarget {
@@ -53,6 +64,9 @@ pub struct HeadlessBackend {
     /// goes back to the same display even when it was opened with `auto`.
     #[cfg_attr(not(feature = "native-session"), allow(dead_code))]
     suspended_connector: Option<String>,
+    /// Keep the last advertised inventory while libseat has released the DRM fd.
+    #[cfg(feature = "native-session")]
+    suspended_modes: Option<Vec<OfferedMode>>,
     pub(super) pending_presentation: Option<PendingPresentation>,
     fatal: bool,
     watchdog_armed: bool,
@@ -100,17 +114,32 @@ impl FramePacer {
 }
 
 impl HeadlessBackend {
+    fn ready_for_frame(&self) -> bool {
+        !self.failed() && !self.is_suspended() && !self.busy() && !self.halted()
+    }
+
+    fn start_scheduled_frame(&mut self) -> Result<(), TimeoutAction> {
+        // A pause, park or recovery can race an armed timer. Leave the dirty
+        // request intact and pace the retry from the last actual frame.
+        if !self.ready_for_frame() {
+            self.pacer.armed = false;
+            return Err(TimeoutAction::Drop);
+        }
+        let now = Instant::now();
+        if let Some(deadline) = self.pacer.not_before(now) {
+            return Err(TimeoutAction::ToInstant(deadline));
+        }
+        self.pacer.start(now);
+        Ok(())
+    }
+
     /// Schedule a single demand-driven frame; KMS completion releases a busy output.
     pub fn schedule_redraw(&mut self, handle: &LoopHandle<'static, State>) {
-        if self.failed() || self.is_suspended() || self.busy() || self.halted() { return; }
+        if !self.ready_for_frame() { return; }
         let Some(deadline) = self.pacer.deadline(Instant::now(), true) else { return };
         if let Err(err) = handle.insert_source(Timer::from_deadline(deadline), |_, _, state| {
             let Backend::Headless(backend) = &mut state.backend else { return TimeoutAction::Drop };
-            let now = Instant::now();
-            if let Some(deadline) = backend.pacer.not_before(now) {
-                return TimeoutAction::ToInstant(deadline);
-            }
-            backend.pacer.start(now);
+            if let Err(action) = backend.start_scheduled_frame() { return action; }
             state.fanout_redraw();
             if state.primary_dirty { state.render_frame(); }
             if let Err(err) = schedule_virtual_frames(state) { state.fail_kms(&err); }
@@ -168,6 +197,52 @@ impl HeadlessBackend {
                 render::screencopy_target::refresh(renderer, scene, gles),
         }
     }
+    /// Bring a retained capture of one toplevel window up to date.
+    pub fn capture_toplevel(&mut self, window: &smithay::desktop::Window, scale: f64,
+        pixman: &mut Option<render::screencopy_target::ScreencopyTarget<Image<'static, 'static>>>,
+        gles: &mut Option<render::screencopy_target::ScreencopyTarget<GlesRenderbuffer>>,
+    ) -> Result<(), render::ScreenshotError> {
+        match &mut self.target {
+            RenderTarget::Pixman { renderer, .. } => render::screencopy_target::refresh_window(renderer, window, scale, pixman),
+            RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } =>
+                render::screencopy_target::refresh_window(renderer, window, scale, gles),
+        }
+    }
+    /// Read the retained screencopy target back for an SHM client.
+    pub fn screencopy_read_back(&mut self,
+        pixman: &mut Option<render::screencopy_target::ScreencopyTarget<Image<'static, 'static>>>,
+        gles: &mut Option<render::screencopy_target::ScreencopyTarget<GlesRenderbuffer>>,
+    ) -> Result<(), render::ScreenshotError> {
+        match &mut self.target {
+            RenderTarget::Pixman { renderer, .. } => render::screencopy_target::read_back(renderer, pixman),
+            RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } =>
+                render::screencopy_target::read_back(renderer, gles),
+        }
+    }
+
+    /// Copy part of the retained screencopy target into a client dmabuf.
+    pub fn screencopy_blit(&mut self,
+        gles: &mut Option<render::screencopy_target::ScreencopyTarget<GlesRenderbuffer>>,
+        dmabuf: &mut Dmabuf,
+        region: smithay::utils::Rectangle<i32, smithay::utils::Buffer>,
+    ) -> Result<(), render::ScreenshotError> {
+        match &mut self.target {
+            RenderTarget::Pixman { .. } =>
+                Err(render::ScreenshotError::Render("dmabuf capture needs the GLES renderer".into())),
+            RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } =>
+                render::screencopy_target::blit_to_dmabuf(renderer, gles, dmabuf, region),
+        }
+    }
+
+    /// Dmabuf formats capture clients may use; empty for pixman.
+    pub fn dmabuf_capture_info(&self) -> render::screencopy_target::DmabufCaptureInfo {
+        match &self.target {
+            RenderTarget::Pixman { .. } => Default::default(),
+            RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } =>
+                render::screencopy_target::dmabuf_capture_info(renderer),
+        }
+    }
+
     pub fn is_kms(&self) -> bool {
         self.vkms.is_some() || self.is_suspended()
     }
@@ -214,12 +289,24 @@ impl HeadlessBackend {
         self.suspended_mode.is_some()
     }
 
+    /// Cached connector modes for output management. An empty native list is authoritative.
+    pub(crate) fn native_mode_choices(&self) -> Option<Vec<OfferedMode>> {
+        #[cfg(feature = "native-session")]
+        {
+            self.vkms.as_ref().filter(|kms| kms.is_native()).map(VkmsOutput::offered_mode_choices)
+                .or_else(|| self.suspended_modes.clone())
+        }
+        #[cfg(not(feature = "native-session"))]
+        { None }
+    }
+
     #[cfg(feature = "native-session")]
     pub fn suspend_native(&mut self, handle: &LoopHandle<'static, State>) -> Result<(), String> {
         if self.is_suspended() { return Ok(()); }
         let output = self.vkms.as_mut().filter(|output| output.is_native()).ok_or("missing native output")?;
         self.suspended_mode = Some(output.drm_mode());
         self.suspended_connector = Some(output.connector_name().to_owned());
+        self.suspended_modes = Some(output.offered_mode_choices());
         // The generation bump also invalidates an armed recovery timer: the
         // resume path builds a fresh output with a full modeset anyway.
         self.kms_generation = self.kms_generation.wrapping_add(1);
@@ -265,6 +352,7 @@ impl HeadlessBackend {
         self.kms_source = Some(token);
         self.suspended_mode = None;
         self.suspended_connector = None;
+        self.suspended_modes = None;
         self.reset_damage(output);
         Ok(())
     }
@@ -290,6 +378,7 @@ impl HeadlessBackend {
         self.vkms = Some(kms);
         self.suspended_mode = None;
         self.suspended_connector = None;
+        self.suspended_modes = None;
         self.reset_damage(output);
         Ok(())
     }
@@ -300,8 +389,30 @@ impl HeadlessBackend {
     /// previous mode could be restored, the output keeps drawing.
     #[cfg(feature = "native-session")]
     pub fn switch_native_mode(&mut self, output: &Output, spec: ((i32, i32), i32)) -> Result<(), (bool, String)> {
+        self.change_native_mode(output, spec, false)
+    }
+
+    /// The display is connected but no longer offers the mode this output
+    /// was lit with: light it with the mode [`fallback_mode`] picks from the
+    /// modes it offers now, keeping the wl_output. A parked output is lit
+    /// again. `Ok(None)`: the display offers no mode this backend can drive.
+    /// Errors are those of [`Self::switch_native_mode`].
+    #[cfg(feature = "native-session")]
+    pub(crate) fn refit_native_mode(&mut self, output: &Output, configured: Option<ModeWish>) -> Result<Option<ModeRefit>, (bool, String)> {
         let kms = self.vkms.as_ref().filter(|kms| kms.is_native()).ok_or((false, "not a native display".to_owned()))?;
-        if kms.mode() == spec { return Ok(()); }
+        let previous = kms.mode();
+        let Some((chosen, reason)) = fallback_mode(previous, configured, &kms.offered_mode_choices()) else {
+            return Ok(None);
+        };
+        // Same size and refresh with new timings still needs a modeset.
+        self.change_native_mode(output, chosen, true)?;
+        Ok(Some(ModeRefit { previous, chosen, reason }))
+    }
+
+    #[cfg(feature = "native-session")]
+    fn change_native_mode(&mut self, output: &Output, spec: ((i32, i32), i32), force: bool) -> Result<(), (bool, String)> {
+        let kms = self.vkms.as_ref().filter(|kms| kms.is_native()).ok_or((false, "not a native display".to_owned()))?;
+        if !force && kms.mode() == spec { return Ok(()); }
         if !kms.offered_mode_specs().contains(&spec) {
             return Err((false, "the display does not offer that mode".into()));
         }
@@ -351,18 +462,13 @@ impl HeadlessBackend {
     }
 
     #[cfg(feature = "native-session")]
-    pub fn check_native_connector(&self) -> Result<(), String> {
-        self.vkms.as_ref().ok_or("missing KMS output")?.check_native_connector()
-    }
-
-    #[cfg(feature = "native-session")]
     pub fn crtc_id(&self) -> Option<u32> {
         self.vkms.as_ref().map(|output| output.crtc().into())
     }
 
     #[cfg(feature = "native-session")]
-    pub fn connected_connector_names(&self) -> Result<Vec<String>, String> {
-        self.vkms.as_ref().ok_or("missing KMS output")?.connected_connector_names()
+    pub(crate) fn connector_inventory(&self) -> Result<crate::drm_probe::ConnectorInventory, String> {
+        self.vkms.as_ref().ok_or("missing KMS output")?.connector_inventory()
     }
 
     #[cfg(feature = "native-session")]
@@ -455,9 +561,10 @@ impl HeadlessBackend {
         if let Some(output) = &mut self.vkms { output.park(); }
     }
 
+    /// Probe the display again; see [`VkmsOutput::reprobe_native_connector`].
     #[cfg(feature = "native-session")]
-    pub(super) fn native_connector_ready(&self) -> Result<bool, String> {
-        self.vkms.as_ref().ok_or("missing KMS output")?.native_connector_ready()
+    pub(crate) fn reprobe_native_connector(&mut self) -> Result<ConnectorStatus, String> {
+        self.vkms.as_mut().ok_or("missing KMS output")?.reprobe_native_connector()
     }
 
     pub fn mark_failed(&mut self) {
@@ -875,6 +982,8 @@ fn init_named_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, g
             kms_generation: 0,
             suspended_mode: None,
             suspended_connector: None,
+            #[cfg(feature = "native-session")]
+            suspended_modes: None,
             pending_presentation: None,
             fatal: false,
             recovery: RecoveryBudget::default(),
@@ -931,6 +1040,9 @@ fn register_with_handle(state: &mut State, handle: &LoopHandle<'static, State>) 
     let Backend::Headless(backend) = &mut state.backend else {
         return Err("not a headless backend".into());
     };
+    // Explicit sync needs the GLES renderer's DRM node; decided after the
+    // backend borrow ends.
+    let mut syncobj_node = None;
     match &mut backend.target {
         RenderTarget::Pixman { renderer, .. } => state.shm_state.update_formats(renderer.shm_formats()),
         RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } => {
@@ -939,11 +1051,12 @@ fn register_with_handle(state: &mut State, handle: &LoopHandle<'static, State>) 
             if !formats.indexset().is_empty() {
                 let node = EGLDevice::device_for_display(renderer.egl_context().display())
                     .and_then(|device| device.try_get_render_node()).ok().flatten();
-                let global = match node.and_then(|node| DmabufFeedbackBuilder::new(node.dev_id(), formats.clone()).build().ok()) {
+                let global = match node.as_ref().and_then(|node| DmabufFeedbackBuilder::new(node.dev_id(), formats.clone()).build().ok()) {
                     Some(feedback) => state.dmabuf_state.create_global_with_default_feedback::<State>(&state.display_handle, &feedback),
                     None => state.dmabuf_state.create_global::<State>(&state.display_handle, formats),
                 };
                 state.dmabuf_global = Some(global);
+                syncobj_node = Some(node);
             }
         }
     }
@@ -964,6 +1077,9 @@ fn register_with_handle(state: &mut State, handle: &LoopHandle<'static, State>) 
         let file = vkms.event_file().map_err(|err| err.to_string())?;
         if backend.kms_source.is_some() { return Err("KMS source already registered".into()); }
         backend.kms_source = Some(register_kms_source(handle, file, backend.kms_generation)?);
+    }
+    if let Some(node) = syncobj_node {
+        state.advertise_drm_syncobj(node);
     }
 
     Ok(())
@@ -1029,15 +1145,11 @@ pub fn schedule_virtual_frames(state: &mut State) -> Result<(), String> {
         }
     }
     let Backend::Headless(backend) = &mut state.backend else { return Ok(()); };
-    if !backend.busy() && !backend.halted() {
+    if backend.ready_for_frame() {
         if let Some(deadline) = backend.pacer.deadline(now, state.primary_dirty) {
             if let Err(err) = handle.insert_source(Timer::from_deadline(deadline), |_, _, state| {
                 let Backend::Headless(backend) = &mut state.backend else { return TimeoutAction::Drop; };
-                let now = Instant::now();
-                if let Some(deadline) = backend.pacer.not_before(now) {
-                    return TimeoutAction::ToInstant(deadline);
-                }
-                backend.pacer.start(now);
+                if let Err(action) = backend.start_scheduled_frame() { return action; }
                 if state.primary_dirty || state.needs_redraw {
                     state.render_frame();
                 }
@@ -1051,22 +1163,18 @@ pub fn schedule_virtual_frames(state: &mut State) -> Result<(), String> {
     let pending = matches!(state.lock, crate::state::LockState::Pending(_));
     let epoch = state.lock_epoch;
     for extra in state.extra_outputs.iter_mut() {
-        if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() || extra.backend.halted() { continue; }
+        if !extra.backend.ready_for_frame() { continue; }
         let dirty = extra.dirty || (pending && extra.lock_epoch != Some(epoch));
         if let Some(deadline) = extra.backend.pacer.deadline(now, dirty) {
-            // Outputs come and go while a timer is armed, so find this one
-            // by name when it fires instead of by its position in the list.
-            let name = extra.output.name();
+            // Hotplug can shift slots and reuse connector names while a timer is armed.
+            let output = extra.output.downgrade();
             if let Err(err) = handle.insert_source(Timer::from_deadline(deadline), move |_, _, state| {
-                let Some(index) = state.extra_outputs.iter().position(|extra| extra.output.name() == name) else {
+                let Some(output) = output.upgrade() else { return TimeoutAction::Drop };
+                let Some(index) = state.extra_outputs.iter().position(|extra| extra.output == output) else {
                     return TimeoutAction::Drop;
                 };
                 let extra = &mut state.extra_outputs[index];
-                let now = Instant::now();
-                if let Some(deadline) = extra.backend.pacer.not_before(now) {
-                    return TimeoutAction::ToInstant(deadline);
-                }
-                extra.backend.pacer.start(now);
+                if let Err(action) = extra.backend.start_scheduled_frame() { return action; }
                 if !matches!(&state.backend, Backend::Headless(backend) if backend.failed()) {
                     state.render_virtual(index);
                 }
@@ -1085,6 +1193,16 @@ mod tests {
     use super::{accepts_kms_event, rgba_to_xrgb, FramePacer};
     use std::time::{Duration, Instant};
 
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn output_management_keeps_the_last_native_offers_without_a_drm_fd() {
+        let (mut backend, _) = super::init((800, 600), 60_000).expect("pixman backend");
+        assert_eq!(backend.native_mode_choices(), None);
+        let offer = super::OfferedMode { spec: ((1920, 1080), 59_940), preferred: true };
+        backend.suspended_modes = Some(vec![offer]);
+        assert_eq!(backend.native_mode_choices(), Some(vec![offer]));
+    }
+
     #[test]
     fn clean_outputs_do_not_arm_and_dirty_requests_coalesce() {
         let mut pacer = FramePacer::new(60_000);
@@ -1095,6 +1213,50 @@ mod tests {
         pacer.start(now);
         assert_eq!(pacer.deadline(now, false), None);
         assert_eq!(pacer.deadline(now, true), Some(now + Duration::from_nanos(16_666_667)));
+    }
+
+    #[test]
+    fn pending_frame_follows_the_output_across_hotplug_not_its_name_or_slot() {
+        let mut server = crate::test_support::TestServer::new();
+        let state = &mut server.state;
+        let outputs = super::virtual_outputs(&state.output, &[((320, 240), 59_940), ((320, 240), 144_000)]).unwrap();
+        state.add_extra_outputs(outputs);
+        super::schedule_virtual_frames(state).unwrap();
+
+        let retired = state.extra_outputs[0].output.clone();
+        state.retire_extra_output(0);
+        let replacement = super::virtual_outputs(&state.output, &[((320, 240), 60_000)]).unwrap();
+        assert_eq!(replacement[0].output.name(), retired.name());
+        state.add_extra_outputs(replacement);
+
+        server.event_loop.dispatch(Duration::ZERO, state).unwrap();
+        assert!(!state.extra_outputs[0].dirty, "the surviving output lost its timer when its slot changed");
+        assert!(state.extra_outputs[1].dirty, "the retired timer rendered the new output");
+        super::schedule_virtual_frames(state).unwrap();
+        server.event_loop.dispatch(Duration::ZERO, state).unwrap();
+        assert!(!state.extra_outputs[1].dirty, "the replacement needs its own first frame");
+    }
+
+    #[test]
+    fn pending_frame_during_recovery_does_not_delay_retry() {
+        let mut server = crate::test_support::TestServer::new();
+        let state = &mut server.state;
+        let outputs = super::virtual_outputs(&state.output, &[((320, 240), 144_000)]).unwrap();
+        state.add_extra_outputs(outputs);
+        state.fanout_redraw();
+        super::schedule_virtual_frames(state).unwrap();
+        let super::Backend::Headless(primary) = &mut state.backend else { unreachable!() };
+        primary.recovery_pending = true;
+        state.extra_outputs[0].backend.recovery_pending = true;
+
+        let now = Instant::now();
+        server.event_loop.dispatch(Duration::ZERO, state).unwrap();
+        let super::Backend::Headless(primary) = &mut state.backend else { unreachable!() };
+        let extra = &mut state.extra_outputs[0];
+        primary.recovery_pending = false;
+        extra.backend.recovery_pending = false;
+        assert_eq!(primary.pacer.deadline(now, state.primary_dirty), Some(now));
+        assert_eq!(extra.backend.pacer.deadline(now, extra.dirty), Some(now));
     }
 
     #[test]

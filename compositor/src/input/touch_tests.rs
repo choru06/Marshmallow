@@ -15,6 +15,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_surface_v1::{Anchor, ZwlrLayerSurfaceV1},
 };
 
+use smithay::utils::{Logical, Point};
+
 use crate::{test_support::{TestClient, TestServer}, wm::geometry::SnapSide};
 
 #[path = "touch_window_tests.rs"]
@@ -1108,6 +1110,200 @@ fn session_lock_and_unlock_cancel_touch_without_crossing_client_boundaries() {
     server.roundtrip(&mut app);
     assert!(app.data.touch_events.iter().any(|event| matches!(event,
         wl_touch::Event::Down { surface, id: 0, .. } if surface == &target.surface)));
+}
+
+fn second_output(server: &mut TestServer) -> smithay::output::Output {
+    let extra = crate::backend::headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+    let output = extra[0].output.clone();
+    server.state.add_extra_outputs(extra);
+    output
+}
+
+fn map_touch_to(server: &mut TestServer, output: &str) {
+    server.state.config.input_devices = vec![crate::input_mapping::InputDeviceRule {
+        name: "test touch device".into(), map_to_output: Some(output.into()),
+    }];
+    send(server, InputEvent::DeviceAdded { device: TouchDevice("test-touch") });
+}
+
+#[test]
+fn touch_and_absolute_pointer_follow_map_to_output_with_its_transform_and_scale() {
+    use smithay::utils::Transform;
+    use crate::output_config::{apply_output_configs, OutputConfig};
+    let mut server = TestServer::new();
+    let output = second_output(&mut server);
+    map_touch_to(&mut server, &output.name());
+    for scale in [1.0, 1.5, 2.0] {
+        for transform in [Transform::Normal, Transform::_90, Transform::_180, Transform::_270,
+            Transform::Flipped, Transform::Flipped90, Transform::Flipped180, Transform::Flipped270] {
+            server.state.config.outputs = vec![OutputConfig {
+                name: output.name(), scale: Some(scale), transform: Some(transform),
+                position: Some((800, 0)), mode: None, adaptive_sync: None,
+            }];
+            apply_output_configs(&mut server.state);
+            let bounds = server.state.space.output_geometry(&output).unwrap();
+            assert_eq!(output.current_transform(), transform);
+            // Native panel corners land on the mapped output's corners, never
+            // on the primary output that keeps its own 800x600 at the origin.
+            let corners: Vec<_> = [(0.0, 0.0), (800.0, 0.0), (0.0, 600.0), (800.0, 600.0)].iter()
+                .map(|(x, y)| server.state.map_direct_input::<TouchBackend, _>(&sample(0, *x, *y, 1)))
+                .collect();
+            let min_x = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+            let max_x = corners.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+            let min_y = corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+            let max_y = corners.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+            let label = format!("{transform:?} scale={scale}");
+            assert!((min_x - f64::from(bounds.loc.x)).abs() < 1e-6, "{label}");
+            assert!((min_y - f64::from(bounds.loc.y)).abs() < 1e-6, "{label}");
+            assert!((max_x - f64::from(bounds.loc.x + bounds.size.w)).abs() < 1e-6, "{label}");
+            assert!((max_y - f64::from(bounds.loc.y + bounds.size.h)).abs() < 1e-6, "{label}");
+            if transform == Transform::Normal {
+                assert_eq!(corners[0], bounds.loc.to_f64(), "{label}");
+            }
+            let event = sample(0, 160.0, 420.0, 2);
+            let expected = server.state.map_direct_input::<TouchBackend, _>(&event);
+            assert!(server.state.output_at(expected).is_some_and(|hit| hit == &output), "{label}");
+            send(&mut server, InputEvent::PointerMotionAbsolute { event });
+            assert_eq!(server.state.seat.get_pointer().unwrap().current_location(), expected, "{label}");
+        }
+    }
+}
+
+#[test]
+fn touch_mapping_falls_back_while_its_output_is_off_and_returns_with_it() {
+    let mut server = TestServer::new();
+    let output = second_output(&mut server);
+    map_touch_to(&mut server, &output.name());
+    let event = sample(0, 400.0, 300.0, 1);
+    let on_second = server.state.map_direct_input::<TouchBackend, _>(&event);
+    assert!(server.state.output_at(on_second).is_some_and(|hit| hit == &output));
+    server.state.space.unmap_output(&output);
+    let fallback = server.state.map_direct_input::<TouchBackend, _>(&event);
+    assert_eq!(fallback, Point::<f64, Logical>::from((400.0, 300.0)), "turned off: the primary output takes the device");
+    server.state.space.map_output(&output, output.current_location());
+    assert_eq!(server.state.map_direct_input::<TouchBackend, _>(&event), on_second, "the mapping comes back with the output");
+    // A removed device forgets what it was; a new one starts unmapped.
+    send(&mut server, InputEvent::DeviceRemoved { device: TouchDevice("test-touch") });
+    assert_eq!(server.state.map_direct_input::<TouchBackend, _>(&event), Point::<f64, Logical>::from((400.0, 300.0)));
+}
+
+#[test]
+fn held_touch_is_cancelled_when_its_output_goes_away_and_the_next_contact_uses_the_fallback() {
+    let mut server = TestServer::new();
+    let output = second_output(&mut server);
+    map_touch_to(&mut server, &output.name());
+    let mut app = server.connect();
+    let target = server.window(&mut app, 300, 200);
+    server.state.space.map_element(target.window.clone(), (900, 100), true);
+    let primary = server.window(&mut app, 300, 200);
+    server.state.space.map_element(primary.window.clone(), (100, 100), false);
+    // Output-local (110, 160), inside the window at (900, 100), at panel scale 800x600.
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 137.5, 200.0, 1) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    let down = app.data.touch_events.iter().find_map(|event| match event {
+        wl_touch::Event::Down { surface, time, x, y, .. } if surface == &target.surface => Some((*time, *x, *y)),
+        _ => None,
+    }).expect("down on the window of the mapped output");
+    app.data.touch_events.clear();
+
+    server.state.space.unmap_output(&output);
+    send(&mut server, InputEvent::TouchMotion { event: sample(0, 140.0, 80.0, 2) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    // Cancellation replays the contact's last real sample (the down); the new
+    // sample, now placed on the primary output, is never sent.
+    let motions: Vec<_> = app.data.touch_events.iter().filter_map(|event| match event {
+        wl_touch::Event::Motion { time, x, y, .. } => Some((*time, *x, *y)),
+        _ => None,
+    }).collect();
+    assert!(motions.iter().all(|motion| *motion == down), "a stroke must not continue on another output: {motions:?}");
+    assert!(matches!(app.data.touch_events.last(), Some(wl_touch::Event::Cancel)));
+    app.data.touch_events.clear();
+
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 3) });
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 200.0, 200.0, 4) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert!(app.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Down { surface, .. } if surface == &primary.surface)));
+}
+
+#[test]
+fn output_change_before_touch_up_cancels_even_without_motion_or_layout_notification() {
+    let mut server = TestServer::new();
+    second_output(&mut server);
+    let mut client = server.connect();
+    let window = server.window(&mut client, 800, 600);
+    server.state.space.map_element(window.window.clone(), (0, 0), true);
+    completed_contacts(&mut server, &mut client, &window.surface);
+
+    // The first event after losing the display can be a coordinate-less Up.
+    server.state.space.unmap_output(&server.state.output);
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 21) });
+    send(&mut server, InputEvent::TouchUp { event: sample(1, 0.0, 0.0, 22) });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert_last_samples_then_cancel(&client);
+    assert!(!client.data.touch_events.iter().any(|e| matches!(e, wl_touch::Event::Up { .. })));
+}
+
+#[test]
+fn output_change_cancels_stationary_touch_once_and_drains_until_every_lift() {
+    use smithay::{output::{Mode, Scale}, utils::Transform};
+    for change in ["rotation", "scale", "mode", "origin"] {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 800, 600);
+        completed_contacts(&mut server, &mut client, &window.surface);
+        let output = server.state.output.clone();
+        // Rotation and fractional scale can change without changing rounded bounds.
+        match change {
+            "rotation" => output.change_current_state(None, Some(Transform::_180), None, None),
+            "scale" => output.change_current_state(None, None, Some(Scale::Fractional(1.0001)), None),
+            "mode" => output.change_current_state(Some(Mode { size: (1024, 768).into(), refresh: 60_000 }), None, None, None),
+            _ => server.state.space.map_output(&output, (10, 20)),
+        }
+        server.state.output_layout_changed();
+        server.state.output_layout_changed();
+        server.roundtrip(&mut client);
+        assert_last_samples_then_cancel(&client);
+        client.data.touch_events.clear();
+
+        send(&mut server, InputEvent::TouchMotion { event: sample(1, 230.0, 45.0, 21) });
+        send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 22) });
+        send(&mut server, InputEvent::TouchDown { event: sample(0, 400.0, 300.0, 23) });
+        for slot in [1, 0] {
+            send(&mut server, InputEvent::TouchUp { event: sample(slot, 0.0, 0.0, 24) });
+        }
+        frame(&mut server);
+        server.roundtrip(&mut client);
+        assert!(client.data.touch_events.is_empty(), "{change}: {:?}", client.data.touch_events);
+        send(&mut server, InputEvent::TouchDown { event: sample(0, 400.0, 300.0, 25) });
+        frame(&mut server);
+        server.roundtrip(&mut client);
+        assert!(client.data.touch_events.iter().any(|event| matches!(event,
+            wl_touch::Event::Down { surface, .. } if surface == &window.surface)), "{change}");
+    }
+}
+
+#[test]
+fn output_change_on_unrelated_display_preserves_touch_until_release() {
+    let mut server = TestServer::new();
+    let other = second_output(&mut server);
+    let mut client = server.connect();
+    let window = server.window(&mut client, 800, 600);
+    server.state.space.map_element(window.window.clone(), (0, 0), true);
+    completed_contacts(&mut server, &mut client, &window.surface);
+    other.change_current_state(None, Some(smithay::utils::Transform::_180), None, None);
+    server.state.output_layout_changed();
+    for slot in [0, 1] {
+        send(&mut server, InputEvent::TouchUp { event: sample(slot, 0.0, 0.0, 21) });
+    }
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.touch_events.iter().filter(|e| matches!(e, wl_touch::Event::Up { .. })).count(), 2);
+    assert!(!client.data.touch_events.iter().any(|e| matches!(e, wl_touch::Event::Cancel)));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

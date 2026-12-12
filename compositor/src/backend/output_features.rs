@@ -24,7 +24,7 @@ use crate::{
         cursor_plane::{can_use_hardware_cursor, plane_position, CursorRequest},
         scanout::{evaluate_direct_scanout, DirectScanoutCandidate, DmabufFacts, SceneFacts, WindowFacts},
     },
-    output_config::{match_output_config, AdaptiveSyncMode},
+    output_config::AdaptiveSyncMode,
     render::Scene,
     state::State,
 };
@@ -66,7 +66,7 @@ impl State {
     /// Runtime choice first, then `[[output]] adaptive_sync`, then `off`.
     pub(crate) fn adaptive_sync_mode(&self, name: &str) -> AdaptiveSyncMode {
         self.adaptive_sync_overrides.get(name).copied().unwrap_or_else(|| {
-            match_output_config(&self.config.outputs, name)
+            self.output_preference(name)
                 .and_then(|config| config.adaptive_sync)
                 .unwrap_or_default()
         })
@@ -79,11 +79,9 @@ impl State {
 
     /// Reconcile each capable output's CRTC `VRR_ENABLED` with its policy.
     pub(crate) fn refresh_adaptive_sync(&mut self) {
-        let outputs: Vec<Output> = self.outputs().cloned().collect();
-        if !outputs.iter().any(|output| self.output_backend(output).is_some_and(HeadlessBackend::vrr_capable)) {
-            return;
-        }
-        let fullscreen = self.top_fullscreen_window();
+        let outputs: Vec<Output> = self.outputs()
+            .filter(|output| self.output_backend(output).is_some_and(HeadlessBackend::vrr_capable))
+            .cloned().collect();
         let locked = self.lock.is_locked();
         let mut changed = false;
         for output in outputs {
@@ -91,9 +89,10 @@ impl State {
             if self.vrr_failed.contains(&name) {
                 continue;
             }
-            let active = fullscreen.as_ref().is_some_and(|window| self.space.outputs_for_element(window).contains(&output));
             let mode = self.adaptive_sync_mode(&name);
-            let Some(backend) = self.output_backend_mut(&output).filter(|backend| backend.vrr_capable()) else { continue };
+            let active = mode == AdaptiveSyncMode::Fullscreen && self.fullscreen_window_on(&output)
+                .is_some_and(|window| self.space.outputs_for_element(&window).contains(&output));
+            let Some(backend) = self.output_backend_mut(&output) else { continue };
             let want = crate::drm_probe::effective_vrr(mode, true, active, locked);
             if backend.vrr_enabled() == want || backend.busy() || backend.failed() || backend.is_suspended() {
                 continue;

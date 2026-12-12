@@ -37,7 +37,7 @@ class RollbackTests(unittest.TestCase):
                                    check_parent=Mock(), recorded=lambda x: x, signature=signature,
                                    valid_item=lambda x: isinstance(x, dict) and set(x) == {'contents', 'modes'},
                                    source_item=signature, check_shell_stopped=Mock(),
-                                   require_distribution=Mock(), flush_to_disk=Mock(), sync_directory=Mock(),
+                                   require_distribution=Mock(), flush_stores=Mock(), sync_directory=Mock(),
                                    ConfigurationMismatch=type('ConfigurationMismatch', (ValueError,), {}),
                                    DamagedJournal=type('DamagedJournal', (ValueError,), {}))
         self.api.write_synced = lambda p, data: p.write_bytes(data)
@@ -71,6 +71,7 @@ class RollbackTests(unittest.TestCase):
         self.assertEqual(preview['state'], 'ready')
         self.assertFalse(rollback.target(self.layout).exists())
         rollback.checkpoint(self.api, self.layout, apply=True)
+        self.api.flush_stores.assert_called_once_with(self.layout, set())
         path = rollback.target(self.layout)
         self.assertEqual((path / 'bundle/app').read_text(), 'old')
         self.assertEqual(path.stat().st_mode & 0o777, 0o700)
@@ -135,7 +136,7 @@ class RollbackTests(unittest.TestCase):
             rollback.checkpoint(self.api, self.layout, apply=True)
         self.assertFalse(rollback.target(self.layout).exists())
         self.api.check_shell_stopped.side_effect = None
-        self.api.flush_to_disk.side_effect = OSError('disk full')
+        self.api.flush_stores.side_effect = OSError('disk full')
         with self.assertRaises(OSError):
             rollback.checkpoint(self.api, self.layout, apply=True)
         self.assertFalse(rollback.target(self.layout).exists())
@@ -158,10 +159,10 @@ class RollbackTests(unittest.TestCase):
 
 
     def assert_changed_staged_data_rejected(self, relative):
-        def mutate():
+        def mutate(*_):
             stage = next(self.layout.base.glob('.rollback-stage-*'))
             (stage / relative).write_text('changed')
-        self.api.flush_to_disk.side_effect = mutate
+        self.api.flush_stores.side_effect = mutate
         with self.assertRaises(ValueError):
             rollback.checkpoint(self.api, self.layout, apply=True)
         self.assertFalse(rollback.target(self.layout).exists())
@@ -177,14 +178,14 @@ class RollbackTests(unittest.TestCase):
     def test_checkpoint_preserves_replaced_staging_directory(self):
         displaced = self.layout.base / 'displaced'
         replacements = []
-        def replace():
+        def replace(*_):
             stage = next(self.layout.base.glob('.rollback-stage-*'))
             stage.rename(displaced)
             stage.mkdir(mode=0o700)
             marker = stage / 'unrelated'
             marker.write_text('keep')
             replacements.append(marker)
-        self.api.flush_to_disk.side_effect = replace
+        self.api.flush_stores.side_effect = replace
         with self.assertRaises(ValueError):
             rollback.checkpoint(self.api, self.layout, apply=True)
         self.assertFalse(rollback.target(self.layout).exists())

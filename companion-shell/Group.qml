@@ -9,12 +9,14 @@ MaterialSurface {
     default property alias rows: column.data
     Layout.fillWidth: true
     implicitHeight: column.implicitHeight
-    radius: Math.min(Catalog.roleRadius(theme,"panel",typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius),
-                     width / 2, height / 2)
+    radius: Math.max(0, Math.min(Catalog.roleRadius(theme, "panel", theme.surfaceRoundness ?? theme.radius),
+                                 width / 2, height / 2))
     decorative: false
     color: theme.card
     ColumnLayout {
         id: column
+        // Direct rows share the actual edge, including size limits and caller overrides.
+        readonly property alias groupRadius: group.radius
         anchors.fill: parent
         spacing: 0
     }

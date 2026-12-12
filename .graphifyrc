@@ -1,0 +1,2 @@
+# QML has no native graphify extractor; parse its functions with the JavaScript one.
+language.qml=javascript

@@ -138,6 +138,8 @@ pub struct State {
     pub extra_outputs: Vec<crate::backend::headless::VirtualOutput>,
     /// wl_output globals of secondary outputs, kept so hotplug can retire them.
     pub(crate) output_globals: std::collections::HashMap<String, smithay::reexports::wayland_server::backend::GlobalId>,
+    /// Output preferences still to apply, including displays added while locked.
+    pub(crate) pending_output_configs: std::collections::HashSet<String>,
     /// Runtime adaptive-sync choices (wlr-output-management) keyed by output name.
     pub adaptive_sync_overrides: std::collections::HashMap<String, crate::output_config::AdaptiveSyncMode>,
     /// Outputs whose VRR toggle failed; never retried.
@@ -145,6 +147,12 @@ pub struct State {
     /// Decoded cursor images per output slot (0 = primary), keyed by request.
     pub(crate) hw_cursor_images: std::collections::HashMap<usize, (u64, Option<crate::xcursor::XCursorImage>)>,
     pub primary_lock_epoch: Option<u64>,
+    /// Why the primary output is turned off, if it is: by output
+    /// management, or by a closed laptop lid.
+    pub(crate) primary_off: crate::backend::PrimaryOff,
+    /// Last display to leave an empty layout. Its backend can be dropped while
+    /// windows wait for the first usable display.
+    pub(crate) deferred_evacuation: Option<(smithay::output::WeakOutput, Rectangle<i32, Logical>)>,
     pub space: Space<Window>,
     pub stack: Stack<Window>,
     /// Coalesce membership/geometry changes until event-loop refresh.
@@ -167,6 +175,7 @@ pub struct State {
     pub membership_subscribers: Vec<crate::handlers::window_workspace::Manager>,
     pub(crate) membership_publication: Option<crate::handlers::window_workspace::Publication>,
     pub screencopy: crate::handlers::screencopy::ScreencopyState,
+    pub image_copy_capture: crate::handlers::image_copy_capture::ImageCopyCaptureState,
     pub wlr_foreign_toplevel: crate::handlers::foreign_toplevel::WlrForeignToplevelState,
     pub output_management: crate::handlers::output_management::OutputManagementState,
     pub output_power: crate::handlers::output_power::OutputPowerState,
@@ -175,6 +184,8 @@ pub struct State {
     pub vt_switcher: Option<Box<dyn FnMut(i32) -> Result<(), String>>>,
     pub input_reloader: Option<Box<dyn FnMut(&crate::input_config::InputDeviceConfig)>>,
     pub ipc_server: Option<crate::ipc::IpcServer>,
+    /// Per-output render and presentation times for the `stats` request.
+    pub(crate) frame_stats: crate::frame_stats::FrameStats,
     ipc_poll_scheduled: bool,
     /// Last state published to IPC subscribers, so each transition fires once.
     ipc_last: Option<IpcStateKey>,
@@ -195,11 +206,18 @@ pub struct State {
     pub requested_layer: Option<WlSurface>,
     /// Usable area at the last layout pass, to detect exclusive-zone changes.
     pub usable_area: Rectangle<i32, Logical>,
+    /// Usable areas of the extra outputs at the last layout pass.
+    pub(crate) extra_usable_areas: Vec<Rectangle<i32, Logical>>,
 
     // Session lock
     pub lock: LockState,
     pub lock_epoch: u64,
     pub lock_surface: Option<LockSurface>,
+    /// A lock role may be destroyed before its wl_surface.
+    pub(crate) lock_roles: std::collections::HashMap<
+        smithay::reexports::wayland_server::backend::ObjectId,
+        smithay::reexports::wayland_server::Weak<WlSurface>,
+    >,
     /// The lock object that holds the session. Only it may unlock or map
     /// lock surfaces; another lock is accepted only once its client is gone.
     pub(crate) lock_owner: Option<
@@ -231,6 +249,11 @@ pub struct State {
     /// Key codes whose press was consumed by a compositor binding; their
     /// release must not reach clients either.
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
+    /// Screen-reader keyboard monitor state, shared with the D-Bus thread.
+    pub a11y: Arc<crate::a11y_keyboard::Shared>,
+    /// `org.freedesktop.a11y.Manager` service; only on native sessions.
+    pub a11y_bus: Option<crate::a11y_dbus::A11yBus>,
+    pub screen_reader: crate::screen_reader::ScreenReader,
     // Focus loss can discard a release at the host. Keep tombstones for
     // consumed contacts until their next release or a fresh press.
     pub discarded_overview_buttons: Vec<u32>,
@@ -240,6 +263,8 @@ pub struct State {
     pub(crate) client_gesture: Option<crate::client_gestures::ClientGesture>,
     pub(crate) tablet_input: crate::tablet_input::TabletInput,
     pub(crate) physical_touches: crate::physical_touches::PhysicalTouches,
+    /// Connected input devices and the output each direct device maps to.
+    pub(crate) direct_input: crate::input_mapping::DirectInputDevices,
     pub(crate) pointer_constraint_state: crate::pointer_constraints::ConstraintState,
     pub activation_ledger: crate::activation::ActivationLedger<
         ClientId, WlSurface, smithay::wayland::xdg_activation::XdgActivationToken,
@@ -298,6 +323,9 @@ pub struct State {
     pub dmabuf_state: DmabufState,
     /// Only the GLES backend can import dmabufs; headless has no global.
     pub dmabuf_global: Option<DmabufGlobal>,
+    /// Explicit sync; only when a GLES renderer's render node supports
+    /// timeline syncobjs (`handlers/drm_syncobj.rs`).
+    pub drm_syncobj_state: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
     pub seat_state: SeatState<State>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
@@ -340,6 +368,30 @@ pub struct InitParams {
     pub socket: Option<String>,
 }
 
+#[cfg(test)]
+#[test]
+fn ipc_snapshots_only_track_the_lifetime_of_subscribers() {
+    use std::{io::{Read, Write}, os::unix::net::UnixStream};
+    let mut server = crate::test_support::TestServer::new();
+    let state = &mut server.state;
+    let path = std::env::temp_dir().join(format!("mm-ipc-snapshot-{}.sock", std::process::id()));
+    state.ipc_server = Some(crate::ipc::IpcServer::bind(path.clone()).unwrap());
+    state.sync_ipc_events();
+    assert!(state.ipc_last.is_none());
+    let mut subscriber = UnixStream::connect(&path).unwrap();
+    subscriber.write_all(b"subscribe\n").unwrap();
+    state.poll_ipc();
+    assert!(state.ipc_last.is_some());
+    let mut buf = [0; 128];
+    subscriber.set_nonblocking(true).unwrap();
+    let n = subscriber.read(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"{\"ok\":true,\"subscribed\":true}\n");
+    drop(subscriber);
+    state.emit_ipc_event(crate::ipc::IpcEvent::ConfigReloaded);
+    state.sync_ipc_events();
+    assert!(state.ipc_last.is_none());
+}
+
 impl State {
     pub fn new(params: InitParams) -> Result<Self, InitError> {
         let socket_source = match &params.socket {
@@ -378,6 +430,7 @@ impl State {
         } = params;
         let dh = display.handle();
         let clock = Clock::new();
+        let started = std::time::Duration::from(clock.now());
 
         loop_handle
             .insert_source(
@@ -460,6 +513,7 @@ impl State {
             dh.create_global::<Self, crate::handlers::background_effect::Manager, _>(1, ()));
         dh.create_global::<Self, smithay::reexports::wayland_protocols::ext::workspace::v1::server::ext_workspace_manager_v1::ExtWorkspaceManagerV1, _>(1, ());
         crate::handlers::screencopy::register(&dh);
+        crate::handlers::image_copy_capture::register(&dh);
         crate::handlers::foreign_toplevel::register(&dh);
         crate::handlers::output_management::register(&dh);
         // Do not advertise DPMS until a backend can commit an actual
@@ -482,7 +536,11 @@ impl State {
         let stack = Stack::with_auto_layout(config.auto_layout_workspaces, config.viewport_workspaces, config.strip_workspaces, config.viewport_columns);
         info!(socket = ?socket_name, "listening");
 
+        let a11y = crate::a11y_keyboard::Shared::new(config.accessibility.keyboard_monitor.clone());
         let mut state = Self {
+            a11y,
+            a11y_bus: None,
+            screen_reader: crate::screen_reader::ScreenReader::default(),
             display_handle: dh,
             loop_handle,
             loop_signal,
@@ -497,10 +555,13 @@ impl State {
             output,
             extra_outputs: Vec::new(),
             output_globals: Default::default(),
+            pending_output_configs: Default::default(),
             adaptive_sync_overrides: Default::default(),
             vrr_failed: Default::default(),
             hw_cursor_images: Default::default(),
             primary_lock_epoch: None,
+            primary_off: Default::default(),
+            deferred_evacuation: None,
             space,
             stack,
             auto_layout_dirty: false,
@@ -522,6 +583,7 @@ impl State {
             membership_subscribers: Vec::new(),
             membership_publication: None,
             screencopy: crate::handlers::screencopy::ScreencopyState::default(),
+            image_copy_capture: crate::handlers::image_copy_capture::ImageCopyCaptureState::default(),
             wlr_foreign_toplevel: crate::handlers::foreign_toplevel::WlrForeignToplevelState::default(),
             output_management: crate::handlers::output_management::OutputManagementState::default(),
             output_power: crate::handlers::output_power::OutputPowerState::default(),
@@ -530,6 +592,7 @@ impl State {
             vt_switcher: None,
             input_reloader: None,
             ipc_server: None,
+            frame_stats: crate::frame_stats::FrameStats::new(started),
             ipc_poll_scheduled: false,
             ipc_last: None,
             xwayland: None,
@@ -541,9 +604,11 @@ impl State {
             requested_window_focus: None,
             requested_layer: None,
             usable_area,
+            extra_usable_areas: Vec::new(),
             lock: LockState::Unlocked,
             lock_epoch: 0,
             lock_surface: None,
+            lock_roles: Default::default(),
             lock_owner: None,
             ignore_lock_surface: false,
             seat,
@@ -570,6 +635,7 @@ impl State {
             client_gesture: None,
             tablet_input: Default::default(),
             physical_touches: Default::default(),
+            direct_input: Default::default(),
             pointer_constraint_state: Default::default(),
             activation_ledger: crate::activation::ActivationLedger::default(),
             needs_redraw: true,
@@ -615,6 +681,7 @@ impl State {
             shm_state,
             dmabuf_state: DmabufState::new(),
             dmabuf_global: None,
+            drm_syncobj_state: None,
             seat_state,
             data_device_state,
             primary_selection_state,
@@ -658,15 +725,17 @@ impl State {
         std::iter::once(&self.output).chain(self.extra_outputs.iter().map(|extra| &extra.output))
     }
 
-    /// Publish additional outputs after initialization and before dispatching clients.
+    /// Hotplug must not reset live settings on displays that were already present.
     pub fn add_extra_outputs(&mut self, outputs: Vec<crate::backend::headless::VirtualOutput>) {
         for extra in &outputs {
             let global = extra.output.create_global::<Self>(&self.display_handle);
             self.output_globals.insert(extra.output.name(), global);
+            self.pending_output_configs.insert(extra.output.name());
             self.space.map_output(&extra.output, extra.output.current_location());
         }
         self.extra_outputs.extend(outputs);
-        crate::output_config::apply_output_configs(self);
+        crate::output_config::apply_deferred_output_configs(self);
+        self.revalidate_direct_input();
         crate::handlers::screencopy::prune_outputs(self);
         self.needs_redraw = true;
     }
@@ -675,10 +744,16 @@ impl State {
     /// stranded windows back onto the remaining outputs.
     pub(crate) fn handle_output_removed(&mut self, output: &Output) {
         let name = output.name();
+        self.pending_output_configs.remove(&name);
+        self.frame_stats.remove(&name);
         self.output_power.output_removed(&name);
         self.gamma_control.output_removed(&name);
-        self.space.unmap_output(output);
-        self.rescue_offscreen_windows();
+        self.take_output_out_of_layout(output);
+        if self.space.outputs().next().is_some() {
+            // Maximized, fullscreen and snapped windows that moved over
+            // take the size of the output they are on now.
+            self.output_layout_changed();
+        }
         crate::handlers::output_management::sync_outputs(self);
         crate::handlers::screencopy::prune_outputs(self);
         self.needs_redraw = true;
@@ -742,6 +817,7 @@ impl State {
         }
         self.refresh_wlr_foreign_toplevels();
         self.foreign_toplevel_state.cleanup_closed_handles();
+        crate::handlers::image_copy_capture::prune_closed(self);
         self.refresh_idle_inhibition();
         self.refresh_auto_layout();
         self.advance_strip_reorder();
@@ -758,7 +834,7 @@ impl State {
         self.prune_membership_subscribers();
         self.apply_pending_gamma();
         self.refresh_adaptive_sync();
-        crate::handlers::output_management::sync_outputs(self);
+        crate::handlers::output_management::poll_outputs(self);
         self.sync_ipc_events();
         if let Err(err) = self.display_handle.flush_clients() {
             warn!(%err, "cannot flush clients");
@@ -949,7 +1025,10 @@ impl State {
     /// each change exactly once.
     fn sync_ipc_events(&mut self) {
         use crate::ipc::IpcEvent;
-        if self.ipc_server.is_none() {
+        // A normal request reads live state directly. Only event subscribers
+        // need a baseline and a fresh copy of the focused window's metadata.
+        if !self.ipc_server.as_ref().is_some_and(|ipc| ipc.subscriber_count() != 0) {
+            self.ipc_last = None;
             return;
         }
         let (focused_title, focused_app_id) = self
@@ -967,8 +1046,8 @@ impl State {
             window_count: self.stack.all().count(),
             output_count: self.outputs().count(),
         };
-        let previous = self.ipc_last.replace(current.clone());
-        let Some(previous) = previous else {
+        let Some(previous) = &self.ipc_last else {
+            self.ipc_last = Some(current);
             return;
         };
         if previous.workspace != current.workspace {
@@ -991,6 +1070,7 @@ impl State {
         if previous.output_count != current.output_count {
             self.emit_ipc_event(IpcEvent::OutputsChanged { count: current.output_count });
         }
+        self.ipc_last = Some(current);
     }
 
     pub(crate) fn poll_ipc(&mut self) {
@@ -1155,6 +1235,17 @@ impl State {
                     })
                     .collect();
                 workspaces_to_json(&workspaces)
+            }
+            IpcRequest::Stats => {
+                let outputs: Vec<(String, i32)> = self
+                    .outputs()
+                    .map(|output| (output.name(), output.current_mode().map_or(0, |mode| mode.refresh)))
+                    .collect();
+                self.frame_stats.to_json(&outputs, std::time::Duration::from(self.clock.now()))
+            }
+            IpcRequest::StatsReset => {
+                self.frame_stats.reset(std::time::Duration::from(self.clock.now()));
+                json_ok_message("frame statistics reset")
             }
             // Normally intercepted by the IPC server; only reached if called directly.
             IpcRequest::Subscribe => json_ok_message("subscribe requires a streaming connection"),

@@ -820,6 +820,62 @@ Item {
             compare(scene.launches, 1, "a middle click starts a new window");
             compare(part("dock").bubbleMenu, false);
         }
+        function test_status_has_clear_space_and_follows_the_front_app() {
+            testTheme.motionEnabled = false;
+            scene.taskMonitor = tasks;
+            tasks.appCounts = {"test.app0": 1, "test.app1": 2};
+            const entries = scene.pinnedEntries.map(row => Object.assign({}, row));
+            entries[0].running = "test.app0";
+            entries[1].running = "test.app1";
+            Artwork.AppIcons.entries = {"test.app0": entries[0].entry, "test.app1": entries[1].entry};
+            scene.pinnedEntries = entries;
+            const single = part("runningIndicator-test.app0");
+            const multiple = part("runningIndicator-test.app1");
+            const bead = part("secondWindowDot-test.app1");
+            for (const width of [360, 800]) {
+                root.width = width;
+                scene.activeAppId = "test.app0";
+                const icon = part("pinnedImage-test.app0");
+                const idle = part("pinnedImage-test.app2");
+                compare(icon.y, idle.y);
+                verify(icon.y + icon.height + 2 <= single.y);
+                compare(single.y + single.height, multiple.y + multiple.height);
+                compare(bead.y, multiple.y);
+                verify(single.height > multiple.height);
+                compare(single.color, testTheme.berry);
+                compare(multiple.color, testTheme.secondary);
+                compare(bead.color, multiple.color);
+                scene.activeAppId = "test.app1";
+                verify(multiple.height > single.height);
+                compare(multiple.color, testTheme.berry);
+                compare(bead.color, multiple.color);
+                compare(bead.height, multiple.height);
+                compare(single.color, testTheme.secondary);
+            }
+        }
+        function test_hidden_dock_settles_window_changes_without_a_replay() {
+            testTheme.durationLimit = 700;
+            scene.taskMonitor = tasks;
+            const entries = scene.pinnedEntries.map(row => Object.assign({}, row));
+            entries[1].running = "test.app1";
+            scene.pinnedEntries = entries;
+            const marker = part("runningIndicator-test.app1");
+            const bead = part("secondWindowDot-test.app1");
+            tryVerify(() => marker.width > 4 && marker.width < 14);
+            scene.dismissDock();
+            compare(marker.width, 14);
+            compare(marker.opacity, 1);
+            tasks.appCounts = {"test.app1": 2};
+            compare(marker.width, 6);
+            compare(bead.opacity, 1);
+            testTheme.reducedMotion = true;
+            entries[1].running = "";
+            scene.pinnedEntries = entries.slice();
+            compare(bead.opacity, 0);
+            compare(marker.opacity, 0);
+            scene.revealDock(false, true);
+            compare(marker.opacity, 0);
+        }
         function test_window_bead_split_is_centered_and_can_reverse() {
             testTheme.durationLimit = 700;
             testTheme.dockAutoHide = false;
@@ -1209,6 +1265,56 @@ Item {
                 const choice = findChild(scene, "dockMenuChoice-" + i);
                 if (!choice) return "";
                 if (choice.activeFocus) return choice.modelData[0];
+            }
+        }
+        function test_keyboard_on_app_keeps_auto_hide_protection_until_escape() {
+            scene.revealDock(true, true);
+            tryCompare(scene, "dockKeyboardGrant", false);
+            tryCompare(part("dockApps"), "visualFocus", true);
+            keyClick(Qt.Key_Right);
+            compare(part("pinned-test.app0").visualFocus, true);
+            compare(scene.dockProtected, true);
+            keyClick(Qt.Key_Escape);
+            compare(scene.dockRequested, false);
+            compare(scene.dockProtected, false);
+        }
+        function test_app_focus_ring_stays_inside_scroller_after_resize() {
+            testTheme.highContrast = true;
+            testTheme.reducedMotion = true;
+            const scroll = part("pinnedScroll");
+            const button = part("pinned-test.app9");
+            button.forceActiveFocus(Qt.TabFocusReason);
+            const ring = findChild(button.background, "pressFocusRing");
+            verify(!!ring, "Object exists");
+            tryCompare(ring, "visible", true);
+            for (const width of [800, 360]) {
+                root.width = width;
+                tryVerify(() => scroll.width <= root.width && button.width === (width < 600 ? 48 : 56));
+                tryVerify(() => {
+                    const p = ring.mapToItem(scroll, 0, 0);
+                    return p.x >= 0 && p.y >= 0 && p.x + ring.width <= scroll.width
+                        && p.y + ring.height <= scroll.height;
+                }, 500);
+                verify(button.width >= 48 && button.height >= 48);
+            }
+            compare(button.visualFocus, true);
+        }
+        function test_app_menu_honours_large_type_on_compact_output() {
+            root.width = 360;
+            const original = testTheme.typeScale;
+            try {
+                testTheme.typeScale = {caption: 18, control: 21, body: 22};
+                part("pinned-test.app1").forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Menu);
+                const action = part("dockMenuChoice-1");
+                const bubble = part("bubble");
+                compare(action.contentItem.font.pixelSize, 21);
+                verify(action.contentItem.implicitWidth <= action.contentItem.width);
+                verify(action.height >= 48 && action.width >= 48);
+                verify(bubble.x >= 0 && bubble.x + bubble.width <= root.width);
+                compare(action.Accessible.name, "앱 바에서 빼기");
+            } finally {
+                testTheme.typeScale = original;
             }
         }
         function test_return_and_arrows_drive_the_dock_from_the_keyboard() {

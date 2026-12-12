@@ -804,6 +804,13 @@ impl PlacementMemory {
         self.side = None;
         self.original.take()
     }
+
+    /// Move the remembered floating geometry along with its window.
+    pub fn shift_original(&mut self, by: Point<i32, Logical>) {
+        if let Some(original) = &mut self.original {
+            original.loc += by;
+        }
+    }
 }
 
 /// Shared boundaries guarantee that adjacent thirds cover the entire axis.

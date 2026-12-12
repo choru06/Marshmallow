@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Own only the compositor launched by a generated experimental profile.
+"""Own only the compositor launched for this login.
 
 The private, same-UID control socket accepts probe/status/logout. No arbitrary PIDs,
 shell commands, system-wide kills, or termination of other login sessions.
@@ -61,6 +61,12 @@ def read_request(connection, data):
 
 
 def supervise(command, runtime, *, stop_timeout=8):
+    code, stopped = run_session(command, runtime, os.environ, stop_timeout=stop_timeout)
+    return code if code >= 0 else (0 if stopped else 128 - code)
+
+
+def run_session(command, runtime, environ, *, log_fd=None, stop_timeout=8):
+    """Return the child's raw status and whether its termination was requested."""
     runtime = runtime_directory(runtime)
     # tempfile's private directory also prevents stale sockets and PID reuse.
     with tempfile.TemporaryDirectory(prefix="mm-session-", dir=runtime) as directory:
@@ -114,8 +120,9 @@ def supervise(command, runtime, *, stop_timeout=8):
                 stack.callback(signal.signal, sig, signal.signal(sig, handler))
             try:
                 if stop_requested:
-                    return 0
-                child = subprocess.Popen(command, env={**os.environ, "MARSHMALLOW_SESSION_CONTROL": endpoint})
+                    return 0, True
+                child = subprocess.Popen(command, env={**environ, "MARSHMALLOW_SESSION_CONTROL": endpoint},
+                                         stdout=log_fd, stderr=log_fd)
                 # pidfd readiness is independent of the inherited SIGCHLD mask.
                 if poll_timeout is not None:
                     try:
@@ -243,7 +250,7 @@ def supervise(command, runtime, *, stop_timeout=8):
                     finally:
                         if not admitted:
                             connection.close()
-                return child.returncode if child.returncode >= 0 else (0 if stopping_since is not None else 128 - child.returncode)
+                return child.returncode, stop_requested or stopping_since is not None
             finally:
                 for connection in list(clients):
                     close_client(connection)

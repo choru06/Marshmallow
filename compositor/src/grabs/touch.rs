@@ -129,17 +129,17 @@ impl TouchGrab<State> for TouchWindowGrab {
         let drop = match &mut self.operation {
             Operation::Move(grab) => grab
                 .finish(state, self.last)
-                .map(|side| (grab.window.clone(), side, grab.original)),
+                .map(|(side, output)| (grab.window.clone(), side, output, grab.original)),
             Operation::Resize(grab) => {
                 grab.finish(state);
                 None
             }
         };
         handle.unset_grab(self, state);
-        if let Some((window, side, original)) = drop {
+        if let Some((window, side, output, original)) = drop {
             // Snap Assist can query the touch handle. Apply the drop after the
             // dispatcher releases Smithay's grab lock, in the same input event.
-            state.queue_touch_window_drop(window, side, original);
+            state.queue_touch_window_drop(window, side, original, output);
         }
     }
 

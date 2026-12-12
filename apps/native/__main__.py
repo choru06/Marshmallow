@@ -53,8 +53,10 @@ def _main_locked(argv, root, *, diagnostic=False):
     parser.add_argument("--check-runtime", action="store_true",
                         help="load the app QML, check warnings and exit")
     parser.add_argument("--app-id", help="open a registered compatibility app's launch plan")
-    parser.add_argument("photo_path", nargs="?", help="local photo path (photos only)")
+    parser.add_argument("path", nargs="?", help="local photo (photos) or absolute directory path (files)")
     options = parser.parse_intermixed_args(argv)
+    path = vars(options).pop("path")
+    options.photo_path = path if options.app == "photos" else None
     if options.list_apps:
         if options.app is not None or options.app_id is not None:
             parser.error("--list-apps는 앱 이름이나 --app-id 없이 사용하세요.")
@@ -64,8 +66,8 @@ def _main_locked(argv, root, *, diagnostic=False):
         return 0
     if options.app is None:
         parser.error("앱 이름을 입력하거나 --list-apps를 사용하세요.")
-    if options.photo_path is not None and options.app != "photos":
-        parser.error("사진 경로는 사진 앱 전용입니다.")
+    if path is not None and options.app not in ("photos", "files"):
+        parser.error("경로는 사진 앱과 파일 관리자에서만 사용할 수 있습니다.")
     if options.app_id is not None:
         from apps.compat.catalog import ID
         if options.app != "compat" or not ID.fullmatch(options.app_id):
@@ -78,6 +80,13 @@ def _main_locked(argv, root, *, diagnostic=False):
                 return _run(options, **{path_option: Path(tmp) / "private/store.sqlite3"})
         if not diagnostic and options.app not in ("processes", "video", "archive", "clipboard", "disk", "photos", "pdf"):
             parser.error("--check-runtime은 작업 관리자, 캘린더, 할 일, 동영상, 음악, 리더, 압축, 레퍼런스, 클립보드, 디스크 공간, 사진, PDF, 글꼴 앱에서 지원합니다.")
+    if options.app == "files" and path is not None:
+        from .files_open import startup_directory
+        try:
+            directory = startup_directory(path)
+        except (OSError, ValueError, RuntimeError):
+            parser.error("존재하는 로컬 폴더의 절대 경로를 입력하세요.")
+        return _run(options, files_start=directory)
     return _run(options)
 
 

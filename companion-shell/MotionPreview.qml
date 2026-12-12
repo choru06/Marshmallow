@@ -246,6 +246,9 @@ Item {
                 readonly property bool pinching: pinch.active && session
                 readonly property bool returning: pinchReturn.running
                 function resetPose() {
+                    // PinchHandler can publish enabled changes before the
+                    // driver's QML methods exist, or while leaving the page.
+                    if (!ready || !pinchReturn || typeof pinchReturn.stop !== "function") return;
                     session = false;
                     pinchReturn.stop();
                     pose = [0, 0, 0, 0];
@@ -283,6 +286,7 @@ Item {
                     settlePose();
                 }
                 Component.onCompleted: ready = true
+                Component.onDestruction: ready = false
                 onVisibleChanged: if (ready && !visible) resetPose()
                 onWidthChanged: if (ready) resetPose()
                 onHeightChanged: if (ready) resetPose()

@@ -280,6 +280,7 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
         }
     };
     state.dmabuf_global = Some(global);
+    state.advertise_drm_syncobj(render_node.ok().flatten());
 
     let mut host_pressed_keys = Vec::new();
     let mut host_pressed_buttons = Vec::new();
@@ -314,6 +315,11 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                     refresh: REFRESH_MILLIHERTZ,
                 };
                 let scale = Scale::Fractional(scale_factor);
+                if state.output.current_mode() != Some(mode)
+                    || state.output.current_scale().fractional_scale() != scale_factor
+                {
+                    state.cancel_window_grabs_for_output(&state.output.clone());
+                }
                 state.output.change_current_state(Some(mode), None, Some(scale), None);
                 state.output.set_preferred(mode);
                 state.output_layout_changed();

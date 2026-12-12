@@ -21,6 +21,67 @@ impl AccelProfile {
     }
 }
 
+/// libinput scroll method: which finger/button pattern turns motion into scroll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollMethod {
+    NoScroll,
+    TwoFinger,
+    Edge,
+    OnButtonDown,
+}
+
+impl ScrollMethod {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "none" | "no-scroll" => Ok(Self::NoScroll),
+            "two-finger" | "twofinger" => Ok(Self::TwoFinger),
+            "edge" => Ok(Self::Edge),
+            "on-button-down" | "button-down" => Ok(Self::OnButtonDown),
+            _ => Err(format!(
+                "scroll_method must be \"none\", \"two-finger\", \"edge\" or \"on-button-down\", got {value:?}"
+            )),
+        }
+    }
+}
+
+/// libinput click method for clickpads without distinct physical buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClickMethod {
+    ButtonAreas,
+    Clickfinger,
+}
+
+impl ClickMethod {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "button-areas" | "buttonareas" => Ok(Self::ButtonAreas),
+            "clickfinger" => Ok(Self::Clickfinger),
+            _ => Err(format!(
+                "click_method must be \"button-areas\" or \"clickfinger\", got {value:?}"
+            )),
+        }
+    }
+}
+
+/// Which tap maps to which button: 1/2/3 fingers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TapButtonMap {
+    LeftRightMiddle,
+    LeftMiddleRight,
+}
+
+impl TapButtonMap {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "lrm" | "left-right-middle" => Ok(Self::LeftRightMiddle),
+            "lmr" | "left-middle-right" => Ok(Self::LeftMiddleRight),
+            _ => Err(format!(
+                "tap_button_map must be \"left-right-middle\" or \"left-middle-right\", got {value:?}"
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct InputDeviceConfig {
     pub natural_scroll: Option<bool>,
@@ -31,6 +92,10 @@ pub struct InputDeviceConfig {
     /// Pointer acceleration, `-1.0..=1.0`.
     pub accel_speed: Option<f64>,
     pub accel_profile: Option<AccelProfile>,
+    pub scroll_method: Option<ScrollMethod>,
+    pub click_method: Option<ClickMethod>,
+    pub middle_emulation: Option<bool>,
+    pub tap_button_map: Option<TapButtonMap>,
 }
 
 impl PartialEq for InputDeviceConfig {
@@ -41,6 +106,10 @@ impl PartialEq for InputDeviceConfig {
             && self.disable_while_typing == other.disable_while_typing
             && self.left_handed == other.left_handed
             && self.accel_profile == other.accel_profile
+            && self.scroll_method == other.scroll_method
+            && self.click_method == other.click_method
+            && self.middle_emulation == other.middle_emulation
+            && self.tap_button_map == other.tap_button_map
             && match (self.accel_speed, other.accel_speed) {
                 (Some(a), Some(b)) => a.total_cmp(&b).is_eq(),
                 (None, None) => true,
@@ -65,7 +134,10 @@ impl InputDeviceConfig {
 /// Apply only the configured settings the device actually supports.
 #[cfg(feature = "native-session")]
 pub fn apply_libinput_device(device: &mut smithay::reexports::input::Device, config: &InputDeviceConfig) {
-    use smithay::reexports::input::AccelProfile as LibAccel;
+    use smithay::reexports::input::{
+        AccelProfile as LibAccel, ClickMethod as LibClick, ScrollMethod as LibScroll,
+        TapButtonMap as LibTapMap,
+    };
 
     let name = device.name().to_owned();
     let report = |what: &str, result: Result<(), smithay::reexports::input::DeviceConfigError>| {
@@ -82,7 +154,10 @@ pub fn apply_libinput_device(device: &mut smithay::reexports::input::Device, con
             unsupported("natural_scroll");
         }
     }
-    if config.tap_to_click.is_some() || config.tap_and_drag.is_some() {
+    if config.tap_to_click.is_some()
+        || config.tap_and_drag.is_some()
+        || config.tap_button_map.is_some()
+    {
         if device.config_tap_finger_count() > 0 {
             if let Some(enabled) = config.tap_to_click {
                 report("tap_to_click", device.config_tap_set_enabled(enabled));
@@ -90,8 +165,46 @@ pub fn apply_libinput_device(device: &mut smithay::reexports::input::Device, con
             if let Some(enabled) = config.tap_and_drag {
                 report("tap_and_drag", device.config_tap_set_drag_enabled(enabled));
             }
+            if let Some(map) = config.tap_button_map {
+                let wanted = match map {
+                    TapButtonMap::LeftRightMiddle => LibTapMap::LeftRightMiddle,
+                    TapButtonMap::LeftMiddleRight => LibTapMap::LeftMiddleRight,
+                };
+                report("tap_button_map", device.config_tap_set_button_map(wanted));
+            }
         } else {
             unsupported("tap");
+        }
+    }
+    if let Some(method) = config.scroll_method {
+        let wanted = match method {
+            ScrollMethod::NoScroll => LibScroll::NoScroll,
+            ScrollMethod::TwoFinger => LibScroll::TwoFinger,
+            ScrollMethod::Edge => LibScroll::Edge,
+            ScrollMethod::OnButtonDown => LibScroll::OnButtonDown,
+        };
+        if device.config_scroll_methods().contains(&wanted) {
+            report("scroll_method", device.config_scroll_set_method(wanted));
+        } else {
+            unsupported("scroll_method");
+        }
+    }
+    if let Some(method) = config.click_method {
+        let wanted = match method {
+            ClickMethod::ButtonAreas => LibClick::ButtonAreas,
+            ClickMethod::Clickfinger => LibClick::Clickfinger,
+        };
+        if device.config_click_methods().contains(&wanted) {
+            report("click_method", device.config_click_set_method(wanted));
+        } else {
+            unsupported("click_method");
+        }
+    }
+    if let Some(enabled) = config.middle_emulation {
+        if device.config_middle_emulation_is_available() {
+            report("middle_emulation", device.config_middle_emulation_set_enabled(enabled));
+        } else {
+            unsupported("middle_emulation");
         }
     }
     if let Some(enabled) = config.disable_while_typing {
@@ -216,10 +329,45 @@ mod tests {
     }
 
     #[test]
+    fn scroll_click_and_tap_map_parse() {
+        assert_eq!(ScrollMethod::parse("two-finger"), Ok(ScrollMethod::TwoFinger));
+        assert_eq!(ScrollMethod::parse("TwoFinger"), Ok(ScrollMethod::TwoFinger));
+        assert_eq!(ScrollMethod::parse("edge"), Ok(ScrollMethod::Edge));
+        assert_eq!(ScrollMethod::parse("on-button-down"), Ok(ScrollMethod::OnButtonDown));
+        assert_eq!(ScrollMethod::parse("none"), Ok(ScrollMethod::NoScroll));
+        assert!(ScrollMethod::parse("three-finger").is_err());
+        assert!(ScrollMethod::parse("").is_err());
+        assert_eq!(ClickMethod::parse("button-areas"), Ok(ClickMethod::ButtonAreas));
+        assert_eq!(ClickMethod::parse("clickfinger"), Ok(ClickMethod::Clickfinger));
+        assert!(ClickMethod::parse("areas").is_err());
+        assert_eq!(TapButtonMap::parse("lrm"), Ok(TapButtonMap::LeftRightMiddle));
+        assert_eq!(TapButtonMap::parse("left-middle-right"), Ok(TapButtonMap::LeftMiddleRight));
+        assert!(TapButtonMap::parse("rml").is_err());
+    }
+
+    #[test]
+    fn input_device_config_equality_covers_new_fields() {
+        let base = InputDeviceConfig::default();
+        for changed in [
+            InputDeviceConfig { scroll_method: Some(ScrollMethod::Edge), ..Default::default() },
+            InputDeviceConfig { click_method: Some(ClickMethod::Clickfinger), ..Default::default() },
+            InputDeviceConfig { middle_emulation: Some(true), ..Default::default() },
+            InputDeviceConfig { tap_button_map: Some(TapButtonMap::LeftMiddleRight), ..Default::default() },
+        ] {
+            assert_ne!(base, changed);
+            assert_eq!(changed, changed);
+        }
+    }
+
+    #[test]
     fn default_leaves_everything_unset() {
         let config = InputDeviceConfig::default();
         assert_eq!(config.natural_scroll, None);
         assert_eq!(config.accel_profile, None);
+        assert_eq!(config.scroll_method, None);
+        assert_eq!(config.click_method, None);
+        assert_eq!(config.middle_emulation, None);
+        assert_eq!(config.tap_button_map, None);
         assert!(config.validate().is_ok());
     }
 }

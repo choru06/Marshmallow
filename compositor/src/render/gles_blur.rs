@@ -431,19 +431,14 @@ fn finite(value: f32, default: f32) -> f32 {
     if value.is_finite() { value } else { default }
 }
 
-/// Blur `below` into a rounded, graded texture; `Ok(None)` when the shaders are unavailable.
-pub fn blur<E: RenderElement<GlesRenderer>>(
+/// Only lower scene changes require re-rendering the backdrop and running
+/// the down/up chain. No client alpha has been applied to this texture.
+fn filter_backdrop<E: RenderElement<GlesRenderer>>(
     renderer: &mut GlesRenderer,
+    programs: &Programs,
     job: &GpuBlurJob,
     below: &[E],
-    silhouette: Option<&E>,
-) -> Result<Option<GlesTexture>, String> {
-    if job.size.w <= 0 || job.size.h <= 0 {
-        return Ok(None);
-    }
-    let Some(programs) = programs(renderer) else {
-        return Ok(None);
-    };
+) -> Result<GlesTexture, String> {
     #[cfg(test)]
     BLUR_RUNS.with(|runs| runs.set(runs.get() + 1));
     // 1. The backdrop, straight into a texture (no CPU readback).
@@ -473,6 +468,34 @@ pub fn blur<E: RenderElement<GlesRenderer>>(
         }
         blurred = chain.swap_remove(0);
     }
+    Ok(blurred)
+}
+
+/// The caller supplies a backing texture only for an identical lower scene
+/// and GL context. It is sampled read-only, never used as a render target.
+pub fn blur<E: RenderElement<GlesRenderer>>(
+    renderer: &mut GlesRenderer,
+    job: &GpuBlurJob,
+    below: &[E],
+    silhouette: Option<&E>,
+    backing: &mut Option<GlesTexture>,
+) -> Result<Option<GlesTexture>, String> {
+    if job.size.w <= 0 || job.size.h <= 0 {
+        return Ok(None);
+    }
+    let Some(programs) = programs(renderer) else {
+        return Ok(None);
+    };
+    let blurred = match backing {
+        Some(texture) => texture.clone(),
+        None => {
+            let texture = filter_backdrop(renderer, &programs, job, below)?;
+            if silhouette.is_some() {
+                *backing = Some(texture.clone());
+            }
+            texture
+        }
+    };
     // 3. Optional silhouette: straight-alpha texture of (blurred rgb, surface alpha).
     let use_alpha = silhouette.is_some();
     let source = if let Some(surface) = silhouette {

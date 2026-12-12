@@ -32,6 +32,30 @@ pub(crate) use self::plan::effective_vrr;
 use self::cursor_plane::CursorPlaneCaps;
 use self::plan::{assign_crtcs, choose_mode, refresh_millihertz, ModeCandidate};
 
+/// A device-wide scan can succeed for some connectors even if another one
+/// disappeared or could not be read. Absence then needs a positive disconnect.
+#[cfg(feature = "native-session")]
+#[derive(Default)]
+pub(crate) struct ConnectorInventory {
+    observed: std::collections::BTreeMap<String, connector::State>,
+    incomplete: bool,
+}
+
+#[cfg(feature = "native-session")]
+impl ConnectorInventory {
+    pub(crate) fn connected_names(&self) -> Vec<String> {
+        self.observed.iter().filter(|(_, state)| **state == connector::State::Connected)
+            .map(|(name, _)| name.clone()).collect()
+    }
+
+    pub(crate) fn disconnected(&self, name: &str) -> bool {
+        match self.observed.get(name) {
+            Some(state) => *state == connector::State::Disconnected,
+            None => !self.incomplete,
+        }
+    }
+}
+
 use std::{collections::{HashMap, HashSet, VecDeque}, ffi::OsStr, io::Read, os::fd::AsRawFd, time::{Duration, Instant}};
 use crate::drm_lease::LeaseSession;
 use smithay::{
@@ -1418,10 +1442,21 @@ impl VkmsOutput {
         self.offered_modes.iter().filter_map(ModeCandidate::from_drm).map(|candidate| mode_spec(&candidate)).collect()
     }
 
+    /// The same modes with the display's preferred flag, for picking a mode
+    /// after the one in use went away.
+    #[cfg(feature = "native-session")]
+    pub(crate) fn offered_mode_choices(&self) -> Vec<plan::OfferedMode> {
+        self.offered_modes.iter().filter_map(ModeCandidate::from_drm)
+            .map(|candidate| plan::OfferedMode { spec: mode_spec(&candidate), preferred: candidate.preferred })
+            .collect()
+    }
+
     /// Light the same display with another of its modes. The output is turned
     /// off and opened again on the same DRM file, so page flips keep arriving
     /// on the existing reader. If the new mode cannot be lit, the old one is
-    /// restored when possible; the error then carries the restored output.
+    /// restored when possible, and when the display no longer offers the old
+    /// one either (it was replugged with other timings), the mode the display
+    /// prefers now; the error then carries the restored output.
     #[cfg(feature = "native-session")]
     pub fn switch_mode(self, spec: ((i32, i32), i32), mut gbm_renderer: Option<&mut GlesRenderer>) -> Result<Self, (Option<Self>, String)> {
         if !self.is_native() {
@@ -1435,8 +1470,8 @@ impl VkmsOutput {
         let original = self.plan.mode;
         let name = self.connector_name.clone();
         let seat_device = self.seat_device.clone();
-        let files = self.device.0.try_clone().and_then(|file| Ok((file, self.device.0.try_clone()?)));
-        let (file, fallback) = match files {
+        let files = self.device.0.try_clone().and_then(|file| Ok((file, self.device.0.try_clone()?, self.device.0.try_clone()?)));
+        let (file, fallback, last_resort) = match files {
             Ok(files) => files,
             Err(err) => return Err((Some(self), err.to_string())),
         };
@@ -1445,9 +1480,15 @@ impl VkmsOutput {
         match Self::open_device(ProbeDevice(file), &name, None, None, true, seat_device.clone(), gbm_renderer.as_deref_mut(), Some(wanted)) {
             Ok(output) => Ok(output),
             Err(err) => {
-                let restored = Self::open_device(ProbeDevice(fallback), &name, None, None, true, seat_device, gbm_renderer, Some(original));
+                let restored = match Self::open_device(ProbeDevice(fallback), &name, None, None, true, seat_device.clone(), gbm_renderer.as_deref_mut(), Some(original)) {
+                    Ok(output) => Ok(output),
+                    Err(restore) => {
+                        tracing::warn!(output = %name, %restore, "the previous display mode cannot be restored; trying the mode the display prefers");
+                        Self::open_device(ProbeDevice(last_resort), &name, None, None, true, seat_device, gbm_renderer, None)
+                    }
+                };
                 if let Err(restore) = &restored {
-                    tracing::error!(output = %name, %restore, "restoring the previous display mode failed");
+                    tracing::error!(output = %name, %restore, "restoring a display mode failed");
                 }
                 Err((restored.ok(), format!("{name}: {err}")))
             }
@@ -1482,21 +1523,25 @@ impl VkmsOutput {
         self.plan.mode
     }
 
+    /// Ask the kernel to probe the connector again and refresh the modes it
+    /// offers, which a replugged display may have changed. A display that
+    /// went away is told apart from one that came back without the exact
+    /// mode this output was lit with.
     #[cfg(feature = "native-session")]
-    pub fn check_native_connector(&self) -> Result<(), String> {
-        if !self.native_connector_ready()? {
-            return Err("native connector disconnected or active mode no longer available".into());
-        }
-        Ok(())
-    }
-
-    /// `Ok(false)`: the display is unplugged or no longer offers our mode.
-    /// `Err`: the connector could not be queried at all.
-    #[cfg(feature = "native-session")]
-    pub fn native_connector_ready(&self) -> Result<bool, String> {
+    pub(crate) fn reprobe_native_connector(&mut self) -> Result<plan::ConnectorStatus, String> {
         if !self.session_active() { return Err("native session inactive".into()); }
         let info = self.device.get_connector(self.plan.connector, true).map_err(|err| err.to_string())?;
-        Ok(info.state() == connector::State::Connected && info.modes().contains(&self.plan.mode))
+        match info.state() {
+            connector::State::Disconnected => return Ok(plan::ConnectorStatus::Disconnected),
+            connector::State::Unknown => return Err(format!("connection state of {} is unknown", self.connector_name())),
+            connector::State::Connected => {}
+        }
+        self.offered_modes = offered_modes(&info);
+        Ok(if info.modes().contains(&self.plan.mode) {
+            plan::ConnectorStatus::Ready
+        } else {
+            plan::ConnectorStatus::ModeMissing
+        })
     }
 
     /// Turn the CRTC off after its display went away. The DRM file, both
@@ -1556,19 +1601,23 @@ impl VkmsOutput {
         Ok(())
     }
 
-    /// Names of all currently connected connectors on this device.
+    /// Probe each connector independently so a failed read on one port does
+    /// not hide a monitor connected on another.
     #[cfg(feature = "native-session")]
-    pub fn connected_connector_names(&self) -> Result<Vec<String>, String> {
+    pub(crate) fn connector_inventory(&self) -> Result<ConnectorInventory, String> {
         if !self.session_active() { return Err("native session inactive".into()); }
         let resources = self.device.resource_handles().map_err(|err| err.to_string())?;
-        let mut names = Vec::new();
+        let mut inventory = ConnectorInventory::default();
         for &handle in resources.connectors() {
-            let info = self.device.get_connector(handle, true).map_err(|err| err.to_string())?;
-            if info.state() == connector::State::Connected {
-                names.push(connector_name(&info));
+            match self.device.get_connector(handle, true) {
+                Ok(info) => { inventory.observed.insert(connector_name(&info), info.state()); }
+                Err(err) => {
+                    inventory.incomplete = true;
+                    tracing::warn!(?handle, %err, "could not read connector during hotplug scan");
+                }
             }
         }
-        Ok(names)
+        Ok(inventory)
     }
 
     #[cfg(feature = "native-session")]
@@ -1971,6 +2020,27 @@ fn add_property<H: ResourceHandle>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn partial_connector_inventory_preserves_unknown_ports_and_adopts_known_displays() {
+        use connector::State::{Connected, Disconnected, Unknown};
+        let mut scan = ConnectorInventory {
+            observed: [("DP-1".into(), Unknown), ("DP-2".into(), Connected), ("DP-3".into(), Disconnected)].into(),
+            incomplete: true,
+        };
+        let mut rejected = ["DP-1", "DP-3", "DP-4"].map(str::to_owned).into();
+        plan::forget_unplugged(&mut rejected, |name| scan.disconnected(name));
+        assert!(rejected.contains("DP-1") && rejected.contains("DP-4"));
+        assert!(!rejected.contains("DP-3"));
+        let attached = scan.connected_names();
+        assert_eq!(plan::plan_hotplug(&[], Some(&attached), true, &rejected).adopt, ["DP-2"]);
+
+        scan.incomplete = false;
+        plan::forget_unplugged(&mut rejected, |name| scan.disconnected(name));
+        assert!(!rejected.contains("DP-4"), "connector removed from a complete inventory");
+        assert!(rejected.contains("DP-1"), "unknown status is not a confirmed unplug");
+    }
 
     #[test]
     fn presentation_sequence_never_goes_back_after_a_recovery_modeset() {

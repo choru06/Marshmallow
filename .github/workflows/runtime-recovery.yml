@@ -28,7 +28,9 @@ jobs:
       - name: Private D-Bus radio write regression
         run: |
           command -v dbus-daemon
-          cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir "$RUNNER_TEMP/marshmallow-rust" private_bus_ -- --ignored
+          # One at a time: a bus started by one test can inherit a descriptor that
+          # another is just receiving, which then looks like it is never released.
+          cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir "$RUNNER_TEMP/marshmallow-rust" private_bus_ -- --ignored --test-threads=1
       - name: Standalone QML protocol
         run: node --test tests/test_standalone_logic.js
 
@@ -70,6 +72,7 @@ jobs:
           python3 -B tests/test_session_profile_login.py
           python3 -B tests/test_session_profile_marshmallow.py
           python3 -B tests/test_install_compositor.py
+          python3 -B tests/test_laptop_install.py
           python3 -B tests/test_starter_config_publication.py
           python3 -B tests/test_xwayland_notice.py
           python3 -B tests/test_compositor_ipc.py

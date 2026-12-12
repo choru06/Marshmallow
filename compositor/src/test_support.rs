@@ -83,6 +83,10 @@ use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
     zxdg_toplevel_decoration_v1::{self, ZxdgToplevelDecorationV1},
 };
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+    wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+};
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::ZwlrLayerShellV1,
     zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
@@ -371,6 +375,15 @@ impl TestClient {
         self.data.toplevel_sizes.iter().rev().find(|(window, _)| window == toplevel)
             .map(|(_, size)| *size)
     }
+
+    pub(crate) fn watch_scale(&self, surface: &WlSurface) -> WpFractionalScaleV1 {
+        self.data.scale_manager.as_ref().unwrap()
+            .get_fractional_scale(surface, &self.queue.handle(), surface.clone())
+    }
+
+    pub(crate) fn last_scale(&self, surface: &WlSurface) -> Option<u32> {
+        self.data.scale_events.iter().rev().find(|(root, _)| root == surface).map(|(_, value)| *value)
+    }
 }
 
 #[derive(Default)]
@@ -399,6 +412,8 @@ pub(crate) struct TestClientState {
     pub touch: Option<WlTouch>,
     pub touch_events: Vec<wl_touch::Event>,
     pub layer_shell: Option<ZwlrLayerShellV1>,
+    scale_manager: Option<WpFractionalScaleManagerV1>,
+    scale_events: Vec<(WlSurface, u32)>,
     pub layer_configures: Vec<(ZwlrLayerSurfaceV1, u32, u32, u32)>,
     pub output: Option<WlOutput>,
     pub outputs: Vec<WlOutput>,
@@ -448,6 +463,7 @@ impl Dispatch<WlRegistry, ()> for TestClientState {
                 "zxdg_decoration_manager_v1" => state.decoration_manager = Some(registry.bind(name, 1, qh, ())),
                 "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
                 "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
+                "wp_fractional_scale_manager_v1" => state.scale_manager = Some(registry.bind(name, 1, qh, ())),
                 "wl_output" => {
                     let output: WlOutput = registry.bind(name, version.min(4), qh, ());
                     state.output = Some(output.clone());
@@ -695,6 +711,16 @@ impl Dispatch<XdgToplevel, ()> for TestClientState {
 delegate_noop!(TestClientState: ignore XdgActivationV1);
 delegate_noop!(TestClientState: ignore ZwlrLayerShellV1);
 delegate_noop!(TestClientState: ignore WlOutput);
+delegate_noop!(TestClientState: ignore WpFractionalScaleManagerV1);
+impl Dispatch<WpFractionalScaleV1, WlSurface> for TestClientState {
+    fn event(state: &mut Self, _: &WpFractionalScaleV1, event: wp_fractional_scale_v1::Event,
+             surface: &WlSurface, _: &Connection, _: &QueueHandle<Self>) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            state.scale_events.push((surface.clone(), scale));
+        }
+    }
+}
+
 delegate_noop!(TestClientState: ignore ExtSessionLockManagerV1);
 
 impl Dispatch<XdgActivationTokenV1, ()> for TestClientState {

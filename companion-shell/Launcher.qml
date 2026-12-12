@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Templates as T
 import QtQuick.Layouts
 import Quickshell
 import "app-icons" as Artwork
@@ -11,6 +12,8 @@ import "SemanticKeys.js" as SemanticKeys
 import "LauncherShelf.js" as Shelf
 import "DockEntries.js" as DockIdentity
 import "launcher-catalog" as Catalog
+import "ThemeCatalog.js" as ThemeCatalog
+import "motion.js" as Motion
 import "FavoriteFolderLogic.js" as Folders
 import "ScopedFileSearch.js" as Scoped
 import "RecentFileView.js" as FileView
@@ -22,6 +25,7 @@ ColumnLayout {
     id: library
     required property var stateModel
     readonly property var theme: stateModel.theme
+    readonly property real controlCurve: ThemeCatalog.controlRadius(theme)
     property bool motionReady: false
     readonly property bool enteringSpatial: launcherMotion.spatial
         && (launcherMotion.entryX !== 0 || launcherMotion.entryY !== 0 || launcherMotion.entryScale !== 1)
@@ -147,6 +151,7 @@ ColumnLayout {
     readonly property bool favoritesAvailable: typeof stateModel.openFavoriteFolder === "function"
     readonly property var searchContext: {
         if (searchScope !== "") return {scope: searchScope, query: searchScope === "folder" ? search.text : search.text.trim()};
+        if (!search.text.length) return {scope: "", query: ""};
         // Typed prefixes and commands from other shell surfaces remain valid.
         const candidates = [
             ["settings", Logic.settingQuery(search.text)],
@@ -208,8 +213,10 @@ ColumnLayout {
     onScopedRootsChanged: if (motionReady) resetScopedSearch()
     readonly property bool navigationSearching: settingsSearching || fileSearching || recentSearching || windowSearching || scopedSearching
     onRecentQueryChanged: if (motionReady) resetRecentSearch()
-    readonly property var ranking: navigationSearching ? [] : Catalog.LauncherCatalog.ranker(search.text, searching ? "" : category)
-    readonly property var entries: ranking.map(result => result.entry)
+    readonly property var appResults: navigationSearching ? null
+        : Catalog.LauncherCatalog.ranker.view(searching ? search.text : "", searching ? "" : category)
+    readonly property var ranking: appResults ? appResults.ranking : []
+    readonly property var entries: appResults ? appResults.entries : []
     // The best app is named exactly or by its beginning ("li" → LibreOffice).
     readonly property bool strongApp: searching && ranking.length > 0 && ranking[0].tier <= 1
     readonly property string categoryName: (categories.find(option => option[0] === category) || categories[0])[1]
@@ -256,10 +263,7 @@ ColumnLayout {
         queueAppearance();
         Qt.callLater(() => {
             const chip = categoryButtons.itemAt(index);
-            if (!chip) return;
-            filterStrip.contentX = Math.max(0, Math.min(filterStrip.contentWidth - filterStrip.width,
-                chip.x < filterStrip.contentX ? chip.x : chip.x + chip.width > filterStrip.contentX + filterStrip.width
-                ? chip.x + chip.width - filterStrip.width : filterStrip.contentX));
+            if (chip && index === library.categoryIndex) filterStrip.reveal(chip);
         });
     }
     function openAppMenu(entry, source, keyboard) {
@@ -347,12 +351,7 @@ ColumnLayout {
         if (accepted === false) return false;
         return true;
     }
-    readonly property var recents: {
-        if (!recentRecording) return [];
-        const lookup = Object.create(null);
-        for (const record of searchIndex) lookup[record.entry.id] = record.entry;
-        return library.recentIds.map(id => lookup[id]).filter(Boolean);
-    }
+    readonly property var recents: recentRecording ? Catalog.LauncherCatalog.ranker.recents(recentIds) : []
     // Recents and pins are edited from the newest requested list (Config's
     // editingOptions), so two quick launches or pins never drop the first one.
     function savedList(key) {
@@ -360,6 +359,17 @@ ColumnLayout {
         return Array.isArray(options[key]) ? options[key] : [];
     }
     readonly property bool browsing: category === "" && !searching
+    readonly property bool showingRecents: browsing && recents.length > 0
+    readonly property bool shortView: height < 520
+    // Reserve two lines even when Hangul comes from a taller fallback face.
+    FontMetrics {
+        id: nameMetrics
+        font.family: library.theme.fontFamily
+        font.pixelSize: library.theme.typeScale.control
+        font.weight: Font.Medium
+        font.variableAxes: library.theme.fontAxes(Font.Medium)
+    }
+    readonly property int nameHeight: Math.ceil(Math.max(nameMetrics.height, theme.typeScale.control * 1.5)) * 2
     readonly property bool hasBrightness: !!stateModel.device && typeof stateModel.device.brightness === "number"
         && Number.isFinite(stateModel.device.brightness)
     // Match the existing control center's live/fallback availability; never
@@ -513,6 +523,8 @@ ColumnLayout {
         }
         const typed = search.text.trim().toLocaleLowerCase();
         if (typed.length === 0) return [];
+        const wallpaper = Logic.wallpaperNavigation(typed, settingFeatures);
+        if (wallpaper) return [settingAction(wallpaper)];
         const quietSetting = Logic.doNotDisturbNavigation(typed, settingFeatures);
         if (quietSetting) return [settingAction(quietSetting)];
         if (stateModel.standaloneMode === true && ["최근 파일", "recent files", "recent file"].includes(Logic.normalized(typed)))
@@ -1054,9 +1066,10 @@ ColumnLayout {
         const rows = resultRows();
         if (index < 0) search.forceActiveFocus(Qt.TabFocusReason);
         else if (index < rows.length) rows[index].forceActiveFocus(Qt.TabFocusReason);
+        else if (showingRecents) recentScroll.focusAt(0);
         else if (grid.count > 0) focusEntry(0);
         else if (settingRows.length > 0) focusSettingRow(0);
-        else if (noResults) clearSearchButton.forceActiveFocus(Qt.TabFocusReason);
+        else if (noResults && emptyResults.item) emptyResults.item.focusFirstAction();
     }
     function focusSettingRow(index) {
         cancelGridFocus();
@@ -1203,6 +1216,190 @@ ColumnLayout {
         dragging: busy || view.dragging
         onLockStarted: view.cancelFlick()
     }
+    component BrowseStrip: Flickable {
+        id: strip
+        required property Repeater buttons
+        // Leave room inside the clip for the outer PressSurface focus ring.
+        readonly property int gutter: Design.spacing[0]
+        contentWidth: buttons.parent.implicitWidth + 2 * gutter
+        contentHeight: height
+        flickableDirection: Flickable.HorizontalFlick
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+        HoldLock { id: hold; view: strip }
+        readonly property int interactionLocks: hold.count
+        function acquireScrollLock(immediate) { return hold.acquire(immediate); }
+        function releaseScrollLock(token) { hold.release(token); }
+        interactive: !hold.locked
+        function reveal(item) {
+            const left = item.x;
+            const right = left + item.width + 2 * gutter;
+            const next = left < contentX ? left : Math.max(contentX, right - width);
+            contentX = Math.max(0, Math.min(contentWidth - width, next));
+        }
+        function focusAt(index) {
+            const item = buttons.itemAt(Math.max(0, Math.min(index, buttons.count - 1)));
+            if (item && item.visible && item.enabled) item.forceActiveFocus(Qt.TabFocusReason);
+        }
+        function navigate(event, index) {
+            if (event.modifiers !== Qt.NoModifier) return false;
+            if (event.key === Qt.Key_Home) focusAt(0);
+            else if (event.key === Qt.Key_End) focusAt(buttons.count - 1);
+            else if (event.key === Qt.Key_Left) focusAt(index - 1);
+            else if (event.key === Qt.Key_Right) focusAt(index + 1);
+            else return false;
+            event.accepted = true;
+            return true;
+        }
+    }
+    component SectionTitle: Text {
+        Layout.fillWidth: true
+        color: library.theme.ink
+        font.family: library.theme.fontFamily
+        font.variableAxes: library.theme.fontAxes(Font.DemiBold)
+        font.pixelSize: library.theme.typeScale.body
+        font.weight: Font.DemiBold
+        wrapMode: Text.Wrap
+        Accessible.role: Accessible.Heading
+    }
+    component AppName: Text {
+        horizontalAlignment: Text.AlignHCenter
+        textFormat: Text.PlainText
+        font.family: library.theme.fontFamily
+        font.variableAxes: library.theme.fontAxes(Font.Medium)
+        font.pixelSize: library.theme.typeScale.control
+        font.weight: Font.Medium
+        elide: Text.ElideRight
+        maximumLineCount: 2
+        wrapMode: Text.Wrap
+        Accessible.ignored: true
+    }
+    component RunningMark: Rectangle {
+        width: Design.spacing[3]
+        height: Design.spacing[0]
+        radius: height / 2
+        color: library.theme.berry
+        Accessible.ignored: true
+    }
+    // These faces are always clear at rest. Their material is the serving
+    // plate, so they never need a canvas, shadow or opaque control rims.
+    // Keep PointerPull on the fixed hit target even before the first press.
+    component TileFace: Rectangle {
+        id: face
+        required property T.Button control
+        property bool selected: false
+        property real curve: library.theme.radius
+        readonly property bool held: control.down || pull.tracking
+        readonly property bool painting: visible && enabled && Window.visibility !== Window.Hidden
+            && Window.visibility !== Window.Minimized
+        readonly property alias motion: pull.controlMotion
+        readonly property alias motionSignature: pull.motionSignature
+        readonly property bool spatial: painting && motion.spatial
+        readonly property color foreground: selected && !held && !control.visualFocus ? library.theme.berry : library.theme.ink
+        readonly property color fill: held || control.visualFocus ? library.theme.pressed
+            : selected ? library.theme.tint : control.hovered ? library.theme.hover : "transparent"
+        radius: Math.max(0, Math.min(curve, width / 2, height / 2))
+        color: fill
+        antialiasing: true
+        border.width: library.theme.highContrast ? 2 : 0
+        border.color: library.theme.stroke || library.theme.berry
+        PointerPull {
+            id: pull
+            objectName: "pressPointerPull"
+            control: face.control
+            theme: library.theme
+            pressed: face.control.down
+        }
+        property bool snapping: false
+        function settle() {
+            if (!pull || !ripple) return;
+            ripple.stop();
+            snapping = true;
+            pressure = Qt.binding(() => face.spatial && face.held ? 1 : 0);
+            hover = Qt.binding(() => face.spatial && face.control.hovered && !face.held ? 1 : 0);
+            color = Qt.binding(() => face.fill);
+            snapping = false;
+        }
+        onMotionSignatureChanged: settle()
+        onPaintingChanged: if (!painting) settle()
+        property real pressure: spatial && held ? 1 : 0
+        property real hover: spatial && control.hovered && !held ? 1 : 0
+        Behavior on color {
+            enabled: face.painting && face.motion.enabled && !face.snapping
+            ColorAnimation { duration: face.held ? face.motion.times.press : face.motion.times.fade }
+        }
+        Behavior on pressure {
+            enabled: face.spatial && !face.snapping
+            NumberAnimation {
+                duration: face.held ? face.motion.times.press : face.motion.times.release
+                easing.bezierCurve: face.motion.bezierCurve(face.held ? "press" : "release")
+            }
+        }
+        Behavior on hover {
+            enabled: face.spatial && !face.snapping
+            NumberAnimation {
+                duration: face.control.hovered ? face.motion.times.press : face.motion.times.release
+                easing.bezierCurve: face.motion.bezierCurve(face.control.hovered ? "press" : "release")
+            }
+        }
+        readonly property var pose: spatial && !pull.suppressed && (pressure !== 0 || hover !== 0)
+            ? Motion.pressResponsePose(library.theme.pressResponse, motion.stretch, pressure, hover) : null
+        readonly property real responseRotation: pose ? pose.rotation : 0
+        readonly property real depth: pose ? pressure * motion.pressDepth + pose.lift : 0
+        readonly property real limit: depth || pull.activeMotion
+            ? 6 / Math.max(6, Math.hypot(pull.offset.x, depth + pull.offset.y)) : 1
+        readonly property real contentOffsetX: spatial ? pull.offset.x * limit : 0
+        readonly property real contentOffset: spatial ? (depth + pull.offset.y) * limit : 0
+        transform: [
+            Translate { x: face.contentOffsetX; y: face.contentOffset },
+            Scale {
+                origin.x: face.width / 2; origin.y: face.height / 2
+                xScale: face.pose ? face.pose.scaleX : 1
+                yScale: face.pose ? face.pose.scaleY : 1
+            },
+            Rotation { origin.x: face.width / 2; origin.y: face.height / 2; angle: face.responseRotation }
+        ]
+        readonly property bool rippleAllowed: spatial && !pull.suppressed && motion.resolved.pressRipple > 0
+            && !library.theme.highContrast && !library.theme.reduceTransparency
+            && (library.theme.effectiveGraphicsQuality || library.theme.graphicsQuality) !== "simple"
+        readonly property bool rippleRunning: ripple.running
+        property real phase: 1
+        onHeldChanged: if (held && rippleAllowed) ripple.restart()
+        onRippleAllowedChanged: if (!rippleAllowed && ripple) ripple.stop()
+        NumberAnimation {
+            id: ripple
+            target: face; property: "phase"; from: 0; to: 1
+            duration: Math.max(1, face.motion.times.release)
+        }
+        Loader {
+            active: face.rippleRunning
+            sourceComponent: Rectangle {
+                objectName: "pressRippleRing"
+                readonly property var envelope: Motion.rippleEnvelope(face.width, face.height, face.radius,
+                    pull.contactPosition.x, pull.contactPosition.y)
+                readonly property var wave: Motion.rippleFromEnvelope(envelope, face.phase, face.motion.resolved.pressRipple)
+                x: wave.x - radius
+                y: wave.y - radius
+                width: 2 * wave.radius
+                height: width
+                radius: width / 2
+                color: "transparent"
+                border.width: Math.min(2, radius)
+                border.color: library.theme.pressRippleColor || face.foreground
+                opacity: wave.opacity
+            }
+        }
+        Rectangle {
+            objectName: "pressFocusRing"
+            visible: face.control.visualFocus
+            anchors.fill: parent
+            anchors.margins: -3
+            radius: face.radius + 3
+            color: "transparent"
+            border.width: library.theme.highContrast ? 3 : 2
+            border.color: library.theme.berry
+        }
+    }
     component EnterRing: Rectangle {
         objectName: "enterRing"
         anchors.fill: parent
@@ -1223,7 +1420,7 @@ ColumnLayout {
         Layout.preferredHeight: 14
         Accessible.ignored: true
     }
-    component ResultRow: Button {
+    component ResultRow: T.Button {
         id: act
         required property var modelData
         required property int index
@@ -1245,7 +1442,7 @@ ColumnLayout {
             hovered: act.hovered
             selected: act.enterTarget
             keyboardFocus: act.visualFocus
-            curve: 20
+            curve: library.controlCurve
             EnterRing { visible: act.enterTarget }
         }
         contentItem: RowLayout {
@@ -1317,7 +1514,7 @@ ColumnLayout {
         font.variableAxes: library.theme.fontAxes(Font.Normal)
         font.pixelSize: library.theme.typeScale.control
         background: Rectangle {
-            radius: 12
+            radius: Math.max(0, appMenu.background.radius - appMenu.padding)
             color: actionItem.down || actionItem.highlighted ? library.theme.pressed : "transparent"
         }
         contentItem: Text {
@@ -1351,11 +1548,11 @@ ColumnLayout {
         function rest() { menuPose.settle(); }
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         background: Rectangle {
-            radius: 20
+            radius: library.theme.radius
             color: library.theme.paper
             border.width: 1
             border.color: library.theme.stroke
-            SurfaceShadow { anchors.fill: parent; z: -1; dark: library.theme.isDark; cornerRadius: 20 }
+            SurfaceShadow { anchors.fill: parent; z: -1; dark: library.theme.isDark; cornerRadius: parent.radius }
         }
         // Hold the native popup through the shared finite exit. The
         // controller settles immediately on a recipe/accessibility change.
@@ -1434,7 +1631,7 @@ ColumnLayout {
     }
     RowLayout {
         id: searchToolbar
-        readonly property bool compact: library.width < 400
+        readonly property bool compact: library.width < 296 + 10 * library.theme.typeScale.body
         Layout.fillWidth: true
         spacing: searchToolbar.compact ? Design.spacing[0] : Design.spacing[1]
         TextField {
@@ -1444,7 +1641,7 @@ ColumnLayout {
             Layout.minimumWidth: 0
             Layout.preferredHeight: Design.touchTarget + Design.spacing[1]
             leftPadding: searchToolbar.compact ? Design.spacing[2] : Design.spacing[5] + Design.spacing[2]
-            rightPadding: Design.touchTarget + Design.spacing[0]
+            rightPadding: text.length ? Design.touchTarget + Design.spacing[0] : Design.spacing[2]
             placeholderText: library.selectedScope.hint
             maximumLength: 120
             Accessible.name: library.activeScope === "" ? "앱 검색" : library.selectedScope.label + " 검색"
@@ -1494,8 +1691,8 @@ ColumnLayout {
                     library.stateModel.initialQuery = "";
                 }
             }
-            // Down walks the results in the order they are shown: the calculator
-            // answer, the shell actions, then the app grid.
+            // Down reaches the first visible result, including recent apps
+            // when browsing. Composition still belongs to the input method.
             Keys.onDownPressed: event => {
                 if (inputMethodComposing) { event.accepted = false; return; }
                 library.focusResult(0);
@@ -1614,25 +1811,17 @@ ColumnLayout {
         font.variableAxes: library.theme.fontAxes(Font.Normal)
         font.pixelSize: library.theme.typeScale.caption
     }
-    Flickable {
+    BrowseStrip {
         id: filterStrip
         objectName: "categoryStrip"
         visible: !library.searching
         Layout.fillWidth: true
         Layout.preferredHeight: 58
-        contentWidth: filters.implicitWidth
-        contentHeight: height
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        HoldLock { id: filterHold; view: filterStrip }
-        readonly property int interactionLocks: filterHold.count
-        function acquireScrollLock(immediate) { return filterHold.acquire(immediate); }
-        function releaseScrollLock(token) { filterHold.release(token); }
-        interactive: !filterHold.locked
+        buttons: categoryButtons
         Row {
-            id: filters
-            y: 2
-            spacing: 4
+            x: filterStrip.gutter
+            y: filterStrip.gutter
+            spacing: Design.spacing[0]
             Repeater {
                 id: categoryButtons
                 model: library.categories
@@ -1646,11 +1835,11 @@ ColumnLayout {
                     Accessible.checkable: true
                     Accessible.checked: accent
                     plain: true
-                    curve: height / 2
-                    onActiveFocusChanged: if (activeFocus) {
-                        if (x < filterStrip.contentX) filterStrip.contentX = x;
-                        else if (x + width > filterStrip.contentX + filterStrip.width)
-                            filterStrip.contentX = x + width - filterStrip.width;
+                    onActiveFocusChanged: if (activeFocus) filterStrip.reveal(this)
+                    Keys.onUpPressed: search.forceActiveFocus(Qt.TabFocusReason)
+                    Keys.onDownPressed: library.focusResult(0)
+                    Keys.onPressed: event => {
+                        if (!filterStrip.navigate(event, index)) handleActivationKey(event);
                     }
                     onClicked: {
                         library.chooseCategory(index, index > library.categoryIndex ? 1 : -1);
@@ -1685,7 +1874,7 @@ ColumnLayout {
             hovered: sum.hovered
             selected: library.showEnterTarget && library.enterTarget === "answer"
             keyboardFocus: sum.visualFocus
-            curve: 24
+            curve: library.controlCurve
             EnterRing { visible: sumFace.selected }
         }
         contentItem: RowLayout {
@@ -1756,13 +1945,16 @@ ColumnLayout {
         font.pixelSize: library.theme.typeScale.caption
         Accessible.role: Accessible.StaticText
     }
-    TouchButton {
-        objectName: "launcherRecentRetry"
-        theme: library.theme
+    Loader {
         Layout.fillWidth: true
-        visible: library.recentSearching && library.recentFailed && !library.recentSearchBusy
-        text: "다시 검색"
-        onClicked: library.resetRecentSearch()
+        active: library.recentSearching && library.recentFailed && !library.recentSearchBusy
+        visible: active
+        sourceComponent: TouchButton {
+            objectName: "launcherRecentRetry"
+            theme: library.theme
+            text: "다시 검색"
+            onClicked: library.resetRecentSearch()
+        }
     }
     ToolLabel {
         objectName: "launcherScopedStatus"
@@ -1775,13 +1967,16 @@ ColumnLayout {
             : "등록한 폴더 안에서만 검색합니다. 검색어 입력 후 Enter를 누르세요. 파일은 포함 폴더로 엽니다. 작업 버튼으로 경로 복사나 미리보기를 선택하세요.")
         Accessible.role: Accessible.StaticText
     }
-    TouchButton {
-        objectName: "launcherScopedRetry"
-        theme: library.theme
+    Loader {
         Layout.fillWidth: true
-        visible: library.scopedSearching && library.scopedRows.length > 0 && !library.scopedBusy
-        text: "다시 검색"
-        onClicked: library.startScopedSearch(library.scopedGeneration, library.scopedQuery)
+        active: library.scopedSearching && library.scopedRows.length > 0 && !library.scopedBusy
+        visible: active
+        sourceComponent: TouchButton {
+            objectName: "launcherScopedRetry"
+            theme: library.theme
+            text: "다시 검색"
+            onClicked: library.startScopedSearch(library.scopedGeneration, library.scopedQuery)
+        }
     }
     // Browsing settings, file places or recent files can list more rows than fit.
     Flickable {
@@ -1818,7 +2013,7 @@ ColumnLayout {
                     required property int index
                     property alias primary: actionRow
                     readonly property var scopedRow: modelData.scopedRow ?? null
-                    readonly property bool expanded: Scoped.sameTarget(library.scopedActionRow, scopedRow)
+                    readonly property bool expanded: !!scopedRow && Scoped.sameTarget(library.scopedActionRow, scopedRow)
                     Layout.fillWidth: true
                     spacing: 4
                     function revealControl(control) {
@@ -1843,15 +2038,19 @@ ColumnLayout {
                             Keys.onUpPressed: library.focusResult(library.resultRows().indexOf(actionRow) - 1)
                             Keys.onDownPressed: library.focusResult(library.resultRows().indexOf(actionRow) + 1)
                             Keys.onRightPressed: event => {
-                                if (quickToggle.visible) quickToggle.forceActiveFocus(Qt.TabFocusReason);
+                                if (quickToggle.item) quickToggle.item.forceActiveFocus(Qt.TabFocusReason);
                                 else event.accepted = false;
                             }
                             onActiveFocusChanged: if (activeFocus) actionItem.revealControl(actionRow)
                         }
-                        TouchButton {
+                        Loader {
                             id: quickToggle
+                            active: !!actionItem.scopedRow
+                            visible: active
+                            Layout.minimumWidth: Design.touchTarget
+                            Layout.minimumHeight: Design.touchTarget
+                            sourceComponent: TouchButton {
                             objectName: "launcherScopedActions-" + actionItem.index
-                            visible: !!actionItem.scopedRow
                             theme: library.theme
                             text: actionItem.expanded ? "닫기" : "작업"
                             label: actionItem.scopedRow ? actionItem.modelData.label + " " + text : text
@@ -1868,13 +2067,16 @@ ColumnLayout {
                                 if (actionItem.expanded) library.closeScopedActions();
                                 else event.accepted = false;
                             }
-                            onActiveFocusChanged: if (activeFocus) actionItem.revealControl(quickToggle)
+                            onActiveFocusChanged: if (activeFocus) actionItem.revealControl(this)
+                            }
                         }
                     }
-                    ColumnLayout {
-                        id: quickPanel
+                    Loader {
                         Layout.fillWidth: true
-                        visible: actionItem.expanded
+                        active: actionItem.expanded
+                        visible: active
+                        sourceComponent: ColumnLayout {
+                        id: quickPanel
                         spacing: 4
                         readonly property var preview: actionItem.expanded ? library.scopedPreview : null
                         ToolLabel {
@@ -1909,8 +2111,8 @@ ColumnLayout {
                                         library.runScopedQuick(modelData.kind,chosen.row,chosen.epoch);
                                     }
                                     Keys.onEscapePressed: {
+                                        if (quickToggle.item) quickToggle.item.forceActiveFocus(Qt.TabFocusReason);
                                         library.closeScopedActions();
-                                        quickToggle.forceActiveFocus(Qt.TabFocusReason);
                                     }
                                     onActiveFocusChanged: if (activeFocus) actionItem.revealControl(quickAction)
                                 }
@@ -1960,107 +2162,127 @@ ColumnLayout {
                             text: "미리보기를 표시하지 못했습니다. 포함 폴더에서 확인하세요."
                             Accessible.role: Accessible.AlertMessage
                         }
+                        }
                     }
                 }
             }
         }
     }
-    ColumnLayout {
+    MaterialSurface {
         Layout.fillWidth: true
         visible: library.browsing
-        spacing: 8
-        Templates.InlineConfirmBar {
-            id: recentConfirm
-            objectName: "recentAppsConfirmation"
-            Layout.minimumHeight: implicitHeight
-            theme: library.theme
-            timeoutMs: 10000
-            message: library.recentDisableRequested
-                ? "최근 앱 기록을 끄고 기존 기록을 지웁니다."
-                : "최근 앱 기록 " + (library.recentClearTarget ? library.recentClearTarget.length : 0) + "개를 지웁니다."
-            confirmText: library.recentDisableRequested ? "기록 끄기" : "지우기"
-            onCanceled: library.recentClearTarget = null
-            onConfirmed: library.applyRecentClear()
-            Text {
-                Layout.fillWidth: true
-                Layout.leftMargin: 4
-                text: library.recentRecording ? "최근 앱" : "최근 앱 기록 꺼짐"
-                color: library.theme.secondary
-                font.family: library.theme.fontFamily
-                font.variableAxes: library.theme.fontAxes(Font.Normal)
-                font.pixelSize: library.theme.typeScale.caption + 1
-                wrapMode: Text.Wrap
-                Accessible.role: Accessible.Heading
-            }
-            TouchButton {
-                objectName: "recentAppsClear"
+        implicitHeight: recentContent.implicitHeight + (library.showingRecents ? Design.spacing[2] : 0)
+        theme: library.theme
+        surfaceRole: "card"
+        decorative: false
+        glassEdge: library.showingRecents
+        preserveContentColor: !library.showingRecents
+        color: library.showingRecents ? library.theme.card : "transparent"
+        id: recentTray
+        radius: library.theme.radius
+        ColumnLayout {
+            id: recentContent
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: Design.spacing[1]
+            anchors.rightMargin: Design.spacing[1]
+            anchors.topMargin: library.showingRecents ? Design.spacing[0] : 0
+            spacing: 0
+            Templates.InlineConfirmBar {
+                id: recentConfirm
+                objectName: "recentAppsConfirmation"
+                Layout.minimumHeight: implicitHeight
                 theme: library.theme
-                plain: true
-                visible: library.recentRecording && library.recentIds.length > 0
-                enabled: library.recentHistoryWritable
-                text: "지우기"
-                label: "최근 앱 기록 모두 지우기"
-                onClicked: library.requestRecentClear(false,this)
-            }
-            TouchButton {
-                objectName: "recentAppsRecording"
-                theme: library.theme
-                plain: true
-                enabled: library.recentHistoryWritable
-                text: library.recentRecording ? "기록 끄기" : "기록 켜기"
-                label: library.recentRecording ? "최근 앱 기록 끄기" : "최근 앱 기록 켜기"
-                onClicked: {
-                    if (library.recentRecording) library.requestRecentClear(true,this);
-                    else library.theme.setOption("recentAppsRecording",true);
+                timeoutMs: 10000
+                message: library.recentDisableRequested
+                    ? "최근 앱 기록을 끄고 기존 기록을 지웁니다."
+                    : "최근 앱 기록 " + (library.recentClearTarget ? library.recentClearTarget.length : 0) + "개를 지웁니다."
+                confirmText: library.recentDisableRequested ? "기록 끄기" : "지우기"
+                onCanceled: library.recentClearTarget = null
+                onConfirmed: library.applyRecentClear()
+                SectionTitle {
+                    objectName: "recentSectionTitle"
+                    Layout.leftMargin: Design.spacing[1]
+                    text: library.showingRecents ? qsTr("최근 앱") : qsTr("전체 앱")
+                }
+                TouchButton {
+                    objectName: "recentAppsClear"
+                    theme: library.theme
+                    plain: true
+                    visible: library.recentRecording && library.recentIds.length > 0
+                    enabled: library.recentHistoryWritable
+                    text: "지우기"
+                    label: "최근 앱 기록 모두 지우기"
+                    onClicked: library.requestRecentClear(false,this)
+                }
+                TouchButton {
+                    objectName: "recentAppsRecording"
+                    theme: library.theme
+                    plain: true
+                    enabled: library.recentHistoryWritable
+                    text: library.showingRecents ? qsTr("기록 끄기") : label
+                    label: library.recentRecording ? "최근 앱 기록 끄기" : "최근 앱 기록 켜기"
+                    onClicked: {
+                        if (library.recentRecording) library.requestRecentClear(true,this);
+                        else library.theme.setOption("recentAppsRecording",true);
+                    }
                 }
             }
-        }
-        Rectangle {
-            Layout.fillWidth: true
-            visible: library.recents.length > 0
-            implicitHeight: 104
-            radius: 24
-            color: library.theme.card
-            Flickable {
+            BrowseStrip {
                 id: recentScroll
                 objectName: "recentAppsScroll"
-                anchors.fill: parent
-                anchors.margins: 8
-                contentWidth: recentRow.implicitWidth
-                contentHeight: height
-                flickableDirection: Flickable.HorizontalFlick
-                boundsBehavior: Flickable.StopAtBounds
-                clip: true
-                HoldLock { id: recentHold; view: recentScroll }
-                readonly property int interactionLocks: recentHold.count
-                function acquireScrollLock(immediate) { return recentHold.acquire(immediate); }
-                function releaseScrollLock(token) { recentHold.release(token); }
-                interactive: !recentHold.locked
+                visible: library.showingRecents
+                Layout.fillWidth: true
+                Layout.preferredHeight: library.shortView ? Math.max(64, library.nameHeight + 16)
+                    : 80 + library.nameHeight
+                buttons: recentButtons
+                readonly property int tileWidth: {
+                    const count = Math.max(1, recentButtons.count);
+                    const available = width - 2 * gutter - (count - 1) * recentRow.spacing;
+                    const minimum = library.shortView ? 148 : Math.max(88, 6 * library.theme.typeScale.control);
+                    return Math.max(minimum, Math.min(library.shortView ? 200 : 160, Math.floor(available / count)));
+                }
+                property int lastFocused: 0
+                function revealFocused() {
+                    const item = recentButtons.itemAt(lastFocused);
+                    if (item && item.visualFocus) reveal(item);
+                }
+                onWidthChanged: revealFocused()
                 ScrollIndicator.horizontal: ScrollIndicator {}
                 Row {
                     id: recentRow
-                    height: recentScroll.height
-                    spacing: 4
+                    // Short mode changes tile widths before the row updates their positions.
+                    onPositioningComplete: recentScroll.revealFocused()
+                    x: recentScroll.gutter
+                    y: recentScroll.gutter
+                    height: recentScroll.height - 2 * recentScroll.gutter
+                    spacing: Design.spacing[1]
                     Repeater {
+                        id: recentButtons
                         model: library.recents
-                        Button {
+                        T.Button {
                             id: recent
                             required property var modelData
                             required property int index
+                            readonly property bool running: library.runningId(modelData) !== ""
                             objectName: "recentApp-" + index
-                            width: Math.max(88, Math.min(148, Math.floor(recentScroll.width / Math.max(1, library.recents.length))))
-                            height: parent.height
-                            padding: 4
+                            width: recentScroll.tileWidth
+                            height: recentRow.height
+                            padding: Design.spacing[0]
                             focusPolicy: Qt.StrongFocus
                             Accessible.name: modelData.name
-                            Accessible.description: "길게 누르면 앱 메뉴를 엽니다."
+                            Accessible.description: (running ? qsTr("실행 중. ") : "") + qsTr("길게 누르면 앱 메뉴를 엽니다.")
                             onClicked: library.launch(modelData)
                             onPressAndHold: library.openAppMenu(modelData, recent, false)
+                            Keys.onUpPressed: search.forceActiveFocus(Qt.TabFocusReason)
+                            Keys.onDownPressed: library.focusEntry(0)
                             Keys.onMenuPressed: event => {
                                 if (!event.isAutoRepeat) library.openAppMenu(modelData, recent, true);
                             }
                             Keys.onPressed: event => {
                                 if (SemanticKeys.press(event, recent.enabled, () => recent.click())) return;
+                                if (recentScroll.navigate(event, index)) return;
                                 if (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier) {
                                     if (!event.isAutoRepeat) library.openAppMenu(modelData, recent, true);
                                     event.accepted = true;
@@ -2068,45 +2290,44 @@ ColumnLayout {
                             }
                             Keys.onReleased: event => SemanticKeys.release(event)
                             onActiveFocusChanged: if (activeFocus) {
-                                if (x < recentScroll.contentX) recentScroll.contentX = x;
-                                else if (x + width > recentScroll.contentX + recentScroll.width)
-                                    recentScroll.contentX = x + width - recentScroll.width;
+                                recentScroll.lastFocused = index;
+                                recentScroll.reveal(recent);
                             }
-                            background: PressSurface {
+                            background: TileFace {
                                 id: recentFace
-                                theme: library.theme
-                                pressed: recent.down
-                                hovered: recent.hovered
-                                keyboardFocus: recent.visualFocus
-                                baseColor: "transparent"
-                                curve: 16
+                                control: recent
+                                curve: Math.max(0, recentTray.radius - recentScroll.gutter - Design.spacing[0])
                             }
                             contentItem: Item {
                                 transform: Translate { x: recentFace.contentOffsetX; y: recentFace.contentOffset }
                                 Image {
                                     id: recentIcon
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    y: 4
-                                    width: 44
-                                    height: 44
+                                    objectName: "recentIcon-" + recent.index
+                                    x: library.shortView ? Design.spacing[1] : Math.round((parent.width - width) / 2)
+                                    y: library.shortView ? Math.round((parent.height - height) / 2) - 4 : 4
+                                    width: library.shortView ? 36 : Design.touchTarget
+                                    height: width
                                     sourceSize: Qt.size(64, 64)
                                     asynchronous: true
                                     fillMode: Image.PreserveAspectFit
                                     source: Artwork.AppIcons.source(recent.modelData, "", "application-x-executable")
                                 }
-                                Text {
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
+                                RunningMark {
+                                    objectName: "recentRunningMark-" + recent.index
+                                    visible: recent.running
+                                    anchors.horizontalCenter: recentIcon.horizontalCenter
                                     anchors.top: recentIcon.bottom
-                                    anchors.topMargin: 6
-                                    horizontalAlignment: Text.AlignHCenter
+                                    anchors.topMargin: 2
+                                }
+                                AppName {
+                                    objectName: "recentName-" + recent.index
+                                    x: library.shortView ? recentIcon.x + recentIcon.width + Design.spacing[2] : 0
+                                    y: library.shortView ? Math.round((parent.height - height) / 2)
+                                        : recentIcon.y + recentIcon.height + Design.spacing[2]
+                                    width: Math.max(0, parent.width - x)
+                                    horizontalAlignment: library.shortView ? Text.AlignLeft : Text.AlignHCenter
                                     text: recent.modelData.name
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideRight
                                     color: recentFace.foreground
-                                    font.family: library.theme.fontFamily
-                                    font.variableAxes: library.theme.fontAxes(Font.Normal)
-                                    font.pixelSize: library.theme.typeScale.caption + 1
                                 }
                             }
                         }
@@ -2114,6 +2335,12 @@ ColumnLayout {
                 }
             }
         }
+    }
+    SectionTitle {
+        objectName: "allAppsTitle"
+        visible: library.showingRecents && !library.shortView
+        Layout.leftMargin: Design.spacing[3]
+        text: qsTr("전체 앱")
     }
     RowLayout {
         objectName: "categoryEmptyRow"
@@ -2214,7 +2441,17 @@ ColumnLayout {
             readonly property int columns: Math.max(1, Math.floor(gridFrame.width / 148))
             cellWidth: Math.floor(width / columns)
             readonly property int remainder: Math.round(width - columns * cellWidth)
-            cellHeight: 136
+            cellHeight: Math.max(136, 100 + library.nameHeight)
+            // Keep one extra row ready for a flick regardless of Qt's platform default.
+            cacheBuffer: cellHeight
+            function pageIndex(index, direction) {
+                const column = index % columns;
+                const rows = Math.max(1, Math.floor(height / cellHeight));
+                const targetRow = Math.floor(index / columns) + direction * rows;
+                // The final row may not have an app in this column.
+                const lastRow = Math.floor((count - 1 - column) / columns);
+                return Math.max(0, Math.min(targetRow, lastRow)) * columns + column;
+            }
             model: library.entries
             onModelChanged: {
                 library.cancelGridFocus();
@@ -2274,11 +2511,12 @@ ColumnLayout {
                         }
                     }
                 }
-                Button {
+                T.Button {
                     id: tile
                     objectName: "appTile-" + cell.index
                     readonly property bool enterTarget: library.showEnterTarget && library.enterTarget === "app" && cell.index === 0
                     readonly property bool running: library.runningId(cell.modelData) !== ""
+                    readonly property bool pinned: library.isPinned(cell.modelData)
                     anchors.fill: parent
                     anchors.margins: 4
                     anchors.leftMargin: 4 + cell.leftAdjust
@@ -2300,7 +2538,8 @@ ColumnLayout {
                     Keys.onLeftPressed: library.focusEntry(cell.index + (grid.effectiveLayoutDirection === Qt.RightToLeft ? 1 : -1))
                     Keys.onRightPressed: library.focusEntry(cell.index + (grid.effectiveLayoutDirection === Qt.RightToLeft ? -1 : 1))
                     Keys.onUpPressed: {
-                        if (cell.index < grid.columns) library.focusResult(library.resultRows().length - 1);
+                        if (cell.index < grid.columns && library.showingRecents) recentScroll.focusAt(recentScroll.lastFocused);
+                        else if (cell.index < grid.columns) library.focusResult(library.resultRows().length - 1);
                         else library.focusEntry(cell.index - grid.columns);
                     }
                     Keys.onDownPressed: {
@@ -2316,7 +2555,13 @@ ColumnLayout {
                     }
                     Keys.onPressed: event => {
                         if (SemanticKeys.press(event, tile.enabled, () => tile.click())) return;
-                        if (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier) {
+                        if (event.modifiers === Qt.NoModifier && (event.key === Qt.Key_Home || event.key === Qt.Key_End)) {
+                            library.focusEntry(event.key === Qt.Key_Home ? 0 : grid.count - 1);
+                            event.accepted = true;
+                        } else if (event.modifiers === Qt.NoModifier && (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown)) {
+                            library.focusEntry(grid.pageIndex(cell.index, event.key === Qt.Key_PageUp ? -1 : 1));
+                            event.accepted = true;
+                        } else if (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier) {
                             if (!event.isAutoRepeat) library.openAppMenu(cell.modelData, tile, true);
                             event.accepted = true;
                         }
@@ -2324,20 +2569,15 @@ ColumnLayout {
                     Keys.onReleased: event => SemanticKeys.release(event)
                     Accessible.description: (library.enterTarget === "app" && cell.index === 0 ? "검색창에서 Enter로 엽니다. " : "")
                         + (tile.running ? "실행 중. " : "")
-                        + (library.isPinned(cell.modelData) ? "앱 바에 고정됨. " : "") + "길게 누르거나 메뉴 버튼을 눌러 앱 메뉴를 엽니다."
+                        + (tile.pinned ? "앱 바에 고정됨. " : "") + "길게 누르거나 메뉴 버튼을 눌러 앱 메뉴를 엽니다."
                     TapHandler {
                         acceptedButtons: Qt.RightButton
                         onTapped: library.openAppMenu(cell.modelData, tile, false)
                     }
-                    background: PressSurface {
+                    background: TileFace {
                         id: tileSurface
-                        theme: library.theme
-                        pressed: tile.down
-                        hovered: tile.hovered
+                        control: tile
                         selected: tile.enterTarget
-                        keyboardFocus: tile.visualFocus
-                        baseColor: "transparent"
-                        curve: 20
                         EnterRing { visible: tile.enterTarget }
                     }
                     contentItem: Item {
@@ -2380,7 +2620,7 @@ ColumnLayout {
                         }
                         Rectangle {
                             objectName: "appPinnedMark-" + cell.index
-                            visible: appIcon.width >= 32 && library.isPinned(cell.modelData)
+                            visible: appIcon.width >= 32 && tile.pinned
                             // Keep the pin away from the independent 48px menu.
                             x: Math.max(0, appIcon.x - 8)
                             y: appIcon.y - 6
@@ -2389,13 +2629,16 @@ ColumnLayout {
                             height: 22
                             radius: 11
                             color: library.theme.berry
-                            ShellGlyph {
+                            Loader {
                                 anchors.centerIn: parent
                                 width: 14
                                 height: 14
-                                theme: library.theme
-                                tone: library.theme.paper
-                                source: Qt.resolvedUrl("icons/pin.svg")
+                                active: visible
+                                sourceComponent: ShellGlyph {
+                                    theme: library.theme
+                                    tone: library.theme.paper
+                                    source: Qt.resolvedUrl("icons/pin.svg")
+                                }
                             }
                         }
                         Image {
@@ -2416,36 +2659,26 @@ ColumnLayout {
                             source: cell.modelData ? Artwork.AppIcons.source(cell.modelData, "", "application-x-executable") : ""
                             fillMode: Image.PreserveAspectFit
                         }
-                        Rectangle {
+                        RunningMark {
                             objectName: "appRunningMark-" + cell.index
                             visible: tile.running && appIcon.width >= 16
-                            x: appIcon.x + (appIcon.width - width) / 2
-                            y: appIcon.y + appIcon.height + 3
-                            width: 16
-                            height: 4
-                            radius: 2
-                            color: library.theme.berry
-                            Accessible.ignored: true
-                        }
-                        Text {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
+                            anchors.horizontalCenter: appIcon.horizontalCenter
                             anchors.top: appIcon.bottom
-                            anchors.topMargin: 10
-                            horizontalAlignment: Text.AlignHCenter
+                            anchors.topMargin: 2
+                        }
+                        AppName {
+                            objectName: "appName-" + cell.index
+                            // The menu reserves the upper right corner. Center the
+                            // name on the actual icon even in a narrow column.
+                            anchors.horizontalCenter: appIcon.horizontalCenter
+                            width: Math.min(parent.width, appIcon.x * 2 + appIcon.width)
+                            anchors.top: appIcon.bottom
+                            anchors.topMargin: Design.spacing[2]
                             text: cell.modelData ? cell.modelData.name : ""
-                            textFormat: Text.PlainText
                             color: tileSurface.foreground
-                            font.family: library.theme.fontFamily
-                            font.variableAxes: library.theme.fontAxes(Font.Medium)
-                            font.pixelSize: library.theme.typeScale.control
-                            font.weight: Font.Medium
-                            elide: Text.ElideRight
-                            maximumLineCount: 2
-                            wrapMode: Text.Wrap
                         }
                     }
-                    Button {
+                    T.Button {
                         id: options
                         objectName: "appOptions-" + cell.index
                         anchors.right: parent.right
@@ -2457,12 +2690,8 @@ ColumnLayout {
                         Accessible.name: (cell.modelData ? cell.modelData.name : "앱") + " 메뉴"
                         onPressed: library.settleAppearances()
                         onClicked: library.openAppMenu(cell.modelData, options, options.visualFocus)
-                        background: PressSurface {
-                            theme: library.theme
-                            pressed: options.down
-                            hovered: options.hovered
-                            keyboardFocus: options.visualFocus
-                            baseColor: "transparent"
+                        background: TileFace {
+                            control: options
                             curve: 24
                         }
                         contentItem: Text {
@@ -2471,18 +2700,27 @@ ColumnLayout {
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                             font.family: library.theme.fontFamily
-                            font.pixelSize: 24
+                            font.pixelSize: library.theme.typeScale.body + Design.spacing[0]
                             Accessible.ignored: true
                         }
                     }
                 }
             }
         }
-        Flickable {
-            id: emptyScroll
+        Loader {
+            id: emptyResults
             anchors.fill: parent
             visible: library.noResults
             z: 2
+            // Keep the same recovery controls across edits once a miss occurs.
+            active: false
+            onVisibleChanged: if (visible) active = true
+            sourceComponent: EmptyResults {}
+        }
+    }
+    component EmptyResults: Flickable {
+            id: emptyScroll
+            function focusFirstAction() { clearSearchButton.forceActiveFocus(Qt.TabFocusReason); }
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
@@ -2576,7 +2814,6 @@ ColumnLayout {
                     }
                 }
             }
-        }
     }
     ColumnLayout {
         objectName: "settingSuggestions"

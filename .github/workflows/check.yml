@@ -57,6 +57,7 @@ jobs:
         run: |
           python3 -B tests/test_security.py
           python3 -B tests/test_qml_visual_lookup.py
+          python3 -B tests/test_qml_fixture_paths.py
           python3 -B tests/test_qml_test_result.py
           python3 -B tests/test_sugar_evidence.py
           python3 -B tests/test_blur_capability.py
@@ -207,7 +208,9 @@ jobs:
       - name: Qt Quick 테스트 런타임 / Qt Quick test runtime
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libgl1 libegl1 qt6-shader-baker
+          # The VirtualKeyboard Components plugin also links libva-drm.so.2 and,
+          # through QtMultimedia, libpulse.so.0.
+          sudo apt-get install --no-install-recommends -y libgl1 libegl1 libva-drm2 libpulse0 qt6-shader-baker
           python3 -m venv "$RUNNER_TEMP/marshmallow-components-qt"
           # The IME composition suite needs the VirtualKeyboard addon, not
           # just the qmldir and plugin that can be present in Essentials.
@@ -215,16 +218,22 @@ jobs:
           "$RUNNER_TEMP/marshmallow-components-qt/bin/python" -B - <<'PY'
           from ctypes import CDLL
           from pathlib import Path
+          import subprocess
           from PySide6.QtCore import QLibraryInfo
           plugins = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath))
           qml = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.QmlImportsPath))
           context = plugins / "platforminputcontexts/libqtvirtualkeyboardplugin.so"
           keyboard = qml / "QtQuick/VirtualKeyboard/libqtvkbplugin.so"
+          components = qml / "QtQuick/VirtualKeyboard/Components/libqtvkbcomponentsplugin.so"
           assert (qml / "QtQuick/VirtualKeyboard/qmldir").is_file()
           # QtVirtualKeyboard is a native/QML module, not necessarily a Python binding.
           # Check the actual dynamic linker boundary, including transitive libraries.
-          for plugin in (context, keyboard):
+          for plugin in (context, keyboard, components):
               assert plugin.is_file(), plugin
+              # Name every missing library at once, not only the first one.
+              linked = subprocess.run(["ldd", str(plugin)], capture_output=True, text=True).stdout
+              missing = [line.strip() for line in linked.splitlines() if "not found" in line]
+              assert not missing, (plugin.name, missing)
               CDLL(str(plugin))
           PY
           echo "$RUNNER_TEMP/marshmallow-components-qt/bin" >> "$GITHUB_PATH"
@@ -317,6 +326,9 @@ jobs:
             echo "Native suite result: $?"
             QV4_FORCE_INTERPRETER=1 timeout --kill-after=5s 90s "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --native-backtrace
             echo "Interpreter suite result: $?"
+            # Whether collecting garbage in steps is what breaks the JIT's stack.
+            QV4_GC_TIMELIMIT=0 timeout --kill-after=5s 90s "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --native-backtrace
+            echo "Non-incremental GC suite result: $?"
           done <<< "$suites"
           # Also isolate the reported case when the log names one; a pass here
           # with a failing full-suite rerun points at stale state from earlier cases.

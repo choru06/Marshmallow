@@ -2,7 +2,7 @@
 
 ## AI 코딩 도구 / AI coding tools
 
-Codex·Claude Code·Antigravity가 함께 사용하는 프로젝트 스킬은 [스킬 안내](.agents/README.ko.md)에 있습니다. Qt/QML·모션·Rust·디버깅·검증 스킬 12개를 고정 버전으로 관리합니다. 프로젝트 기준은 [AGENTS.md](AGENTS.md)를 따르며, 스킬 파일과 연결 경로는 `python3 -B .agents/verify_skills.py`로 검사할 수 있습니다.
+Codex·Claude Code·Antigravity가 함께 사용하는 프로젝트 스킬은 [스킬 안내](.agents/README.ko.md)에 있습니다. Qt/QML·디자인·모션·Rust·디버깅·검증 스킬 13개를 고정 버전으로 관리합니다. 프로젝트 기준은 [AGENTS.md](AGENTS.md)를 따르며, 스킬 파일과 연결 경로는 `python3 -B .agents/verify_skills.py`로 검사할 수 있습니다.
 
 ## 로컬 검사 / Local checks
 
@@ -26,7 +26,7 @@ python3 -B tests/test_memo_input.py --require-runtime
 QT_QPA_PLATFORM=offscreen python3 -B tests/test_start_here_ui.py
 ```
 
-`shell_components.py`는 `tests/qml/tst_*.qml` 전체를 자동으로 찾습니다. 서로 다른 PR에서 같은 이름으로 만든 검사는 의도를 보존해 별도 파일로 남겨 주세요. 특정 회귀를 수정하는 동안에는 `--suite 이름`으로 좁혀 실행할 수 있으며, 최종 통합 후보에서는 전체 검사를 실행합니다. 런타임 탐색 실패, 실행된 테스트가 없음, QML 경고는 CI 실패로 처리합니다. Node 검사도 `tests/test_*.js` 전체를 실행해 기존 개인화·새 재질·설정 이전 검사가 함께 남도록 합니다.
+`shell_components.py`는 `tests/qml/tst_*.qml` 전체를 자동으로 찾습니다. 서로 다른 PR에서 같은 이름으로 만든 검사는 의도를 보존해 별도 파일로 남겨 주세요. 특정 회귀를 수정하는 동안에는 `--suite 이름`으로 좁혀 실행할 수 있으며, 최종 통합 후보에서는 전체 검사를 실행합니다. 각 검사는 별도 프로세스와 임시 폴더에서 돌기 때문에 기본적으로 사용 가능한 CPU 수만큼 동시에 실행하고, 결과는 검사 이름 순서대로 출력합니다. 순서대로 하나씩 돌리려면 `--jobs 1`을 쓰세요. 검사마다 `Suite time:` 줄로 걸린 시간을 남깁니다. 런타임 탐색 실패, 실행된 테스트가 없음, QML 경고는 CI 실패로 처리합니다. Node 검사도 `tests/test_*.js` 전체를 실행해 기존 개인화·새 재질·설정 이전 검사가 함께 남도록 합니다.
 
 기준 경로는 독립 세션(`companion-shell/standalone/`, Rust 데몬)입니다. Rust 데몬을 바꿨다면 CI(`.github/workflows/standalone-rust.yml`)와 같은 다음 검사를 실행하세요. 지원 Rust 버전은 `companion-shell/standalone/rust/Cargo.toml`의 `rust-version`을 따르며, 최신 예제 때문에 올리지 않습니다. 독립 세션의 실제 컴포지터 연결은 중첩 Hyprland 같은 가상 Wayland 세션이나 실기기에서 `sh companion-shell/standalone/start.sh --probe`로 확인하고, offscreen 검사와 구분해 보고합니다.
 
@@ -76,12 +76,24 @@ Qt 6 qmltestrunner가 없으면 별도 Python 가상 환경에 `PySide6-Essentia
 cargo test --locked --manifest-path compositor/Cargo.toml
 ```
 
+Quickshell(`qs`), `dbus-daemon`, PySide6가 있는 Linux에서는 독립 세션의 실제 셸과 계산기도 함께 확인할 수 있습니다. 아래 검사는 별도 홈과 세션 버스에서 두 개의 가상 출력을 만들고 각 독의 페이지, 창 이동, 전체 화면·최대화 복원, 작업 공간 전환과 종료를 확인합니다. 실기기 DRM·입력 장치 검사는 별도로 진행합니다.
+
+```sh
+cargo build --locked --manifest-path compositor/Cargo.toml
+cargo build --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --bin marshmallow-daemon
+MARSHMALLOW_COMPOSITOR_BIN="$PWD/compositor/target/debug/marshmallow-compositor" \
+MARSHMALLOW_DAEMON="$PWD/companion-shell/standalone/rust/target/debug/marshmallow-daemon" \
+python3 -B tests/shell_smoke.py --marshmallow-headless --require-runtime
+```
+
+공통 `CARGO_TARGET_DIR`을 사용한다면 두 실행 파일 경로를 그 디렉터리에 맞게 바꾸세요. 두 실행 파일이 `PATH`에 있으면 경로 지정은 생략할 수 있습니다.
+
 저장소의 GitHub Actions 워크플로우는 다음 **8개**입니다.
 
 | 워크플로우 | 주요 검사 대상 |
 | --- | --- |
 | `.github/workflows/check.yml` | 포털 D-Bus/픽커/캡처, 디자인 토큰 생성물, 보안·표면·시작 도구, 즐겨찾는 폴더 |
-| `.github/workflows/compositor.yml` | 전용 컴포지터(`compositor/`) 0단계 단위·headless 테스트 및 Rust MSRV 1.80.1 빌드 |
+| `.github/workflows/compositor.yml` | 전용 컴포지터(`compositor/`) 0단계 단위·headless 테스트, Rust MSRV 1.80.1 빌드, QEMU 게스트(virtio-gpu)의 네이티브 세션 KMS·VT·핫플러그 시험 |
 | `.github/workflows/everyday-tools.yml` | 독립 설치, 도구·날짜 계산(JS), 캡처·업데이트·doctor, 도구·날짜·캡처 Qt/QML UI |
 | `.github/workflows/mallow-ai-foundation.yml` | `mallow_agent` 프로토콜·OpenAI 어댑터·CU0·미리보기 패널 UI |
 | `.github/workflows/mallow-compat.yml` | `apps/compat` 앱 호환성 플래너·CLI(`doctor`, `budget`, `catalog list`)·단위 테스트 |

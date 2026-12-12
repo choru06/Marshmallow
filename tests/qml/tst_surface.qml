@@ -40,6 +40,7 @@ Item {
         property var effectLayers: []
         property var surfaceMaterials: ({})
         property int surfaceRoundness: 16
+        property var surfaceRadii: ({})
         property int shadowStrength: 100
         property int glossStrength: 60
         property bool highContrast: false
@@ -144,6 +145,23 @@ Item {
             return pendingTouch;
         }
         function release(touch) { touch.sequence.release(0, root, touch.x, touch.y).commit(); pendingTouch = null; wait(30); }
+        function test_sheet_corner_is_concentric_with_the_inset_panel() {
+            theme.motionEnabled = false;
+            theme.animationsEnabled = false;
+            try {
+                for (const screenWidth of [360, 1000]) {
+                    root.width = screenWidth;
+                    for (const radius of [8, 16, 24, 40]) {
+                        theme.surfaceRadii = ({panel:radius, control:8});
+                        tryCompare(surface, "panelRadius", radius + surface.pad);
+                    }
+                }
+                state.openPage("apps");
+                tryCompare(surface, "panelRadius", 0);
+            } finally {
+                theme.surfaceRadii = ({});
+            }
+        }
         function test_reach_layout_bottom_side_and_keyboard_buttons() {
             theme.motionEnabled = false;
             theme.animationsEnabled = false;

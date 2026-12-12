@@ -267,6 +267,28 @@ with reader, writer:
                     try: proc.wait(timeout=3)
                     except subprocess.TimeoutExpired: proc.kill();proc.wait()
 
+    def test_stop_request_survives_simultaneous_child_exit(self):
+        # Deliver both events in one selector wakeup, before TERM can be forwarded.
+        code = """
+import importlib.util, selectors, signal, sys
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location('supervisor', sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+class Child:
+    returncode = None
+    def poll(self): return self.returncode
+child = Child()
+def wake(self, timeout=None):
+    signal.raise_signal(signal.SIGTERM)
+    child.returncode = 7
+    return []
+with patch.object(m.subprocess, 'Popen', return_value=child), patch.object(selectors.DefaultSelector, 'select', wake):
+    result = m.run_session(['fake'], sys.argv[2], {})
+    assert result == (7, True), result
+"""
+        with tempfile.TemporaryDirectory(prefix="mm-stop-exit-") as runtime:
+            subprocess.run([sys.executable, "-B", "-c", code, str(SUPERVISOR), runtime], check=True, timeout=5)
+
     def test_signal_during_child_creation_is_not_lost(self):
         # Isolate the signal from the test runner. Inject at the exact Popen
         # boundary, rather than relying on a timing-sensitive real startup.

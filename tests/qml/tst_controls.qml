@@ -2,6 +2,7 @@
 import QtQuick
 import QtTest
 import Quickshell
+import Quickshell.Services.Mpris
 import "../../companion-shell" as Shell
 import "../../companion-shell/standalone" as Standalone
 
@@ -619,6 +620,54 @@ Item {
             open[1](fresh, true);
             compare(findChild(fresh, open[0]), built);
         }
+        function test_first_disclosure_constructs_motion_on_demand_and_can_reverse() {
+            config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12}));
+            scene.standaloneMode = true;
+            scene.device = {wifi: {enabled: true}, wifiList: [{name: "Home", active: true}]};
+            const fresh = createTemporaryObject(freshControlsFactory, root);
+            verify(!!fresh, "Component exists");
+            const drawer = findChild(fresh, "radioDrawer");
+            verify(!!drawer, "Object exists");
+            compare(findChild(drawer, "controlsDisclosureBody"), null);
+            compare(drawer.savedWifiRows.length, 0);
+            fresh.toggleRadioDrawer("wifi");
+            const body = findChild(drawer, "controlsDisclosureBody");
+            verify(!!body, "Object exists");
+            compare(drawer.savedWifiRows.length, 1);
+            verify(body.enabled);
+            tryVerify(() => drawer.reveal > 0 && drawer.reveal < 1);
+            fresh.toggleRadioDrawer("wifi");
+            verify(!body.enabled);
+            fresh.toggleRadioDrawer("wifi");
+            compare(findChild(drawer, "controlsDisclosureBody"), body);
+            tryCompare(drawer, "reveal", 1);
+        }
+        function test_idle_timer_and_empty_history_build_only_when_needed() {
+            scene.standaloneMode = true;
+            const recording = createTemporaryObject(recordingComponent, root, {nativeMode: true});
+            verify(!!recording, "Component exists");
+            scene.recordingTool = recording;
+            const fresh = createTemporaryObject(freshControlsFactory, root);
+            verify(!!fresh, "Component exists");
+            verify(findChild(fresh, "timerStartToggle").visible);
+            verify(findChild(fresh, "screenRecordingToggle").visible);
+            compare(findChild(fresh, "timerPause"), null);
+            compare(findChild(fresh, "recordingHistoryChoice"), null);
+            verify(countdown.start(3));
+            const pause = findChild(fresh, "timerPause");
+            verify(!!pause, "Object exists");
+            verify(fresh.focusControl("timerCurrent"));
+            verify(pause.activeFocus);
+            countdown.cancel();
+            verify(!pause.visible);
+            verify(countdown.start(2));
+            compare(findChild(fresh, "timerPause"), pause);
+            recording.recentRecordings = [{path: "/tmp/Recordings/marshmallow-native-20261207-123456-" + "a".repeat(32) + ".mp4", savedAt: Date.now()}];
+            verify(findChild(fresh, "recordingHistoryChoice").visible);
+            recording.recentRecordings = [];
+            tryVerify(() => findChild(fresh, "recordingHistoryChoice") === null);
+            scene.recordingTool = null;
+        }
         function test_focus_route_builds_and_opens_a_closed_disclosure() {
             scene.standaloneMode = true;
             const fresh = createTemporaryObject(freshControlsFactory, root);
@@ -628,6 +677,9 @@ Item {
             verify(fresh.focusControl("externalStorageRefresh"));
             verify(fresh.infoExpanded);
             verify(findChild(fresh, "externalStorageRefresh").activeFocus);
+            compare(findChild(fresh, "quickHighContrast"), null);
+            compare(findChild(fresh, "focusStart"), null);
+            compare(findChild(fresh, "networkInfoCard"), null);
             verify(!fresh.focusControl("noSuchControl"));
         }
         function test_closed_device_lists_defer_first_construction() {
@@ -1004,16 +1056,21 @@ Item {
             compare(countdown.total, 420);
         }
         function test_flow_keeps_buttons_inside_narrow_sheet() {
+            // Open the lazy options just as a user does. This test must also
+            // work when no earlier case has ever started a countdown.
+            verify(controls.focusControl("focusStart"));
             for (const state of ["idle", "running", "finished"]) {
                 if (state === "running") countdown.startFocus(5);
                 else if (state === "finished") countdown.tick(countdown.endsAt);
-                wait(20);
-                for (const name of ["focusStart", "breakStart", "timerPause", "timerCancel"]) {
+                const actions = state === "idle" ? ["focusStart", "breakStart"]
+                    : state === "running" ? ["timerPause", "timerCancel"] : ["timerCancel", "breakNext"];
+                for (const name of actions) {
+                    tryVerify(() => findChild(controls, name)?.visible === true, 2000, name + " is visible");
                     const item = button(name);
-                    if (!item.visible) continue;
-                    const point = item.mapToItem(controls, 0, 0);
-                    verify(point.x >= 0 && point.x + item.width <= controls.width + 1,
-                           name + " fits the 300px sheet");
+                    tryVerify(() => {
+                        const point = item.mapToItem(controls, 0, 0);
+                        return point.x >= 0 && point.x + item.width <= controls.width + 1;
+                    }, 2000, name + " fits the 300px sheet");
                 }
             }
         }
@@ -1090,6 +1147,30 @@ Item {
             config.desktopWidget = false;
             activate("openTasks");
             compare(scene.page, "tasks");
+        }
+        function test_standalone_media_constructs_only_when_player_is_present() {
+            scene.standaloneMode = true;
+            const fresh = createTemporaryObject(freshControlsFactory, root);
+            verify(!!fresh, "Component exists");
+            const loader = findChild(fresh, "controlMediaLoader");
+            verify(!!loader, "Object exists");
+            compare(loader.item, null);
+            try {
+                for (const playing of [false, true]) {
+                    Mpris.players.values = [{dbusName: "org.mpris.MediaPlayer2.test", identity: "Test",
+                        isPlaying: playing, playbackState: playing ? MprisPlaybackState.Playing : MprisPlaybackState.Paused,
+                        canTogglePlaying: true, canGoNext: false, canGoPrevious: false, positionSupported: false}];
+                    verify(!!loader.item && loader.visible);
+                    compare(loader.item.media, sharedMedia);
+                    compare(loader.item.player.dbusName, "org.mpris.MediaPlayer2.test");
+                    Mpris.players.values = [];
+                    compare(loader.item, null);
+                }
+            } finally {
+                Mpris.players.values = [];
+            }
+            compare(loader.item, null);
+            verify(!loader.visible);
         }
         function test_media_card_receives_the_screens_selected_player_state() {
             const loader = findChild(controls, "controlMediaLoader");
@@ -1197,6 +1278,109 @@ Item {
             verify(wifiSettings.visible && bluetoothSettings.visible);
             verify(!settings.visible);
         }
+        function test_daily_actions_precede_network_details() {
+            config.tipsSeen = true;
+            scene.standaloneMode = true;
+            scene.notify = {count: 2, temporaryQuietRemaining: 0};
+            scene.nightLight = nightLight([false, false, true, false]);
+            scene.device = {wifi: {enabled: true, name: "작업실"}, bluetooth: {enabled: false},
+                brightness: 61, sound: {value: 34, muted: false}, mic: {available: true, value: 47}};
+            controls.width = 360;
+            verify(waitForPolish(controls.Window.window));
+            const top = item => item.mapToItem(controls, 0, 0).y;
+            const now = findChild(controls, "nowHeader");
+            verify(!!now, "Object exists");
+            const dnd = button("dndToggle");
+            const night = button("nightLightToggle");
+            const volume = button("volumeSlider");
+            const mute = button("muteToggle");
+            verify(top(button("wifiToggle")) < top(volume));
+            verify(top(volume) < top(mute) && top(mute) < top(now));
+            verify(top(now) < top(dnd));
+            compare(top(dnd), top(night));
+            verify(top(button("networkInfoToggle")) > top(button("moreShortcutsToggle")));
+            compare(controls.networkInfoExpanded, false);
+            verify(controls.focusControl("networkInfoToggle"));
+            tryCompare(button("networkInfoToggle"), "activeFocus", true);
+            compare(controls.networkInfoExpanded, false);
+        }
+        function test_daily_tiles_reflow_without_losing_korean_titles() {
+            scene.standaloneMode = true;
+            scene.nightLight = nightLight([false, false, true, false]);
+            scene.device = {wifi: {enabled: true, name: "우리 집 거실 무선 네트워크 5GHz"},
+                bluetooth: {enabled: true}, dnd: {}, sound: {value: 42, muted: false}};
+            for (const [width, scale] of [[360, 1.3], [240, 1.3], [360, 1], [420, 1]]) {
+                config.textScale = scale;
+                controls.width = width;
+                const wifi = button("wifiToggle");
+                const bluetooth = button("bluetoothToggle");
+                tryVerify(() => controls.width === button("bluetoothSettings").mapToItem(controls, 48, 0).x
+                    && (scale === 1 || bluetooth.mapToItem(controls, 0, 0).y >= wifi.mapToItem(controls, 0, wifi.height).y));
+                for (const name of ["wifiToggle", "bluetoothToggle", "nightLightToggle", "dndToggle", "muteToggle"]) {
+                    const tile = button(name);
+                    const title = findChild(tile, "tileTitle");
+                    const status = findChild(tile, "tileStatus");
+                    verify(!!title && !!status, "Object exists");
+                    tryCompare(title, "truncated", false);
+                    verify(status.mapToItem(tile, 0, status.height).y <= tile.height);
+                    verify(status.mapToItem(tile, 0, 0).y >= title.mapToItem(tile, 0, title.height).y);
+                }
+                compare(wifi.Accessible.description, qsTr("연결됨 · 우리 집 거실 무선 네트워크 5GHz"));
+            }
+        }
+        function test_mute_reports_observed_sound_and_keeps_its_target() {
+            scene.standaloneMode = true;
+            scene.liveVolume = pipewire;
+            const mute = button("muteToggle");
+            tryCompare(mute, "status", qsTr("소리 켜짐"));
+            mute.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(scene.actions, [{action: "sound", value: "mute"}]);
+            compare(mute.Accessible.checked, false);
+            const before = mute.mapToItem(controls, 0, 0, mute.width, mute.height);
+            pipewire.muted = true;
+            tryCompare(mute, "symbol", "audio-volume-muted");
+            compare(mute.status, qsTr("소리 꺼짐"));
+            compare(mute.Accessible.checked, true);
+            compare(mute.mapToItem(controls, 0, 0, mute.width, mute.height), before);
+            mouseClick(mute);
+            tryCompare(scene, "actions", [{action: "sound", value: "mute"}, {action: "sound", value: "mute"}]);
+        }
+        function test_tile_glyph_is_centered_and_hidden_tiles_skip_finish() {
+            config.applyOptions(config.normalized({animationsEnabled: false, graphicsQuality: "balanced",
+                graphicsOnBattery: false, glossStrength: 60, textureStrength: 45}));
+            scene.device = {wifi: {enabled: false}};
+            controls.forceActiveFocus(Qt.OtherFocusReason);
+            const tile = button("wifiToggle");
+            const plate = findChild(tile, "tileCandyPlate");
+            const glyph = findChild(tile, "tileCandyGlyph");
+            verify(!!plate && !!glyph, "Object exists");
+            tryCompare(tile.background, "finishEnabled", true);
+            verify(plate.color.a > 0);
+            compare(glyph.x * 2 + glyph.width, plate.width);
+            compare(glyph.y * 2 + glyph.height, plate.height);
+            controls.visible = false;
+            tryCompare(tile.background, "finishEnabled", false);
+            controls.visible = true;
+            tryCompare(tile.background, "finishEnabled", true);
+        }
+        function test_footer_preserves_five_separate_targets_with_large_type() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "suspend", "logout", "reboot", "poweroff"];
+            config.textScale = 1.3;
+            controls.width = 240;
+            const footer = findChild(controls, "sessionFooter");
+            verify(!!footer, "Object exists");
+            const targets = scene.sessionActions.map(action => button("session_" + action));
+            tryVerify(() => targets.every(item => item.mapToItem(footer, 0, 0).x >= 0
+                && item.mapToItem(footer, item.width, 0).x <= footer.width));
+            const rects = targets.map(item => item.mapToItem(footer, 0, 0, item.width, item.height));
+            for (let i = 1; i < rects.length; ++i)
+                verify(rects[i].left >= rects[i - 1].right || rects[i].top >= rects[i - 1].bottom);
+            verify(new Set(rects.map(r => r.y)).size <= 2);
+            activate("session_poweroff");
+            tryCompare(button("cancelStandalonePoweroff"), "activeFocus", true);
+        }
         function test_connected_radios_share_the_row_evenly() {
             // A long network name must not push Bluetooth past the panel edge.
             scene.device = {wifi: {enabled: true, name: "U+Net4830", state: "connected"}, dnd: {enabled: false},
@@ -1220,6 +1404,9 @@ Item {
             config.applyOptions(config.normalized({animationsEnabled: false, glossStrength: 60,
                 textureStrength: 45, graphicsQuality: "balanced", graphicsOnBattery: false}));
             scene.device = {wifi: {enabled: false}, bluetooth: {enabled: false}};
+            // Before the first layout both hit targets can still be at (0, 0).
+            // Measure and tap the first frame that actually shows the radios.
+            verify(waitForPolish(controls.Window.window));
             const tile = button("wifiToggle");
             const plate = findChild(tile, "tileCandyPlate");
             const glyph = findChild(tile, "tileCandyGlyph");
@@ -1238,8 +1425,11 @@ Item {
             compare(plate.radius, 10);
             compare(tile.Accessible.checked, true);
             verify(glyph.x + glyph.width <= check.x && glyph.y + glyph.height <= check.y);
+            const status = findChild(tile, "tileStatus");
+            verify(!!status, "Object exists");
+            verify(status.mapToItem(tile, 0, 0).x >= check.mapToItem(tile, check.width, 0).x + 4);
             compare(tile.width, size.width);
-            verify(tile.height >= 48);
+            compare(tile.height, size.height);
             keyClick(Qt.Key_Tab);
             tryCompare(button("wifiSettings"), "activeFocus", true);
             keyClick(Qt.Key_Tab, Qt.ShiftModifier);
@@ -2416,6 +2606,30 @@ Item {
             tryCompare(scene, "actions", [{action:"session",value:"logout"}]);
             verify(!controls.logoutConfirmation);
         }
+        function test_closed_confirmation_and_unavailable_idle_controls_wait_for_use() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "logout", "suspend"];
+            const fresh = createTemporaryObject(freshControlsFactory, root);
+            verify(!!fresh, "Component exists");
+            compare(findChild(fresh, "cancelStandaloneLogout"), null);
+            compare(findChild(fresh, "keepAwake-15"), null);
+            scene.idleInhibit = idleLease;
+            verify(fresh.focusControl("keepAwakeCurrent"));
+            verify(findChild(fresh, "keepAwake-15").activeFocus);
+            const logout = findChild(fresh, "session_logout");
+            verify(!!logout, "Object exists");
+            fresh.openSessionConfirmation("logout", true, logout);
+            const cancel = findChild(fresh, "cancelStandaloneLogout");
+            verify(!!cancel, "Object exists");
+            verify(cancel.activeFocus);
+            keyClick(Qt.Key_Space);
+            tryCompare(logout, "activeFocus", true);
+            verify(!cancel.enabled);
+            fresh.openSessionConfirmation("suspend", true, findChild(fresh, "session_suspend"));
+            compare(findChild(fresh, "cancelStandaloneSuspend"), cancel);
+            verify(cancel.activeFocus);
+            compare(scene.actions.length, 0);
+        }
         function test_session_confirmations_take_keyboard_focus() {
             scene.standaloneMode = true;
             scene.sessionActions = ["logout", "suspend"];
@@ -2636,14 +2850,14 @@ Item {
             controls.width = 240;
             controls.height = 320;
             const request = findChild(controls, "storageRequest");
-            const refresh = findChild(controls, "homeStorageRefresh");
-            const capacity = findChild(controls, "homeStorageCapacity");
-            const message = findChild(controls, "homeStorageMessage");
             verify(findChild(controls, "deviceInfoToggle").visible);
-            verify(!refresh.visible);
+            verify(!findChild(controls, "homeStorageRefresh")?.visible);
             verify(!request.running);
             activate("deviceInfoToggle");
-            verify(refresh.visible);
+            tryVerify(() => findChild(controls, "homeStorageRefresh")?.visible === true);
+            const refresh = button("homeStorageRefresh");
+            const capacity = findChild(controls, "homeStorageCapacity");
+            const message = findChild(controls, "homeStorageMessage");
             verify(!request.running, "opening the section does not probe");
             activate("homeStorageRefresh");
             verify(request.running);
@@ -2766,10 +2980,11 @@ Item {
             controls.width = 260;
             controls.height = 380;
             const request = findChild(controls,"storageBreakdownRequest");
-            const button = findChild(controls,"homeStorageBreakdownRefresh");
             verify(!request.running);
             activate("deviceInfoToggle");
             verify(!request.running);
+            const button = findChild(controls,"homeStorageBreakdownRefresh");
+            verify(button !== null && button.visible);
             verify(button.width >= 48 && button.height >= 48);
             activate("homeStorageBreakdownRefresh");
             compare(findChild(request,"bridgeWorker").command.slice(-1),["storage-breakdown"]);
@@ -2819,12 +3034,26 @@ Item {
             controls.width = 240;
             controls.height = 320;
             const request = findChild(controls,"externalStorageRequest");
-            const refresh = findChild(controls,"externalStorageRefresh");
+            // Real bridge replies come back on a later event-loop turn.
+            // Do not remove the focused device delegate inside the same key
+            // dispatch that launched its request.
+            function reply(value, failed = false) {
+                const worker = findChild(request, "bridgeWorker");
+                verify(worker.running);
+                Qt.callLater(() => {
+                    worker.stdout.text = JSON.stringify(failed ? value : {ok: true, value: value});
+                    worker.stdout.streamFinished();
+                    worker.running = false;
+                    worker.exited(failed ? 1 : 0, 0);
+                });
+                tryVerify(() => !request.running);
+            }
             verify(findChild(controls,"deviceInfoToggle").visible);
-            verify(!refresh.visible);
+            verify(!findChild(controls,"externalStorageRefresh")?.visible);
             verify(!request.running);
             activate("deviceInfoToggle");
-            verify(refresh.visible);
+            tryVerify(() => findChild(controls,"externalStorageRefresh")?.visible === true);
+            const refresh = button("externalStorageRefresh");
             verify(!request.running);
             activate("externalStorageRefresh");
             compare(findChild(request,"bridgeWorker").command.slice(-1),["external-storage"]);
@@ -2832,7 +3061,7 @@ Item {
             const value = {rows:[
                 {device:"sdb1",label:"USB <b>fixture</b>",mounted:true,url:"file:///run/media/test/USB",openToken:"a".repeat(64)},
                 {device:"sdb2",label:"Other",mounted:false,url:""}],truncated:false};
-            finishRequest(request,value);
+            reply(value);
             compare(controls.externalStorage.rows.length,2);
             compare(findChild(controls,"externalStorageLabel-0").text,"USB <b>fixture</b> · sdb1");
             compare(findChild(controls,"externalStorageState-0").text,"마운트됨");
@@ -2846,29 +3075,24 @@ Item {
             activate("externalStorageOpen-0");
             compare(findChild(request,"bridgeWorker").command.slice(-3),["open-external-storage","sdb1","a".repeat(64)]);
             verify(!findChild(controls,"externalStorageManager").enabled);
-            finishRequest(request,{requested:true});
+            reply({requested:true});
             compare(controls.externalStorage.rows.length,2);
             compare(controls.externalStorageMessage,"");
             activate("externalStorageOpen-0");
-            const worker = findChild(request,"bridgeWorker");
-            worker.stdout.text = JSON.stringify({ok:false,error:"storage-changed",message:"x"});
-            worker.stdout.streamFinished();
-            worker.running = false;
-            worker.exited(1,0);
-            tryVerify(() => !request.running);
+            reply({ok:false,error:"storage-changed",message:"x"}, true);
             compare(controls.externalStorage,null);
             verify(controls.externalStorageMessage.includes("상태가 바뀌었습니다"));
             activate("externalStorageManager");
             compare(findChild(request,"bridgeWorker").command.slice(-1),["open-file-manager"]);
-            finishRequest(request,{requested:true});
+            reply({requested:true});
             compare(controls.externalStorageMessage,"");
             activate("externalStorageRefresh");
             controls.infoExpanded = false;
             controls.infoExpanded = true;
-            finishRequest(request,value);
+            reply(value);
             compare(controls.externalStorage,null);
             activate("externalStorageRefresh");
-            finishRequest(request,{rows:[{device:"sdb1",label:"bad",mounted:true,url:"https://example.com"}],truncated:false});
+            reply({rows:[{device:"sdb1",label:"bad",mounted:true,url:"https://example.com"}],truncated:false});
             compare(controls.externalStorage,null);
             verify(controls.externalStorageMessage.includes("확인하지 못했습니다"));
             controls.infoExpanded = false;
@@ -3830,6 +4054,8 @@ Item {
             return grid.children.filter(item => item.visible && item.objectName !== "" && item.symbol !== undefined);
         }
         function test_three_short_tiers_with_six_primary_tiles_and_distinct_icons() {
+            // Check hidden controls as well as visible ones, even in isolation.
+            controls.buildDisclosures();
             scene.notify = {count: 0};
             scene.pairingVerified = true;
             scene.device = {wifi: {enabled: true, name: "우리 집"}, sound: {value: 40, muted: false}};
@@ -4247,6 +4473,7 @@ Item {
             activate("audioInputPicker");
             wait(20);
             const row = button("audioInput_52");
+            verify(row.mapToItem(controls, 0, row.height).y <= button("audioDevicesToggle").mapToItem(controls, 0, 0).y);
             verify(row.visible);
             verify(!row.current);
             activate("audioInput_52");
@@ -4354,6 +4581,25 @@ Item {
                 const calendar = findChild(controls, "controlCalendar").parent;
                 compare(calendar.radius, Math.min(roundness, calendar.height / 2), "calendar at " + roundness);
             }
+        }
+        function test_control_and_panel_radii_follow_independent_overrides() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "logout"];
+            scene.device = {wifi: {enabled: true}, sound: {value: 42, muted: false}};
+            config.applyOptions(config.normalized({animationsEnabled: false, surfaceRoundness: 8}));
+            compare(button("deviceInfoToggle").curve, 8);
+            compare(button("editShortcuts").curve, 8);
+            compare(button("wifiSettings").curve, 12);
+            compare(button("muteToggle").background.radius, 8);
+            config.applyOptions(config.normalized({animationsEnabled: false, surfaceRoundness: 24,
+                surfaceRadii: {panel: 19, control: 10, dock: -1, widget: -1}}));
+            verify(waitForPolish(controls.Window.window));
+            compare(button("editShortcuts").curve, 10);
+            compare(button("wifiToggle").background.radius, 10);
+            compare(findChild(controls, "sessionFooter").radius, 19);
+            compare(findChild(controls, "sessionConfirmBar").radius, 19);
+            compare(findChild(controls, "timerCard").radius, 19);
+            compare(button("session_lock").curve, 24);
         }
         function test_toggle_focus_ring_survives_motion_changes_and_keyboard_activation() {
             config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12,

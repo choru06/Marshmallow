@@ -382,13 +382,13 @@ function createRanker(index) {
     // Only direct literal matches are monotone. Never narrow from final
     // results: typo/name-form/keyboard recovery can introduce new apps.
     let previous = null;
-    return function(text, category) {
+    function lookup(text, category) {
         const key = JSON.stringify([String(text || ""), String(category || "")]);
         if (recent.has(key)) {
             const cached = recent.get(key);
             recent.delete(key);
             recent.set(key, cached);
-            return cached.result;
+            return cached;
         }
         const query = normalized(text);
         // A single ASCII word has no initials/key-layout tiers. If it grows
@@ -417,10 +417,36 @@ function createRanker(index) {
         }
         const result = ranked(index, text, category, true, scan);
         previous = scan ? {query: query, category: category, rows: scan.matched} : null;
-        recent.set(key, {result, prefix: previous && previous.rows.length <= 1024 ? previous : null});
+        const cached = {result, prefix: previous && previous.rows.length <= 1024 ? previous : null};
+        recent.set(key, cached);
         if (recent.size > 16) recent.delete(recent.keys().next().value);
-        return result;
+        return cached;
+    }
+    function rank(text, category) {
+        return lookup(text, category).result;
+    }
+    // The GridView needs the entries, not the score wrappers. Keep both
+    // projections in the same bounded cache, only for views actually opened.
+    rank.view = function(text, category) {
+        const cached = lookup(text, category);
+        if (!cached.view) {
+            const ranking = cached.result;
+            cached.view = {ranking, entries: ranking.map(row => row.entry)};
+        }
+        return cached.view;
     };
+    // History contains exact desktop IDs. A new catalogue owns a new map,
+    // and a disabled or empty history never needs one.
+    let byId = null;
+    rank.recents = function(ids) {
+        if (!ids.length) return [];
+        if (!byId) {
+            byId = new Map();
+            for (const row of index) byId.set(row.entry.id, row.entry);
+        }
+        return ids.map(id => byId.get(id)).filter(Boolean);
+    };
+    return rank;
 }
 
 function matches(index, text, category) {
@@ -510,6 +536,8 @@ function calculate(text) {
 
 // Settings search is a navigation-only namespace. A search can never toggle
 // a preference, run an arbitrary command or invoke a system module by name.
+var wallpaperSetting = {id:"wallpaper", name:"바탕화면", page:"wallpaper", feature:"standalone",
+    keywords:["바탕 화면","마시멜로 위치","배경 그림","리본 배경"], hint:"배경 그림 · 마시멜로 위치"};
 var settingPages = [
     // Brightness needs a controllable backlight; the other display settings do not.
     {id:"startup-apps", name:"자동 시작 앱", keywords:["자동 시작","시작 프로그램","로그인 앱","로그인 시 실행","startup apps","autostart","login items"], page:"controls", hint:"제어 센터 · 기기 정보 · 자동 시작 앱", feature:"startupApps", focusTarget:"startupAppsToggle"},
@@ -536,6 +564,7 @@ var settingPages = [
     {id:"island", name:"진행 중인 일", aliases:["다이나믹 아일랜드","아일랜드"], keywords:["다이나믹 아일랜드","아일랜드","음악","미디어","자동 접기","island","media","music"], page:"appearance", section:"island", hint:"꾸미기 · 진행 중인 일"},
     {id:"profiles", name:"저장한 꾸밈과 설정 백업", aliases:["프리셋"], keywords:["저장한 꾸밈","프리셋","백업","가져오기","내보내기","복원","preset","profile","backup","restore","import","export"], page:"appearance", section:"profiles", hint:"꾸미기 · 저장한 꾸밈", focusTarget:"backupSection"},
     {id:"weather", name:"날씨와 배경", keywords:["날씨","지역","배경화면","잠금화면","weather","wallpaper","location"], page:"weather", hint:"날씨와 배경"},
+    wallpaperSetting,
     {id:"app-lab", name:"앱 아이콘과 앱별 테마", keywords:["실험실","아이콘","앱 꾸미기","app lab","icon","application theme"], page:"app-lab", hint:"앱 꾸미기 실험실"},
     {id:"notifications", name:"알림과 방해 금지", keywords:["알림","방해 금지","방해금지","notifications","dnd","do not disturb"], page:"controls", hint:"제어 센터 · 알림"},
     {id:"do-not-disturb", name:"방해 금지", keywords:["방해 금지","방해금지","알림 끄기","알림 일시 중지","dnd","do not disturb","silence notifications"], page:"controls", hint:"제어 센터 · 방해 금지", feature:"doNotDisturb", focusTarget:"dndToggle"},
@@ -570,6 +599,15 @@ settingPages = settingPages.concat([
 ]);
 // Closed navigation catalogs never invoke app-name typo/layout recovery.
 var settingIndex = buildIndex(settingPages, false);
+
+// Handle specific wallpaper requests before the broader "배경" weather
+// shortcut. A longer phrase such as "바탕 화면 카드" still opens widgets.
+function wallpaperNavigation(text, features) {
+    if (!settingAllowed(wallpaperSetting, features)) return null;
+    const query = normalized(text).replace(/\s+/g, " ");
+    return query === wallpaperSetting.name || wallpaperSetting.keywords.includes(query)
+        ? wallpaperSetting : null;
+}
 
 // Whole aliases give accessibility controls a direct navigation result.
 // This is a closed catalog; no setting is written by a search.

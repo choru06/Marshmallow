@@ -70,6 +70,9 @@ def manage_apps(data, repo, python, app_ids, action):
             managed = (managed_entry(repo) if app_id == "processes"
                        and Path(repo).parent.name == "marshmallow-standalone" else None)
             legacy = _previous_photos_entries(repo, python) if app_id == "photos" else ()
+            if app_id == "files":
+                # Only upgrade the exact pre-MIME entry for this installation.
+                legacy = (_catalog_entry(app, repo, python),)
             results[app_id] = manage_entry(data, desktop_entry(app_id, repo, python), action,
                                            desktop_id=app.desktop_id, managed=managed, legacy=legacy)
         except (OSError, ValueError) as error:
@@ -127,7 +130,7 @@ def main(argv=None):
         return 1
     labels = {
         "registered": "등록됨",
-        "legacy": "이전 사진 등록 형식입니다. register photos로 갱신할 수 있습니다.",
+        "legacy": "이전 등록 형식입니다. register 명령으로 갱신할 수 있습니다.",
         "absent": "등록되지 않음",
         "conflict": "사용자 파일 또는 다른 설치의 엔트리를 보존했습니다.",
         "managed": "설치 관리자가 등록했습니다. 제거하려면 설치 관리자를 사용하세요.",

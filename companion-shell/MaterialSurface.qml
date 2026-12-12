@@ -83,31 +83,34 @@ Rectangle {
     // transparency gets a firmer solid hairline; high contrast a real outline.
     property bool glassEdge: false
     readonly property bool glassEdgeSolid: theme.reduceTransparency === true || theme.highContrast === true
-    Rectangle {
-        objectName: "surfaceHairline"
+    // Flat controls never need the panel edge or its geometry bindings.
+    Loader {
         anchors.fill: parent
-        radius: surface.radius
-        color: "transparent"
-        antialiasing: true
+        active: surface.glassEdge
         enabled: false
-        Accessible.ignored: true
-        visible: surface.glassEdge && width > 2 && height > 2
-        border.width: surface.theme.highContrast === true ? 2 : 1
-        border.color: surface.theme.highContrast === true ? (surface.theme.stroke || surface.theme.berry)
-            : surface.theme.isDark ? Qt.rgba(1, 1, 1, surface.glassEdgeSolid ? 0.18 : 0.10)
-            : Qt.rgba(surface.theme.ink.r, surface.theme.ink.g, surface.theme.ink.b, surface.glassEdgeSolid ? 0.18 : 0.09)
-    }
-    Rectangle {
-        objectName: "surfaceSpecularRim"
-        anchors.top: parent.top
-        anchors.topMargin: 1
-        anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.max(0, parent.width - 2 * Math.max(2, surface.radius * 0.7))
-        height: 1
-        enabled: false
-        Accessible.ignored: true
-        visible: surface.glassEdge && !surface.glassEdgeSolid && width > 4
-        color: surface.theme.isDark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.65)
+        sourceComponent: Rectangle {
+            objectName: "surfaceHairline"
+            radius: surface.radius
+            color: "transparent"
+            antialiasing: true
+            Accessible.ignored: true
+            visible: width > 2 && height > 2
+            border.width: surface.theme.highContrast === true ? 2 : 1
+            border.color: surface.theme.highContrast === true ? (surface.theme.stroke || surface.theme.berry)
+                : surface.theme.isDark ? Qt.rgba(1, 1, 1, surface.glassEdgeSolid ? 0.18 : 0.10)
+                : Qt.rgba(surface.theme.ink.r, surface.theme.ink.g, surface.theme.ink.b, surface.glassEdgeSolid ? 0.18 : 0.09)
+            Rectangle {
+                objectName: "surfaceSpecularRim"
+                anchors.top: parent.top
+                anchors.topMargin: 1
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.max(0, parent.width - 2 * Math.max(2, surface.radius * 0.7))
+                height: 1
+                Accessible.ignored: true
+                visible: !surface.glassEdgeSolid && width > 4
+                color: surface.theme.isDark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.65)
+            }
+        }
     }
     Loader {
         objectName: "surfaceGlassShader"

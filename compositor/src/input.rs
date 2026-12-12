@@ -9,6 +9,7 @@ use smithay::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, DeviceCapability, Event, InputBackend, InputEvent,
         GestureBeginEvent, GestureEndEvent, GestureSwipeUpdateEvent, GesturePinchUpdateEvent,
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent,
+        Switch, SwitchState, SwitchToggleEvent,
     },
     input::{
         keyboard::FilterResult,
@@ -41,6 +42,52 @@ fn vt_switch_from_keysym(raw: u32) -> Option<u8> {
     } else {
         None
     }
+}
+
+/// Runs a key through the screen-reader keyboard monitor and queues its
+/// `KeyEvent` signals. Returns true when the focused client must not see it.
+fn screen_reader_key(
+    state: &State,
+    keycode: u32,
+    pressed: bool,
+    time: u32,
+    modifiers: &smithay::input::keyboard::ModifiersState,
+    handle: &smithay::input::keyboard::KeysymHandle<'_>,
+) -> bool {
+    use crate::a11y_keyboard::{KeyContext, KeyInput};
+    use smithay::input::keyboard::xkb;
+    let decision = {
+        let mut monitor = state.a11y.monitor();
+        if !monitor.is_active() {
+            return false;
+        }
+        let keysym = handle.modified_sym().raw();
+        let raw_syms = handle.raw_syms();
+        // Emergency keys stay with the compositor whatever a reader grabs.
+        let exempt = vt_switch_from_keysym(keysym).is_some() || {
+            let mut syms = raw_syms.clone();
+            syms.extend(handle.raw_latin_sym_or_raw_current_sym());
+            find_binding(&state.config.bindings, Modifiers::from(modifiers), &syms).is_some_and(|binding| {
+                matches!(binding.action, Action::Quit | Action::ReleasePointer | Action::ToggleScreenReader)
+            })
+        };
+        let mods = &modifiers.serialized;
+        let key = KeyInput {
+            keycode,
+            keysym,
+            raw_keysyms: raw_syms.iter().map(|sym| sym.raw()).collect(),
+            unichar: xkb::keysym_to_utf32(handle.modified_sym()),
+            modifiers: mods.depressed | mods.latched | mods.locked,
+            pressed,
+            time,
+        };
+        let repeat_delay = state.config.keyboard.repeat_delay.and_then(|delay| u32::try_from(delay).ok()).unwrap_or(200);
+        monitor.process(&key, KeyContext { locked: state.lock.is_locked(), exempt, repeat_delay })
+    };
+    if let Some(bus) = &state.a11y_bus {
+        bus.send(decision.deliveries);
+    }
+    decision.block
 }
 
 fn is_super_keysym(raw: u32) -> bool {
@@ -193,6 +240,9 @@ mod switcher_tests;
 #[cfg(test)]
 #[path = "input/ux_tests.rs"]
 mod ux_tests;
+#[cfg(test)]
+#[path = "input/screen_reader_tests.rs"]
+mod screen_reader_tests;
 
 /// A discarded contact cannot leak a late release into the next client.
 /// A fresh down event with the same identifier begins a new transaction.
@@ -522,6 +572,7 @@ impl State {
             InputEvent::GestureHoldBegin { event } => self.begin_input_gesture(Kind::Hold, event.device().id(), event.fingers(), event.time_msec()),
             InputEvent::GestureHoldEnd { event } => self.end_client_gesture(Kind::Hold, &event.device().id(), event.cancelled(), event.time_msec()),
             InputEvent::DeviceAdded { device } => {
+                self.register_input_device(&device);
                 if device.has_capability(DeviceCapability::TabletTool) { self.register_tablet(&device); }
             }
             InputEvent::TabletToolProximity { event } => self.tablet_proximity::<B>(&event),
@@ -552,19 +603,20 @@ impl State {
                     && self.physical_touches.cancel_device(&device.id()) {
                     self.cancel_physical_touch();
                 }
+                self.forget_input_device(&device.id());
             }
             InputEvent::TouchDown { event } => {
                 self.super_tap_armed = None;
                 self.cancel_client_gesture(event.time_msec());
                 self.abort_viewport_swipe();
-                let Some(slot) = self.physical_touches.down(&event.device().id(), event.slot()) else { return; };
-                let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
+                let device = event.device().id();
+                let fresh = !self.physical_touches.has_device(&device);
+                let Some(slot) = self.physical_touches.down(&device, event.slot()) else { return; };
+                let Some(location) = self.physical_touch_location::<B, _>(&event, touch_location, &device, fresh) else { return; };
                 if !location.x.is_finite() || !location.y.is_finite() {
                     // A real down with unusable coordinates is still a contact.
                     // Never let it disappear from a single-finger transaction.
-                    self.physical_touches.drain();
-                    self.overview_scroll.reset();
-                    self.cancel_physical_touch();
+                    self.drain_physical_touch();
                     return;
                 }
                 self.assist_touch.forget_orphan(slot);
@@ -584,8 +636,9 @@ impl State {
                 self.on_touch_down(slot, location, event.time_msec());
             }
             InputEvent::TouchMotion { event } => {
-                let Some(slot) = self.physical_touches.motion(&event.device().id(), event.slot()) else { return; };
-                let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
+                let device = event.device().id();
+                let Some(slot) = self.physical_touches.motion(&device, event.slot()) else { return; };
+                let Some(location) = self.physical_touch_location::<B, _>(&event, touch_location, &device, false) else { return; };
                 if self.assist_touch.is_orphaned(slot) || self.discarded_overview_touches.contains(&slot) {
                     return;
                 }
@@ -604,7 +657,14 @@ impl State {
                 self.on_touch_motion(slot, location, event.time_msec());
             }
             InputEvent::TouchUp { event } => {
-                let Some(slot) = self.physical_touches.up(&event.device().id(), event.slot()) else { return; };
+                // Up has no coordinates. Check the mapping before forgetting
+                // the last slot or committing a compositor-owned tap.
+                self.revalidate_touch_mappings();
+                let device = event.device().id();
+                let Some(slot) = self.physical_touches.up(&device, event.slot()) else { return; };
+                if !self.physical_touches.has_device(&device) {
+                    self.direct_input.touch_mappings.remove(&device);
+                }
                 if self.assist_touch.forget_orphan(slot) { return; }
                 if consume_discarded(&mut self.discarded_overview_touches, slot, false) { return; }
                 if self.overview_touches.contains(&slot) {
@@ -620,12 +680,53 @@ impl State {
             InputEvent::TouchCancel { event } => {
                 if self.physical_touches.cancel_device(&event.device().id()) { self.cancel_physical_touch(); }
             }
-            // Switches retain the existing stage-0 routing policy.
+            // A closed laptop lid hands the primary role to another display.
+            InputEvent::SwitchToggle { event } => {
+                if event.switch() == Some(Switch::Lid) {
+                    self.set_lid_closed(event.state() == SwitchState::On);
+                }
+            }
+            // Other switches retain the existing stage-0 routing policy.
             _ => {}
         }
     }
 
+    /// A layout or device change can invalidate a stationary finger or pen
+    /// without any further motion, even if the output later comes back.
+    pub(crate) fn revalidate_direct_input(&mut self) {
+        self.revalidate_touch_mappings();
+        self.validate_tablet_input();
+    }
+
+    fn revalidate_touch_mappings(&mut self) {
+        if self.direct_input.touch_mappings.iter().any(|(device, start)| *start != self.direct_mapping(device)) {
+            self.drain_physical_touch();
+        }
+    }
+
+    fn physical_touch_location<B: InputBackend, E: AbsolutePositionEvent<B>>(
+        &mut self, event: &E, host: Option<Point<f64, Logical>>, device: &str, fresh: bool,
+    ) -> Option<Point<f64, Logical>> {
+        let mapping = self.direct_mapping(device);
+        if !mapping.available() || (!fresh && self.direct_input.touch_mappings.get(device) != Some(&mapping)) {
+            debug!(device, "touch mapping changed or unavailable");
+            self.drain_physical_touch();
+            return None;
+        }
+        // Winit has already placed host samples in logical coordinates.
+        let location = host.unwrap_or_else(|| mapping.location::<B, _>(event));
+        if fresh { self.direct_input.touch_mappings.insert(device.to_owned(), mapping); }
+        Some(location)
+    }
+
+    fn drain_physical_touch(&mut self) {
+        self.physical_touches.drain();
+        self.overview_scroll.reset();
+        self.cancel_physical_touch();
+    }
+
     fn cancel_physical_touch(&mut self) {
+        self.direct_input.touch_mappings.clear();
         self.overview_touches.clear();
         self.discarded_overview_touches.clear();
         self.cancel_overview_press();
@@ -658,6 +759,7 @@ impl State {
         self.cancel_client_gesture(time);
         self.reset_tablet_devices(time);
         self.physical_touches.reset();
+        self.direct_input.touch_mappings.clear();
         self.overview_scroll.reset();
         self.super_tap_armed = None;
         self.abort_viewport_swipe();
@@ -717,6 +819,14 @@ impl State {
         let mut super_tap_spawn: Option<Vec<String>> = None;
         let mut switcher_command: Option<crate::switcher::SwitcherKey> = None;
         let action = keyboard.input(self, keycode, key_state, serial, time, |state, modifiers, handle| {
+            // The screen reader sees keys first (it is told about bindings
+            // too) and owns the ones it grabbed, releases included.
+            if screen_reader_key(state, keycode.raw(), key_state == KeyState::Pressed, time, modifiers, &handle) {
+                if key_state == KeyState::Pressed {
+                    state.super_tap_armed = None;
+                }
+                return FilterResult::Intercept(None);
+            }
             if key_state == KeyState::Released {
                 if state.super_tap_armed == Some(keycode) {
                     state.super_tap_armed = None;
@@ -860,9 +970,11 @@ impl State {
             if !allowed {
                 return FilterResult::Forward;
             }
-            // A layer surface or an empty desktop must not consume the window
-            // cycle shortcut or let it change the hidden stacking order.
-            if matches!(&binding.action, Action::CycleWindows { .. }) && state.focused_window().is_none() {
+            // The live switcher can restore minimized windows even if the
+            // desktop has no focus. An exclusive layer still owns its keys.
+            if matches!(&binding.action, Action::CycleWindows { .. })
+                && !state.can_cycle_windows(modifiers.alt || modifiers.logo)
+            {
                 return FilterResult::Forward;
             }
             if let Action::FocusDirection(direction) = &binding.action {
@@ -1096,6 +1208,7 @@ impl State {
             Action::ZoomIn => self.step_zoom(1),
             Action::ZoomOut => self.step_zoom(-1),
             Action::ZoomReset => self.reset_zoom(),
+            Action::ToggleScreenReader => self.toggle_screen_reader(),
             Action::OverviewStep { reverse, page } => self.step_overview(reverse, page),
             Action::OverviewConfirm => self.confirm_overview(),
             Action::OverviewWorkspace(workspace) => self.browse_overview(workspace),

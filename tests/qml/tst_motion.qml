@@ -102,6 +102,28 @@ Item {
             compare(JSON.stringify(legacy.resolved), JSON.stringify(Motion.resolve(legacyTheme, "controls")));
         }
 
+        function test_clock_and_signature_are_shared_per_profile_and_follow_duration_changes() {
+            const theme = config();
+            const first = style(theme, "controls");
+            const second = style(theme, "controls");
+            const ambient = style(theme, "island");
+            verify(first.times === second.times);
+            verify(first.times !== ambient.times);
+            verify(ambient.times === style(theme, "mascot").times);
+            const original = first.times;
+            const signature = first.signature;
+            theme.animationScale = 0.5;
+            verify(first.times !== original);
+            verify(first.times === second.times);
+            verify(first.signature !== signature);
+            compare(first.signature, JSON.stringify([first.resolved, first.times]));
+            compare(first.duration("press"), theme.duration(first.resolved.durations.press));
+            const legacy = style(legacyTheme, "controls");
+            compare(legacy.duration("release"), 60);
+            legacyTheme.motionEnabled = false;
+            compare(legacy.duration("release"), 0);
+        }
+
         function test_collision_plan_reflects_and_stays_inside_wall() {
             const options = {motionOverrides: {gestureCollision: 0.7, gestureSpringModel: "mechanical",
                 gestureDampingRatio: 0.2, springFrequency: 1.5}};

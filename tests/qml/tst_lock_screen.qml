@@ -152,6 +152,76 @@ TestCase {
         compare(preview.lockPresentation, "preview");
         verify(!findChild(preview, "lockConfirmedSeal").visible);
     }
+    function test_local_keyboard_requires_confirmed_lock_and_uses_existing_pam_field() {
+        verify(control.lock());
+        const toggle = findChild(surface, "lockKeyboardToggle");
+        verify(toggle && !toggle.enabled);
+        lock.secure = true;
+        tryVerify(() => toggle.enabled);
+        mouseClick(toggle);
+        const tap = name => {
+            const button = findChild(surface, "touchKey-" + name);
+            verify(button && button.visible && button.enabled, name);
+            verify(button.width >= 48 && button.height >= 48, name);
+            // A layout switch replaces the grid delegates on the next polish.
+            waitForPolish(button.parent);
+            mouseClick(button);
+        };
+        tap("shift");
+        tap("A");
+        tap("x");
+        tap("delete");
+        tap("language");
+        for (const key of ["ㅎ", "ㅏ", "ㄴ", "ㄱ", "ㅡ", "ㄹ"]) tap(key);
+        compare(surface.field.text, "A한글");
+        tap("delete");
+        compare(surface.field.text, "A한그");
+        tap("ㄹ");
+        tap("symbols");
+        tap("1");
+        compare(surface.field.text, "A한글1");
+        const panel = findChild(surface, "lockKeyboard");
+        for (const size of [Qt.size(360,640),Qt.size(720,340)]) {
+            surface.width = size.width;
+            surface.height = size.height;
+            tryVerify(() => {
+                const p = surface.field.mapToItem(surface, 0, 0);
+                return p.y >= 0 && p.y + surface.field.height <= panel.y && panel.y + panel.height <= surface.height;
+            });
+        }
+        surface.width = 900;
+        surface.height = 700;
+        wait(30);
+        tap("accept");
+        compare(pam.starts, 1);
+        pam.ask("Password: ");
+        control.pamMessage();
+        compare(surface.field.text, "");
+        verifyNoCopy(surface, "A한글1");
+        verify(!toggle.enabled);
+        verify(!findChild(surface,"touchKey-accept"));
+    }
+
+    function test_lock_keyboard_forgets_shift_and_cancels_held_key_on_unlock() {
+        verify(control.lock());
+        lock.secure = true;
+        const toggle = findChild(surface, "lockKeyboardToggle");
+        verify(toggle);
+        mouseClick(toggle);
+        mouseClick(findChild(surface,"touchKey-shift"));
+        const key = findChild(surface,"touchKey-A");
+        verify(key);
+        mousePress(key);
+        verify(control.sessionUnlockRequested());
+        mouseRelease(surface, 10, 10);
+        verify(control.lock());
+        lock.secure = true;
+        compare(surface.field.text, "");
+        mouseClick(toggle);
+        verify(findChild(surface,"touchKey-a"));
+        verify(!findChild(surface,"touchKey-A"));
+    }
+
     function test_compact_lock_keeps_touch_targets_and_scrollable_prompt() {
         surface.width = 220;
         surface.height = 140;

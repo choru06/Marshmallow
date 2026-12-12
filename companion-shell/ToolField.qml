@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "design.js" as Design
+import "ThemeCatalog.js" as Catalog
 
 TextField {
     id: field
@@ -27,6 +28,9 @@ TextField {
     Accessible.name: label
     background: ToolWell {
         theme: field.theme
+        // Legacy tool themes can explicitly request a square well.
+        radius: theme.radius === 0 && theme.surfaceRoundness === undefined && !(theme.surfaceRadii?.control >= 8)
+            ? 0 : Math.max(0, Math.min(Catalog.controlRadius(theme), width / 2, height / 2))
         focused: field.activeFocus
         available: field.enabled && !field.readOnly
         recessed: true

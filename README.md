@@ -38,6 +38,9 @@ sh companion-shell/standalone/start.sh --recovery-ui
 
 ### 2. 전용 Wayland 컴포지터 `compositor/` (0단계 + Stage 1~6 프로토타입)
 
+노트북에서는 [독립 세션 설치와 복구 안내](docs/LAPTOP.ko.md)를 참고하세요.
+`laptop.py`는 기존 로그인 세션을 유지하면서 컴포지터·데몬·셸을 함께 설치합니다.
+
 저장소 루트의 [`compositor/`](compositor/)는 차기 주력 컴포지터를 목표로 개발 중인 Smithay 0.7 기반 Wayland 컴포지터입니다. 중첩 `winit` · `headless` 백엔드와 함께 `ext-workspace-v1` · `marshmallow-window-workspace-v1` · `zwlr_foreign_toplevel_manager_v1` · `zwlr_screencopy_manager_v1` · `xwayland-satellite` 감독 · 출력 회전(`--transform`) · libinput 설정 · 실험적 `native-session`(libseat/DRM/GBM/커넥터 자동 탐색·`--allow-active-takeover`) 및 로그인 세션 래퍼([`marshmallow-session.sh`](companion-shell/standalone/marshmallow-session.sh), [`marshmallow.desktop`](companion-shell/standalone/marshmallow.desktop)) 프로토타입을 포함합니다. ([빌드·규격·6단계 로드맵](docs/COMPOSITOR.ko.md))
 
 ```sh

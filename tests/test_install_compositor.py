@@ -48,6 +48,43 @@ class ParseRustcTest(unittest.TestCase):
 
 
 class CheckTest(unittest.TestCase):
+    def test_native_runtime_only_does_not_require_rust_but_needs_drm_and_seat(self):
+        with self.patched(command=lambda name: name in ic.REQUIRED_COMMANDS, pkg=False), \
+                mock.patch.object(ic, "probe_rustc", side_effect=AssertionError("no toolchain probe")):
+            code, out, _ = run(["check", "--runtime-only", "--native", "--json"])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out)["build"], [])
+            for cards, render, seat, missing in [
+                ([], ["renderD128"], ["seatd"], "/dev/dri/card*"),
+                (["card1"], [], ["systemd-logind"], "/dev/dri/renderD*"),
+                (["card1"], ["renderD128"], [], "seatd/logind"),
+            ]:
+                with self.subTest(missing=missing), \
+                        mock.patch.object(ic, "probe_drm", return_value={"card": cards, "render": render}), \
+                        mock.patch.object(ic, "probe_seat", return_value=seat):
+                    code, out, _ = run(["check", "--runtime-only", "--native", "--json"])
+                    self.assertEqual(code, 1)
+                    self.assertEqual([row["name"] for row in json.loads(out)["runtime"]
+                                      if row["required"] and not row["ok"]], [missing])
+                    self.assertEqual(run(["check", "--runtime-only"])[0], 0)
+
+    def test_native_build_checks_wayland_and_pixman(self):
+        with self.patched(), mock.patch.object(ic, "probe_pkg_config",
+                                              side_effect=lambda name: name not in ("wayland-server", "pixman-1")):
+            code, out, _ = run(["check", "--native", "--json"])
+        self.assertEqual(code, 1)
+        hints = json.loads(out)["install_hints"]
+        self.assertIn("libwayland-dev", hints["debian"])
+        self.assertIn("pixman", hints["arch"])
+
+    def test_missing_libdrm_pc_does_not_block_the_gbm_build(self):
+        with self.patched(), mock.patch.object(ic, "probe_pkg_config", side_effect=lambda name: name != "libdrm"):
+            code, out, _ = run(["check", "--native", "--json"])
+        self.assertEqual(code, 0)
+        entry = next(i for i in json.loads(out)["build"] if i["name"] == "libdrm")
+        self.assertFalse(entry["ok"])
+        self.assertFalse(entry["required"])
+
     def patched(self, command=True, rustc=(True, (1, 82, 0), "rustc 1.82.0"), pkg=True):
         return mock.patch.multiple(
             ic,

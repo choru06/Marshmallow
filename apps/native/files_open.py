@@ -32,6 +32,19 @@ def _safe_candidate_path(path):
             and UNSAFE_PATH.search(path) is None)
 
 
+def startup_directory(path):
+    """Validate a desktop %f argument before handing it to the QML browser."""
+    from .files_places import validate_path
+
+    if not _safe_candidate_path(path) or path.startswith('//'):
+        raise ValueError('invalid local directory')
+    validate_path(path.rstrip('/') or '/')
+    directory = Path(path).resolve(strict=True)
+    if not _safe_candidate_path(str(directory)) or not directory.is_dir():
+        raise ValueError('invalid directory target')
+    return validate_path(str(directory))
+
+
 def _open_suffix_allowed(suffix, mode):
     return not mode & 0o111 and suffix in OPEN_SUFFIXES
 

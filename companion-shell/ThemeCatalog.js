@@ -66,6 +66,12 @@ function roleRadius(options,role,inheritedRadius) {
     if (Number.isFinite(local) && local >= 0) return Math.max(8,Math.min(40,local));
     return Number.isFinite(inheritedRadius) ? Math.max(0,inheritedRadius) : 24;
 }
+// Keep ordinary controls a step inside their container. An explicit role
+// setting takes precedence; each face clamps to its own available height.
+function controlRadius(theme) {
+    const outer = theme.surfaceRoundness ?? theme.radius ?? 16;
+    return roleRadius(theme, "control", Math.min(12, Math.max(8, Math.round(outer - 4))));
+}
 var opticalKeys = ["glossStrength","textureStrength"];
 function inheritedOptics() {
     const result = {};

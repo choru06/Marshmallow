@@ -28,6 +28,7 @@ var profileKeys = [
     "widgetWidth", "widgetSpacing", "widgetColumnLimit", "widgetFlow",
     "calendarWeekStart", "tasksShowCompleted", "mediaArtworkMode", "mediaSeekStep",
     "weatherUnits", "weatherSceneMode", "weatherAnimations", "weatherIntensity", "wallpaperMode",
+    "wallpaperScene", "wallpaperMascot", "wallpaperDrift",
     "focusMinutes", "breakMinutes", "islandEnabled", "islandShowMedia", "islandShowTimer",
     "islandShowVolume", "islandShowNotices", "islandAutoCollapseSeconds", "islandWidth",
     "islandSize", "islandTopMargin", "controlCenterShortcuts", "controlCenterHidden"
@@ -411,6 +412,9 @@ function normalize(data, design) {
         weatherAnimations: flag(data.weatherAnimations, true),
         weatherIntensity: Math.round(bounded(data.weatherIntensity, 60, 0, 100)),
         wallpaperMode: choice(data.wallpaperMode, wallpaperModes, "theme"),
+        wallpaperScene: choice(data.wallpaperScene, ["hills", "ribbon", "solid"], "hills"),
+        wallpaperMascot: choice(data.wallpaperMascot, ["left", "right", "hidden"], "right"),
+        wallpaperDrift: flag(data.wallpaperDrift, true),
         wallpaperMediaPath: wallpaperPath(data.wallpaperMediaPath),
         // Night light (standalone session only). A device preference, like the
         // weather location it may follow; never part of an appearance profile.
@@ -497,7 +501,8 @@ var profileScopeKeys = {
     appearance: ["flavour","appearanceMode","nightStartHour","nightEndHour","material","opacityPercent",
         "colorMode","accentMode","surfaceRadius","decoration","surfaceRoundness","glossStrength","textureStrength",
         "decorationStrength","shadowStrength","customColorsEnabled","customAccent","customTint","pressColorMode",
-        "customPressColor","effectLayers","effectStrength","surfaceMaterials","surfaceOptics","surfaceRadii","styleApps","roundedEdges","edgeRadius","wallpaperMode"],
+        "customPressColor","effectLayers","effectStrength","surfaceMaterials","surfaceOptics","surfaceRadii","styleApps","roundedEdges","edgeRadius",
+        "wallpaperMode","wallpaperScene","wallpaperMascot","wallpaperDrift"],
     motion: ["pressResponse","motionStrength","speed","motionDistance","motionSchema","motionBase","motionDessert","motionOverrides"],
     layout: ["desktopWidget","widgetOrder","widgetEnabled","widgetPosition","widgetSize","widgetClockFormat","widgetShowMascot",
         "widgetWidth","widgetSpacing","widgetColumnLimit","widgetFlow",

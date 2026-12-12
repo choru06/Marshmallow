@@ -174,7 +174,7 @@ impl State {
     /// Run after layout and input dispatch so moves, scale/output changes,
     /// layer placement, and parent popup commits use the same constraints.
     pub(crate) fn refresh_popup_constraints(&self) {
-        if self.lock.is_locked() { return; }
+        if self.lock.is_locked() || self.xdg_shell_state.popup_surfaces().is_empty() { return; }
         let mut roots: Vec<_> = self.stack.visible_bottom_to_top()
             .filter_map(|window| window.wl_surface().map(|surface| surface.into_owned())).collect();
         for output in self.outputs() {

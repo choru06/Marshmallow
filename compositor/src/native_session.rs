@@ -18,6 +18,8 @@ use smithay::{
 
 use crate::{backend::Backend, state::State};
 
+mod gpu;
+
 /// Keep the broker's original fd alive until all KMS operations have stopped.
 /// The DRM renderer uses a duplicate of the same open file description.
 pub struct SeatDevice {
@@ -72,15 +74,22 @@ pub fn open() -> Result<(LibSeatSession, LibSeatSessionNotifier), String> {
 
 /// Only choose GPUs assigned to the active seat. The render node is a
 /// sibling of the selected primary node when auto selection is requested.
-pub fn discover(session: &LibSeatSession, path: &Path, render: &Path) -> Result<(PathBuf, PathBuf, UdevBackend, u64), String> {
+/// Multi-output requests and VT revalidation pass no single connector.
+pub fn discover(session: &LibSeatSession, path: &Path, render: &Path, single_connector: Option<&str>)
+    -> Result<(PathBuf, PathBuf, UdevBackend, u64), String> {
     let seat = session.seat();
     let monitor = UdevBackend::new(&seat).map_err(|err| err.to_string())?;
-    let primary = if path == Path::new("auto") {
+    let default = if path == Path::new("auto") {
         udev::primary_gpu(&seat).map_err(|err| err.to_string())?
-            .ok_or("no DRM primary GPU assigned to this seat")?
     } else {
-        path.to_path_buf()
-    }.canonicalize().map_err(|err| err.to_string())?;
+        Some(path.to_path_buf())
+    };
+    let primary = if gpu::automatic(path, render, single_connector) {
+        gpu::preferred(&monitor, default.as_deref())
+    } else {
+        default.as_deref()
+    }.ok_or("no DRM primary GPU assigned to this seat")?
+        .canonicalize().map_err(|err| err.to_string())?;
     let node = DrmNode::from_path(&primary).map_err(|err| err.to_string())?;
     if node.ty() != NodeType::Primary || !monitor.device_list().any(|(id, _)| id == node.dev_id()) {
         return Err("DRM primary device is not assigned to the active seat".into());
@@ -203,7 +212,7 @@ pub fn register(
                 let result: Result<(), String> = (|| {
                     // Revalidate the same seat, primary node and render node.
                     // Do not fall back to a different GPU or change wl_output.
-                    let (primary, render, _, id) = discover(&session, &config.primary, &config.render)?;
+                    let (primary, render, _, id) = discover(&session, &config.primary, &config.render, None)?;
                     if id != device_id || primary != config.primary || render != config.render {
                         return Err("native device identity changed during suspend".into());
                     }
@@ -299,32 +308,56 @@ pub fn adopt_connected_displays(state: &mut State, hotplug: &RefCell<Hotplug>) {
 /// Nothing here may panic or fail the whole session: a display that cannot
 /// be driven is skipped and reported.
 fn reconcile_hotplug(state: &mut State, hotplug: &mut Hotplug) {
-    use crate::drm_probe::plan::{forget_unplugged, plan_hotplug, OwnedConnector};
+    use crate::backend::KmsTarget;
+    use crate::drm_probe::plan::{forget_unplugged, plan_hotplug, unowned_connected, ConnectorStatus, OwnedConnector};
+    if !matches!(&state.backend, Backend::Headless(primary) if !primary.failed() && !primary.is_suspended()) { return; }
+    // A secondary display that came back with other timings keeps its
+    // wl_output, position and windows: light it with the closest mode it
+    // offers now. Only when that fails is it retired and adopted again below.
+    let mut ready = std::collections::BTreeMap::new();
+    let mut refit = Vec::new();
+    for extra in &mut state.extra_outputs {
+        if extra.backend.is_suspended() { continue; }
+        // A probe error does not prove the monitor was unplugged. Fall back
+        // to the device-wide scan for both lit and parked outputs.
+        let Ok(status) = extra.backend.reprobe_native_connector() else { continue };
+        if status == ConnectorStatus::ModeMissing {
+            refit.push(extra.output.name());
+        }
+        ready.insert(extra.output.name(), status == ConnectorStatus::Ready);
+    }
+    for name in refit {
+        let keep = state.refit_output_mode(&KmsTarget::Extra(name.clone()));
+        ready.insert(name, keep);
+        if matches!(&state.backend, Backend::Headless(backend) if backend.failed()) { return; }
+    }
     let Backend::Headless(primary) = &state.backend else { return };
-    if primary.failed() || primary.is_suspended() { return; }
+    let inventory = match primary.connector_inventory() {
+        Ok(inventory) => Some(inventory),
+        Err(err) => {
+            tracing::warn!(%err, "cannot enumerate connectors after hotplug");
+            None
+        }
+    };
     let mut owned = Vec::new();
     if let Some(name) = primary.connector_name() {
         owned.push(OwnedConnector { name: name.to_owned(), primary: true, ready: true, crtc: primary.crtc_id() });
     }
     for extra in &state.extra_outputs {
         let name = extra.backend.connector_name().map_or_else(|| extra.output.name(), str::to_owned);
+        let ready = extra.backend.is_suspended() || ready.get(&extra.output.name()).copied()
+            .unwrap_or_else(|| !inventory.as_ref().is_some_and(|scan| scan.disconnected(&name)));
         owned.push(OwnedConnector {
             name,
             primary: false,
-            ready: extra.backend.is_suspended() || extra.backend.check_native_connector().is_ok(),
+            ready,
             crtc: extra.backend.crtc_id(),
         });
     }
-    let connected = match primary.connected_connector_names() {
-        Ok(names) => Some(names),
-        Err(err) => {
-            tracing::warn!(%err, "cannot enumerate connectors after hotplug");
-            None
-        }
-    };
-    if let Some(connected) = &connected {
-        forget_unplugged(&mut hotplug.rejected, connected);
+    if let Some(inventory) = &inventory {
+        forget_unplugged(&mut hotplug.rejected, |name| inventory.disconnected(name));
     }
+    let connected = inventory.as_ref().map(|scan| scan.connected_names());
     let plan = plan_hotplug(&owned, connected.as_deref(), hotplug.adopt_new, &hotplug.rejected);
     for name in &plan.retire {
         let Some(index) = state.extra_outputs.iter().position(|extra| {
@@ -335,7 +368,7 @@ fn reconcile_hotplug(state: &mut State, hotplug: &mut Hotplug) {
     }
     if !hotplug.adopt_new {
         if let Some(connected) = &connected {
-            for name in connected.iter().filter(|name| !owned.iter().any(|owned| owned.name == **name)) {
+            for name in unowned_connected(&owned, connected) {
                 tracing::info!(connector = %name, "display connected; not adopted because a single connector was chosen");
             }
         }
@@ -347,6 +380,9 @@ fn reconcile_hotplug(state: &mut State, hotplug: &mut Hotplug) {
         }
         if matches!(&state.backend, Backend::Headless(backend) if backend.failed()) { return; }
     }
+    // The same outputs may now be usable after a resume or a fresh mode probe.
+    // A panel restore that exhausted its retries gets a new opportunity here.
+    state.apply_lid_policy();
 }
 
 // Track ownership per physical device, not merely by aggregate seat count.
@@ -496,6 +532,40 @@ mod tests {
     use smithay::{backend::input::{ButtonState, KeyState}, input::keyboard::Keycode};
     use wayland_client::{protocol::{wl_keyboard, wl_pointer}, WEnum};
     use crate::test_support::TestServer;
+
+    #[test]
+    fn lit_extra_keeps_its_windows_and_global_after_an_inconclusive_probe() {
+        let mut server = TestServer::new();
+        let extra = crate::backend::headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+        server.state.add_extra_outputs(extra);
+        let output = server.state.extra_outputs[0].output.clone();
+        let area = server.state.space.output_geometry(&output).unwrap();
+        let mut app = server.connect();
+        let window = server.window(&mut app, 200, 150);
+        let location = area.loc + smithay::utils::Point::from((50, 70));
+        server.state.space.map_element(window.window.clone(), location, false);
+
+        super::reconcile_hotplug(&mut server.state, &mut super::Hotplug::shared(true).borrow_mut());
+        server.roundtrip(&mut app);
+        assert_eq!(server.state.space.output_geometry(&output), Some(area));
+        assert!(server.state.output_globals.contains_key(&output.name()));
+        assert_eq!(server.state.space.element_location(&window.window), Some(location));
+    }
+
+    #[test]
+    fn disabled_extra_survives_an_inconclusive_hotplug_probe() {
+        let mut server = TestServer::new();
+        let state = &mut server.state;
+        let extra = crate::backend::headless::virtual_outputs(&state.output, &[((640, 480), 60_000)]).unwrap();
+        state.add_extra_outputs(extra);
+        let output = state.extra_outputs[0].output.clone();
+        state.take_output_out_of_layout(&output);
+
+        // Neither the per-output probe nor device enumeration has DRM in this fixture.
+        super::reconcile_hotplug(state, &mut super::Hotplug::shared(true).borrow_mut());
+        assert!(state.extra_outputs.iter().any(|extra| extra.output == output));
+        assert!(state.space.output_geometry(&output).is_none());
+    }
 
     #[test]
     fn unplug_retires_tap_before_balancing_client_key_release() {

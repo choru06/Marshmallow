@@ -11,7 +11,7 @@ use smithay::{
     wayland::tablet_manager::{TabletDescriptor, TabletSeatTrait, TabletToolHandle},
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
 };
-use crate::state::State;
+use crate::{input_mapping::DirectMapping, state::State};
 
 #[derive(Default)]
 pub(crate) struct TabletInput {
@@ -21,6 +21,8 @@ pub(crate) struct TabletInput {
 
 struct Contact {
     device: String,
+    /// Keep the original coordinates until the tool leaves proximity.
+    mapping: DirectMapping,
     location: Point<f64, Logical>,
     focus: Option<(WlSurface, Point<f64, Logical>)>,
     root_geometry: Option<(WlSurface, Rectangle<i32, Logical>)>,
@@ -85,13 +87,11 @@ fn release(tool: &TabletToolHandle, contact: &mut Contact, time: u32) {
 }
 
 impl State {
-    /// Native direct devices map to the primary output's logical geometry,
-    /// including transform and origin. Nested Winit already maps host samples.
+    /// Native direct devices map to their output's logical geometry, including
+    /// transform, scale and origin (see `input_mapping`). Nested Winit already
+    /// maps host samples.
     pub(crate) fn map_direct_input<B: InputBackend, E: AbsolutePositionEvent<B>>(&self, event: &E) -> Point<f64, Logical> {
-        let geometry = self.output_geometry();
-        let transform = self.output.current_transform();
-        let size = transform.invert().transform_size(geometry.size);
-        transform.transform_point_in(event.position_transformed(size), &size.to_f64()) + geometry.loc.to_f64()
+        self.direct_mapping(&event.device().id()).location::<B, _>(event)
     }
 
     pub(crate) fn register_tablet<D: Device>(&mut self, device: &D) {
@@ -177,10 +177,12 @@ impl State {
         if !self.tablet_allowed() {
             self.cancel_all_tablets(time);
         } else {
-            // A pinned stroke cannot use coordinates from a previous window
-            // layout after a resize/move. Cancel that physical stroke only.
+            // Neither the original output nor a pinned window may change
+            // coordinates under a stationary tool or a button release.
             let invalid: HashSet<_> = self.tablet_input.active.iter()
-                .filter(|(_, contact)| contact.focus.as_ref().is_some_and(|(surface, _)| !surface.is_alive())
+                .filter(|(_, contact)| !contact.blocked_until_out)
+                .filter(|(_, contact)| self.direct_mapping(&contact.device) != contact.mapping
+                    || contact.focus.as_ref().is_some_and(|(surface, _)| !surface.is_alive())
                     || ((contact.down || !contact.buttons.is_empty()) && contact.root_geometry.as_ref()
                         .is_some_and(|(root, geometry)| self.surface_geometry(root) != Some(*geometry))))
                 .map(|(key, _)| key.clone()).collect();
@@ -211,12 +213,14 @@ impl State {
         // The same physical tool descriptor cannot be active on two devices.
         if self.tablet_input.active.contains_key(&key) { return; }
         self.register_tablet(&device);
-        let location = self.map_direct_input::<B, _>(event);
-        let blocked = !self.tablet_allowed() || !inside(location, self.output_geometry());
+        let mapping = self.direct_mapping(&id);
+        if !mapping.available() { return; }
+        let location = mapping.location::<B, _>(event);
+        let blocked = !self.tablet_allowed() || !inside(location, mapping.bounds);
         let dh = self.display_handle.clone();
         seat.add_tool::<Self>(self, &dh, &key);
         self.tablet_input.active.insert(key, Contact {
-            device: id, location, focus: None, root_geometry: None,
+            device: id, mapping, location, focus: None, root_geometry: None,
             down: false, buttons: HashSet::new(), blocked_until_out: blocked,
         });
         self.tablet_sample::<B, _>(event);
@@ -237,8 +241,8 @@ impl State {
         }
         let seat = self.seat.tablet_seat();
         let Some(tool) = seat.get_tool(&key) else { return; };
-        let location = self.map_direct_input::<B, _>(event);
-        if !self.tablet_allowed() || !inside(location, self.output_geometry())
+        let location = contact.mapping.location::<B, _>(event);
+        if !self.tablet_allowed() || self.direct_mapping(&id) != contact.mapping || !inside(location, contact.mapping.bounds)
             || contact.focus.as_ref().is_some_and(|(surface, _)| !surface.is_alive())
             || ((contact.down || !contact.buttons.is_empty()) && contact.root_geometry.as_ref()
                 .is_some_and(|(root, geometry)| self.surface_geometry(root) != Some(*geometry))) {
@@ -706,5 +710,93 @@ mod tests {
         server.roundtrip(&mut client);
         assert!(client.data.tablet_events.iter().any(|e| matches!(e,
             protocol::Event::ProximityIn { surface, .. } if surface == &first.surface)));
+    }
+
+    #[test]
+    fn output_change_releases_only_the_affected_pen_and_waits_for_fresh_proximity() {
+        use smithay::{backend::input::InputEvent, utils::Transform};
+        let mut server = TestServer::new();
+        let extra = crate::backend::headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+        let other = extra[0].output.clone();
+        server.state.add_extra_outputs(extra);
+        let mut client = server.connect();
+        let window = server.window(&mut client, 800, 600);
+        server.state.space.map_element(window.window.clone(), (0, 0), true);
+        let _subscription = subscribe(&mut server, &mut client);
+        let hover = Sample { device: DeviceId("pen"), time: 1, x: 160.0, y: 120.0,
+            pressure: 0.0, in_range: true, down: false };
+        let press = Sample { time: 2, down: true, ..hover };
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity { event: hover });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: press });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolButton { event: press });
+        server.roundtrip(&mut client);
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::Down { .. })));
+        client.data.tablet_events.clear();
+
+        other.change_current_state(None, Some(Transform::_180), None, None);
+        server.state.output_layout_changed();
+        server.roundtrip(&mut client);
+        assert!(server.state.tablet_contact_active());
+        assert!(client.data.tablet_events.is_empty());
+
+        // A stationary pen cannot rely on another axis event to release the tip.
+        server.state.output.change_current_state(None, Some(Transform::_180), None, None);
+        server.state.output_layout_changed();
+        assert!(!server.state.tablet_contact_active());
+        server.roundtrip(&mut client);
+        let events = &client.data.tablet_events;
+        assert_eq!(events.iter().filter(|e| matches!(e, protocol::Event::Button { .. })).count(), 1);
+        assert_eq!(events.iter().filter(|e| matches!(e, protocol::Event::Up)).count(), 1);
+        assert_eq!(events.iter().filter(|e| matches!(e, protocol::Event::ProximityOut)).count(), 1);
+        assert!(!events.iter().any(|e| matches!(e, protocol::Event::Motion { .. })));
+        client.data.tablet_events.clear();
+
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolAxis { event: press });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolButton { event: hover });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: hover });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: press });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity { event: Sample { in_range: false, ..hover } });
+        server.roundtrip(&mut client);
+        assert!(client.data.tablet_events.is_empty());
+        assert!(client.data.pointer_buttons.is_empty());
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity { event: hover });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: press });
+        server.roundtrip(&mut client);
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::Down { .. })));
+    }
+
+    #[test]
+    fn pen_follows_map_to_output_and_a_stroke_ends_when_that_output_goes_away() {
+        use smithay::backend::input::InputEvent;
+        let mut server = TestServer::new();
+        let extra = crate::backend::headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+        let output = extra[0].output.clone();
+        server.state.add_extra_outputs(extra);
+        server.state.config.input_devices = vec![crate::input_mapping::InputDeviceRule {
+            name: "pen".into(), map_to_output: Some(output.name()),
+        }];
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        server.state.space.map_element(window.window.clone(), (900, 100), true);
+        let _subscription = subscribe(&mut server, &mut client);
+        server.state.process_input_event::<Backend>(InputEvent::DeviceAdded { device: DeviceId("pen") });
+        // Output-local (110, 160), inside the window at (900, 100), at panel scale 800x600.
+        let hover = Sample { device: DeviceId("pen"), time: 1, x: 137.5, y: 200.0,
+            pressure: 0.0, in_range: true, down: false };
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity { event: hover });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: Sample { time: 2, down: true, ..hover } });
+        server.roundtrip(&mut client);
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::ProximityIn { surface, .. } if surface == &window.surface)));
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::Down { .. })));
+        assert!(server.state.tablet_contact_active());
+        client.data.tablet_events.clear();
+
+        server.state.space.unmap_output(&output);
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolAxis { event: Sample { time: 3, down: true, ..hover } });
+        server.roundtrip(&mut client);
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::Up)));
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::ProximityOut)));
+        assert!(!client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::Motion { .. })));
+        assert!(!server.state.tablet_contact_active());
     }
 }

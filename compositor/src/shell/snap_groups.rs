@@ -87,7 +87,8 @@ impl State {
         if self.snap_groups.group_of(&anchor).is_some() {
             return Vec::new();
         }
-        let usable = self.usable_area();
+        // Only snaps on the anchor's output can form a group with it.
+        let output = self.snap_output_of(&anchor);
         let candidates: Vec<_> = self
             .stack
             .visible_bottom_to_top()
@@ -101,9 +102,12 @@ impl State {
                     return None;
                 }
                 let side = with_extra(window, |extra| extra.placement.side())?;
+                if self.snap_output_of(window) != output {
+                    return None;
+                }
                 // Use the snap target even when a client has not committed its
                 // resized buffer yet, as for region occupancy in Snap Assist.
-                let rect = snap_rect(usable, side, window_frame_limits(window))?;
+                let rect = snap_rect(self.snap_area_on(&output, side), side, window_frame_limits(window))?;
                 Some((window, rect))
             })
             .collect();

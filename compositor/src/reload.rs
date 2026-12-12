@@ -167,6 +167,7 @@ impl State {
         }
         let membership_changed = self.config.workspace_window_control != config.workspace_window_control;
         let input_changed = self.config.input != config.input;
+        let mappings_changed = self.config.input_devices != config.input_devices;
         let outputs_changed = self.config.outputs != config.outputs;
         let appearance_changed = self.config.appearance != config.appearance;
         let cursor_changed = self.config.cursor != config.cursor;
@@ -179,6 +180,8 @@ impl State {
         if self.config.appearance.wallpaper.is_some() || config.appearance.wallpaper.is_some() {
             self.needs_redraw = true;
         }
+        // A changed trust policy ends every keyboard-monitor registration.
+        self.a11y.set_trust(config.accessibility.keyboard_monitor.clone());
         self.config = config;
         if cursor_changed {
             self.constraint_cursor_paint.clear_cache();
@@ -201,6 +204,9 @@ impl State {
         }
         if outputs_changed {
             crate::output_config::apply_output_configs(self);
+        }
+        if mappings_changed {
+            self.revalidate_direct_input();
         }
         if decoration_changed {
             self.refresh_decoration_modes();

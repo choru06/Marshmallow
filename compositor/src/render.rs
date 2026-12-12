@@ -2287,6 +2287,7 @@ fn write_png(path: &Path, size: Size<i32, Physical>, rgba: &[u8]) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod desktop_perf;
 
     #[test]
     fn ssd_titlebar_tracks_opening_workspace_and_minimize_without_decorating_csd() {

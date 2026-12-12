@@ -165,14 +165,28 @@ fn raster_layout(text: &str, width: i32, scale: i32, cache: &mut Glyphs, centere
     Some(pixels)
 }
 
-struct Label {
-    text: String,
+// Keep the original per-slot RGBA ceiling even when two outputs share a title.
+const MAX_SLOT_BYTES: usize = (MAX_WIDTH * HEIGHT * MAX_SCALE * MAX_SCALE * 4) as usize;
+
+struct LabelRaster {
     width: i32,
     scale: i32,
     buffer: MemoryRenderBuffer,
 }
 
-/// Six card labels plus query, result count, empty message and clear button.
+impl LabelRaster {
+    fn byte_len(&self) -> usize {
+        (self.width * HEIGHT * self.scale * self.scale * 4) as usize
+    }
+}
+
+struct Label {
+    text: Box<str>,
+    current: LabelRaster,
+    previous: Option<Box<LabelRaster>>,
+}
+
+/// Six card labels plus query, result count, empty message, clear button and page number.
 #[derive(Default)]
 pub struct Labels {
     slots: RefCell<[Option<Label>; 11]>,
@@ -187,13 +201,31 @@ impl Labels {
         if width < 16 { return None; }
         let mut slots = self.slots.borrow_mut();
         let entry = slots.get_mut(slot)?;
-        if !entry.as_ref().is_some_and(|label| label.text == text && label.width == width && label.scale == scale) {
-            let pixels = raster_cached(text, width, scale, &mut self.glyphs.borrow_mut())?;
-            let buffer = MemoryRenderBuffer::from_slice(&pixels, Fourcc::Abgr8888,
-                (width * scale, HEIGHT * scale), scale, Transform::Normal, None);
-            *entry = Some(Label { text: text.to_owned(), width, scale, buffer });
+        if let Some(label) = entry.as_mut().filter(|label| label.text.as_ref() == text) {
+            let matches = |raster: &LabelRaster| raster.width == width && raster.scale == scale;
+            if matches(&label.current) {
+                return Some(f(&label.current.buffer));
+            }
+            if let Some(previous) = label.previous.as_deref_mut() {
+                if matches(previous) {
+                    std::mem::swap(&mut label.current, previous);
+                    return Some(f(&label.current.buffer));
+                }
+            }
         }
-        entry.as_ref().map(|label| f(&label.buffer))
+        let pixels = raster_cached(text, width, scale, &mut self.glyphs.borrow_mut())?;
+        // Drop stale variants before copying the new raster into Smithay.
+        let (text, previous) = match entry.take() {
+            Some(label) if label.text.as_ref() == text => {
+                let fits = label.current.byte_len() + pixels.len() <= MAX_SLOT_BYTES;
+                (label.text, fits.then(|| Box::new(label.current)))
+            }
+            _ => (Box::<str>::from(text), None),
+        };
+        let buffer = MemoryRenderBuffer::from_slice(&pixels, Fourcc::Abgr8888,
+            (width * scale, HEIGHT * scale), scale, Transform::Normal, None);
+        let label = entry.insert(Label { text, current: LabelRaster { width, scale, buffer }, previous });
+        Some(f(&label.current.buffer))
     }
 }
 
@@ -201,6 +233,57 @@ impl Labels {
 mod tests {
     use super::*;
     use super::blend_glyph as blit_coverage;
+    use smithay::backend::renderer::{
+        element::{memory::MemoryRenderBufferRenderElement, Element, Id, Kind},
+        pixman::PixmanRenderer,
+    };
+
+    fn label_id(renderer: &mut PixmanRenderer, labels: &Labels, slot: usize,
+                text: &str, width: i32, scale: i32) -> Id {
+        labels.with_buffer(slot, text, width, scale, |buffer| {
+            MemoryRenderBufferRenderElement::from_buffer(renderer, (0.0, 0.0), buffer,
+                None, None, None, Kind::Unspecified).unwrap().id().clone()
+        }).unwrap()
+    }
+
+    #[test]
+    fn alternating_outputs_reuse_label_ids_without_aliasing_slots_or_text() {
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let labels = Labels::default();
+        let mut id = |slot, text: &str, width, scale| label_id(&mut renderer, &labels, slot, text, width, scale);
+        let first = id(0, "제목", 180, 2);
+        let second = id(0, "제목", 240, 2);
+        assert_ne!(first, second);
+        assert_eq!(first, id(0, "제목", 180, 2));
+        assert_ne!(first, id(1, "제목", 180, 2));
+        let low_dpi = id(0, "제목", 180, 1);
+        assert_ne!(low_dpi, first);
+        assert_eq!(first, id(0, "제목", 180, 2));
+        assert_ne!(second, id(0, "제목", 240, 2), "only the two most recent variants fit");
+        assert_ne!(first, id(0, "다른 제목", 180, 2));
+    }
+
+    #[test]
+    fn label_variants_share_the_original_one_raster_byte_limit() {
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let labels = Labels::default();
+        let mut id = |width, scale| label_id(&mut renderer, &labels, 10, "A", width, scale);
+        // At 4x, 479 + 481 logical pixels exactly fill the former 960px slot.
+        let first = id(479, 4);
+        id(481, 4);
+        assert_eq!(first, id(479, 4));
+        id(482, 4);
+        assert_ne!(first, id(479, 4), "one extra column must evict the previous raster");
+        let mixed = id(900, 4);
+        id(240, 2);
+        assert_eq!(mixed, id(900, 4), "a 240px label at 2x costs 60 columns at 4x");
+        id(241, 2);
+        assert_ne!(mixed, id(900, 4));
+        let full = id(960, 4);
+        assert_eq!(full, id(i32::MAX, i32::MAX));
+        id(16, 1);
+        assert_ne!(full, id(960, 4), "even a 1x label cannot coexist with a full slot");
+    }
 
     #[test]
     fn centered_title_uses_shared_glyphs_and_reserves_ellipsis_for_overflow() {

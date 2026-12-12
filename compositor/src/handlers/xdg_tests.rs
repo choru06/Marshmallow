@@ -585,6 +585,23 @@ fn decoration_mode_follows_appearance_config() {
 }
 
 #[test]
+fn nested_popup_scale_follows_the_parent_before_the_first_frame() {
+    let mut server = TestServer::new();
+    let extra = crate::backend::headless::virtual_outputs(&server.state.output, &[((800, 600), 60_000)]).unwrap();
+    extra[0].output.change_current_state(None, None, Some(smithay::output::Scale::Fractional(1.5)), None);
+    server.state.add_extra_outputs(extra);
+    let mut client = server.connect();
+    let window = server.window(&mut client, 220, 150);
+    server.state.space.map_element(window.window.clone(), (820, 20), false);
+    let menu = popup(&mut server, &mut client, &window.xdg, (10, 10), false, None);
+    map_popup(&mut server, &mut client, &menu);
+    let submenu = popup(&mut server, &mut client, &menu.xdg, (10, 10), false, None);
+    let _scale = client.watch_scale(&submenu.surface);
+    server.roundtrip(&mut client);
+    assert_eq!(client.last_scale(&submenu.surface), Some(180));
+}
+
+#[test]
 fn fractional_scale_uses_the_surfaces_own_output() {
     use smithay::output::Scale;
     let mut server = TestServer::new();

@@ -6,6 +6,8 @@ import QtQuick.Layouts
 import ".." as Shell
 import "../weather/WeatherLogic.js" as WeatherLogic
 import "../SettingsSchema.js" as Schema
+import "../SemanticKeys.js" as KeysLogic
+import "../icons/Fluent.js" as Fluent
 
 // The standalone session's wallpaper choice, in place of Plasma's
 // kcm_wallpaper. Visual first: the card above is the real wallpaper item.
@@ -19,6 +21,9 @@ ColumnLayout {
     signal pickMedia()
     readonly property var options: theme.editingOptions || ({})
     readonly property string mode: ["theme", "weather", "media"].includes(options.wallpaperMode) ? options.wallpaperMode : "theme"
+    readonly property string scene: options.wallpaperScene || "hills"
+    readonly property string mascot: options.wallpaperMascot || "right"
+    readonly property bool drift: options.wallpaperDrift !== false
     readonly property string mediaPath: typeof options.wallpaperMediaPath === "string" ? options.wallpaperMediaPath : ""
     readonly property alias previewItem: preview
     // Typing is a local draft, not a setting change. A different output may
@@ -51,7 +56,11 @@ ColumnLayout {
     spacing: 16
 
     function choose(value) {
-        if (typeof theme.setOption === "function") theme.setOption("wallpaperMode", value);
+        if (writable && mode !== value && typeof theme.setOption === "function") theme.setOption("wallpaperMode", value);
+    }
+    function customize(key, value) {
+        if (!writable || mode !== "theme" || typeof theme.setOptions !== "function") return;
+        theme.setOptions({[key]: value});
     }
     function resetPath() {
         draftDirty = false;
@@ -90,7 +99,7 @@ ColumnLayout {
     readonly property string fileName: mediaPath ? mediaPath.slice(mediaPath.lastIndexOf("/") + 1) : ""
     readonly property string statusText: pickerMessage ? pickerMessage
         : picking ? "사진을 고르는 중…"
-        : mode === "theme" ? "지금 테마 색으로 그려요."
+        : mode === "theme" ? ""
         : mode === "weather" ? (weather && weather.dataValid ? WeatherLogic.conditionLabel(weather.data.code) : "날씨 설정의 장면")
             + " · " + preview.lightLabel
         : preview.statusText || fileName
@@ -116,7 +125,8 @@ ColumnLayout {
         clip: true
         Accessible.role: Accessible.Graphic
         Accessible.name: "바탕화면 미리 보기"
-        Accessible.description: settings.statusText
+        Accessible.description: settings.mode === "theme"
+            ? settings.sceneChoices[settings.sceneKeys.indexOf(settings.scene)] : settings.statusText
         NativeWallpaper {
             id: preview
             objectName: "wallpaperPreview"
@@ -124,6 +134,9 @@ ColumnLayout {
             theme: settings.theme
             weather: settings.weather
             mode: settings.mode
+            scene: settings.scene
+            mascot: settings.mascot
+            driftEnabled: settings.drift
             mediaPath: settings.mediaPath
             preview: true
             presentationActive: settings.visible
@@ -135,9 +148,115 @@ ColumnLayout {
         Layout.fillWidth: true
         theme: settings.theme
         label: "바탕화면 종류"
+        enabled: settings.writable
         options: [["theme", "테마 배경"], ["weather", "날씨 장면"], ["media", "사진"]]
         current: settings.mode
         onChosen: value => settings.choose(value)
+    }
+
+    readonly property var sceneKeys: ["hills", "ribbon", "solid"]
+    readonly property var sceneChoices: ["언덕", "리본", "단색"]
+    RowLayout {
+        id: swatches
+        visible: settings.mode === "theme"
+        enabled: settings.writable
+        Layout.fillWidth: true
+        spacing: 8
+        Accessible.role: Accessible.Grouping
+        Accessible.name: "배경 그림"
+        Repeater {
+            model: swatches.visible ? settings.sceneKeys : []
+            delegate: Button {
+                id: swatch
+                required property string modelData
+                required property int index
+                objectName: "wallpaperScene_" + modelData
+                Layout.fillWidth: true
+                Layout.minimumWidth: 48
+                Layout.preferredWidth: 120
+                implicitHeight: Math.min(76, Math.round(width * 0.52)) + caption.implicitHeight + 20
+                Layout.minimumHeight: 48
+                padding: 4
+                focusPolicy: Qt.StrongFocus
+                checked: settings.scene === modelData
+                text: settings.sceneChoices[index]
+                Accessible.role: Accessible.RadioButton
+                Accessible.name: text
+                Accessible.checked: checked
+                Accessible.checkable: true
+                Keys.onPressed: event => KeysLogic.buttonPress(event, enabled, () => swatch.click())
+                Keys.onReleased: event => KeysLogic.buttonRelease(event)
+                onClicked: if (!checked) settings.customize("wallpaperScene", modelData)
+                background: Rectangle {
+                    radius: 8
+                    color: swatch.down ? settings.theme.pressed : swatch.hovered ? settings.theme.hover : "transparent"
+                    border.color: swatch.visualFocus ? settings.theme.ink : settings.theme.berry
+                    border.width: swatch.visualFocus ? 3 : swatch.checked ? 2 : 0
+                }
+                contentItem: Column {
+                    spacing: 6
+                    WallpaperArt {
+                        width: parent.width
+                        height: parent.height - caption.implicitHeight - 12
+                        colors: preview
+                        scene: swatch.modelData
+                    }
+                    Row {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        spacing: 4
+                        Shell.ShellGlyph {
+                            visible: swatch.checked
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 16; height: 16
+                            theme: settings.theme
+                            source: Fluent.urlFor("check")
+                            monochrome: true
+                            tone: settings.theme.berry
+                        }
+                        Text {
+                            id: caption
+                            text: swatch.text
+                            color: settings.theme.ink
+                            font.family: settings.theme.fontFamily
+                            font.pixelSize: settings.theme.typeScale.control
+                            font.weight: swatch.checked ? Font.DemiBold : Font.Normal
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    GridLayout {
+        visible: settings.mode === "theme"
+        enabled: settings.writable
+        Layout.fillWidth: true
+        columns: width < settings.theme.typeScale.control * 22 ? 1 : 2
+        columnSpacing: 24
+        rowSpacing: 8
+        Caption { text: "마시멜로 위치" }
+        Shell.Segmented {
+            objectName: "wallpaperMascotChooser"
+            Layout.fillWidth: true
+            Layout.preferredWidth: 320
+            theme: settings.theme
+            label: "마시멜로 위치"
+            options: [["left", "왼쪽"], ["right", "오른쪽"], ["hidden", "숨김"]]
+            current: settings.mascot
+            onChosen: value => settings.customize("wallpaperMascot", value)
+        }
+        Caption { text: "배경 움직임"; visible: settings.scene !== "solid" }
+        Shell.Segmented {
+            objectName: "wallpaperDriftChooser"
+            visible: settings.scene !== "solid"
+            Layout.fillWidth: true
+            Layout.preferredWidth: 320
+            theme: settings.theme
+            label: "배경 움직임"
+            options: [[false, "정지"], [true, "시스템 따름"]]
+            current: settings.drift
+            onChosen: value => settings.customize("wallpaperDrift", value)
+        }
     }
 
     RowLayout {

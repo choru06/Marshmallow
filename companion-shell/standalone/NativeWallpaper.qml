@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Shapes
 import "../weather" as Weather
 import "../weather/WeatherLogic.js" as WeatherLogic
 import "WallpaperComposition.js" as Composition
 import ".." as Shell
 
-// The standalone session's own wallpaper: the drawing of Plasma's
-// org.marshmallow.lockscreen WallpaperView, without Plasma. ScreenShell puts
+// The standalone session's own wallpaper. ScreenShell puts
 // it in an input-transparent WlrLayer.Background window on every output, and
 // NativeWallpaperSettings shows the same item as its live preview.
 //
@@ -28,6 +26,9 @@ Item {
     // Weather.WeatherProvider shared by the shell, or null.
     property var weather: null
     property string mode: theme && theme.wallpaperMode !== undefined ? theme.wallpaperMode : "theme"
+    property string scene: theme && theme.wallpaperScene || "hills"
+    property string mascot: theme && theme.wallpaperMascot || "right"
+    property bool driftEnabled: !theme || theme.wallpaperDrift !== false
     property string mediaPath: theme && theme.wallpaperMediaPath !== undefined ? theme.wallpaperMediaPath : ""
     // False while a maximized/fullscreen window covers the output: every
     // animation stops, the last frame stays.
@@ -42,8 +43,8 @@ Item {
     readonly property bool motionAllowed: active && animationsEnabled && !reducedMotion
     // Slow drift of the theme artwork: an ambient motion, so the graphics
     // quality and battery choices that stop ambient motion stop it too.
-    readonly property bool driftRunning: motionAllowed && ambientMotion.ambient && effectiveMode === "theme"
-    readonly property bool portrait: height > width
+    readonly property bool driftRunning: motionAllowed && driftEnabled && ambientMotion.ambient
+        && effectiveMode === "theme" && scene !== "solid"
 
     readonly property var media: inspectMedia(mediaPath)
     readonly property bool mediaReady: effectiveMode === "media" && (media.kind === "gif" ? gif.status === Image.Ready
@@ -84,11 +85,6 @@ Item {
     readonly property color accent: role("berry", "#934358")
     readonly property color ink: role("ink", "#493239")
     readonly property bool dark: !!theme && theme.isDark === true
-    readonly property color skyTop: blend(paper, base, dark ? 0.70 : 0.45)
-    readonly property color skyBottom: blend(base, tint, 0.35)
-    readonly property color glow: blend(card, paper, 0.5)
-    readonly property color hillBack: blend(base, accent, dark ? 0.22 : 0.14)
-    readonly property color hillFront: blend(tint, accent, dark ? 0.30 : 0.20)
 
     function role(name, fallback) {
         const value = theme ? theme[name] : undefined;
@@ -98,7 +94,6 @@ Item {
         return Qt.rgba(first.r + (second.r - first.r) * amount, first.g + (second.g - first.g) * amount,
                        first.b + (second.b - first.b) * amount, first.a + (second.a - first.a) * amount);
     }
-    function alpha(value, amount) { return Qt.rgba(value.r, value.g, value.b, amount); }
     // Only explicitly chosen local files reach Qt's decoders. A path is encoded
     // segment by segment, so a literal # or ? stays part of the file name.
     function inspectMedia(value) {
@@ -140,128 +135,23 @@ Item {
         anchors.fill: parent
         // Still photos and GIF frames can contain transparent pixels.
         visible: root.effectiveMode !== "weather"
-        readonly property real span: Math.max(width, height)
-        // 0..1 drift phase; at rest the artwork sits at its composed position.
-        property real phase: 0
-        NumberAnimation on phase {
-            running: root.driftRunning && artwork.visible
-            from: 0; to: 1
-            loops: Animation.Infinite
-            duration: 90000
+        // At 1920px the fastest moving ridge travels under 2px/s. Sample
+        // its 90s cycle independently of the display's refresh rate. Keep
+        // the current phase across cover/uncover and power policy changes.
+        property int elapsed: 0
+        Timer {
+            id: driftClock
+            objectName: "wallpaperDriftClock"
+            interval: 112
+            repeat: true
+            running: root.driftRunning
+            onTriggered: artwork.elapsed = (artwork.elapsed + interval) % 90000
         }
-        readonly property real swayX: Math.sin(phase * 2 * Math.PI) * span * 0.018
-        readonly property real swayY: Math.cos(phase * 2 * Math.PI) * span * 0.012
-
-        Rectangle {
+        WallpaperArt {
             anchors.fill: parent
-            gradient: Gradient {
-                GradientStop { position: 0; color: root.skyTop }
-                GradientStop { position: 1; color: root.skyBottom }
-            }
-        }
-        component Glow: Shape {
-            id: glowShape
-            required property real cx
-            required property real cy
-            required property real radius
-            required property color tone
-            property real strength: 0.6
-            x: cx - radius
-            y: cy - radius
-            width: radius * 2
-            height: radius * 2
-            preferredRendererType: Shape.CurveRenderer
-            ShapePath {
-                strokeWidth: -1
-                strokeColor: "transparent"
-                fillGradient: RadialGradient {
-                    centerX: glowShape.radius; centerY: glowShape.radius; centerRadius: glowShape.radius
-                    focalX: glowShape.radius; focalY: glowShape.radius
-                    GradientStop { position: 0; color: root.alpha(glowShape.tone, glowShape.strength) }
-                    GradientStop { position: 0.55; color: root.alpha(glowShape.tone, glowShape.strength * 0.35) }
-                    GradientStop { position: 1; color: root.alpha(glowShape.tone, 0) }
-                }
-                PathAngleArc {
-                    centerX: glowShape.radius; centerY: glowShape.radius
-                    radiusX: glowShape.radius; radiusY: glowShape.radius
-                    startAngle: 0; sweepAngle: 360
-                }
-            }
-        }
-        Glow {
-            objectName: "nativeWallpaperGlowLight"
-            cx: artwork.width * (root.portrait ? 0.70 : 0.78) + artwork.swayX
-            cy: artwork.height * 0.22 + artwork.swayY
-            radius: artwork.span * 0.42
-            tone: root.glow
-            strength: root.dark ? 0.30 : 0.75
-        }
-        Glow {
-            objectName: "nativeWallpaperGlowAccent"
-            cx: artwork.width * 0.16 - artwork.swayX * 0.8
-            cy: artwork.height * 0.70 + artwork.swayY * 0.6
-            radius: artwork.span * 0.36
-            tone: root.accent
-            strength: root.dark ? 0.26 : 0.16
-        }
-        Glow {
-            cx: artwork.width * 0.48 + artwork.swayY
-            cy: artwork.height * 0.46 - artwork.swayX * 0.5
-            radius: artwork.span * 0.22
-            tone: root.tint
-            strength: root.dark ? 0.22 : 0.45
-        }
-        // Two rounded hills, the marshmallow wallpaper's landscape, in palette tones.
-        Shape {
-            anchors.fill: parent
-            preferredRendererType: Shape.CurveRenderer
-            transform: Translate { x: -artwork.swayX * 0.4 }
-            ShapePath {
-                strokeWidth: -1
-                strokeColor: "transparent"
-                fillColor: root.hillBack
-                startX: -artwork.width * 0.1; startY: artwork.height
-                PathLine { x: -artwork.width * 0.1; y: artwork.height * 0.80 }
-                PathCubic {
-                    x: artwork.width * 0.62; y: artwork.height * 0.76
-                    control1X: artwork.width * 0.12; control1Y: artwork.height * 0.64
-                    control2X: artwork.width * 0.40; control2Y: artwork.height * 0.66
-                }
-                PathCubic {
-                    x: artwork.width * 1.1; y: artwork.height * 0.70
-                    control1X: artwork.width * 0.82; control1Y: artwork.height * 0.84
-                    control2X: artwork.width * 0.96; control2Y: artwork.height * 0.66
-                }
-                PathLine { x: artwork.width * 1.1; y: artwork.height }
-            }
-        }
-        Shape {
-            anchors.fill: parent
-            preferredRendererType: Shape.CurveRenderer
-            transform: Translate { x: artwork.swayX * 0.6 }
-            ShapePath {
-                strokeWidth: -1
-                strokeColor: "transparent"
-                fillGradient: LinearGradient {
-                    x1: 0; y1: artwork.height * 0.78
-                    x2: 0; y2: artwork.height
-                    GradientStop { position: 0; color: root.hillFront }
-                    GradientStop { position: 1; color: root.blend(root.hillFront, root.accent, 0.12) }
-                }
-                startX: -artwork.width * 0.1; startY: artwork.height
-                PathLine { x: -artwork.width * 0.1; y: artwork.height * 0.90 }
-                PathCubic {
-                    x: artwork.width * 0.55; y: artwork.height * 0.88
-                    control1X: artwork.width * 0.18; control1Y: artwork.height * 0.78
-                    control2X: artwork.width * 0.36; control2Y: artwork.height * 0.80
-                }
-                PathCubic {
-                    x: artwork.width * 1.1; y: artwork.height * 0.84
-                    control1X: artwork.width * 0.74; control1Y: artwork.height * 0.96
-                    control2X: artwork.width * 0.92; control2Y: artwork.height * 0.80
-                }
-                PathLine { x: artwork.width * 1.1; y: artwork.height }
-            }
+            colors: root
+            scene: root.effectiveMode === "theme" ? root.scene : "hills"
+            phase: artwork.elapsed / 90000
         }
 
         // Signature artwork only in theme mode; personal photos retain the
@@ -270,11 +160,11 @@ Item {
         Loader {
             id: dessert
             objectName: "nativeWallpaperDessert"
-            x: artwork.dessertBounds.x
+            x: root.mascot === "left" ? artwork.width - artwork.dessertBounds.x - width : artwork.dessertBounds.x
             y: artwork.dessertBounds.y
             width: artwork.dessertBounds.width
             height: artwork.dessertBounds.height
-            active: root.effectiveMode === "theme" && width > 0 && height > 0
+            active: root.effectiveMode === "theme" && root.mascot !== "hidden" && width > 0 && height > 0
             sourceComponent: Item {
                 id: composition
                 Accessible.ignored: true

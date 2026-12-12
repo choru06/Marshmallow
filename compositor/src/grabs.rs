@@ -23,7 +23,7 @@ use smithay::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{Logical, Point, Rectangle, Serial},
+    utils::{Logical, Point, Rectangle, Serial, SERIAL_COUNTER},
     wayland::{
         compositor::{get_parent, with_states},
         seat::WaylandFocus,
@@ -166,7 +166,7 @@ macro_rules! forward_pointer_grab_methods {
     };
 }
 
-/// Discard the rest of a button gesture after its focused layer disappears.
+/// Discard the rest of a cancelled button gesture.
 /// Its start focus is deliberately empty: Smithay must not discard this grab
 /// when the original wl_surface is destroyed before all buttons are released.
 struct PointerDrainGrab {
@@ -285,11 +285,14 @@ impl MoveGrab {
         state.sync_space();
     }
 
-    fn finish(&mut self, state: &mut State, location: Point<f64, Logical>) -> Option<crate::wm::geometry::SnapSide> {
+    /// The snap to apply on release and the output it lands on.
+    fn finish(&mut self, state: &mut State, location: Point<f64, Logical>)
+        -> Option<(crate::wm::geometry::SnapSide, smithay::output::Output)>
+    {
         let target = if self.canceled {
             None
         } else {
-            state.drag_snap_candidate(&self.window).map(|(side, _)| side)
+            state.drag_snap_candidate(&self.window).map(|(side, _)| (side, state.drag_snap_output()))
         };
         // A modifier-only change may leave a custom zone without pointer motion.
         if target.is_none() && !self.canceled && self.has_motion
@@ -308,7 +311,9 @@ impl MoveGrab {
     fn move_origin(&self, state: &State, pointer: Point<f64, Logical>) -> Point<i32, Logical> {
         let delta = pointer - self.start.location;
         let wanted = (self.initial_location.to_f64() + delta).to_i32_round();
-        let area = state.usable_area();
+        // Keep the window reachable on the output under the pointer, so it
+        // can be dragged from one output to another.
+        let area = state.usable_area_at(pointer);
         let raw = crate::shell::keep_window_reachable(&self.window, wanted, self.original.size, area);
         let distance = state.config.window_magnet_distance;
         // An explicit custom-zone gesture (including gaps between zones) or
@@ -359,8 +364,8 @@ impl PointerGrab<State> for MoveGrab {
             // button release. The normal motion path remains floating.
             state.clear_drag_snap();
             handle.unset_grab(self, state, event.serial, event.time, false);
-            if let Some(side) = target {
-                state.snap_window_from_drag(&window, side, original);
+            if let Some((side, output)) = target {
+                state.snap_window_from_drag(&window, side, original, &output);
             }
             restore_pointer_focus(state, handle, &self.window, event.serial, event.time);
         }
@@ -621,6 +626,62 @@ fn cancel_resize(window: &Window) {
 }
 
 impl State {
+    /// Call before changing the output's geometry. A window can straddle
+    /// outputs, so the grab origin, pointer and window can move independently.
+    pub(crate) fn cancel_window_grabs_for_output(&mut self, output: &smithay::output::Output) {
+        let Some(rect) = self.space.output_geometry(output) else { return };
+        let Some(pointer) = self.seat.get_pointer() else { return };
+        let bounds = rect.to_f64();
+        let pointer_moves = bounds.contains(pointer.current_location());
+
+        // A titlebar press only becomes a move on the first motion. Do not
+        // let a warp supply that motion, or release an armed frame button.
+        if self.ssd_pending_move.as_ref().is_some_and(|(window, start)|
+            pointer_moves || bounds.contains(*start) || self.window_output(window) == *output)
+            || self.ssd_pressed_button.as_ref().is_some_and(|(window, _)|
+                pointer_moves || self.window_output(window) == *output)
+        {
+            self.cancel_ssd_interaction();
+        }
+
+        // Leave client clicks, popup grabs and other input streams alone.
+        // Resolve the owner and replace the grab outside Smithay's pointer lock.
+        let Some((window, start, resize_size)) = pointer.with_grab(|_, grab| {
+            let (window, size) = if let Some(resize) = grab.downcast_ref::<ResizeGrab>() {
+                (&resize.window, Some(resize.last.size))
+            } else if let Some(moving) = grab.downcast_ref::<MoveGrab>() {
+                (&moving.window, None)
+            } else if let Some(boundary) = grab.downcast_ref::<ViewportBoundaryGrab>() {
+                (&boundary.window, None)
+            } else if let Some(reorder) = grab.downcast_ref::<StripReorderGrab>() {
+                (&reorder.window, None)
+            } else {
+                return None;
+            };
+            Some((window.clone(), grab.start_data().clone(), size))
+        }).flatten() else { return };
+        if !pointer_moves && !bounds.contains(start.location) && self.window_output(&window) != *output {
+            return;
+        }
+
+        // Evacuation uses the committed geometry. Withdraw only this grab's
+        // outstanding size, leaving a newer placement request intact. The
+        // grab's unset hook sends the configure without Resizing.
+        if let (Some(size), Some(toplevel)) = (resize_size, window.toplevel()) {
+            let committed = window.geometry().size;
+            toplevel.with_pending_state(|pending| {
+                if pending.states.contains(xdg_toplevel::State::Resizing) && pending.size == Some(size) {
+                    pending.size = Some(committed);
+                }
+            });
+        }
+        let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+        self.drain_pointer_grab(start, SERIAL_COUNTER.next_serial(), time);
+        // No client owns the cursor while the drain holds the buttons.
+        self.cursor_status = smithay::input::pointer::CursorImageStatus::default_named();
+        self.update_pointer_cursor();
+    }
+
     pub(crate) fn drain_pointer_grab(&mut self, start: PointerGrabStartData<State>, serial: Serial, time: u32) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
@@ -716,9 +777,10 @@ impl State {
             false
         };
         if restored {
-            let restored = restore_drag_origin(rendered, original.size, start.location, self.usable_area());
+            let area = self.usable_area_at(start.location);
+            let restored = restore_drag_origin(rendered, original.size, start.location, area);
             let location = if crate::ssd::window_has_ssd(&window, false) {
-                crate::shell::keep_window_reachable(&window, restored, original.size, self.usable_area())
+                crate::shell::keep_window_reachable(&window, restored, original.size, area)
             } else { restored };
             self.space.map_element(window.clone(), location, true);
         }

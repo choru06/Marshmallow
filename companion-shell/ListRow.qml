@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import "icons/Fluent.js" as Fluent
 import "RowCapsule.js" as Capsule
 import "SemanticKeys.js" as SemanticKeys
+import "ThemeCatalog.js" as Catalog
 
 // A row inside a Group: an action with a chevron, or a switch when `toggle` is set.
 Button {
@@ -18,20 +19,19 @@ Button {
     readonly property bool paintActive: visible && enabled && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     onPaintActiveChanged: if (!paintActive) settlePaint()
     onMirroredChanged: settlePaint()
-    function settlePaint() {
-        if (!switchKnob) return;
-        switchKnob.syncPhase(true);
+    function settlePaint(resetColor = false) {
+        const track = trailing?.item;
+        if (track && typeof track.settle === "function") track.settle(resetColor);
     }
     MotionStyle {
         id: motion
         theme: row.theme
         channel: "controls"
         onSignatureChanged: {
-            if (!switchKnob) return;
+            if (!rowBackground) return;
             row.snappingMotion = true;
-            switchKnob.syncPhase(true);
+            row.settlePaint(true);
             rowBackground.color = Qt.binding(() => rowBackground.targetColor);
-            switchTrack.color = Qt.binding(() => switchTrack.targetColor);
             row.snappingMotion = false;
         }
     }
@@ -66,13 +66,16 @@ Button {
     PointerPull { id: pull; objectName: "listRowPointerPull"; control: row; theme: row.theme; pressed: row.pressed || row.down }
 
     background: Item {
+        id: backdrop
+        readonly property real outerRadius: row.parent?.groupRadius ?? (Catalog.controlRadius(row.theme) + 4)
+        Translate { id: contactOffset; x: pull.offset.x; y: pull.offset.y }
         Rectangle {
             id: rowBackground
             objectName: "listRowFace"
             anchors.fill: parent
             anchors.margins: 4
-            transform: Translate { x: pull.offset.x; y: pull.offset.y }
-            radius: 12
+            transform: contactOffset
+            radius: Math.max(0, Math.min(backdrop.outerRadius - 4, width / 2, height / 2))
             border.width: row.theme.highContrast ? 2 : 0
             border.color: row.theme.stroke || row.theme.berry
             readonly property color targetColor: row.visualFocus || row.pressed || row.down || pull.tracking ? row.theme.pressed : row.hovered ? row.theme.hover
@@ -89,8 +92,8 @@ Button {
             visible: row.visualFocus
             anchors.fill: parent
             anchors.margins: 1
-            transform: Translate { x: pull.offset.x; y: pull.offset.y }
-            radius: rowBackground.radius + 3
+            transform: contactOffset
+            radius: Math.max(0, Math.min(backdrop.outerRadius - 1, width / 2, height / 2))
             color: "transparent"
             border.width: row.theme.highContrast ? 3 : 2
             border.color: row.theme.berry
@@ -108,14 +111,17 @@ Button {
     }
     contentItem: RowLayout {
         spacing: 14
-        transform: Translate { x: pull.offset.x; y: pull.offset.y }
-        ShellGlyph {
-            visible: row.symbol !== ""
-            theme: row.theme
-            tone: row.theme.berry
-            source: row.symbol !== "" ? Fluent.urlFor(row.symbol) : ""
+        transform: contactOffset
+        Loader {
+            active: row.symbol !== ""
+            visible: active
             Layout.preferredWidth: 22
             Layout.preferredHeight: 22
+            sourceComponent: ShellGlyph {
+                theme: row.theme
+                tone: row.theme.berry
+                source: Fluent.urlFor(row.symbol)
+            }
         }
         ColumnLayout {
             id: labels
@@ -154,21 +160,37 @@ Button {
             font.pixelSize: row.theme.typeScale.caption + 1
             color: row.theme.secondary
         }
+        // Build the current affordance synchronously, without an unused
+        // chevron in every switch or a complete animated switch in every action.
+        Loader {
+            id: trailing
+            sourceComponent: row.toggle ? toggleComponent : chevronComponent
+            Layout.preferredWidth: item ? item.Layout.preferredWidth : 0
+            Layout.preferredHeight: item ? item.Layout.preferredHeight : 0
+        }
+    }
+    Component {
+        id: chevronComponent
         ShellGlyph {
-            visible: !row.toggle
             theme: row.theme
             tone: row.theme.secondary
             source: Fluent.urlFor(row.mirrored ? "go-previous" : "next")
             Layout.preferredWidth: 18
             Layout.preferredHeight: 18
         }
+    }
+    Component {
+        id: toggleComponent
         Rectangle {
             id: switchTrack
-            visible: row.toggle
             objectName: row.objectName + "Track"
             Layout.preferredWidth: 52
             Layout.preferredHeight: 32
-            radius: height / 2
+            radius: Math.min(width, height) / 2
+            function settle(resetColor) {
+                switchKnob.syncPhase(true);
+                if (resetColor) color = Qt.binding(() => switchTrack.targetColor);
+            }
             border.width: row.theme.highContrast === true ? 2 : 0
             border.color: row.current ? row.theme.paper : row.theme.berry
             readonly property color targetColor: row.current ? row.theme.berry : row.theme.secondary

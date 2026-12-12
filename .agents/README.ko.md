@@ -1,6 +1,6 @@
 # 프로젝트 공용 에이전트 스킬
 
-Marshmallow의 Qt/QML 셸과 Rust 데몬 개발에 맞춘 스킬 12개입니다. **2026-12-05 KST**(디자인·모션 스킬 4개는 **2026-12-10 KST**)에 공개 원본과 기본 브랜치의 현재 커밋을 확인하고, 움직이는 `main` 대신 확인한 커밋에 고정해 저장했습니다. 개인 전역 설정에 설치하지 않으므로 저장소를 복제한 개발자가 같은 파일을 사용할 수 있습니다.
+Marshmallow의 Qt/QML 셸과 Rust 데몬 개발에 맞춘 스킬 13개입니다. **2026-12-05 KST**(디자인·모션 스킬 4개는 **2026-12-10 KST**, `unslop`은 **2026-12-11 KST**)에 공개 원본과 기본 브랜치의 현재 커밋을 확인하고, 움직이는 `main` 대신 확인한 커밋에 고정해 저장했습니다. 개인 전역 설정에 설치하지 않으므로 저장소를 복제한 개발자가 같은 파일을 사용할 수 있습니다.
 
 ## 구성과 선정 이유
 
@@ -18,8 +18,9 @@ Marshmallow의 Qt/QML 셸과 Rust 데몬 개발에 맞춘 스킬 12개입니다.
 | [apple-design](skills/apple-design/SKILL.md) | Emil Kowalski | 스프링·중단 가능한 전환, 재질과 깊이, 움직임 줄이기 원칙 | 2026-12-09 |
 | [improve-animations](skills/improve-animations/SKILL.md) | Emil Kowalski | 모션 코드 감사와 실행 계획 작성, 소스 수정 없음 | 2026-12-09 |
 | [review-animations](skills/review-animations/SKILL.md) | Emil Kowalski | 모션 변경 검토, 직접 호출할 때만 실행 | 2026-11-13 |
+| [unslop](skills/unslop/SKILL.md) | Damir Sokolovsky | 상투적인 AI풍 화면 점검과 다듬기, 한국어 조판 참고(`references/cjk.md`) | 2026-12-04 |
 
-기술 적합성, 원 제작자, 공개 라이선스, 유지보수 상태와 공개 인기도를 함께 보았습니다. 웹 전용 프레임워크·배포 스킬은 이 프로젝트의 주요 구성과 맞지 않아 포함하지 않았습니다.
+기술 적합성, 원 제작자, 공개 라이선스, 유지보수 상태와 공개 인기도를 함께 보았습니다. 웹 전용 프레임워크·배포 스킬은 이 프로젝트의 주요 구성과 맞지 않아 포함하지 않았습니다. `unslop`은 웹 기준이지만 화면 점검 목록으로 쓰기 위해 추가했습니다.
 
 별점형 사용자 평점이나 스킬별 성능 평가를 확인한 것은 아닙니다. 아래 스타 수는 **원본 저장소 전체의 관심도**이며 개별 스킬의 품질 보증이나 설치 수가 아닙니다. Qt와 Apollo는 인기도보다 해당 기술의 공식 제작자라는 점을 우선했습니다.
 
@@ -29,6 +30,7 @@ Marshmallow의 Qt/QML 셸과 Rust 데몬 개발에 맞춘 스킬 12개입니다.
 | [obra/superpowers](https://github.com/obra/superpowers) | 332,939 | 2026-11-28 | `22f0b463e7a5` |
 | [apollographql/skills](https://github.com/apollographql/skills) | 139 | 2026-12-03 | `02e1fc572a83` |
 | [emilkowalski/skills](https://github.com/emilkowalski/skills) | 64,206 | 2026-12-09 | `5feb47473c2b` |
+| [heydamir/unslop](https://github.com/heydamir/unslop) | 28,889 | 2026-12-10 | `3e8d27c9469e` |
 
 저장소 push 일자와 스킬 자체의 변경일은 다릅니다. 최신 기본 브랜치에서 가져왔더라도 모든 스킬이 최근에 수정된 것은 아닙니다. 전체 커밋 SHA와 스킬별 최근 변경 커밋은 [skills.lock.json](skills.lock.json)에 기록했습니다.
 
@@ -72,7 +74,8 @@ QML 테스트 실행에는 Qt Quick Test 또는 프로젝트에서 사용하는 
 - `systematic-debugging`: 플러그인 전용 `superpowers:` 접두사를 제거해 함께 설치된 스킬 이름으로 연결했습니다.
 - `test-driven-development`: 기존 사용자 작업을 삭제하지 않도록 재작성 범위를 명확히 하고, 문서·설정 변경은 적절한 직접 검증을 사용하도록 했습니다.
 - Emil Kowalski의 모션 스킬 3개는 원본을 그대로 두었습니다. 예시는 CSS·Motion 등 웹 기준이므로 원칙과 수치를 QML의 `Behavior`·`SpringAnimation`·`NumberAnimation`과 프로젝트 모션 토큰(`docs/design/MOTION.ko.md`, `source/design.json`)으로 옮겨 적용하고, 충돌하면 프로젝트 HIG를 따릅니다. `improve-animations`는 계획 파일을 `plans/`에 씁니다.
-- Qt 스킬에는 원래 포함된 BSD-3-Clause 고지를 유지했습니다. Superpowers, Apollo, Emil Kowalski 스킬에는 각 원본 저장소의 MIT 고지를 함께 넣었습니다.
+- Qt 스킬에는 원래 포함된 BSD-3-Clause 고지를 유지했습니다. Superpowers, Apollo, Emil Kowalski 스킬에는 각 원본 저장소의 MIT 고지를 함께 넣었습니다. `unslop`에는 원본 저장소의 CC BY 4.0 전문을 넣었고, 문서 안의 저작자 표시를 유지합니다.
+- `unslop`은 원본을 그대로 두었습니다. React·Tailwind·CSS 기준이므로 점검 목록으로 쓰고 QML로 옮겨 적용합니다. 스프링·오버슈트, 유리·아크릴 재질, 높이·너비 모핑, 해요체 마스코트 인사, 프로젝트 서체·토큰을 slop으로 보고 지우지 않으며, 터치 영역은 원본의 32~36px가 아니라 48×48 논리 px를 지킵니다. 충돌하면 프로젝트 HIG를 따릅니다. `scripts/`의 화면 저장·영상 도구는 웹 페이지 전용이고 Playwright·ffmpeg가 필요해 사용하지 않습니다.
 
 스크립트 실행 예시의 npm·CMake 명령은 저장소 구성을 먼저 확인하고 해석해야 합니다. 특히 Superpowers의 `find-polluter.sh`는 npm 프로젝트용 원본 보조 도구라 이 저장소의 기본 테스트 실행기로 사용하지 않습니다. Rust 예제는 프로젝트 MSRV인 1.75와의 호환성을 확인해야 합니다.
 

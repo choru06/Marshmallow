@@ -267,6 +267,8 @@ test("the probe passes names as arguments and parses only a boolean list", () =>
     const command = logic.probeCommand({hyprsunset: "hyprsunset", hyprctl: "hyprctl", gammastep: "gammastep", wlsunset: "/opt/wlsunset"});
     assert.deepEqual(plain(command.slice(0, 3)), ["python3", "-B", "-c"]);
     assert.deepEqual(plain(command.slice(4)), ["hyprsunset", "hyprctl", "gammastep", "/opt/wlsunset"]);
+    assert.deepEqual(plain(logic.probeCommand({hyprsunset: "a", hyprctl: "b", gammastep: "c", wlsunset: "/d"}, "/bin/daemon")),
+                     ["/bin/daemon", "--helper", "which", "a", "b", "c", "/d"]);
     assert.equal(logic.probeCommand({hyprsunset: "x; rm -rf ~", hyprctl: "hyprctl", gammastep: "g", wlsunset: "w"}), null);
     assert.deepEqual(plain(logic.parseProbe("[true, false, false, true]\n")), {hyprsunset: true, hyprctl: false, gammastep: false, wlsunset: true});
     for (const bad of ["", "{}", "[true]", "[1,0,0,0]", "nope"]) assert.equal(logic.parseProbe(bad), null);

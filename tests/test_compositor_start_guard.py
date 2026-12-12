@@ -351,6 +351,14 @@ class ProcessTests(unittest.TestCase):
         self.assertIn("start recovery unavailable", result.stderr)
         self.assertIn("fake compositor log line", log.read_text())
 
+    def test_explicit_safe_mode_never_runs_user_config_when_state_storage_fails(self):
+        invalid = self.root / "file"
+        invalid.write_text("not a directory")
+        self.env["XDG_STATE_HOME"] = str(invalid)
+        result = self.run_guard("run", "--safe-mode", "--", str(self.compositor), "--xwayland-satellite")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.trace.exists(), "must not start with user settings in safe mode")
+
 
 @unittest.skipUnless(POSIX, "launcher execution requires POSIX sh")
 class SessionLauncherTests(unittest.TestCase):
@@ -432,6 +440,83 @@ class SessionLauncherTests(unittest.TestCase):
         self.assertEqual(len(self.trace.read_text().splitlines()), 1)
         self.assertEqual(self.launch("--native", "--safe-mode").returncode, 1)
         self.assertEqual(self.launch("--recovery-status").returncode, 1)
+
+    def managed_bundle(self):
+        runtime = self.root / "runtime"
+        runtime.mkdir(mode=0o700)
+        self.env.update(XDG_RUNTIME_DIR=str(runtime), MARSHMALLOW_SESSION_CONTROL="/stale/control")
+        standalone = self.shell / "standalone"
+        for name in ("session_supervisor.py", "session_start_guard.py", "start.sh"):
+            shutil.copy2(STANDALONE / name, standalone / name)
+        for name in ("qs", "busctl", "marshmallow-daemon"):
+            (self.tools / name).symlink_to("/bin/true")
+        # Exercise the actual shell start guard on a user-owned socket, with
+        # no desktop, real display, suspend or system-wide service activation.
+        (self.shell / "start.sh").write_text(
+            'printf "%s\\n" "$MARSHMALLOW_SESSION_CONTROL" "$MARSHMALLOW_SLEEP_GUARD" '
+            '"$MARSHMALLOW_SESSION_SAFE_MODE" > "$HOME/shell-env"\n')
+        (self.tools / "marshmallow-compositor").write_text("#!" + sys.executable + "\n" + r"""
+import json, os, signal, socket, subprocess, sys
+from pathlib import Path
+if '--help' in sys.argv:
+    raise SystemExit(0)
+home = Path(os.environ["HOME"])
+endpoint = os.environ.get("MARSHMALLOW_SESSION_CONTROL")
+with (home / "trace").open("a") as trace:
+    print(json.dumps(endpoint), file=trace)
+if os.environ.get("FAIL_FIRST") and "--config" not in sys.argv:
+    raise SystemExit(7)
+with socket.socket(socket.AF_UNIX) as display:
+    display.bind(os.path.join(os.environ["XDG_RUNTIME_DIR"], "wayland-test"))
+    os.environ["WAYLAND_DISPLAY"] = "wayland-test"
+    subprocess.run(["/bin/sh", "-c", sys.argv[sys.argv.index("--spawn") + 1]], check=True)
+if endpoint and endpoint != "/stale/control":
+    signal.signal(signal.SIGTERM, lambda *_: None)
+    for request in (b"probe\n", b"logout\n"):
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.settimeout(2)
+            peer.connect(endpoint)
+            peer.sendall(request)
+            with (home / "replies").open("ab") as replies:
+                replies.write(peer.recv(32))
+""")
+        return runtime
+
+    def test_native_login_owns_control_socket_and_starts_guarded_shell(self):
+        runtime = self.managed_bundle()
+        result = self.launch("--native", "--no-xwayland")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        endpoint, guard, safe = (self.root / "shell-env").read_text().splitlines()
+        self.assertEqual(Path(endpoint).parent.parent, runtime)
+        self.assertEqual((guard, safe), ("1", ""))
+        self.assertEqual((self.root / "replies").read_bytes(), b"ready\naccepted\n")
+        self.assertFalse(Path(endpoint).parent.exists())
+        self.assertTrue(list(runtime.glob("mm-start-*")), "the guarded shell must run")
+        self.assertEqual(len(self.trace.read_text().splitlines()), 1)
+
+    def test_native_retry_gets_fresh_control_and_respects_sleep_guard_opt_out(self):
+        self.managed_bundle()
+        self.env.update(FAIL_FIRST="1", MARSHMALLOW_SLEEP_GUARD="0")
+        result = self.launch("--native", "--no-xwayland")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first, retry = map(json.loads, self.trace.read_text().splitlines())
+        self.assertNotEqual(first, retry)
+        self.assertFalse(Path(first).exists())
+        self.assertEqual((self.root / "shell-env").read_text().splitlines(), [retry, "0", "1"])
+        self.assertEqual((self.root / "replies").read_bytes(), b"ready\naccepted\n")
+
+    def test_nested_never_inherits_host_session_control(self):
+        self.managed_bundle()
+        self.env["MARSHMALLOW_SLEEP_GUARD"] = "1"
+        result = self.launch("--nested", "--no-xwayland")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "shell-env").read_text().splitlines()[:2], ["", ""])
+
+    def test_native_refuses_public_runtime_before_starting_compositor(self):
+        self.managed_bundle().chmod(0o755)
+        result = self.launch("--native", "--no-xwayland")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.trace.exists())
 
 
 if __name__ == "__main__":

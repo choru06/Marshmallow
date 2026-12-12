@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Optional system-wide login entry. Run the signed-in user's own bundle.
+set -eu
+session="${HOME:?}/.local/share/marshmallow-laptop/marshmallow-standalone/0.1.0/companion-shell/standalone/marshmallow-session.sh"
+if [ ! -f "$session" ] || [ ! -r "$session" ]; then
+    echo 'Marshmallow is not installed for this account.' >&2
+    exit 1
+fi
+unset MARSHMALLOW_SHELL_DIR MARSHMALLOW_COMPOSITOR_BIN MARSHMALLOW_DAEMON
+exec /bin/sh "$session" --native

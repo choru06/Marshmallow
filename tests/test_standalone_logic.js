@@ -60,6 +60,31 @@ test("Marshmallow window supports advertised controls without inferring workspac
         ["minimize", "maximize", "fullscreen"]);
 });
 
+test("Marshmallow window keeps its workspace membership and move target when the daemon joins it", () => {
+    const memberCaps = [...nativeSnapshot.capabilities, "window-workspace-membership", "window-move-workspace-ref"];
+    const result = decode({...nativeSnapshot, capabilities: memberCaps,
+        windows: [{...nativeWindow, workspaceRef: "marshmallow:1"}]});
+    assert.ok(result);
+    const [win] = result.windows;
+    assert.equal(win.workspaceRef, "marshmallow:1");
+    assert.equal(context.canMoveToWorkspace(win, result.workspaces, "marshmallow:2", result.capabilities), true);
+    assert.equal(context.canMoveToWorkspace(win, result.workspaces, "marshmallow:1", result.capabilities), false);
+    assert.deepEqual(Array.from(context.workspaceDestinationRows(win, result.workspaces, result.capabilities), row => row.id),
+        ["marshmallow:2", "marshmallow:3", "marshmallow:4", "marshmallow:5", "marshmallow:6", "marshmallow:7", "marshmallow:8", "marshmallow:9"]);
+    assert.deepEqual(Array.from(context.workspaceFilterRows(result.windows, "marshmallow:1"), row => row.id), ["marshmallow:1"]);
+    assert.equal(context.workspaceLabel(win, result.workspaces), "1");
+});
+
+test("Marshmallow membership without a workspace on every window is dropped instead of guessed", () => {
+    const memberCaps = [...nativeSnapshot.capabilities, "window-workspace-membership", "window-move-workspace-ref"];
+    const result = decode({...nativeSnapshot, capabilities: memberCaps, windows: [nativeWindow]});
+    assert.ok(result);
+    assert.equal(result.windows[0].workspaceRef, undefined);
+    assert.ok(!result.capabilities.includes("window-workspace-membership"));
+    assert.ok(!result.capabilities.includes("window-move-workspace-ref"));
+    assert.equal(context.canMoveToWorkspace(result.windows[0], result.workspaces, "marshmallow:2", result.capabilities), false);
+});
+
 test("Marshmallow window IDs are positive u64 and malformed workspace data only disables workspace actions", () => {
     const record = {...nativeSnapshot, windows: [{...nativeWindow, id: "marshmallow:18446744073709551615"}]};
     const result = decode({...record, workspaces: record.workspaces.slice(1)});
@@ -1150,6 +1175,33 @@ test("geometry fallback refuses duplicate output identity regardless of screen o
     assert.equal(context.outputForGeometry(g,[null,{...a,name:""},a]),"DP-1");
     assert.equal(context.outputForGeometry(g,[{...a,name:"bad\u202e"}]),"");
     assert.equal(context.outputForGeometry(g,Array.from({length:129},(_,i)=>({...a,name:String(i)}))),"");
+});
+
+test("native window output projection reuses a fully resolved snapshot", () => {
+    const snapshot = context.decodeValue({...nativeSnapshot, windows: [
+        nativeWindow, {...nativeWindow, id: "marshmallow:2", active: false}
+    ]});
+    const windows = snapshot.windows;
+    assert.strictEqual(context.windowsWithOutputs(windows, []), windows);
+});
+
+test("mixed output projection copies only changed rows and rechecks geometry on hotplug", () => {
+    const geometry = {x: 10, y: 20, width: 100, height: 100};
+    const screen = {name: "DP-1", x: 0, y: 0, width: 1280, height: 800};
+    const rows = Object.freeze([
+        Object.freeze({id: "explicit", output: "DP-2", geometry}),
+        Object.freeze({id: "inferred", output: null, geometry}),
+        Object.freeze({id: "unknown", output: null}),
+        Object.freeze({id: "empty", output: ""})
+    ]);
+    const connected = context.windowsWithOutputs(rows, [screen]);
+    assert.deepEqual(Array.from(connected, row => row.output), ["DP-2", "DP-1", "", ""]);
+    assert.strictEqual(connected[0], rows[0]);
+    assert.strictEqual(connected[3], rows[3]);
+    const disconnected = context.windowsWithOutputs(rows, []);
+    assert.equal(disconnected[1].output, "");
+    assert.equal(connected[1].output, "DP-1");
+    assert.equal(rows[1].output, null);
 });
 
 test("window output batch snapshots live screen geometry once and preserves explicit output", () => {

@@ -13,6 +13,7 @@ Item {
     property bool favorite: false
     property bool staged: false
     property bool applicationEnabled: true
+    property bool renderSpecimen: true
     property string scope: "all"
     property string targetRole: "global"
     property var previewBase: Catalog.previewContext(theme.editingOptions, scope, targetRole)
@@ -82,7 +83,7 @@ Item {
                 objectName: "recipeFace"
                 anchors.fill: parent
                 transform: Translate { x: applyPull.offset.x; y: applyPull.offset.y }
-                radius: Math.max(4, Math.min(20, card.theme.radius - 4))
+                radius: Math.min(width / 2, height / 2, card.theme.radius)
                 readonly property color targetColor: applyButton.strongPress ? card.theme.pressedStrong
                     : applyButton.visualFocus || applyButton.pressed || applyButton.down || applyPull.tracking ? card.theme.pressed
                     : card.chosen ? card.theme.tint : applyButton.hovered ? card.theme.hover : card.theme.card
@@ -119,6 +120,8 @@ Item {
                 theme: card.theme
                 values: card.previewValues
                 compact: true
+                renderSpecimen: card.renderSpecimen
+                backdropRadius: Math.max(0, applyFace.radius - applyButton.padding)
                 Layout.fillWidth: true
                 Layout.preferredHeight: 116
             }
@@ -218,7 +221,7 @@ Item {
                 width: 40
                 height: 40
                 transform: Translate { x: favoritePull.offset.x; y: favoritePull.offset.y }
-                radius: Math.max(4, Math.min(10, card.theme.radius - 6))
+                radius: Math.min(height / 2, Catalog.controlRadius(card.theme))
                 readonly property color targetColor: favoriteButton.strongPress ? card.theme.pressedStrong
                     : favoriteButton.visualFocus || favoriteButton.pressed || favoriteButton.down || favoritePull.tracking ? card.theme.pressed
                     : card.favorite ? card.theme.tint : favoriteButton.hovered ? card.theme.hover : card.theme.card

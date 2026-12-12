@@ -72,15 +72,15 @@ compositor/
 | 기본 | `wl_compositor` 5, `wl_subcompositor` 1, `wl_shm` 2, `wl_output` 4, `zxdg_output_manager_v1` 3, `wl_seat` 9(키보드·포인터·터치), `zwp_linux_dmabuf_v1` 5(winit와 GLES headless·네이티브 KMS, 렌더 노드를 찾으면 기본 피드백 포함) |
 | 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(앱이 요청한 모드를 따름, 요청이 없으면 `decoration_mode` 기본값인 클라이언트 장식, [창 장식](#창-장식-모드-협상) 참고), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1, `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1 |
 | 클립보드 | `wl_data_device_manager` 3, `zwp_primary_selection_device_manager_v1` 1, `zwlr_data_control_manager_v1` 2, `ext_data_control_manager_v1` 1 |
-| 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_cursor_shape_manager_v1` 2 |
+| 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_cursor_shape_manager_v1` 2, `wp_linux_drm_syncobj_manager_v1` 1(GLES 렌더러의 DRM 렌더 노드가 timeline syncobj와 syncobj eventfd를 지원할 때만, [explicit sync](#explicit-sync-linux-drm-syncobj-v1) 참고) |
 | 포인터 | `zwp_relative_pointer_manager_v1` 1, `zwp_pointer_constraints_v1` 1(위치 잠금·영역 제한, [동작·검증 범위](COMPOSITOR-RUNTIME-QUALITY.ko.md)) |
 | 입력기 | `zwp_text_input_manager_v3` 1, `zwp_text_input_manager_v1` 1([Chrome·Electron용 연결](COMPOSITOR-TEXT-INPUT-V1.ko.md)), `zwp_input_method_manager_v2` 1, `zwp_virtual_keyboard_manager_v1` 1, `zwp_keyboard_shortcuts_inhibit_manager_v1` 1 |
 | 작업 공간 | `ext_workspace_manager_v1` 1, `marshmallow_window_workspace_manager_v1` 1, `marshmallow_group_control_v1` 5(`snap_group_session`·`snap_group_control`을 켜고 `--config` 없이 실행했을 때만) |
 | 세션 | `ext_session_lock_manager_v1` 1, `ext_idle_notifier_v1` 2, `zwp_idle_inhibit_manager_v1` 1, `ext_foreign_toplevel_list_v1` 1, `wp_security_context_manager_v1` 1 |
 | 입력 장치 | `zwp_pointer_gestures_v1` 3(스와이프·핀치·홀드, [`client_gestures.rs`](../compositor/src/client_gestures.rs)), `zwp_tablet_manager_v2` 1 |
-| 화면·출력 | `ext_background_effect_manager_v1` 1(`[appearance] blur_enabled`가 켜져 있을 때만), `zwlr_screencopy_manager_v1` 3(SHM, 회전 출력 포함, `copy_with_damage`는 변경이 생길 때까지 대기, [동작 범위](research/SCREENCOPY-DAMAGE-TRANSFORM.ko.md)), `zwlr_gamma_control_manager_v1` 1(Night Light), `zwlr_output_manager_v1` 4(모드·배율·변환·위치·VRR `adaptive_sync`), `zwlr_output_power_manager_v1` 1(DPMS 전환을 지원하는 KMS 스캔아웃 출력에서만, winit에는 없음), `zwlr_foreign_toplevel_manager_v1` 3 |
+| 화면·출력 | `ext_background_effect_manager_v1` 1(`[appearance] blur_enabled`가 켜져 있을 때만), `zwlr_screencopy_manager_v1` 3(SHM, GLES 렌더러에서는 dmabuf도, 회전 출력 포함, `copy_with_damage`는 변경이 생길 때까지 대기, [동작 범위](research/SCREENCOPY-DAMAGE-TRANSFORM.ko.md)), `ext_output_image_capture_source_manager_v1` 1·`ext_foreign_toplevel_image_capture_source_manager_v1` 1·`ext_image_copy_capture_manager_v1` 1(출력 단위와 창 단위, SHM과 GLES 렌더러의 dmabuf, 변경이 생길 때까지 대기, 잠금 중 대기, 신뢰된 클라이언트만, [동작 범위](research/SCREENCOPY-DAMAGE-TRANSFORM.ko.md#ext-image-copy-capture-후속)), `zwlr_gamma_control_manager_v1` 1(Night Light), `zwlr_output_manager_v1` 4(모드·배율·변환·위치·VRR `adaptive_sync`), `zwlr_output_power_manager_v1` 1(DPMS 전환을 지원하는 KMS 스캔아웃 출력에서만, winit에는 없음), `zwlr_foreign_toplevel_manager_v1` 3 |
 
-**광고하지 않는 것:** `fifo`·`commit-timing`(장벽 신호 처리 전에는 클라이언트를 멈출 수 있음), `linux-drm-syncobj`(DRM 필요), `ext-image-copy-capture`. XWayland는 컴포지터 내장이 아니라 선택 사항인 외부 `xwayland-satellite` 프로세스를 감독하는 방식이며(`--xwayland-satellite` 또는 `[xwayland]` 설정, 기본 꺼짐), X11 클라이언트는 이 프로세스가 일반 Wayland 클라이언트로 접속해 제공합니다.
+**광고하지 않는 것:** `fifo`·`commit-timing`(장벽 신호 처리 전에는 클라이언트를 멈출 수 있음), `linux-drm-syncobj`(Pixman headless·Mesa 소프트웨어 EGL처럼 DRM 렌더 노드가 없거나 지원하지 않을 때). XWayland는 컴포지터 내장이 아니라 선택 사항인 외부 `xwayland-satellite` 프로세스를 감독하는 방식이며(`--xwayland-satellite` 또는 `[xwayland]` 설정, 기본 꺼짐), X11 클라이언트는 이 프로세스가 일반 Wayland 클라이언트로 접속해 제공합니다.
 
 중첩 호스트의 위치 이벤트는 잠금 중 이전 호스트 위치와의 차이로 전달합니다.
 호스트 창 경계와 호스트 가속의 영향을 받으며, raw libinput 입력이나 무한 시점 회전을
@@ -137,6 +137,27 @@ $B --backend headless --exit-after 5 \
 ```
 
 네이티브 KMS·VKMS·DRM lease 옵션을 포함한 전체 목록은 `marshmallow-compositor --help`에 있고 VKMS 시험 절차는 [VKMS-TEST.ko.md](../compositor/VKMS-TEST.ko.md)에 있습니다. 자주 쓰는 옵션: `--backend winit|headless`, `--config PATH`, `--socket NAME`, `--size WxH`, `--spawn CMD`(반복, `sh -c`), `--no-autostart`, `--exit-after 초`, `--screenshot PATH`, `--screenshot-after 초`(기본 3). 로그는 표준 오류로 나가며 기본 필터는 `warn,marshmallow_compositor=info`, `RUST_LOG`로 바꿉니다. 자식 프로세스는 이 컴포지터의 `WAYLAND_DISPLAY`를 받고 `DISPLAY`는 지워집니다.
+
+
+**자동 시작(`autostart`):** 설정의 `autostart` 목록은 컴포지터가 소켓을 연 뒤 한 번,
+`--spawn` 명령(셸)보다 먼저 실행합니다. 중첩(winit) 실행과 로그인 세션
+(`marshmallow-session --native`, `--native-output`) 모두 같습니다. 예전에는 네이티브
+출력이 `--no-autostart`를 요구해 로그인 세션에서 목록이 실행되지 않았습니다. VKMS·DRM
+lease 시험 출력은 지금도 `--no-autostart`를 요구합니다. 다음 경우에는 목록을 건너뛰고
+`--spawn`만 실행합니다.
+
+- `--no-autostart`를 준 경우
+- 환경 변수 `MARSHMALLOW_SESSION_SAFE_MODE=1`인 경우. 로그인 세션의 시작 실패 복구가
+  컴포지터를 안전 모드로 다시 시작할 때 이 값을 넣습니다. 자동 시작한 앱이 시작
+  실패의 원인일 수 있기 때문입니다. 이때 로그에 `session safe mode: config autostart
+  skipped`가 남습니다.
+
+설정 다시 읽기(Super+Shift+R)는 목록을 다시 실행하지 않습니다. 로그인 세션의 자동 시작
+경로는 둘로 나뉩니다. `marshmallow-session`은 컴포지터의 `autostart`만 쓰고, 셸의
+**자동 시작 앱**(제어 센터)은 `session_profile.py --startup-apps`로 만든 관리형 프로필에서만
+동작합니다. 관리형 프로필의 marshmallow 백엔드는 `--no-autostart`로 컴포지터 목록을 끄므로
+두 경로가 같은 앱을 두 번 실행하지 않습니다. 두 경로 모두 `~/.config/autostart`·
+`/etc/xdg/autostart`의 XDG 자동 시작 항목은 읽거나 실행하지 않습니다.
 
 설정은 `$XDG_CONFIG_HOME/marshmallow/compositor.toml`입니다([예시](../compositor/compositor.example.toml)). 기본 바인딩은 Super+Q 닫기, Super+Shift+E 종료, Super+Return kitty, Super+M 최소화, Super+Shift+M 복원, Super+Up 최대화 전환, Super+F 전체화면 전환, Alt+Tab 다음 창, Alt+Shift+Tab 이전 창 전환, Super+D 바탕 화면 보기/복원, Super+Left/Right 좌우 화면 분할, Super+Down 일반 창 복원입니다. 창 전환은 0단계에서 별도 미리보기 없이 보이는 부모·자식 창 가족의 쌓임 순서를 순환합니다. 최소화된 창은 복원하지 않으며 잠금·단축키 억제·레이어 포커스 중에는 창을 변경하지 않습니다. `cycle-windows`와 `cycle-windows-reverse` 동작을 사용자 키 조합에 지정할 수 있습니다. Super+D는 현재 보이는 창을 한꺼번에 숨기고 다시 누르면 그때 숨긴 창만 기존 쌓임 순서로 복원합니다. 원래 최소화된 창, 닫힌 창, 따로 복원하거나 다시 최소화한 창은 일괄 복원하지 않으며 새로 연 창은 유지합니다. 잠금·단축키 억제·포인터/키보드 grab(이동·크기 조절·팝업 메뉴) 중에는 동작하지 않습니다. `toggle-desktop` 동작으로 키를 변경할 수 있습니다. 좌우 스냅은 독·상단바 영역을 뺀 공간을 정확히 반으로 나누며 홀수 폭은 오른쪽에 1px 더 배정합니다. 같은 방향을 다시 누르거나 Super+Down으로 이전 일반 창 크기·위치를 복원하고, 반대 방향은 기존 복원 위치를 유지한 채 이동합니다. 최대화와 전체화면 진입 시 스냅을 해제하며 전체화면 중에는 스냅하지 않습니다. 스냅 창은 드래그하면 일반 창으로 돌아오고 크기 조절은 복원 후 가능합니다. 앱의 최소/최대 크기가 반쪽과 맞지 않으면 스냅하지 않으며 출력 변경 시 맞지 않게 된 창은 일반 창으로 복원합니다. `snap-left`, `snap-right`, `restore-floating`으로 사용자 키를 지정할 수 있습니다.
 
@@ -211,17 +232,21 @@ Smithay 0.7의 `xwayland` 기능(`XWayland` 실행, `X11Wm`)과 anvil `shell/x11
 - **Alt+Tab 창 전환 HUD**와 **프로스트 OSD 알약**(작업 공간·배치·설정 다시 읽기·고정·떠 있음·확대 배율 표시).
 - **제스처:** 터치패드 3·4손가락 스와이프(오버뷰 열기·닫기, 다음·이전 작업 공간; 보기 전환 레이아웃의 3손가락 가로 스와이프는 뷰포트 이동), 클라이언트에는 `pointer-gestures`로 스와이프·핀치·홀드 전달, 터치·태블릿 입력.
 - **핫 코너·화면 확대:** 아래 절.
+- **화면 낭독기 키보드 연동:** Orca가 Wayland에서 쓰는 `org.freedesktop.a11y.KeyboardMonitor`를 네이티브 세션에서 제공하고, Super+Alt+S(`toggle-screen-reader`)로 낭독기를 켜고 끕니다. 기본으로 컴포지터가 실행한 낭독기만 키를 받고, 잠금 중에는 아무 키도 넘기지 않습니다. 보안 모델과 한계는 [COMPOSITOR-SCREEN-READER.ko.md](COMPOSITOR-SCREEN-READER.ko.md).
 - **Night Light:** `zwlr_gamma_control_manager_v1`로 출력별 감마 램프를 받아 적용하고 VT 전환·재개 뒤 다시 적용합니다.
 
 ### 출력·세션·제어
 
 - **DRM/KMS 세션:** `native-session` 기능으로 libseat·libinput·GBM·udev 경로, 다중 출력(`--native-multi-output`), 실행 중 화면 추가·제거와 다중 출력 VT 복귀, DRM lease, VKMS 기반 시험 경로. 로그인 경로 `marshmallow-session --native`는 `--native-output auto auto --native-gbm --input-auto --native-resume`으로 시작합니다.
 - **화면 인계와 VT 복귀:** 세션 소유자는 fbcon·Plymouth·로그인 관리자가 켜 둔 CRTC와 plane을 기본으로 넘겨받습니다. VT 복귀도 항상 넘겨받으며, 인계 modeset은 같은 atomic 커밋에서 남은 커서·오버레이 plane을 떼고 primary plane 회전을 초기화합니다. `--require-idle-output`은 전용 시험 장치에서 예전처럼 거부하고, `--allow-active-takeover`는 호환용으로만 남아 있습니다.
-- **KMS 오류 복구:** 렌더 실패, flip 거절, 3초 flip watchdog, 커넥터 분리 하나로 세션을 끝내지 않습니다. 오류가 난 출력만 멈추고 50 ms부터 최대 2초까지 늘어나는 간격으로 modeset을 다시 적용합니다. `EBUSY`·`EAGAIN`·`EINTR`은 일시적 거절로 보고 오류로 세지 않습니다. primary 화면이 분리되면 CRTC를 끄고 세션을 유지하다가 같은 모드로 다시 연결되면 되살리고, 추가 출력은 분리되거나 계속 실패하면 그 출력만 제거합니다. 프레임 하나 없이 9번 연속 실패한 primary 출력, GPU 제거, lease 취소는 지금도 세션을 끝냅니다.
+- **KMS 오류 복구:** 렌더 실패, flip 거절, 3초 flip watchdog, 커넥터 분리 하나로 세션을 끝내지 않습니다. 오류가 난 출력만 멈추고 50 ms부터 최대 2초까지 늘어나는 간격으로 modeset을 다시 적용합니다. `EBUSY`·`EAGAIN`·`EINTR`은 일시적 거절로 보고 오류로 세지 않습니다. primary 화면이 분리되면 CRTC를 끄고 세션을 유지하고, 다른 화면이 있으면 창과 주 화면 역할을 넘깁니다. 같은 모드로 다시 연결되면 되살립니다. 원래 모드 없이 다시 연결된 화면은 설정한 모드, 같은 해상도의 가장 가까운 주사율, 화면의 선호 모드 순으로 골라 그 출력을 그대로 다시 켭니다(쓸 수 있는 모드가 없을 때만 꺼진 채로 둡니다). 추가 출력도 같은 방식으로 다시 켜고, 추가 출력은 분리되거나 계속 실패하면 그 출력만 제거합니다. 프레임 하나 없이 9번 연속 실패한 primary 출력, GPU 제거, lease 취소는 지금도 세션을 끝냅니다.
+- **터치·펜 화면 매핑:** 터치스크린·펜·절대 좌표 포인터를 장치마다 알맞은 출력에 놓습니다. 자세한 순서는 아래 [터치·펜 입력의 출력 매핑](#터치펜-입력의-출력-매핑)을 참고하세요.
 - **VRR:** 출력별 `adaptive_sync`(`off`·`on`·`fullscreen`), `wlr-output-management`와 IPC에 반영.
 - **하드웨어 커서 plane:** 가능한 출력에서 커서를 plane에 올리고, 확대·포인터 제한·변환·`MARSHMALLOW_SOFTWARE_CURSOR`일 때는 소프트웨어 커서로 돌아갑니다.
 - **직접 스캔아웃 계획기:** 잠금·오버뷰·HUD·애니메이션·확대 중이거나 전체화면 창 조건이 맞지 않으면 합성 사유를 돌려주는 판정 로직. 현재는 **판정 결과를 IPC 텔레메트리로만 노출**하며 KMS 클라이언트 버퍼 직접 커밋은 연결하지 않았습니다(합성이 유일한 표시 경로).
+- **Explicit sync:** 아래 [explicit sync](#explicit-sync-linux-drm-syncobj-v1) 절 참고.
 - **IPC:** 사용자 런타임 디렉터리의 JSON 요청/응답 소켓(`status`·`outputs`·`windows`·`workspaces`·`reload`·`action`)과 줄 단위 JSON(NDJSON) `subscribe` 스트림.
+- **프레임 시간 계측:** IPC `stats`가 출력별 렌더 시간, 표시 지연, 표시된 프레임 사이 간격의 p50·p95·p99·최댓값과 놓친 vblank 수를 돌려주고 `stats reset`이 새 측정 구간을 시작합니다. 출력마다 최근 8192개 표본만 고정 크기로 보관합니다. 사용법과 한계는 [COMPOSITOR-EVALUATION.ko.md](COMPOSITOR-EVALUATION.ko.md#전용-컴포지터-프레임-시간)에 있습니다.
 - **입력기:** `text-input-v3`·`input-method-v2`·가상 키보드와 세션 검증. Chrome·Electron이 쓰는 `text-input-v1`은 `input-method-v2`(fcitx5)에 연결합니다([동작과 확인 방법](COMPOSITOR-TEXT-INPUT-V1.ko.md)).
 
 ### 핫 코너와 화면 확대
@@ -240,6 +265,31 @@ Smithay 0.7의 `xwayland` 기능(`XWayland` 실행, `X11Wm`)과 anvil `shell/x11
 
 설정을 다시 읽으면 열린 창에도 다시 적용하며, 앱이 앞서 요청한 모드는 기억합니다. **바뀐 의미:** 예전에는 `[appearance] decoration_mode = "client"`/`"server"`가 앱 요청을 무시하고 모든 창에 강제됐습니다. 이전처럼 강제하려면 `force-client`/`force-server`를 씁니다. 창 규칙의 `client`/`server`는 예전과 같이 강제이며 `force-` 표기도 받습니다.
 
+### Explicit sync (linux-drm-syncobj-v1)
+
+NVIDIA 독점 드라이버처럼 dmabuf에 implicit fence를 달지 않는 드라이버와 최근 Vulkan 앱은
+버퍼가 준비된 시점을 timeline syncobj로 알려 줍니다. 이 신호를 기다리지 않으면 앱이 아직
+그리고 있는 버퍼를 합성해 깜빡임·찢김이 생길 수 있습니다.
+
+- **광고 조건:** winit와 GLES headless·네이티브 KMS 백엔드가 dmabuf 전역을 만든 직후 렌더러의
+  DRM 렌더 노드를 따로 열어 `DRM_CAP_SYNCOBJ_TIMELINE`과 `DRM_IOCTL_SYNCOBJ_EVENTFD`(Linux 6.6+)를
+  확인합니다. 둘 다 되면 `wp_linux_drm_syncobj_manager_v1` 1을 광고하고, 아니면 이유를 로그에
+  남기고 광고하지 않습니다. 렌더 노드가 없는 Pixman headless와 surfaceless 소프트웨어 EGL에는 없습니다.
+  syncobj ioctl은 렌더 노드에서 허용되므로 DRM master가 필요 없습니다([`handlers/drm_syncobj.rs`](../compositor/src/handlers/drm_syncobj.rs)).
+- **acquire:** dmabuf 커밋에 acquire point가 있으면 implicit fence 대신 그 지점이 신호될 때까지
+  커밋 적용을 미룹니다(eventfd 이벤트 소스와 pre-commit 차단기, [`handlers/compositor.rs`](../compositor/src/handlers/compositor.rs)).
+  차단기를 만들 수 없으면 경고를 남기고 기존 implicit fence 대기로 돌아갑니다. acquire point가 없는
+  커밋은 이전과 같습니다. 그 표면만 멈추며 다른 창과 출력은 계속 그립니다.
+- **release:** Smithay 0.7이 렌더러의 버퍼 참조가 모두 사라질 때(다음 버퍼 커밋으로 교체되거나
+  표면이 없어질 때) `wl_buffer.release`와 함께 release point를 신호합니다. 렌더 경로는 이전과 같아
+  버퍼 나이 기반 부분 다시 그리기(#2057)와 손상 추적에 바뀐 점이 없습니다.
+- **검사와 프로토콜 오류:** acquire·release point 짝, 같은 timeline에서 release가 acquire보다 큰지,
+  dmabuf가 아닌 버퍼는 Smithay가 프로토콜 오류로 거절합니다.
+- **한계:** release point는 CPU에서 신호하며 GPU의 마지막 읽기 완료 fence와 묶지 않습니다(Smithay 0.7과
+  현재 Smithay main도 같음). 앱이 버퍼를 다시 쓰는 시점은 다음 버퍼가 커밋된 뒤이므로 보통 문제가 없지만,
+  실기기에서 확인하지 않았습니다. 향후 직접 스캔아웃은 KMS가 버퍼를 놓을 때까지 `Buffer` 참조를 쥐면
+  같은 release 경로를 씁니다.
+
 ## 검증 현황과 한계
 
 AGENTS.md의 원칙대로 실행한 검사와 확인하지 못한 범위를 구분합니다.
@@ -255,6 +305,7 @@ AGENTS.md의 원칙대로 실행한 검사와 확인하지 못한 범위를 구�
 - 실제 GPU/KMS에서의 출력 모드 설정, 다중 모니터, 핫플러그, VT 전환·절전 복귀, libseat/libinput 실제 장치 동작.
 - VRR(`adaptive_sync`)의 실제 패널 동작, 하드웨어 커서 plane의 실제 표시, 직접 스캔아웃(앞서 적은 대로 판정만 있고 실제 커밋 경로 없음).
 - 감마 램프(Night Light)의 실제 CRTC 적용, 실물 터치패드 3·4손가락 제스처·태블릿·멀티터치 감도.
+- explicit sync(`linux-drm-syncobj-v1`)의 실제 GPU 동작: 광고 판정, acquire 대기, release 신호를 NVIDIA 독점 드라이버·Mesa(AMD·Intel)·Vulkan 앱에서 확인하지 않았습니다. CI에는 DRM 장치가 없어 판정 로직과 "장치가 없으면 광고하지 않음"만 시험합니다.
 - 실제 GPU에서의 프레임 시간·전력·블러 성능, 분수 배율 실기기 렌더 품질, XWayland 앱 호환성(외부 `xwayland-satellite`와의 실제 연동).
 
 
@@ -302,7 +353,7 @@ KWin은 파일별로 GPL-2.0-or-later인 것만, labwc(GPL-2.0-only)는 클린�
 
 **Super+Ctrl+C**는 현재 포커스된 일반 창을 독·상단바의 exclusive zone을 제외한 사용 가능 영역의 중앙으로 옮깁니다. 크기를 바꾸는 기존 스냅과 달리 클라이언트에 크기 configure를 보내지 않습니다. 양쪽 축 중 창이 영역보다 큰 축은 왼쪽/위쪽에 맞춰 제목줄에 접근할 수 있도록 합니다. 중앙의 홀수 여백은 오른쪽/아래쪽에 1px 더 남깁니다.
 
-추가 단축키는 `place-floating-top-left`, `place-floating-top`, `place-floating-top-right`, `place-floating-left`, `place-floating-center`, `place-floating-right`, `place-floating-bottom-left`, `place-floating-bottom`, `place-floating-bottom-right` 중 하나를 `[[binding]]`에 지정하면 됩니다. 중앙 이외의 기본 키는 기존 사용자 및 타일링 단축키와의 충돌을 피하기 위해 지정하지 않습니다. 잠금, 단축키 억제, 입력 grab, 레이어 포커스, 숨김, 스냅·최대화·전체화면 상태에서는 적용하지 않습니다. 스냅 창은 먼저 기존 일반 창 복원 동작으로 복원합니다. 0단계 단일 출력만 대상으로 합니다. 키보드 중심 배치와 터치 중심 사용을 함께 발전시킬 기준은 [OS 경험 통합 계획](DESKTOP-EXPERIENCE.ko.md)을 참고하세요.
+추가 단축키는 `place-floating-top-left`, `place-floating-top`, `place-floating-top-right`, `place-floating-left`, `place-floating-center`, `place-floating-right`, `place-floating-bottom-left`, `place-floating-bottom`, `place-floating-bottom-right` 중 하나를 `[[binding]]`에 지정하면 됩니다. 중앙 이외의 기본 키는 기존 사용자 및 타일링 단축키와의 충돌을 피하기 위해 지정하지 않습니다. 잠금, 단축키 억제, 입력 grab, 레이어 포커스, 숨김, 스냅·최대화·전체화면 상태에서는 적용하지 않습니다. 스냅 창은 먼저 기존 일반 창 복원 동작으로 복원합니다. 화면이 여럿이면 창이 속한 화면의 사용 가능 영역을 기준으로 합니다. 키보드 중심 배치와 터치 중심 사용을 함께 발전시킬 기준은 [OS 경험 통합 계획](DESKTOP-EXPERIENCE.ko.md)을 참고하세요.
 
 ## 사용자 정의 스냅 영역
 
@@ -326,7 +377,7 @@ action = "snap-zone-reference"
 
 각 영역의 좌표 배열에는 독·패널을 뺀 사용 가능 영역에 대한 왼쪽·위·오른쪽·아래 **끝점** 네 개가 필요합니다. 끝점의 범위는 0~10000이며 7000은 70%입니다. 인접 영역은 같은 끝점을 공유하면 홀수 논리 픽셀에서도 틈이나 중복이 생기지 않습니다. 영역끼리 겹치거나 여백을 남기는 설계도 허용합니다. 최대 32개 영역, 이름은 소문자 ASCII·숫자·하이픈·밑줄 1~32자입니다. 존재하지 않는 이름과 잘못된 영역은 설정 오류입니다.
 
-기존 스냅 경로를 사용하므로 같은 영역의 단축키를 다시 누르거나 Super+Down으로 일반 창을 복원합니다(이름이 달라도 좌표가 같으면 같은 영역으로 판단). 기존 절반·사분면 스냅과 전환해도 최초 자유 창의 위치·크기를 유지합니다. 화면 크기나 패널 영역이 바뀌면 재계산하고, 영역이 너무 작거나 앱의 크기 힌트에 맞지 않으면 배치를 거부하거나 일반 창으로 복원합니다. 잠금·단축키 억제·입력 grab·전체화면 제한은 기존 스냅과 같습니다. 단일 출력에서 단축키와 아래의 Shift 드래그로 사용자 정의 영역을 선택할 수 있습니다.
+기존 스냅 경로를 사용하므로 같은 영역의 단축키를 다시 누르거나 Super+Down으로 일반 창을 복원합니다(이름이 달라도 좌표가 같으면 같은 영역으로 판단). 기존 절반·사분면 스냅과 전환해도 최초 자유 창의 위치·크기를 유지합니다. 화면 크기나 패널 영역이 바뀌면 재계산하고, 영역이 너무 작거나 앱의 크기 힌트에 맞지 않으면 배치를 거부하거나 일반 창으로 복원합니다. 잠금·단축키 억제·입력 grab·전체화면 제한은 기존 스냅과 같습니다. 단축키와 아래의 Shift 드래그로 사용자 정의 영역을 선택할 수 있습니다. 화면이 여럿이면 단축키는 창이 속한 화면, 드래그는 놓을 때 포인터가 있는 화면의 영역을 씁니다.
 
 
 ### Shift 드래그로 사용자 정의 영역 선택
@@ -359,7 +410,7 @@ action = "snap-zone-reference"
 
 창을 스냅한 뒤 **Super+Alt+A**로 추천을 시작하거나 다음 후보로 순환합니다. 주황색 윤곽은 이동할 자유 창의 현재 위치, 흰색 윤곽은 대상 영역입니다. **Super+Alt+Enter**로 승인하면 선택한 창만 스냅하고 키보드 포커스를 옮기며, **Super+Alt+Esc** 또는 카드 밖 클릭으로 취소합니다. `auto_snap_assist = true`(최상위 설정, 기본 false)는 성공한 스냅 직후 추천을 표시합니다. 자동 이동은 하지 않습니다. `snap-assist-next`, `snap-assist-accept`, `snap-assist-cancel` 액션으로 키를 변경할 수 있습니다.
 
-현재 작업 공간의 비최소화 자유 창만 후보입니다. 이미 스냅된 창의 요청 영역과 겹치는 영역은 제외하며, 자유 창의 일시적인 겹침은 예약으로 보지 않습니다. 대상은 현재 스냅 종류의 반대 절반·다른 사분면 또는 현재 사용자 정의 프로필 영역입니다. 큰 영역 우선, 같은 영역에서는 위쪽 z-order부터 추천하며 최대 32개 후보 창을 검사합니다. 크기 제한에 맞지 않는 후보는 제외합니다. 변경된 포커스·영역·창 위치·크기 제한·잠금·grab에서는 추천을 무효화하고 승인 직전 다시 검증합니다. 기존 창은 이동시키지 않고 승인한 창의 최초 자유 위치를 유지합니다. 단일 출력에서 키보드 윤곽 미리보기와 아래의 카드 선택을 사용할 수 있습니다.
+현재 작업 공간의 비최소화 자유 창만 후보입니다. 이미 스냅된 창의 요청 영역과 겹치는 영역은 제외하며, 자유 창의 일시적인 겹침은 예약으로 보지 않습니다. 대상은 현재 스냅 종류의 반대 절반·다른 사분면 또는 현재 사용자 정의 프로필 영역입니다. 큰 영역 우선, 같은 영역에서는 위쪽 z-order부터 추천하며 최대 32개 후보 창을 검사합니다. 크기 제한에 맞지 않는 후보는 제외합니다. 변경된 포커스·영역·창 위치·크기 제한·잠금·grab에서는 추천을 무효화하고 승인 직전 다시 검증합니다. 기존 창은 이동시키지 않고 승인한 창의 최초 자유 위치를 유지합니다. 키보드 윤곽 미리보기와 아래의 카드 선택을 사용할 수 있습니다. 화면이 여럿이면 주 화면에 스냅했을 때만 열립니다.
 
 
 ### 스냅 어시스트 창 썸네일 선택
@@ -446,9 +497,118 @@ smart_placement = false
 
 
 Super+Shift+R로 설정을 다시 읽을 수 있으며 새로 매핑되는 창부터 적용합니다.
-이 기능은 단일 출력의 일반 창 초기 배치 정책이며, 자동 타일링·스냅 그룹·다중 출력의
-후속 PR을 대체하지 않습니다. 순수 기하 검증과 실제 xdg-shell 매핑 fixture 테스트를 추가했습니다.
+이 기능은 일반 창의 초기 배치 정책이며, 자동 타일링·스냅 그룹의 후속 PR을 대체하지
+않습니다. 화면이 여럿이면 아래 [여러 화면에서 창이 열리는 곳](#여러-화면에서-창이-열리는-곳)에서
+고른 화면 안에서만 자리를 찾고, 다른 화면의 창은 장애물로 세지 않습니다. 순수 기하 검증과 실제 xdg-shell 매핑 fixture 테스트를 추가했습니다.
 실기기에서의 체감 및 CI 통과 여부는 PR의 검증 상태를 확인해야 합니다.
+
+## 여러 화면에서 창이 열리는 곳
+
+화면이 둘 이상이면 새 창은 다음 순서로 고른 화면 하나에 열립니다.
+
+1. 부모 창이 있는 대화상자는 부모가 있는 화면.
+2. 포인터가 화면 위에 있으면 그 화면.
+3. 아니면 포커스된 창이 있는 화면.
+4. 그래도 없으면 주 화면(첫 출력).
+
+화면은 클라이언트가 `xdg_toplevel`을 만들 때 고르고, 첫 configure의 `configure_bounds`,
+첫 매핑 전에 요청한 최대화·전체화면 크기, 첫 버퍼의 배치가 모두 같은 화면을 씁니다. 그 사이
+포인터가 다른 화면으로 가도 창은 처음 고른 화면에 열립니다. 고른 화면이 그 사이 빠지면
+매핑할 때 다시 고릅니다.
+
+이미 열린 창은 자기 영역이 가장 많이 겹치는 화면에 속합니다. 반반이거나 어느 화면에도 걸치지
+않으면 창 중심이 있는(또는 가장 가까운) 화면입니다. 숨겨진 작업 공간의 창과 최소화한 창은 숨겨질 때의
+위치로 판단합니다. 각 창의 `configure_bounds`는 그 창이 속한 화면의 사용 가능 영역입니다.
+
+출력을 지정하지 않은 레이어 표면(런처, 알림, 일부 패널)도 만들 때 같은 규칙으로 고릅니다. 포인터가
+화면 위에 있으면 그 화면, 아니면 포커스된 창이 있는 화면, 그래도 없으면 주 화면에 붙습니다. 한 번
+붙은 뒤에는 포인터를 옮겨도 그 화면에 남습니다. 출력을 지정한 레이어 표면은 지금처럼 그 화면에
+붙습니다.
+
+### 최대화·전체화면·스냅
+
+- **최대화**는 창이 속한 화면의 사용 가능 영역을 채우고, 해제하면 원래 위치로 돌아갑니다. 복원
+  위치를 화면 안으로 끌어올 때도 그 위치가 있는 화면을 기준으로 합니다.
+- **전체화면**은 창이 속한 화면 전체를 덮습니다. 클라이언트가 `xdg_toplevel.set_fullscreen`이나
+  wlr foreign-toplevel `set_fullscreen`에 출력을 지정하면 그 화면에 띄우고, 이미 전체화면인 창이
+  다른 출력을 요청하면 그 화면으로 옮깁니다. 첫 매핑 전 요청이면 그 화면에 엽니다. 패널 위에
+  그리기, 입력 판정, VRR은 화면마다 그 화면의 전체화면 창을 따로 봅니다.
+- **키보드 스냅**(반쪽·네 모서리·사용자 영역)과 키보드 위치 프리셋·미세 이동은 창이 속한 화면의
+  사용 가능 영역을 나눕니다.
+- **드래그 스냅**은 놓는 순간 포인터가 있는 화면의 가장자리와 사용 가능 영역을 씁니다. 창 대부분이
+  아직 다른 화면에 걸쳐 있어도 포인터가 있는 화면에 붙습니다. 드래그 중 창은 포인터가 있는 화면
+  안에서 닿을 수 있는 범위로 제한되므로, 끌어서 다른 화면으로 옮길 수 있습니다.
+- 스냅한 화면은 창마다 기억합니다. 레이어의 exclusive zone이나 화면 배치가 바뀌어 다시 맞출 때
+  그 화면 기준으로 다시 계산하고, 그 화면이 빠지면 창이 속한 화면으로 옮겨 계산합니다. 어느
+  화면의 exclusive zone이 바뀌어도 다시 맞춥니다.
+
+아직 주 화면만 기준으로 하는 동작도 있습니다.
+
+- Snap Assist 선택 화면은 주 화면에 스냅했을 때만 열립니다. 다른 화면의 스냅은 주 화면의 빈
+  자리 계산에 들어가지 않습니다.
+- 스냅 그룹은 같은 화면에 스냅한 창끼리만 묶입니다.
+- 작업 공간 일괄 배치, 자동 타일링, 스크롤 뷰포트는 주 화면을 나눕니다.
+
+### 화면 순서와 배율을 바꿀 때
+
+`[[output]]`은 게시된 화면 이름, 네이티브 주 화면의 실제 단자 이름, `*` 순으로 한 항목을
+고릅니다. 예를 들어 `NATIVE-1`과 `eDP-1`이 같은 패널을 가리키면 `NATIVE-1` 설정이 우선합니다.
+항목끼리 값을 합치지 않습니다. 설정 파일과 출력 관리 프로토콜에서 지정하는 화면 원점은 두 축
+모두 −65536부터 65536까지입니다.
+
+- 모니터를 추가할 때는 새 화면에만 설정을 적용합니다. 기존 화면에서 직접 바꾼 배율과 위치는
+  유지됩니다. 잠금 중 보류한 설정은 잠금 해제 후 적용하며, 설정을 다시 읽어도 꺼 둔 화면은
+  배치에 다시 넣지 않습니다.
+- 두 화면의 위치를 바꾸면 창과 드래그 중이 아닌 포인터가 원래 화면을 따라갑니다. 최소화한 창,
+  다른 작업 공간의 창, 최대화를 풀었을 때 사용할 위치도 함께 옮깁니다.
+- 창·패널·잠금 화면과 하위 메뉴는 첫 버퍼가 도착하기 전부터 해당 화면의 분수 배율을 받습니다.
+  패널이 첫 버퍼를 준비하는 사이 화면 크기가 바뀌면 새 크기를 다시 알립니다.
+- 사용 중인 화면의 위치·배율·회전이나 모드가 바뀌면 영향을 받는 창 이동·크기 조절과 터치·펜
+  입력을 취소합니다. 손을 뗄 때 다른 창이 클릭되지 않도록 남은 입력을 처리합니다.
+
+### 화면이 빠지고 돌아올 때
+
+화면이 분리되거나, 출력 관리(`wlr-output-management`)로 꺼지거나, 노트북 덮개에 가려지면 그
+화면은 배치에서 빠지고 남은 화면 중 가장 가까운 화면이 내용을 넘겨받습니다.
+
+- **창**: 그 화면에 가장 많이 걸쳐 있던 창(다른 작업 공간에 숨긴 창, 최소화한 창 포함)은 남은
+  화면의 같은 상대 위치로 옮기고 사용 가능 영역 안으로 끌어옵니다. 자유 창이 남은 화면보다 크면
+  맞게 줄입니다. 최대화·전체화면·스냅 창은 옮긴 화면에서 다시 맞춥니다. 대부분이 다른 화면에
+  있던 창은 그대로 둡니다. 내장 패널이 꺼진 상태에서 마지막 외부 모니터를 뽑으면 창을 옮길
+  수 있는 화면이 생길 때까지 위치를 기억합니다. 패널이 켜지면 보이던 창은 화면 안으로 옮기고,
+  최소화한 창과 다른 작업 공간의 창은 다시 열었을 때 그 화면 안에 나타납니다.
+- **레이어 표면**: 출력을 지정하지 않은 표면은 함께 옮깁니다. 출력을 지정한 패널은 그 화면과 함께
+  숨고 키보드 포커스와 예약 공간을 반납합니다. 같은 이름의 화면이 돌아오면 다시 표시합니다.
+- **자동 절전**: 보조 화면에서도 패널의 유휴 방지 요청을 반영합니다. 꺼진 화면에만 있는 창이나
+  모든 화면 밖에 있는 창은 절전을 막지 않습니다.
+- **잠금 화면**: 켜져 있는 화면에 잠금 클라이언트의 버퍼가 있어야 입력을 받습니다. 잠금 표면이
+  사라지면 해당 화면을 검게 유지하고 다른 화면에 표시 중인 잠금 표면으로 포커스를 옮깁니다.
+- **화면 캡처**: 화면을 끄거나 분리하면 그 출력에서 기다리던 캡처 요청을 종료합니다.
+  해상도가 바뀌면 `ext-image-copy-capture` 클라이언트에 새 버퍼 크기를 알립니다.
+- **포인터**: 빠진 화면 위에 있었으면 남은 화면의 같은 상대 위치로 옮깁니다. 이때 핫 코너는
+  울리지 않습니다. 키보드 포커스는 남은 창 기준으로 다시 고릅니다.
+- **주 화면 역할**: 주 화면이 빠지면 남은 화면이 주 화면 역할을 맡습니다. 작업 공간 일괄 배치,
+  자동 타일링, 스크롤 뷰포트, Overview, Alt+Tab HUD, OSD, 출력을 정하지 않은 창과 팝업이
+  그 화면을 씁니다. 잠금 중이면 키보드 포커스는 켜져 있는 화면의 잠금 표면으로 갑니다. 주 출력의
+  백엔드(DRM 장치, 입력 큐)는 그대로 두고 화면만 끄므로 세션은 이어집니다.
+- **돌아올 때**: 화면이 다시 연결되거나 켜지면 마지막 위치에 다시 놓고(그 자리를 다른 화면이
+  차지했으면 오른쪽 끝에), 옮겨 갔던 창이 아직 옮겨 간 화면에 있으면 원래 위치와 크기로 돌려
+  놓습니다. 그 사이 사용자가 다른 화면으로 옮긴 창은 그대로 둡니다. 출력을 지정하지 않은 레이어
+  표면도 돌아갑니다. 창이 여러 화면을 거치다가 작은 화면에서 처음 줄어든 경우에도 원래 화면으로
+  돌아오면 줄어들기 전 크기를 복원합니다.
+- **연결 상태를 읽을 수 없을 때**: 커널이 보조 모니터의 연결 상태를 일시적으로 확인하지 못하면
+  그 출력과 창 배치를 유지합니다. 같은 탐색에서 다른 포트의 연결이 확인되면 그 화면은 추가합니다.
+- **주 화면 끄기**: 다른 화면이 켜져 있으면 출력 관리로 주 화면도 끌 수 있습니다(네이티브
+  세션만). 마지막으로 켜진 화면은 끌 수 없습니다. 이렇게 끈 주 화면은 핫플러그 이벤트가 와도
+  저절로 켜지지 않습니다.
+- **노트북 덮개**: 덮개를 닫으면 다른 화면이 켜져 있을 때만 내장 패널(`eDP`·`LVDS`·`DSI`)을
+  끄고, 열면 다시 켭니다. 덮개를 닫은 채 외부 모니터를 연결하면 그때 패널을 끄고, 마지막 외부
+  모니터를 뽑으면 패널을 다시 켭니다. 패널을 켜는 작업이 일시적으로 실패하면 간격을 늘려 다시
+  시도합니다. 재시도 횟수를 소진한 뒤에도 다음 커넥터 탐색이나 VT 복귀 때 복구할 수 있습니다.
+  덮개를 닫았을 때의 절전 동작은 logind 설정을 따릅니다.
+
+두 개와 세 개의 headless 가상 출력으로 창 이동과 복원을 시험했습니다. 실제 패널 점등, 덮개 센서
+이벤트, 모니터 케이블 분리와 VT 복귀 후 화면 표시는 실기기 확인이 필요합니다.
 
 ## 방향 기반 창 포커스 전환
 
@@ -698,6 +858,43 @@ Overview, 입력 grab, 단축키 억제 중에는 실행하지 않습니다. 대
 추가 configure를 발생시키지 않습니다. 유효하지 않은 작업 영역 좌표도 스냅 전에
 거부합니다.
 
+## 터치·펜 입력의 출력 매핑
+
+노트북 내장 터치스크린에 외부 모니터를 연결해도 터치와 펜은 내장 화면을
+누릅니다. 네이티브 세션은 libinput 장치마다 출력을 다음 순서로 고릅니다.
+
+1. `[[input_device]]`의 `map_to_output`. 정확한 장치 이름이 `name = "*"`보다 우선합니다.
+   출력은 게시된 이름이나 DRM 커넥터 이름으로 지정할 수 있습니다. 예를 들어
+   `eDP-1`이 `NATIVE-1`로 게시된 경우 두 이름 모두 같은 패널을 가리킵니다.
+2. 내장 터치스크린·펜은 내장 패널(`eDP`·`LVDS`·`DSI` 커넥터)을 따릅니다.
+   외부 USB 터치스크린은 내장 패널이 아닌 화면을 따르고, 화면이 없는 외부
+   펜 태블릿은 3번을 따릅니다.
+3. 현재 레이아웃의 기본 출력. 원래 기본 출력이 빠지거나 꺼지면 그 자리에 가장
+   가까운 활성 출력이 기본 역할을 맡습니다. 거리가 같으면 먼저 등록된 출력이 우선합니다.
+
+내장 여부는 udev의 `ID_INTEGRATION` 값을 먼저 보고, 없으면 장치에서 가장 가까운
+버스로 판단합니다(USB·Bluetooth는 외부, I2C·SPI·RMI4·serio는 내장). 판단할 수
+없는 장치는 별도 매핑이 없으면 현재 기본 출력을 씁니다.
+
+```toml
+[[input_device]]
+name = "ELAN9008:00 04F3:2C82"   # libinput list-devices의 Device 이름
+map_to_output = "eDP-1"          # DRM 커넥터 이름 또는 IPC outputs에 표시되는 이름
+```
+
+선택한 출력이 빠지거나 꺼지면 위 순서의 다음 출력으로 옮기고, 다시 켜지면
+원래 출력으로 돌아갑니다. 매핑은 이름으로 저장하고 샘플마다 다시 정하므로 설정
+다시 읽기에도 바로 적용됩니다. 좌표는 대상 출력의 위치·회전·반전·배율을 모두
+반영합니다. 손가락이나 펜을 대고 있는 동안 그 장치의 출력이 바뀌면 다른 화면에서
+획을 이어 가지 않고 취소합니다. 터치는 `wl_touch.cancel`을 보내고 모든 접점이 떨어질
+때까지 이후 입력을 소비하며, 펜은 tip·버튼을 놓고 근접을 끝낸 뒤 펜이 멀어질 때까지
+막습니다.
+
+외부 화면이 여러 대이면 외부 터치스크린은 현재 기본 출력이 외부 화면일 때 그 화면을,
+그 밖에는 켜진 첫 외부 화면을 따릅니다. 특정 화면에 연결하려면 `map_to_output`을
+지정합니다. 보정 행렬과 출력 일부 영역에만 매핑하는 기능은
+없습니다. 실제 내장 터치·펜 장비에서의 확인은 아직 하지 않았습니다.
+
 ## 창이 숨겨질 때 터치 스트림 취소
 
 터치가 진행되는 동안 최소화, 작업 공간 전환·이동, 바탕 화면 표시,
@@ -709,6 +906,16 @@ Overview, 입력 grab, 단축키 억제 중에는 실행하지 않습니다. 대
 소유권은 팝업과 서브서피스를 포함한 실제 창이나 레이어의 표면 트리로 판단합니다.
 같은 앱의 다른 독립 창을 숨겨도 기존 제스처는 이어집니다. 창을 옮긴 뒤
 따라가는 동작으로 터치 대상이 계속 보이는 경우에도 제스처를 유지합니다.
+
+## 노트북과 하이브리드 그래픽
+
+[노트북 설치 안내](LAPTOP.ko.md)의 `laptop.py`가 컴포지터와 데몬을 독립 셸의
+설치 기록에 함께 넣습니다. 기존 독립 셸과 분리된 사용자 경로를 사용합니다.
+네이티브 세션에서 카드, 렌더 노드, 단자 이름을 모두 자동으로 두면 현재 좌석의
+렌더 노드가 있는 GPU 중 연결된 내장 패널을 우선합니다. 외부 출력만 확인되면 해당
+GPU를 선택하고, 같은 우선순위에서는 기본 GPU를 먼저 사용합니다. 확인할 수 없는
+경우 기존 기본 카드 선택으로 돌아갑니다. 명시적 경로·단자 지정과 VT 복귀 시의 장치
+검증에는 이 자동 선택을 적용하지 않습니다. 여러 GPU의 화면을 합성하는 기능은 없습니다.
 
 ## 네이티브 세션 시작 실패 복구와 안전 모드
 

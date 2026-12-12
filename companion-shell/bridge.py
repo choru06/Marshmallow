@@ -1695,7 +1695,7 @@ def standalone_locker(*, session_probe=None):
             pass
         # On KWin, do not automatically switch to a second locking service.
         return None
-    if backend in ("wayfire", "labwc", "hyprland", "niri", "kwin"):
+    if backend in ("wayfire", "labwc", "hyprland", "niri", "kwin", "marshmallow"):
         executable = shutil.which("swaylock")
         if executable:
             return ("swaylock", executable)

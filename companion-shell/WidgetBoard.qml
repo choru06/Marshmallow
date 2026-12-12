@@ -23,9 +23,19 @@ FocusScope {
     property bool alignBottom: false
     property bool alignRight: false
     readonly property bool mirrorColumns: fitting && alignRight && theme.widgetFlow === "edge"
-    // False while the board cannot be seen (a maximized window covers the
-    // desktop): its ambient decoration (the mascot's breathing) then rests.
+    // A covered desktop keeps its layout and live card state. Suspend the
+    // per-second paint updates without pausing the shell's shared timer.
     property bool presentationActive: true
+    readonly property bool timerPresented: presentationActive && visible
+        && (shownIds.includes("clock") || shownIds.includes("timer"))
+    property int pausedReadout: 0
+    property real pausedProgress: 0
+    onTimerPresentedChanged: if (!timerPresented) {
+        pausedReadout = timer.remaining;
+        pausedProgress = timer.progress;
+    }
+    readonly property string timerText: clock(timerPresented ? timer.remaining : pausedReadout)
+    readonly property real displayedProgress: timerPresented ? timer.progress : pausedProgress
     readonly property bool fitting: fitToAvailableSpace || (fitWidth > 0 && fitHeight > 0)
     readonly property real heightLimit: fitWidth > 0 ? fitHeight : 0
     readonly property bool userCompact: theme.widgetSize === "compact"
@@ -337,12 +347,34 @@ FocusScope {
                 spacing: 8
                 Label {
                     id: headerTitle
+                    objectName: frame.widgetId === "clock" ? "widgetClockDate" : ""
                     text: frame.title
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: board.theme.typeScale.caption
                     font.weight: Font.Bold
                     font.variableAxes: board.theme.fontAxes(Font.Bold)
                     font.pixelSize: board.theme.typeScale.control
-                    color: board.theme.secondary
+                    color: calendarShortcut.active ? board.theme.berry : board.theme.secondary
                     Accessible.role: Accessible.Heading
+                    Accessible.ignored: calendarShortcut.active
+                    // Adding the week row after a failed fit would change the
+                    // next measurement. Make the existing date actionable instead.
+                    Loader {
+                        id: calendarShortcut
+                        active: frame.widgetId === "clock" && board.widgetIds.includes("calendar")
+                            && board.omittedIds.includes("calendar")
+                        z: -1 // Keep the date above the hover and press fills.
+                        width: headerTitle.width
+                        height: 48
+                        y: Math.max(-frame.inset, (headerTitle.height - height) / 2)
+                        sourceComponent: TouchButton {
+                            objectName: "widgetClockCalendarShortcut"
+                            theme: board.theme
+                            plain: true
+                            label: frame.title + ", 달력 열기"
+                            onClicked: board.openCalendar()
+                        }
+                    }
                 }
                 TouchButton {
                     id: settingsButton
@@ -616,37 +648,126 @@ FocusScope {
     Component {
         id: clockCard
         Frame {
-            title: "오늘"
+            id: clockFace
+            readonly property var korean: Qt.locale("ko_KR")
+            readonly property date now: board.shell.clock.date
+            // A minute tick must not rebuild the seven local calendar dates.
+            readonly property date today: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12)
+            readonly property bool twelveHour: board.theme.widgetClockFormat === "12h"
+            readonly property string timeText: korean.toString(now, twelveHour ? "AP h:mm" : "HH:mm")
+            title: korean.toString(today, "M월 d일 dddd")
             widgetId: "clock"
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 12
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-                    Label {
-                        objectName: "widgetTime"
-                        text: Qt.locale("ko_KR").toString(board.shell.clock.date, board.theme.widgetClockFormat === "12h" ? "AP h:mm" : "HH:mm")
-                        font.pixelSize: board.compact || board.theme.widgetClockFormat === "12h" ? 36 : 48
-                        font.features: ({"tnum": 1})
-                        font.weight: Font.Bold
-                        font.variableAxes: board.theme.fontAxes(Font.Bold)
-                    }
-                    Label {
-                        text: Qt.locale("ko_KR").toString(board.shell.clock.date, "M월 d일 dddd")
-                        font.pixelSize: board.theme.typeScale.control
-                        font.features: ({"tnum": 1})
-                    }
+                spacing: 8
+                Label {
+                    objectName: "widgetClockPeriod"
+                    Layout.fillWidth: false
+                    Layout.alignment: Qt.AlignBaseline
+                    visible: clockFace.twelveHour
+                    text: clockFace.twelveHour ? clockFace.timeText.split(" ")[0] : ""
+                    color: board.theme.secondary
+                    font.pixelSize: board.theme.typeScale.control
+                    font.weight: Font.DemiBold
+                    font.variableAxes: board.theme.fontAxes(Font.DemiBold)
+                    Accessible.ignored: true
                 }
-                Mascot {
-                    objectName: "boardMascot"
-                    interactive: true
-                    visible: board.theme.widgetShowMascot
-                    presentationActive: board.presentationActive
-                    theme: board.theme
-                    mood: board.shell.mood
+                Label {
+                    objectName: "widgetTime"
+                    Layout.alignment: Qt.AlignBaseline
+                    Layout.minimumWidth: 0
+                    text: clockFace.timeText.slice(clockFace.timeText.indexOf(" ") + 1)
+                    font.pixelSize: Math.round(board.theme.typeScale.section * (board.compact ? 2 : 2.5))
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: board.theme.typeScale.control
+                    font.features: ({"tnum": 1})
+                    font.weight: Font.Bold
+                    font.variableAxes: board.theme.fontAxes(Font.Bold)
+                    Accessible.name: clockFace.timeText
+                }
+                Loader {
+                    active: board.theme.widgetShowMascot
+                    visible: active
                     Layout.alignment: Qt.AlignVCenter
+                    sourceComponent: Mascot {
+                        objectName: "boardMascot"
+                        interactive: true
+                        presentationActive: board.presentationActive
+                        theme: board.theme
+                        mood: board.shell.mood
+                    }
                 }
+            }
+            TouchButton {
+                id: weekButton
+                objectName: "widgetOpenCalendar"
+                // One broad shortcut, not seven smaller touch targets.
+                visible: !board.widgetIds.includes("calendar")
+                theme: board.theme
+                Layout.fillWidth: true
+                baseHeight: Math.max(52, Math.ceil((theme.typeScale.caption + theme.typeScale.control) * 1.5) + 10)
+                curve: 12
+                plain: true
+                leftPadding: 0
+                rightPadding: 0
+                text: "달력"
+                label: clockFace.title + ", 달력 열기"
+                readonly property int firstDay: theme.calendarWeekStart === "monday" ? 1
+                    : theme.calendarWeekStart === "sunday" ? 0 : Qt.locale().firstDayOfWeek % 7
+                readonly property int todayIndex: (clockFace.today.getDay() - firstDay + 7) % 7
+                contentItem: Row {
+                    transform: Translate {
+                        x: weekButton.background.contentOffsetX
+                        y: weekButton.background.contentOffset
+                    }
+                    Repeater {
+                        model: weekButton.visible ? 7 : 0
+                        Column {
+                            id: weekDay
+                            required property int index
+                            readonly property bool current: index === weekButton.todayIndex
+                            readonly property date date: new Date(clockFace.today.getFullYear(), clockFace.today.getMonth(),
+                                clockFace.today.getDate() + index - weekButton.todayIndex, 12)
+                            width: weekButton.availableWidth / 7
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2
+                            Text {
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                text: clockFace.korean.toString(weekDay.date, "ddd")
+                                color: weekDay.current ? board.theme.berry : board.theme.secondary
+                                font.family: board.theme.fontFamily
+                                font.pixelSize: board.theme.typeScale.caption
+                                Accessible.ignored: true
+                            }
+                            Text {
+                                objectName: "widgetWeekDate_" + weekDay.index
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                text: weekDay.date.getDate()
+                                color: weekDay.current ? board.theme.berry : board.theme.ink
+                                font.family: board.theme.fontFamily
+                                font.pixelSize: board.theme.typeScale.control
+                                font.features: ({"tnum": 1})
+                                font.weight: weekDay.current ? Font.Bold : Font.Normal
+                                font.variableAxes: board.theme.fontAxes(font.weight)
+                                Accessible.ignored: true
+                                Rectangle {
+                                    visible: weekDay.current
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    anchors.top: parent.bottom
+                                    anchors.topMargin: 1
+                                    width: 14
+                                    height: 3
+                                    radius: 1.5
+                                    color: board.theme.berry
+                                    Accessible.ignored: true
+                                }
+                            }
+                        }
+                    }
+                }
+                onClicked: board.openCalendar()
             }
             Label {
                 objectName: "widgetClockMemo"
@@ -661,24 +782,12 @@ FocusScope {
                 objectName: "widgetClockStatus"
                 visible: text !== ""
                 text: board.timer.finished ? (board.timer.lastWasFocus ? "집중 끝" : board.timer.lastWasRest === true ? "휴식 끝" : "타이머 끝")
-                    : board.timer.active ? (board.timer.focus ? "집중 · " : board.timer.rest === true ? "휴식 · " : "타이머 · ") + board.clock(board.timer.remaining) + (board.timer.paused ? " · 일시 정지" : "")
+                    : board.timer.active ? (board.timer.focus ? "집중 · " : board.timer.rest === true ? "휴식 · " : "타이머 · ") + board.timerText + (board.timer.paused ? " · 일시 정지" : "")
                     : board.shell.quiet ? "방해 금지"
                     : board.shell.noteCount > 0 ? "새 알림 " + board.shell.noteCount + "개" : ""
                 color: board.theme.secondary
                 font.pixelSize: board.theme.typeScale.caption + 1
                 font.features: ({"tnum": 1})
-            }
-            TouchButton {
-                objectName: "widgetOpenCalendar"
-                // The calendar widget already shows the month.
-                visible: !board.widgetIds.includes("calendar")
-                theme: board.theme
-                Layout.fillWidth: true
-                baseHeight: 48
-                curve: 12
-                plain: true
-                text: "달력"
-                onClicked: board.openCalendar()
             }
         }
     }
@@ -696,7 +805,7 @@ FocusScope {
                     visible: board.timer.active || board.timer.finished
                     text: board.timer.finished
                         ? (board.timer.canRepeat === true ? board.clock(board.timer.total) + " 완료" : "끝났습니다")
-                        : board.timer.active ? board.clock(board.timer.remaining) : ""
+                        : board.timer.active ? board.timerText : ""
                     font.pixelSize: board.timer.active ? 38 : 21
                     font.features: ({"tnum": 1})
                     font.weight: Font.Bold
@@ -717,13 +826,13 @@ FocusScope {
                 radius: 3
                 color: board.theme.tint
                 Rectangle {
-                    width: parent.width * board.timer.progress
+                    width: parent.width * board.displayedProgress
                     height: parent.height
                     radius: 3
                     color: board.theme.berry
                 }
                 Accessible.role: Accessible.ProgressBar
-                Accessible.name: "타이머 진행률 " + Math.round(board.timer.progress * 100) + "%"
+                Accessible.name: "타이머 진행률 " + Math.round(board.displayedProgress * 100) + "%"
             }
             GridLayout {
                 visible: board.timer.active

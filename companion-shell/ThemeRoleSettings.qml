@@ -98,7 +98,7 @@ ColumnLayout {
                     color: settings.theme.berry
                 }
                 background: Rectangle {
-                    radius: 10
+                    radius: Catalog.controlRadius(settings.theme)
                     color: choice.down ? settings.theme.pressed : choice.hovered ? settings.theme.hover : settings.theme.card
                     border.width: choice.visualFocus || choice.popup.visible ? 2 : 1
                     border.color: choice.visualFocus || choice.popup.visible ? settings.theme.berry : settings.theme.stroke
@@ -122,7 +122,7 @@ ColumnLayout {
                         color: settings.theme.ink
                     }
                     background: Rectangle {
-                        radius: 11
+                        radius: Math.min(height / 2, Math.max(0, choice.popup.background.radius - choice.popup.padding))
                         color: materialOption.down ? settings.theme.pressed
                             : materialOption.highlighted ? settings.theme.tint : "transparent"
                     }
@@ -144,7 +144,7 @@ ColumnLayout {
                         ScrollIndicator.vertical: ScrollIndicator {}
                     }
                     background: Rectangle {
-                        radius: 18
+                        radius: Math.min(height / 2, settings.theme.radius)
                         color: settings.theme.paper
                         border.width: 1
                         border.color: settings.theme.stroke
@@ -156,7 +156,6 @@ ColumnLayout {
     TouchButton {
         objectName: "resetSurfaceMaterials"
         theme: settings.theme
-        curve: 10
         baseHeight: 48
         Layout.fillWidth: true
         text: "전체 재질 따르기"
@@ -171,16 +170,19 @@ ColumnLayout {
     TouchButton {
         objectName: "toggleRoleOptics"
         theme: settings.theme
-        curve: 10
         baseHeight: 48
         Layout.fillWidth: true
         text: settings.opticsOpen ? "부위별 마감·형태 닫기" : "부위별 마감·형태 조정"
         label: settings.opticsOpen ? "부위별 광택·질감 닫기" : "부위별 광택·질감 조정"
         onClicked: settings.opticsOpen = !settings.opticsOpen
     }
-    ColumnLayout {
-        visible: settings.opticsOpen
-        enabled: visible
+    Loader {
+        Layout.fillWidth: true
+        active: settings.opticsOpen
+        visible: active
+        sourceComponent: OpticsEditor {}
+    }
+    component OpticsEditor: ColumnLayout {
         Layout.fillWidth: true
         spacing: 8
         Segmented {
@@ -205,7 +207,6 @@ ColumnLayout {
                 TouchButton {
                     objectName: "inheritRoleOptics_" + channel.modelData.key
                     theme: settings.theme
-                    curve: 10
                     baseHeight: 48
                     Layout.fillWidth: true
                     text: channel.modelData.title + (channel.overrideAmount < 0 ? " · 전체와 같게" : " · 직접 조정")
@@ -229,7 +230,6 @@ ColumnLayout {
         }
         TouchButton {
             theme: settings.theme
-            curve: 10
             baseHeight: 48
             Layout.fillWidth: true
             text: "광택·질감 초기화"

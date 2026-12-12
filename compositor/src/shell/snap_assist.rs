@@ -81,6 +81,10 @@ impl State {
             return None;
         }
         let side = with_extra(&window, |extra| extra.placement.side())?;
+        // The chooser is drawn on the primary output only.
+        if self.snap_output_of(&window) != self.output {
+            return None;
+        }
         Some(Anchor {
             window,
             side,
@@ -97,6 +101,10 @@ impl State {
             .visible_bottom_to_top()
             .filter_map(move |window| {
                 let side = with_extra(window, |extra| extra.placement.side())?;
+                // Snaps on other outputs do not occupy this output's regions.
+                if self.snap_output_of(window) != self.output {
+                    return None;
+                }
                 // Reserve the requested snap geometry while the previous buffer is still attached.
                 snap_rect(usable, side, SizeLimits::default())
                     .or_else(|| self.space.element_geometry(window).map(|rect| {

@@ -12,6 +12,7 @@ mod frame_clock;
 mod output_features;
 pub mod headless;
 pub(crate) mod kms_recovery;
+mod primary_output;
 pub mod winit;
 
 use std::{fs, path::{Path, PathBuf}, thread, time::Duration};
@@ -31,9 +32,12 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
+    frame_stats::{FrameMark, Presented},
     render::{self, Scene},
     state::{LockState, State},
 };
+
+pub(crate) use primary_output::PrimaryOff;
 
 /// Session-local recording buffers; only the active backend populates one.
 #[derive(Default)]
@@ -60,9 +64,22 @@ impl ScreencopyCapture {
     }
 }
 
+/// How a refreshed screencopy target reaches its client.
+pub(crate) enum ScreencopyDelivery<'a> {
+    /// Read the target back into memory, for SHM buffers.
+    ReadBack,
+    /// Copy `region` (buffer coordinates of the target) into a client dmabuf.
+    Dmabuf {
+        dmabuf: &'a mut smithay::backend::allocator::dmabuf::Dmabuf,
+        region: smithay::utils::Rectangle<i32, smithay::utils::Buffer>,
+    },
+}
+
 struct PendingPresentation {
     feedback: OutputPresentationFeedback,
     lock_epoch: Option<u64>,
+    /// Render timing of this frame, completed by its page-flip event.
+    mark: Option<FrameMark>,
 }
 
 impl Drop for PendingPresentation {
@@ -85,6 +102,11 @@ fn confirms_lock(submitted: Option<u64>, current: u64) -> bool {
 /// Invalid or absent modes must not cause division by zero at flip completion.
 fn output_refresh(output: &smithay::output::Output) -> Refresh {
     refresh_for_rate(output.current_mode().map(|mode| mode.refresh))
+}
+
+/// The output's refresh period, for counting missed vblanks.
+fn output_period(output: &smithay::output::Output) -> Option<Duration> {
+    output.current_mode().and_then(|mode| frame_clock::FrameClock::interval_for(mode.refresh))
 }
 
 fn refresh_for_rate(rate: Option<i32>) -> Refresh {
@@ -239,7 +261,7 @@ impl State {
         let animation_pending = self.advance_overview_animation();
         self.refresh_overview_cursor();
         let cursor = self.cursor_surface();
-        let fullscreen = self.top_fullscreen_window();
+        let fullscreen = self.fullscreen_window_on(&self.output);
         let pointer_location = self
             .seat
             .get_pointer()
@@ -251,6 +273,7 @@ impl State {
         // A visible hardware cursor replaces the software element entirely.
         let hw_cursor = self.drive_hw_cursor(0);
         let mut verdict = false;
+        let render_started = Duration::from(self.clock.now());
         let result = {
             let mut scene = scene!(
                 self,
@@ -272,6 +295,15 @@ impl State {
         if let Backend::Headless(backend) = &mut self.backend { backend.direct_scanout = verdict; }
         let time = Duration::from(self.clock.now());
         let frame_rendered = matches!(&result, Ok(Some(_)));
+        let primary_name = self.output.name();
+        let mark = match &result {
+            Ok(Some(_)) => Some(self.frame_stats.rendered(&primary_name, render_started, time)),
+            Ok(None) => None,
+            Err(_) => {
+                self.frame_stats.render_failed(&primary_name);
+                None
+            }
+        };
         if let Err(err) = &result {
             warn!(%err, "rendering failed");
             if matches!(&self.backend, Backend::Headless(backend) if backend.is_kms()) {
@@ -310,13 +342,18 @@ impl State {
                 let refresh = self.presentation_refresh();
                 if let Backend::Headless(backend) = &mut self.backend {
                     if backend.is_kms() {
-                        backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch });
+                        backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch, mark });
                     } else {
                         feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
                     }
                 } else {
                     feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
                 }
+            }
+        }
+        if let Some(mark) = mark {
+            if !matches!(&self.backend, Backend::Headless(backend) if backend.is_kms()) {
+                self.frame_stats.presented(&primary_name, mark, Presented::Submitted);
             }
         }
 
@@ -364,7 +401,11 @@ impl State {
     }
 
     fn finish_multi_lock(&mut self) {
-        if self.primary_lock_epoch == Some(self.lock_epoch)
+        // A primary display that left the layout is dark and shows nothing,
+        // like a secondary display turned off below.
+        let primary_dark = self.space.output_geometry(&self.output).is_none()
+            && matches!(&self.backend, Backend::Headless(backend) if backend.parked());
+        if (self.primary_lock_epoch == Some(self.lock_epoch) || primary_dark)
             // A secondary display turned off through output management shows
             // nothing at all, so it never has to present the locked frame.
             && self.extra_outputs.iter().all(|extra| extra.lock_epoch == Some(self.lock_epoch) || extra.backend.parked())
@@ -424,9 +465,16 @@ impl State {
                 warn!(output = ?target, %error, attempt, ?delay, "KMS scanout fault; pausing the output and retrying");
                 self.set_recovery_pending(&target, true);
                 let retry = target.clone();
+                let scheduled_output = match &target {
+                    KmsTarget::Primary => self.output.clone(),
+                    KmsTarget::Extra(name) => {
+                        let Some(extra) = self.extra_outputs.iter().find(|extra| extra.output.name() == *name) else { return };
+                        extra.output.clone()
+                    }
+                };
                 let timer = smithay::reexports::calloop::timer::Timer::from_duration(delay);
                 let inserted = self.loop_handle.clone().insert_source(timer, move |_, _, state| {
-                    state.retry_kms(&retry, generation);
+                    state.retry_kms(&retry, &scheduled_output, generation);
                     smithay::reexports::calloop::timer::TimeoutAction::Drop
                 });
                 if let Err(err) = inserted {
@@ -445,21 +493,26 @@ impl State {
         }
     }
 
-    fn retry_kms(&mut self, target: &KmsTarget, generation: u64) {
+    fn retry_kms(&mut self, target: &KmsTarget, output: &smithay::output::Output, generation: u64) {
         if matches!(&self.backend, Backend::Headless(backend) if backend.failed()) { return; }
         let result = match target {
             KmsTarget::Primary => {
                 let Backend::Headless(backend) = &mut self.backend else { return };
                 // A VT switch in between rebuilt the output from scratch.
-                if backend.kms_generation() != generation || backend.is_suspended() { return; }
+                if &self.output != output || backend.kms_generation() != generation
+                    || backend.is_suspended() || !backend.recovery_pending { return; }
                 backend.recovery_pending = false;
                 if backend.parked() { return; }
                 backend.recover_kms(&self.output)
             }
             KmsTarget::Extra(name) => {
                 let Some(extra) = self.extra_outputs.iter_mut().find(|extra| extra.output.name() == *name) else { return };
+                // A replug can reuse both the connector name and the initial
+                // generation. Never clear a replacement's pending retry.
+                if &extra.output != output || extra.backend.kms_generation() != generation
+                    || extra.backend.is_suspended() || !extra.backend.recovery_pending { return; }
                 extra.backend.recovery_pending = false;
-                if extra.backend.is_suspended() || extra.backend.parked() { return; }
+                if extra.backend.parked() { return; }
                 let result = extra.backend.recover_kms(&extra.output);
                 extra.dirty = true;
                 result
@@ -494,47 +547,192 @@ impl State {
         // Output slots shifted; decoded cursor images are re-resolved lazily.
         self.hw_cursor_images.clear();
         self.needs_redraw = true;
+        // The last display left while the lid kept the panel off.
+        self.apply_lid_policy();
     }
 
     /// The primary display was unplugged, lost its mode or came back.
     /// Unplugging parks the output (CRTC off, nothing drawn) instead of
     /// ending the session; plugging the same display back re-commits its
-    /// mode. A display without the original mode stays parked until the
-    /// session is restarted, because the scanout buffers keep their size.
+    /// mode. A display that comes back without that exact mode (a replug
+    /// with other timings, or a mode list that changed while it stayed
+    /// plugged in) is lit with the closest mode it offers now; see
+    /// [`Self::refit_output_mode`].
     #[cfg(feature = "native-session")]
     pub(crate) fn reconcile_primary_connector(&mut self) {
         use crate::backend::kms_recovery::{connector_action, ConnectorAction};
         let Backend::Headless(backend) = &mut self.backend else { return };
-        let ready = match backend.native_connector_ready() {
-            Ok(ready) => ready,
+        let status = match backend.reprobe_native_connector() {
+            Ok(status) => status,
             Err(err) => {
                 warn!(%err, "cannot query the primary connector after a hotplug event");
                 return;
             }
         };
-        match connector_action(backend.parked(), ready) {
+        match connector_action(backend.parked(), status) {
             ConnectorAction::Keep => {
-                if backend.parked() {
-                    info!(output = %self.output.name(), "primary display still missing or without its original mode; output stays off");
+                if backend.parked() && !self.primary_off.requested {
+                    info!(output = %self.output.name(), "primary display still missing; output stays off");
                 }
             }
             ConnectorAction::Park => {
                 warn!(output = %self.output.name(), "primary display disconnected; turning the output off and keeping the session");
-                backend.park_kms();
-                if matches!(self.lock, LockState::Pending(_)) {
-                    let epoch = Some(self.lock_epoch);
-                    self.confirm_lock(epoch);
-                }
+                self.park_primary();
             }
+            // Turned off through output management or by the lid: the
+            // display being there is no reason to turn it on.
+            ConnectorAction::Unpark if self.primary_off.requested => {}
             ConnectorAction::Unpark => match backend.unpark_kms(&self.output) {
                 Ok(()) => {
                     info!(output = %self.output.name(), "primary display reconnected");
                     self.reapply_gamma_after_resume();
                     self.primary_dirty = true;
                     self.needs_redraw = true;
+                    self.primary_display_returned();
                 }
                 Err(err) => self.kms_fault(KmsTarget::Primary, &err),
             },
+            ConnectorAction::Refit => {
+                self.refit_output_mode(&KmsTarget::Primary);
+            }
+        }
+    }
+
+    /// Turn the primary output off while its display is gone or unusable,
+    /// keeping the session.
+    #[cfg(feature = "native-session")]
+    fn park_primary(&mut self) {
+        let Backend::Headless(backend) = &mut self.backend else { return };
+        if backend.parked() { return; }
+        backend.park_kms();
+        self.primary_display_lost();
+        // The only display stays in the layout while its connector is dark.
+        if self.lock.is_locked() {
+            self.update_focus();
+            self.refresh_workspace_pointer();
+        }
+        self.revalidate_direct_input();
+        crate::handlers::screencopy::prune_outputs(self);
+        if matches!(self.lock, LockState::Pending(_)) {
+            let epoch = Some(self.lock_epoch);
+            self.confirm_lock(epoch);
+        }
+    }
+
+    /// A native display is connected but no longer offers the mode its output
+    /// was lit with. Light it with the closest mode it offers now instead of
+    /// leaving it dark: the mode from the user's `[[output]]` entry when the
+    /// display has that size, otherwise the same size at the nearest refresh
+    /// rate, otherwise the display's preferred mode. The wl_output, its
+    /// position and its windows stay. Returns whether hotplug should keep
+    /// the connected output, including one deliberately left off.
+    #[cfg(feature = "native-session")]
+    pub(crate) fn refit_output_mode(&mut self, target: &KmsTarget) -> bool {
+        let output = match target {
+            KmsTarget::Primary if self.primary_off.requested => return true,
+            KmsTarget::Primary => self.output.clone(),
+            KmsTarget::Extra(name) => match self.extra_outputs.iter().find(|extra| extra.output.name() == *name) {
+                Some(extra) if self.space.output_geometry(&extra.output).is_none() => return true,
+                Some(extra) => extra.output.clone(),
+                None => return false,
+            },
+        };
+        let before = output.current_mode();
+        self.cancel_window_grabs_for_output(&output);
+        if self.refit_scanout(target, &output).is_err() { return false; }
+        if *target == KmsTarget::Primary {
+            self.primary_display_returned();
+        }
+        self.reapply_gamma_after_resume();
+        if output.current_mode() != before {
+            self.output_layout_changed();
+        }
+        self.needs_redraw = true;
+        true
+    }
+
+    #[cfg(feature = "native-session")]
+    fn refit_scanout(&mut self, target: &KmsTarget, output: &smithay::output::Output) -> Result<(), String> {
+        use crate::drm_probe::plan::ModeWish;
+        let configured = self.output_preference(&output.name())
+            .and_then(|config| config.mode)
+            .map(|mode| ModeWish { size: (mode.width, mode.height), refresh: mode.refresh_mhz });
+        let result = match target {
+            KmsTarget::Primary => {
+                let Backend::Headless(backend) = &mut self.backend else { return Err("missing native backend".into()) };
+                if backend.is_suspended() { return Err("the session is paused".into()); }
+                let result = backend.refit_native_mode(output, configured);
+                self.primary_dirty = true;
+                result
+            }
+            KmsTarget::Extra(name) => {
+                let extra = self.extra_outputs.iter_mut().find(|extra| extra.output.name() == *name).ok_or("unknown output")?;
+                if extra.backend.is_suspended() { return Err("the session is paused".into()); }
+                let result = extra.backend.refit_native_mode(&extra.output, configured);
+                extra.dirty = true;
+                result
+            }
+        };
+        match result {
+            Ok(Some(refit)) => {
+                info!(output = %output.name(), previous = ?refit.previous, chosen = ?refit.chosen, reason = ?refit.reason,
+                    "display no longer offers the mode it was lit with; using the closest mode it offers now");
+                Ok(())
+            }
+            Ok(None) => {
+                warn!(output = %output.name(), "display is connected but offers no usable mode; output stays off");
+                match target {
+                    KmsTarget::Primary => self.park_primary(),
+                    KmsTarget::Extra(_) => {
+                        if let Some(extra) = self.extra_outputs.iter_mut().find(|extra| &extra.output == output) {
+                            if !extra.backend.parked() { extra.backend.park_kms(); }
+                        }
+                    }
+                }
+                Err("display offers no usable mode".into())
+            }
+            Err((true, err)) => {
+                warn!(output = %output.name(), %err, "display lost its scanout while changing to another mode");
+                match target {
+                    KmsTarget::Primary => self.kms_fault(KmsTarget::Primary, &err),
+                    KmsTarget::Extra(_) => {
+                        if let Some(index) = self.extra_outputs.iter().position(|extra| &extra.output == output) {
+                            self.retire_extra_output(index);
+                        }
+                    }
+                }
+                Err(err)
+            }
+            Err((false, err)) => {
+                // Lit again, but not with the chosen mode: the switch fell
+                // back to a mode the display still accepts.
+                let lit = match target {
+                    KmsTarget::Primary => matches!(&self.backend, Backend::Headless(backend) if !backend.parked()),
+                    KmsTarget::Extra(_) => self.extra_outputs.iter().any(|extra| &extra.output == output && !extra.backend.parked()),
+                };
+                warn!(output = %output.name(), %err, lit, mode = ?output.current_mode(), "the closest mode was rejected");
+                if lit { Ok(()) } else { Err(err) }
+            }
+        }
+    }
+
+    /// A user or lid-policy enable uses the modes offered at the moment of
+    /// the request, even if no hotplug event arrived while the output was off.
+    #[cfg(feature = "native-session")]
+    fn enable_parked_output(&mut self, output: &smithay::output::Output) -> Result<(), String> {
+        use crate::drm_probe::plan::ConnectorStatus;
+        let (target, backend) = if output == &self.output {
+            let Backend::Headless(backend) = &mut self.backend else { return Err("missing native backend".into()) };
+            (KmsTarget::Primary, backend)
+        } else {
+            let extra = self.extra_outputs.iter_mut().find(|extra| &extra.output == output).ok_or("unknown output")?;
+            (KmsTarget::Extra(output.name()), &mut extra.backend)
+        };
+        if !backend.parked() { return Ok(()); }
+        match backend.reprobe_native_connector()? {
+            ConnectorStatus::Ready => backend.unpark_kms(output),
+            ConnectorStatus::ModeMissing => self.refit_scanout(&target, output),
+            ConnectorStatus::Disconnected => Err("display is disconnected".into()),
         }
     }
 
@@ -550,8 +748,17 @@ impl State {
         let Backend::Headless(primary) = &self.backend else { return Err("missing native backend".into()) };
         let extra = headless::init_native_extra(primary, connector, position)?;
         info!(output = %connector, x = position.0, y = position.1, "display connected; output added");
+        let output = extra.output.clone();
         self.add_extra_outputs(vec![extra]);
+        // Windows moved off this display when it was unplugged go back.
+        self.return_to_output(&output);
+        // A primary display that is still dark leaves the layout now that
+        // another output can take over.
+        if matches!(&self.backend, Backend::Headless(backend) if backend.parked()) {
+            self.primary_display_lost();
+        }
         self.output_layout_changed();
+        self.apply_lid_policy();
         Ok(())
     }
 
@@ -581,6 +788,10 @@ impl State {
     /// next adopts it again with the mode it offers now.
     #[cfg(feature = "native-session")]
     pub(crate) fn resume_native_extras(&mut self) {
+        // A primary display turned off before the pause stays off.
+        if self.primary_off.requested && self.space.output_geometry(&self.output).is_none() {
+            if let Backend::Headless(primary) = &mut self.backend { primary.park_kms(); }
+        }
         let Backend::Headless(primary) = &self.backend else { return };
         let mut lost = Vec::new();
         for extra in &mut self.extra_outputs {
@@ -638,6 +849,7 @@ impl State {
         #[cfg(feature = "native-session")]
         {
             let spec = ((mode.0, mode.1), mode.2);
+            let before = output.current_mode();
             if *output == self.output {
                 let Backend::Headless(backend) = &mut self.backend else { return Err("missing native backend".into()) };
                 if backend.is_suspended() { return Err("the session is paused".into()); }
@@ -651,6 +863,9 @@ impl State {
                     }
                     Err((broken, err)) => {
                         if broken { self.kms_fault(KmsTarget::Primary, &err); }
+                        // The previous mode may be gone, so the restore can
+                        // have lit another one.
+                        else if output.current_mode() != before { self.output_layout_changed(); }
                         return Err(err);
                     }
                 }
@@ -669,6 +884,8 @@ impl State {
                         if broken {
                             warn!(output = %output.name(), %err, "display lost its scanout while changing mode; removing it");
                             self.retire_extra_output(index);
+                        } else if output.current_mode() != before {
+                            self.output_layout_changed();
                         }
                         return Err(err);
                     }
@@ -680,14 +897,18 @@ impl State {
         }
     }
 
-    /// Turn a secondary native display on or off without removing its
-    /// wl_output: off means the CRTC is off and the output leaves the layout
-    /// (windows move to the remaining outputs); on lights it again with the
-    /// same mode and puts it back at its last position. The primary output
-    /// cannot be turned off.
+    /// Turn a native display on or off without removing its wl_output: off
+    /// means the CRTC is off and the output leaves the layout (its windows
+    /// move to the remaining outputs); on lights it again with the same mode,
+    /// puts it back at its last position and brings its windows back. The
+    /// primary output can be turned off while another output is in the
+    /// layout; that output then takes the primary role.
     pub(crate) fn set_output_enabled(&mut self, output: &smithay::output::Output, enabled: bool) -> Result<(), String> {
+        if *output == self.output {
+            return self.set_primary_enabled(enabled);
+        }
         let index = self.extra_outputs.iter().position(|extra| extra.output == *output)
-            .ok_or("the primary output cannot be turned on or off")?;
+            .ok_or("unknown output")?;
         let mapped = self.space.outputs().any(|mapped| mapped == output);
         if mapped == enabled { return Ok(()); }
         #[cfg(not(feature = "native-session"))]
@@ -697,20 +918,16 @@ impl State {
         }
         #[cfg(feature = "native-session")]
         {
-            let extra = &mut self.extra_outputs[index];
-            if extra.backend.is_suspended() { return Err("the session is paused".into()); }
+            if self.extra_outputs[index].backend.is_suspended() { return Err("the session is paused".into()); }
             if enabled {
-                if extra.backend.parked() {
-                    extra.backend.unpark_kms(&extra.output)?;
-                }
-                extra.dirty = true;
-                let location = extra.output.current_location();
-                self.space.map_output(output, location);
+                self.enable_parked_output(output)?;
+                self.extra_outputs[index].dirty = true;
+                self.return_output_to_layout(output);
+                self.reapply_gamma_after_resume();
                 info!(output = %output.name(), "display turned on");
             } else {
-                extra.backend.park_kms();
-                self.space.unmap_output(output);
-                self.rescue_offscreen_windows();
+                self.extra_outputs[index].backend.park_kms();
+                self.take_output_out_of_layout(output);
                 info!(output = %output.name(), "display turned off");
                 self.finish_multi_lock();
             }
@@ -749,6 +966,10 @@ impl State {
                 pending.feedback.presented::<_, Monotonic>(
                     time, self.presentation_refresh(), completion.sequence, wp_presentation_feedback::Kind::Vsync,
                 );
+                if let Some(mark) = pending.mark {
+                    let (name, period) = (self.output.name(), output_period(&self.output));
+                    self.frame_stats.presented(&name, mark, Presented::Vblank { at: time, period });
+                }
                 if let Backend::Headless(backend) = &mut self.backend { backend.recovery.record_success(); }
                 self.confirm_lock(pending.lock_epoch);
                 if self.primary_dirty || self.needs_redraw {
@@ -793,6 +1014,14 @@ impl State {
                         output_refresh(&extra.output)
                     };
                     pending.feedback.presented::<_, Monotonic>(time, refresh, completion.sequence, wp_presentation_feedback::Kind::Vsync);
+                    if let Some(mark) = pending.mark {
+                        let output = if primary { Some(&self.output) } else {
+                            self.extra_outputs.iter().find(|extra| extra.backend.matches_crtc(&event)).map(|extra| &extra.output)
+                        };
+                        if let Some((name, period)) = output.map(|output| (output.name(), output_period(output))) {
+                            self.frame_stats.presented(&name, mark, Presented::Vblank { at: time, period });
+                        }
+                    }
                     if primary {
                         if let Backend::Headless(backend) = &mut self.backend { backend.recovery.record_success(); }
                         self.confirm_lock(pending.lock_epoch);
@@ -836,6 +1065,18 @@ impl State {
         let window_fades = self.window_fade_scene();
         let close_frames = self.close_animation_frames();
         let focused_window = self.focused_window();
+        let fullscreen = self.extra_outputs.get(index).and_then(|extra| self.fullscreen_window_on(&extra.output));
+        // While the primary display is out of the layout, the output that
+        // took its role shows the window switcher and on-screen messages.
+        let hosts_overlays = self.space.output_geometry(&self.output).is_none()
+            && self.extra_outputs.get(index).is_some_and(|extra| extra.output == self.layout_primary());
+        let switcher = self.switcher.as_ref()
+            .filter(|_| hosts_overlays && !locked && self.overview.is_none())
+            .map(|switcher| (switcher, &self.switcher_paint));
+        let osd = self.osd.as_ref().filter(|_| hosts_overlays && !locked).and_then(|osd| {
+            osd.opacity(std::time::Instant::now(), self.config.window_animation_ms > 0)
+                .map(|opacity| (&osd.kind, &self.osd_paint, opacity))
+        });
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() || extra.backend.halted()
             || (!extra.dirty && !(pending && extra.lock_epoch != Some(epoch))) { return; }
@@ -848,14 +1089,14 @@ impl State {
             output: &extra.output,
             space: &self.space,
             windows: self.stack.visible_bottom_to_top().collect(),
-            fullscreen: Vec::new(),
+            fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root)),
             lock: locked.then_some(extra.lock_surface.as_ref()),
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
             named_cursor,
             cursor_paint: &self.constraint_cursor_paint,
             cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()),
             dnd_icon: self.dnd_icon.as_ref().map(|icon| (icon, pointer.to_i32_round())),
-            previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom: None,
+            previews: [None, None], switcher, osd, drop_preview: None, zoom: None,
             assist_cards: Vec::new(),
             thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
@@ -866,15 +1107,18 @@ impl State {
         if extra.backend.is_native() {
             extra.backend.direct_scanout = output_features::direct_scanout_verdict(&scene, extra.backend.plane_formats()).is_some();
         }
+        let output_name = extra.output.name();
         match extra.backend.render(&scene, pending && extra.lock_epoch != Some(epoch)) {
             Ok(Some(states)) => {
+                let mark = self.frame_stats.rendered(&output_name, time, Duration::from(self.clock.now()));
                 render::update_primary_outputs(&scene, &states);
                 let mut feedback = render::take_presentation_feedback(&scene, &states);
                 if extra.backend.is_kms() {
-                    extra.backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch: pending.then_some(epoch) });
+                    extra.backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch: pending.then_some(epoch), mark: Some(mark) });
                 } else {
                     let refresh = output_refresh(&extra.output);
                     feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
+                    self.frame_stats.presented(&output_name, mark, Presented::Submitted);
                     if pending { extra.lock_epoch = Some(epoch); }
                 }
             }
@@ -882,6 +1126,7 @@ impl State {
                 if pending && extra.lock_epoch != Some(epoch) { extra.dirty = true; }
             }
             Err(err) => {
+                self.frame_stats.render_failed(&output_name);
                 if extra.backend.is_kms() {
                     let name = extra.output.name();
                     self.kms_fault(KmsTarget::Extra(name), &err);
@@ -918,6 +1163,7 @@ impl State {
         let window_fades = self.window_fade_scene();
         let close_frames = self.close_animation_frames();
         let focused_window = self.focused_window();
+        let fullscreen = self.extra_outputs.get(index).and_then(|extra| self.fullscreen_window_on(&extra.output));
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         let scene = Scene {
             ssd_titlebars: Some(&self.ssd_titlebars),
@@ -925,7 +1171,8 @@ impl State {
             usable, viewport_offset, strip_settle_offsets, window_fades, close_frames,
             strip_preview: None,
             output: &extra.output, space: &self.space,
-            windows: self.stack.visible_bottom_to_top().collect(), fullscreen: Vec::new(),
+            windows: self.stack.visible_bottom_to_top().collect(),
+            fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root)),
             lock: self.lock.is_locked().then_some(extra.lock_surface.as_ref()),
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor,
             cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()), dnd_icon: None, previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom: None,
@@ -954,7 +1201,7 @@ impl State {
         }
         if output_index == 0 {
             let cursor = if overlay_cursor { self.cursor_surface() } else { None };
-            let fullscreen = self.top_fullscreen_window();
+            let fullscreen = self.fullscreen_window_on(&self.output);
             let mut scene = scene!(
                 self,
                 fullscreen.as_ref(),
@@ -992,6 +1239,8 @@ impl State {
         let window_fades = self.window_fade_scene();
         let close_frames = self.close_animation_frames();
         let focused_window = self.focused_window();
+        let fullscreen = self.extra_outputs.get(output_index - 1)
+            .and_then(|extra| self.fullscreen_window_on(&extra.output));
         let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
             return Err("unknown screencopy output index".into());
         };
@@ -1007,7 +1256,7 @@ impl State {
             output: &extra.output,
             space: &self.space,
             windows: self.stack.visible_bottom_to_top().collect(),
-            fullscreen: Vec::new(),
+            fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root)),
             lock: None,
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
             named_cursor,
@@ -1027,10 +1276,89 @@ impl State {
             .map_err(|err| err.to_string())
     }
 
+    /// Bring a retained capture of one toplevel window up to date, using the
+    /// renderer of the output at `output_index`. The session lock is checked
+    /// like for output captures; nothing is drawn while locked.
+    pub(crate) fn refresh_toplevel_capture(
+        &mut self,
+        output_index: usize,
+        window: &smithay::desktop::Window,
+        scale: f64,
+        cache: &mut ScreencopyCapture,
+    ) -> Result<(), String> {
+        if self.lock.is_locked() {
+            return Err("capture is disabled while locking or locked".into());
+        }
+        let result = if output_index == 0 {
+            match &mut self.backend {
+                Backend::Winit(backend) =>
+                    render::screencopy_target::refresh_window(backend.renderer(), window, scale, &mut cache.winit),
+                Backend::Headless(backend) =>
+                    backend.capture_toplevel(window, scale, &mut cache.headless, &mut cache.headless_gles),
+            }
+        } else {
+            let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
+                return Err("unknown capture output index".into());
+            };
+            extra.backend.capture_toplevel(window, scale, &mut cache.headless, &mut cache.headless_gles)
+        };
+        result.map_err(|err| err.to_string())
+    }
+
+    /// Hand a refreshed screencopy target to its client: read it back for
+    /// SHM, or blit `region` of it into a dmabuf on the GPU.
+    pub(crate) fn deliver_screencopy(
+        &mut self,
+        output_index: usize,
+        cache: &mut ScreencopyCapture,
+        delivery: ScreencopyDelivery<'_>,
+    ) -> Result<(), String> {
+        if self.lock.is_locked() {
+            return Err("screencopy is disabled while locking or locked".into());
+        }
+        let result = if output_index == 0 {
+            match (&mut self.backend, delivery) {
+                (Backend::Winit(backend), ScreencopyDelivery::ReadBack) =>
+                    render::screencopy_target::read_back(backend.renderer(), &mut cache.winit),
+                (Backend::Winit(backend), ScreencopyDelivery::Dmabuf { dmabuf, region }) =>
+                    render::screencopy_target::blit_to_dmabuf(backend.renderer(), &mut cache.winit, dmabuf, region),
+                (Backend::Headless(backend), ScreencopyDelivery::ReadBack) =>
+                    backend.screencopy_read_back(&mut cache.headless, &mut cache.headless_gles),
+                (Backend::Headless(backend), ScreencopyDelivery::Dmabuf { dmabuf, region }) =>
+                    backend.screencopy_blit(&mut cache.headless_gles, dmabuf, region),
+            }
+        } else {
+            let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
+                return Err("unknown screencopy output index".into());
+            };
+            match delivery {
+                ScreencopyDelivery::ReadBack =>
+                    extra.backend.screencopy_read_back(&mut cache.headless, &mut cache.headless_gles),
+                ScreencopyDelivery::Dmabuf { dmabuf, region } =>
+                    extra.backend.screencopy_blit(&mut cache.headless_gles, dmabuf, region),
+            }
+        };
+        result.map_err(|err| err.to_string())
+    }
+
+    /// Dmabuf formats screencopy clients of this output may use.
+    pub(crate) fn screencopy_dmabuf_info(&mut self, output_index: usize) -> render::screencopy_target::DmabufCaptureInfo {
+        if output_index == 0 {
+            match &mut self.backend {
+                Backend::Winit(backend) => render::screencopy_target::dmabuf_capture_info(backend.renderer()),
+                Backend::Headless(backend) => backend.dmabuf_capture_info(),
+            }
+        } else {
+            self.extra_outputs.get(output_index - 1)
+                .map(|extra| extra.backend.dmabuf_capture_info())
+                .unwrap_or_default()
+        }
+    }
+
     /// Read one bounded frame without performing file I/O or compression.
     fn capture_frame(&mut self, include_cursor: bool) -> Result<render::CapturedFrame, render::ScreenshotError> {
         let cursor = if include_cursor { self.cursor_surface() } else { None };
-        let fullscreen = self.top_fullscreen_window();
+        let fullscreen = self.fullscreen_window_on(&self.output);
         let mut scene = scene!(
             self,
             fullscreen.as_ref(),
@@ -1054,7 +1382,7 @@ impl State {
             self.clear_recording_capture();
             return Err(render::ScreenshotError::Render("capture is disabled while locking or locked".into()));
         }
-        let fullscreen = self.top_fullscreen_window();
+        let fullscreen = self.fullscreen_window_on(&self.output);
         let mut scene = scene!(self, fullscreen.as_ref(), None);
         scene.named_cursor = None;
         match &mut self.backend {
@@ -1270,6 +1598,28 @@ mod tests {
             assert!(interval.as_nanos() <= u128::from(u32::MAX));
             assert_eq!(refresh_for_rate(Some(rate)), Refresh::fixed(interval));
         }
+    }
+
+    #[test]
+    fn stale_extra_kms_retry_cannot_mutate_resumed_output() {
+        let mut server = TestServer::new();
+        let outputs = headless::virtual_outputs(&server.state.output, &[((640, 480), 144_000)]).unwrap();
+        server.state.add_extra_outputs(outputs);
+        let state = &mut server.state;
+        let target = KmsTarget::Extra(state.extra_outputs[0].output.name());
+        state.extra_outputs[0].dirty = false;
+        state.kms_fault(target.clone(), "new session fault");
+        let current = state.extra_outputs[0].backend.kms_generation();
+        let output = state.extra_outputs[0].output.clone();
+        state.retry_kms(&target, &output, current.wrapping_sub(1));
+        let replacement = headless::virtual_outputs(&state.output, &[((640, 480), 144_000)]).unwrap();
+        let same_name = replacement.into_iter().next().unwrap().output;
+        assert_eq!(same_name.name(), output.name());
+        state.retry_kms(&target, &same_name, current);
+        let extra = &state.extra_outputs[0];
+        assert!(!extra.dirty);
+        assert!(extra.backend.recovery_pending);
+        assert_eq!(extra.backend.recovery.failures(), 1);
     }
 
     #[test]

@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtTest
 import "shell" as Shell
+import "shell/motion.js" as Motion
 
 // PointerPull keeps every scrolling ancestor still while a control is held,
 // releases each lock exactly once, and bounds the painted pull.
@@ -11,6 +12,19 @@ Item {
     width: 480
     height: 480
     TestTheme { id: sampleTheme }
+    TestTheme {
+        id: buttonTheme
+        animationsEnabled: true
+        property var requests: ({count: 0})
+        function resolveMotionProfile(channel) {
+            requests.count++;
+            return Motion.resolve(buttonTheme, channel);
+        }
+    }
+    Component {
+        id: touchFactory
+        Shell.TouchButton { theme: buttonTheme; width: 120; height: 60; text: "누르기" }
+    }
 
     Item {
         id: outerView
@@ -82,6 +96,46 @@ Item {
             mouseRelease(root, 470, 470);
         }
         function center() { return Qt.point(button.width / 2, button.height / 2); }
+
+        function test_button_resolves_one_profile_and_resets_pull_on_policy_change() {
+            buttonTheme.requests.count = 0;
+            const sample = createTemporaryObject(touchFactory, root);
+            verify(!!sample);
+            const pull = findChild(sample, "pressPointerPull");
+            verify(!!pull);
+            compare(buttonTheme.requests.count, 1);
+            mousePress(sample, 20, 30);
+            mouseMove(sample, 45, 30);
+            tryVerify(() => pull.offset.x > 0);
+            try {
+                buttonTheme.reducedMotion = true;
+                compare(pull.offset, Qt.point(0, 0));
+                compare(sample.background.animatePress, false);
+                compare(pull.holding, true);
+            } finally {
+                mouseRelease(sample, 45, 30);
+                buttonTheme.reducedMotion = false;
+            }
+            tryCompare(pull, "holding", false);
+            tryCompare(sample.background, "animatePress", true);
+        }
+
+        function test_contact_gradients_exist_only_while_painted() {
+            const sample = createTemporaryObject(touchFactory, root);
+            verify(!!sample);
+            const rim = findChild(sample, "pressTactileRim");
+            const side = findChild(sample, "pressContactRim");
+            verify(!!rim && !!side);
+            verify(!rim.gradient && !side.gradient);
+            compare(sample.background.ripplePose.radius, 0);
+            mousePress(sample, 10, 30);
+            tryVerify(() => rim.visible && !!rim.gradient && side.visible && !!side.gradient);
+            compare(rim.radius, sample.background.radius - 1);
+            compare(side.radius, rim.radius);
+            mouseRelease(sample, 10, 30);
+            mouseMove(root, 470, 470);
+            tryVerify(() => !rim.gradient && !side.gradient);
+        }
 
         function test_hold_locks_each_ancestor_once_and_takes_focus() {
             verify(!button.activeFocus);

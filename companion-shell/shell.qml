@@ -506,6 +506,13 @@ ShellRoot {
         }
         // Delegate to the user's default directory handler, not a hard-coded app.
         function openFileManager(): bool {
+            if (root.standaloneMode) {
+                Quickshell.execDetached({
+                    command: ["python3", "-E", "-s", "-B", "-m", "apps.native.files_launch"],
+                    workingDirectory: Quickshell.shellPath("..")
+                });
+                return true;
+            }
             const home = StandardPaths.writableLocation(StandardPaths.HomeLocation);
             if (home.toString().startsWith("file:///") && Qt.openUrlExternally(home)) return true;
             const scene = root.sceneFor("");

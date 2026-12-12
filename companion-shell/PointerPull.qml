@@ -1,5 +1,4 @@
 import QtQuick
-import "design.js" as Design
 import "PointerPullLogic.js" as PullLogic
 
 // Observe the button's fixed input area while only its painted contents move.
@@ -37,12 +36,19 @@ Item {
     }
     property bool retiredContact: false
     property bool destroying: false
+    // Standalone pulls and button faces use the same controls recipe. Only
+    // the recipe is shared; each consumer still owns its animation writers.
+    readonly property alias controlMotion: motion
+    readonly property alias motionSignature: motion.signature
     MotionStyle { id: motion; theme: pull.theme; channel: "controls"; onSignatureChanged: if (rebound) pull.reset() }
     readonly property real limit: Math.min(6, motion.follow)
     readonly property bool available: usable && motion.spatial && limit > 0
-    readonly property var boundedPose: PullLogic.boundedOffset(displacement.x * fraction, displacement.y * fraction,
-        available && !suppressed ? limit : 0)
-    readonly property point offset: Qt.point(boundedPose.x, boundedPose.y)
+    readonly property point offset: {
+        if ((displacement.x === 0 && displacement.y === 0) || !available || suppressed)
+            return Qt.point(0, 0);
+        const bounded = PullLogic.boundedOffset(displacement.x * fraction, displacement.y * fraction, limit);
+        return Qt.point(bounded.x, bounded.y);
+    }
     property point displacement: Qt.point(0, 0)
     property point contactAnchor: Qt.point(0, 0)
     property real fraction: 1

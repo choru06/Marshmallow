@@ -85,6 +85,8 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    /// Start or stop the configured screen reader (`[accessibility]`).
+    ToggleScreenReader,
     // Internal modal commands; only ToggleOverview is a configurable action.
     OverviewStep { reverse: bool, page: bool },
     OverviewConfirm,
@@ -153,6 +155,7 @@ impl Action {
             Action::ZoomIn => "zoom-in",
             Action::ZoomOut => "zoom-out",
             Action::ZoomReset => "zoom-reset",
+            Action::ToggleScreenReader => "toggle-screen-reader",
             Action::OverviewStep { .. } | Action::OverviewConfirm | Action::OverviewWorkspace(_)
                 | Action::OverviewMove(_) | Action::OverviewDirection(_) | Action::OverviewCancel
                 | Action::OverviewSearch | Action::OverviewManage(_) | Action::OverviewSearchEdit(_) => "internal-overview",
@@ -405,6 +408,8 @@ pub struct Config {
     pub autostart: Vec<Vec<String>>,
     /// Per-device libinput preferences applied on native sessions.
     pub input: crate::input_config::InputDeviceConfig,
+    /// Per-device output mapping for touchscreens, pens and absolute pointers.
+    pub input_devices: Vec<crate::input_mapping::InputDeviceRule>,
     /// Primary output transform (rotation / flip).
     pub output_transform: smithay::utils::Transform,
     /// Opt-in xwayland-satellite supervision settings.
@@ -423,6 +428,8 @@ pub struct Config {
     pub focus_follows_mouse: bool,
     /// Pushing the pointer into the top-left corner toggles the overview.
     pub hot_corner_overview: bool,
+    /// Screen reader command and keyboard-monitor trust policy.
+    pub accessibility: crate::a11y_keyboard::AccessibilityConfig,
 }
 
 impl Default for Config {
@@ -456,6 +463,7 @@ impl Default for Config {
             strip_pointer_reorder: true,
             autostart: Vec::new(),
             input: crate::input_config::InputDeviceConfig::default(),
+            input_devices: Vec::new(),
             output_transform: smithay::utils::Transform::Normal,
             xwayland: crate::xwayland::XWaylandConfig::default(),
             appearance: crate::focus_ring::AppearanceConfig::default(),
@@ -465,6 +473,7 @@ impl Default for Config {
             cursor: crate::cursor_config::CursorConfig::default(),
             focus_follows_mouse: false,
             hot_corner_overview: true,
+            accessibility: crate::a11y_keyboard::AccessibilityConfig::default(),
         }
     }
 }
@@ -552,6 +561,8 @@ struct RawConfig {
     #[serde(default)]
     input: RawInputConfig,
     #[serde(default)]
+    input_device: Vec<crate::input_mapping::RawInputDeviceRule>,
+    #[serde(default)]
     output_transform: Option<String>,
     #[serde(default)]
     xwayland: RawXWaylandConfig,
@@ -569,6 +580,18 @@ struct RawConfig {
     focus_follows_mouse: bool,
     #[serde(default = "default_true")]
     hot_corner_overview: bool,
+    #[serde(default)]
+    accessibility: RawAccessibilityConfig,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAccessibilityConfig {
+    keyboard_monitor: Option<String>,
+    allowed_bus_names: Option<Vec<String>>,
+    screen_reader: Option<Vec<String>>,
+    #[serde(default)]
+    screen_reader_autostart: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -581,6 +604,10 @@ struct RawInputConfig {
     left_handed: Option<bool>,
     accel_speed: Option<f64>,
     accel_profile: Option<String>,
+    scroll_method: Option<String>,
+    click_method: Option<String>,
+    middle_emulation: Option<bool>,
+    tap_button_map: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -775,6 +802,24 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         Some(value) => Some(crate::input_config::AccelProfile::parse(&value).map_err(ConfigError::Toml)?),
         None => None,
     };
+    let scroll_method = match raw.input.scroll_method {
+        Some(value) => {
+            Some(crate::input_config::ScrollMethod::parse(&value).map_err(ConfigError::Toml)?)
+        }
+        None => None,
+    };
+    let click_method = match raw.input.click_method {
+        Some(value) => {
+            Some(crate::input_config::ClickMethod::parse(&value).map_err(ConfigError::Toml)?)
+        }
+        None => None,
+    };
+    let tap_button_map = match raw.input.tap_button_map {
+        Some(value) => {
+            Some(crate::input_config::TapButtonMap::parse(&value).map_err(ConfigError::Toml)?)
+        }
+        None => None,
+    };
     let input = crate::input_config::InputDeviceConfig {
         natural_scroll: raw.input.natural_scroll,
         tap_to_click: raw.input.tap_to_click,
@@ -783,8 +828,13 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         left_handed: raw.input.left_handed,
         accel_speed: raw.input.accel_speed,
         accel_profile,
+        scroll_method,
+        click_method,
+        middle_emulation: raw.input.middle_emulation,
+        tap_button_map,
     };
     input.validate().map_err(ConfigError::Toml)?;
+    let input_devices = crate::input_mapping::parse_input_device_rules(raw.input_device).map_err(ConfigError::Toml)?;
     let output_transform = match raw.output_transform {
         Some(value) => crate::input_config::parse_output_transform(&value).map_err(ConfigError::Toml)?,
         None => smithay::utils::Transform::Normal,
@@ -804,6 +854,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     if let Some(ref argv) = raw.super_tap_command {
         validate_command(argv).map_err(|reason| ConfigError::Toml(format!("super_tap_command: {reason}")))?;
     }
+    let accessibility = parse_accessibility(raw.accessibility)?;
     Ok(Config {
         keyboard: raw.keyboard,
         bindings,
@@ -833,6 +884,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         strip_pointer_reorder: raw.strip_pointer_reorder,
         autostart,
         input,
+        input_devices,
         output_transform,
         xwayland,
         appearance,
@@ -842,6 +894,21 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         cursor,
         focus_follows_mouse: raw.focus_follows_mouse,
         hot_corner_overview: raw.hot_corner_overview,
+        accessibility,
+    })
+}
+
+fn parse_accessibility(raw: RawAccessibilityConfig) -> Result<crate::a11y_keyboard::AccessibilityConfig, ConfigError> {
+    let defaults = crate::a11y_keyboard::AccessibilityConfig::default();
+    let keyboard_monitor = crate::a11y_keyboard::parse_trust(raw.keyboard_monitor.as_deref(), raw.allowed_bus_names)
+        .map_err(ConfigError::Toml)?;
+    let screen_reader = raw.screen_reader.unwrap_or(defaults.screen_reader);
+    validate_command(&screen_reader)
+        .map_err(|reason| ConfigError::Toml(format!("accessibility.screen_reader: {reason}")))?;
+    Ok(crate::a11y_keyboard::AccessibilityConfig {
+        keyboard_monitor,
+        screen_reader,
+        screen_reader_autostart: raw.screen_reader_autostart,
     })
 }
 
@@ -1000,6 +1067,7 @@ pub fn parse_action_name(name: &str, zones: &BTreeMap<String, SnapZone>) -> Resu
         "zoom-in" => Action::ZoomIn,
         "zoom-out" => Action::ZoomOut,
         "zoom-reset" => Action::ZoomReset,
+        "toggle-screen-reader" => Action::ToggleScreenReader,
         "snap-left" => Action::Snap(SnapSide::Left),
         "snap-right" => Action::Snap(SnapSide::Right),
         "snap-top" => Action::Snap(SnapSide::Top),
@@ -1273,6 +1341,7 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Alt+equal", Action::ZoomIn),
         ("Super+Alt+minus", Action::ZoomOut),
         ("Super+Alt+0", Action::ZoomReset),
+        ("Super+Alt+S", Action::ToggleScreenReader),
         ("Super+Left", Action::Snap(SnapSide::Left)),
         ("Super+Right", Action::Snap(SnapSide::Right)),
         ("Super+Alt+Up", Action::Snap(SnapSide::Top)),
@@ -2670,5 +2739,73 @@ action = "snap-group-move-to-workspace-3""#,
             config.map(|c| (c.keyboard.layout, c.keyboard.options)),
             Ok(("kr".to_owned(), Some("korean:ralt_hangul".to_owned())))
         );
+    }
+
+    #[test]
+    fn input_section_is_parsed_and_rejects_bad_methods() {
+        use crate::input_config::{ClickMethod, ScrollMethod, TapButtonMap};
+        let config = parse(
+            r#"
+            [input]
+            natural_scroll = true
+            tap_to_click = true
+            scroll_method = "edge"
+            click_method = "clickfinger"
+            middle_emulation = true
+            tap_button_map = "left-middle-right"
+            accel_profile = "flat"
+            "#,
+        )
+        .unwrap();
+        assert!(config.input.natural_scroll == Some(true));
+        assert_eq!(config.input.scroll_method, Some(ScrollMethod::Edge));
+        assert_eq!(config.input.click_method, Some(ClickMethod::Clickfinger));
+        assert_eq!(config.input.middle_emulation, Some(true));
+        assert_eq!(config.input.tap_button_map, Some(TapButtonMap::LeftMiddleRight));
+        for bad in [
+            "[input]\nscroll_method = \"three-finger\"",
+            "[input]\nclick_method = \"areas\"",
+            "[input]\ntap_button_map = \"rml\"",
+            "[input]\naccel_profile = \"custom\"",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn accessibility_defaults_trust_only_the_launched_reader() {
+        use crate::a11y_keyboard::{TrustMode, ORCA_MONITOR_NAME};
+        let config = parse("").unwrap();
+        assert_eq!(config.accessibility.keyboard_monitor, TrustMode::Launched);
+        assert_eq!(config.accessibility.screen_reader, ["orca"]);
+        assert!(!config.accessibility.screen_reader_autostart);
+        assert_eq!(action_for(&config, "Super+Alt+S"), Some(Action::ToggleScreenReader));
+
+        let compat = parse("[accessibility]\nkeyboard_monitor = \"bus-name\"\n").unwrap();
+        assert_eq!(compat.accessibility.keyboard_monitor, TrustMode::BusName(vec![ORCA_MONITOR_NAME.into()]));
+        let custom = parse(concat!(
+            "[accessibility]\nkeyboard_monitor = \"off\"\nscreen_reader = [\"orca\", \"--debug\"]\n",
+            "screen_reader_autostart = true\n",
+        )).unwrap();
+        assert_eq!(custom.accessibility.keyboard_monitor, TrustMode::Off);
+        assert_eq!(custom.accessibility.screen_reader, ["orca", "--debug"]);
+        assert!(custom.accessibility.screen_reader_autostart);
+        let bound = parse("default_bindings = false\n[[binding]]\nkeys = \"Ctrl+Alt+Z\"\naction = \"toggle-screen-reader\"").unwrap();
+        assert_eq!(action_for(&bound, "Ctrl+Alt+Z"), Some(Action::ToggleScreenReader));
+    }
+
+    #[test]
+    fn accessibility_rejects_unknown_policies_names_and_empty_commands() {
+        for bad in [
+            "[accessibility]\nkeyboard_monitor = \"everyone\"",
+            "[accessibility]\nkeyboard_monitor = \"bus-name\"\nallowed_bus_names = []",
+            "[accessibility]\nallowed_bus_names = [\":1.5\"]",
+            "[accessibility]\nallowed_bus_names = [\"orca\"]",
+            "[accessibility]\nscreen_reader = []",
+            "[accessibility]\nscreen_reader = [\"\"]",
+            "[accessibility]\nunknown = true",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 }

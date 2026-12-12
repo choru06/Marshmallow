@@ -8,13 +8,16 @@ import QtQuick.Shapes
 Rectangle {
     id: mark
     required property color markColor
-    width: 11
-    height: 11
+    width: 13
+    height: width
     radius: width / 2
+    border.width: 1
+    border.color: markColor
     antialiasing: true
     Accessible.ignored: true
     Shape {
         anchors.fill: parent
+        anchors.margins: 1
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
             strokeWidth: 1.5

@@ -194,6 +194,7 @@ struct ScreencopyResult {
     buffer_info: Option<(wl_shm::Format, u32, u32, u32)>,
     buffer_events: usize,
     buffer_done: bool,
+    linux_dmabuf: Vec<(u32, u32, u32)>,
     ready: bool,
     failed: bool,
     damage: Vec<(u32, u32, u32, u32)>,
@@ -574,6 +575,10 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for ClientState {
                 }
             }
             sc_frame::Event::BufferDone => state.screencopy.buffer_done = true,
+            sc_frame::Event::LinuxDmabuf { format, width, height } => {
+                assert!(!state.screencopy.buffer_done, "dmabuf formats precede buffer_done");
+                state.screencopy.linux_dmabuf.push((format, width, height));
+            }
             sc_frame::Event::Damage { x, y, width, height } => state.screencopy.damage.push((x, y, width, height)),
             sc_frame::Event::Ready { .. } => state.screencopy.ready = true,
             sc_frame::Event::Failed => state.screencopy.failed = true,
@@ -1723,6 +1728,8 @@ fn screencopy_reads_real_window_pixels_and_blocks_while_locked() {
     queue.roundtrip(&mut state).unwrap();
     assert!(state.screencopy.buffer_done, "v3 should emit buffer_done");
     assert_eq!(state.screencopy.buffer_events, 1, "one SHM format per frame");
+    assert!(state.screencopy.linux_dmabuf.is_empty(),
+        "the pixman renderer cannot blit into dmabufs, so only SHM is offered");
     let (format, width, height, stride) = state.screencopy.buffer_info.expect("buffer event");
     assert_eq!((width, height, stride), (320, 240, 320 * 4));
 
@@ -2355,6 +2362,32 @@ fn ipc_msg_queries_live_state_and_runs_actions() {
 
     let outputs = run_msg(&["outputs"]);
     assert!(outputs.contains("\"width\":640") && outputs.contains("\"height\":480"), "outputs={outputs}");
+
+    // Frame timing: the window's first frame is counted, and a reset starts a new window.
+    let number_after = |json: &str, key: &str| -> u64 {
+        let start = json.find(key).unwrap_or_else(|| panic!("{key} missing: {json}")) + key.len();
+        json[start..].chars().take_while(char::is_ascii_digit).collect::<String>().parse()
+            .unwrap_or_else(|_| panic!("{key} is not a number: {json}"))
+    };
+    // Let the measurement window grow well past one request's round trip.
+    thread::sleep(Duration::from_millis(300));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let stats = loop {
+        let stats = run_msg(&["stats"]);
+        assert!(stats.contains("\"ok\":true") && stats.contains("\"outputs\":[{\"name\":"), "stats={stats}");
+        if number_after(&stats, "\"frames\":") > 0 || Instant::now() > deadline {
+            break stats;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert!(number_after(&stats, "\"frames\":") > 0, "no rendered frame counted: {stats}");
+    assert!(stats.contains("\"hardware_timestamps\":false"), "headless has no vblank times: {stats}");
+    assert!(stats.contains("\"render_ms\":{\"count\":"), "stats={stats}");
+    let before = number_after(&stats, "\"window_ms\":");
+    let reset = run_msg(&["stats", "reset"]);
+    assert!(reset.contains("\"ok\":true"), "reset={reset}");
+    let after = number_after(&run_msg(&["stats"]), "\"window_ms\":");
+    assert!(after < before, "reset must start a new window: before={before} after={after}");
 
     let windows = run_msg(&["windows"]);
     assert!(windows.contains("\"app_id\":\"org.marshmallow.ipc\""), "windows={windows}");

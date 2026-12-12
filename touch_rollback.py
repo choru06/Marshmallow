@@ -154,7 +154,7 @@ def checkpoint(api, layout, *, apply=False):
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-        api.flush_to_disk()
+        api.flush_stores(layout, set())
         if _current(api, layout)[1] != receipt or api.recorded(api.signature(layout.bundle)) != item:
             raise ValueError('보관 중 설치본이 바뀌었습니다.')
         _no_journal(api, layout)

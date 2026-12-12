@@ -41,7 +41,7 @@ function decodeValue(v) {
         const idPattern = windowIdPatterns[backend];
         const ext = backend === "ext-toplevel";
         const usesSerial = ext || backend === "marshmallow";
-        const membership = ext && capabilities.includes("window-workspace-membership");
+        const membership = (ext || backend === "marshmallow") && capabilities.includes("window-workspace-membership");
         const workspaceIds = workspaceRows ? new Set(workspaceRows.map(ws=>ws.id)) : null;
         const stateFlags = ["minimized", "minimizable", "maximized", "fullscreen", "maximizable", "fullscreenable"];
         const forbiddenExt = ["minimized","minimizable","maximized","fullscreen","maximizable","fullscreenable","closeable","geometry","urgent"];
@@ -433,13 +433,21 @@ function outputForGeometry(g, screens) {
     return inferWindowOutput(g, windowOutputTopology(screens));
 }
 
-// Explicit compositor output always wins; no fallback means no screen reads.
+// Snapshots are read-only. Share resolved rows and copy the array only when
+// an output needs inference or normalization from null to the empty string.
 function windowsWithOutputs(windows, screens) {
-    const topology = windows.some(row => !row.output && row.geometry)
-        ? windowOutputTopology(screens) : null;
-    return windows.map(row => Object.assign({}, row, {
-        output: row.output || inferWindowOutput(row.geometry, topology)
-    }));
+    let result = windows;
+    let topology;
+    for (let i = 0; i < windows.length; ++i) {
+        const row = windows[i];
+        if (row.output) continue;
+        if (row.geometry && topology === undefined) topology = windowOutputTopology(screens);
+        const output = row.geometry ? inferWindowOutput(row.geometry, topology) : "";
+        if (output === row.output) continue;
+        if (result === windows) result = windows.slice();
+        result[i] = Object.assign({}, row, {output: output});
+    }
+    return result;
 }
 
 // Dock semantics: only a single currently active, explicitly minimizable window

@@ -11,7 +11,7 @@ usage() {
 Usage: marshmallow-session.sh [--nested | --native] [options]
 
   --nested   run the compositor in a window inside the current desktop (safe test; default)
-             keep the host D-Bus/systemd activation environment unchanged
+             skip config autostart and keep the host D-Bus/systemd environment unchanged
   --native   run on KMS/libinput from a TTY or display manager (prototype)
   --allow-active-takeover
              accepted for compatibility with --native; taking over the console
@@ -31,13 +31,15 @@ Usage: marshmallow-session.sh [--nested | --native] [options]
   --reset-recovery
              forget recorded start failures so the next login uses your settings again
   --check    report required and optional runtime tools, then exit without starting
+             --native also requires DRM card/render nodes, seat access and start recovery
   --dry-run  print the environment and command, execute nothing
   --help     show this help
 
 Environment:
-  MARSHMALLOW_COMPOSITOR_BIN  path to marshmallow-compositor (default: PATH lookup)
+  MARSHMALLOW_COMPOSITOR_BIN  path to marshmallow-compositor (default: shell's bin, then PATH)
   MARSHMALLOW_SHELL_DIR       companion-shell directory containing start.sh
   MARSHMALLOW_DAEMON          optional path to marshmallow-daemon
+  MARSHMALLOW_SLEEP_GUARD     set to 0 if another service handles sleep locking
 EOF
 }
 
@@ -115,9 +117,15 @@ else
         done
     fi
 fi
-compositor=${MARSHMALLOW_COMPOSITOR_BIN:-marshmallow-compositor}
+shell_dir=${SHELL_START%/*}
+compositor=${MARSHMALLOW_COMPOSITOR_BIN:-}
+if [ -z "$compositor" ]; then
+    compositor=$shell_dir/bin/marshmallow-compositor
+    if [ -z "$SHELL_START" ] || [ ! -f "$compositor" ] || [ ! -x "$compositor" ]; then
+        compositor=marshmallow-compositor
+    fi
+fi
 if [ -z "${MARSHMALLOW_DAEMON:-}" ]; then
-    shell_dir=${SHELL_START%/*}
     if [ -n "$SHELL_START" ] && [ -x "$shell_dir/bin/marshmallow-daemon" ]; then
         MARSHMALLOW_DAEMON=$shell_dir/bin/marshmallow-daemon
     elif [ -n "$SHELL_START" ] && [ -x "$shell_dir/../build/standalone-rust/release/marshmallow-daemon" ]; then
@@ -128,9 +136,16 @@ if [ -z "${MARSHMALLOW_DAEMON:-}" ]; then
 fi
 export MARSHMALLOW_DAEMON
 # Native starts run through the start-failure guard of the selected shell tree.
-start_guard=
-if [ -n "$SHELL_START" ] && [ -r "${SHELL_START%/*}/standalone/compositor_start_guard.py" ]; then
-    start_guard=${SHELL_START%/*}/standalone/compositor_start_guard.py
+start_guard=$shell_dir/standalone/compositor_start_guard.py
+if [ -z "$SHELL_START" ] || [ ! -f "$start_guard" ] || [ ! -r "$start_guard" ]; then
+    start_guard=
+fi
+managed=
+if [ "$mode" = native ] && [ -n "$start_guard" ] &&
+        [ -r "$shell_dir/standalone/session_supervisor.py" ] &&
+        [ -r "$shell_dir/standalone/session_start_guard.py" ] &&
+        [ -r "$shell_dir/standalone/start.sh" ]; then
+    managed=--managed
 fi
 if [ -n "$recovery" ]; then
     [ -n "$start_guard" ] || { echo 'Start recovery helper not found (set MARSHMALLOW_SHELL_DIR).' >&2; exit 1; }
@@ -146,6 +161,30 @@ resolve_compositor() {
     case "$location" in
         /*) printf '%s\n' "$location" ;;
         *) printf '%s/%s\n' "$(pwd -P)" "$location" ;;
+    esac
+}
+
+probe_seat() {
+    backend=${LIBSEAT_BACKEND:-}
+    socket=${SEATD_SOCK:-/run/seatd.sock}
+    # A stale socket can still be writable. Connect without requesting a seat.
+    if [ "${backend:-seatd}" = seatd ] && [ -S "$socket" ] && python3 -I -B -c '
+import socket, sys
+with socket.socket(socket.AF_UNIX) as client:
+    client.settimeout(1)
+    client.connect(sys.argv[1])
+' "$socket" 2>/dev/null; then
+        printf 'seatd (%s)\n' "$socket"
+        return 0
+    fi
+    [ "${backend:-logind}" = logind ] || return 1
+    # Query this session without starting logind or taking control of the seat.
+    session=$(busctl --system --auto-start=no --timeout=2s get-property \
+        org.freedesktop.login1 /org/freedesktop/login1/session/self \
+        org.freedesktop.login1.Session Active Seat 2>/dev/null) || return 1
+    case "$session" in
+        'b true'*'"/org/freedesktop/login1/seat/'*'"') printf '%s\n' logind ;;
+        *) return 1 ;;
     esac
 }
 
@@ -173,7 +212,7 @@ if [ "$check" = 1 ]; then
         ready=1
     fi
     for tool in qs python3 busctl; do report_required "$tool" "$tool"; done
-    for tool in xwayland-satellite xdg-desktop-portal-wlr wlr-randr grim slurp gammastep wlsunset; do
+    for tool in swaylock swayidle xwayland-satellite xdg-desktop-portal-wlr wlr-randr grim slurp gammastep wlsunset; do
         if location=$(command -v "$tool" 2>/dev/null); then
             printf 'optional: %s: %s\n' "$tool" "$location"
         elif [ "$tool" = xwayland-satellite ]; then
@@ -182,13 +221,48 @@ if [ "$check" = 1 ]; then
             printf 'optional: %s: missing\n' "$tool"
         fi
     done
-    cards=0
-    for card in /dev/dri/card*; do
-        [ -e "$card" ] || continue
-        printf 'DRM: %s\n' "$card"
-        cards=1
-    done
-    [ "$cards" = 1 ] || printf '%s\n' 'DRM: /dev/dri/card*: unavailable (needed for native KMS)'
+    if [ "$mode" = native ]; then
+        report_drm() {
+            for node in /dev/dri/"$1"[0-9]*; do
+                [ -c "$node" ] || continue
+                # libseat opens the primary card. EGL needs direct render access.
+                if [ "$1" = renderD ]; then
+                    [ -r "$node" ] && [ -w "$node" ] || continue
+                fi
+                printf 'required: /dev/dri/%s*: %s\n' "$1" "$node"
+                return 0
+            done
+            printf 'required: /dev/dri/%s*: missing or inaccessible\n' "$1"
+            ready=1
+        }
+        report_drm card
+        report_drm renderD
+
+        if seat=$(probe_seat); then
+            printf 'required: seatd/logind: %s\n' "$seat"
+        else
+            printf '%s\n' 'required: seatd/logind: missing (need a reachable seatd socket or an active logind session with a seat)'
+            ready=1
+        fi
+        if [ -n "$start_guard" ]; then
+            printf 'required: start recovery: %s\n' "$start_guard"
+        else
+            printf '%s\n' 'required: start recovery: missing (standalone/compositor_start_guard.py under MARSHMALLOW_SHELL_DIR)'
+            ready=1
+        fi
+        if [ -z "$managed" ]; then
+            printf '%s\n' 'required: session control: missing (check standalone/start.sh, session_supervisor.py and session_start_guard.py)'
+            ready=1
+        fi
+    else
+        cards=0
+        for card in /dev/dri/card*; do
+            [ -e "$card" ] || continue
+            printf 'DRM: %s\n' "$card"
+            cards=1
+        done
+        [ "$cards" = 1 ] || printf '%s\n' 'DRM: /dev/dri/card*: unavailable (needed for native KMS)'
+    fi
     exit "$ready"
 fi
 
@@ -203,6 +277,14 @@ export XDG_SESSION_DESKTOP=marshmallow
 export XDG_SESSION_TYPE=wayland
 export MARSHMALLOW_STANDALONE=1
 export MARSHMALLOW_COMPOSITOR=marshmallow
+# No new session may control its parent, including a nested test session.
+unset MARSHMALLOW_SESSION_CONTROL MARSHMALLOW_STARTUP_APPS MARSHMALLOW_SESSION_SAFE_MODE
+if [ -n "$managed" ]; then
+    SHELL_START=$shell_dir/standalone/start.sh
+    export MARSHMALLOW_SLEEP_GUARD="${MARSHMALLOW_SLEEP_GUARD:-1}"
+else
+    unset MARSHMALLOW_SLEEP_GUARD
+fi
 # Set again below only when this launch has no X11 support; never inherit it.
 unset MARSHMALLOW_XWAYLAND_MISSING
 # Cursor size default (a user-supplied value wins); the theme is propagated only when set.
@@ -240,13 +322,14 @@ if [ "$mode" = native ]; then
     # host service activation even after the nested compositor exits.
     # Only the actual login session publishes its activation environment.
     spawn="$spawn"'dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars$im_vars"' >/dev/null 2>&1 || true; systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars$im_vars"' >/dev/null 2>&1 || true; '
-    # Native KMS refuses to combine with the config autostart list.
-    set -- --backend headless --no-autostart --headless-gles --native-output auto auto \
+    # The compositor runs the config's autostart list here, before the shell.
+    # A safe-mode restart (MARSHMALLOW_SESSION_SAFE_MODE=1) skips that list.
+    set -- --backend headless --headless-gles --native-output auto auto \
         --render-node auto --native-gbm --input-auto --native-resume
     [ "$takeover" = 1 ] && set -- "$@" --allow-active-takeover
     [ -n "$log_path" ] || log_path=${XDG_STATE_HOME:-$HOME/.local/state}/marshmallow/compositor.log
 else
-    set -- --backend winit
+    set -- --backend winit --no-autostart
 fi
 spawn="$spawn"'sh "$SHELL_START" --run'
 [ -z "$transform" ] || set -- "$@" --transform "$transform"
@@ -266,6 +349,7 @@ set -- "$@" --spawn "$spawn"
 
 if [ "$dry" = 1 ]; then
     printf 'mode=%s\n' "$mode"
+    printf 'session_control=%s\n' "${managed:-none}"
     printf '%s\n' "XDG_CURRENT_DESKTOP=$XDG_CURRENT_DESKTOP" "XDG_SESSION_DESKTOP=$XDG_SESSION_DESKTOP" \
         "XDG_SESSION_TYPE=$XDG_SESSION_TYPE" "MARSHMALLOW_STANDALONE=$MARSHMALLOW_STANDALONE" \
         "MARSHMALLOW_COMPOSITOR=$MARSHMALLOW_COMPOSITOR" "SHELL_START=$SHELL_START"
@@ -291,9 +375,9 @@ if [ "$mode" = native ] && [ -n "$start_guard" ] && command -v python3 >/dev/nul
     # The guard rotates the log, so it also writes the missing-XWayland warning.
     [ "$xwayland_state" = missing ] || xwayland_warning=
     if [ "$safe" = 1 ]; then
-        exec python3 -B "$start_guard" run --log "$log_path" --note "$xwayland_warning" --safe-mode -- "$compositor" "$@"
+        exec python3 -B "$start_guard" run ${managed:+"$managed"} --log "$log_path" --note "$xwayland_warning" --safe-mode -- "$compositor" "$@" </dev/null
     fi
-    exec python3 -B "$start_guard" run --log "$log_path" --note "$xwayland_warning" -- "$compositor" "$@"
+    exec python3 -B "$start_guard" run ${managed:+"$managed"} --log "$log_path" --note "$xwayland_warning" -- "$compositor" "$@" </dev/null
 fi
 if [ "$safe" = 1 ]; then
     echo 'Safe mode needs python3 and the start recovery helper (set MARSHMALLOW_SHELL_DIR).' >&2

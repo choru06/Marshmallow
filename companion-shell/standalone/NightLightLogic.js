@@ -378,10 +378,10 @@ function hyprctlCommand(program, kelvin) {
 }
 // Which helpers are installed, without a shell: names travel as argv.
 var probeScript = "import json, shutil, sys\nprint(json.dumps([shutil.which(n) is not None for n in sys.argv[1:]]))\n";
-function probeCommand(programs) {
+function probeCommand(programs, daemon) {
     var list = roles.map(function (role) { return programs && programs[role]; });
     if (!list.every(validProgram)) return null;
-    return ["python3", "-B", "-c", probeScript].concat(list);
+    return (daemon ? [daemon, "--helper", "which"] : ["python3", "-B", "-c", probeScript]).concat(list);
 }
 function parseProbe(text) {
     var value;

@@ -4,6 +4,8 @@
 
 #![deny(unsafe_code)]
 
+mod a11y_dbus;
+mod a11y_keyboard;
 mod activation;
 mod backend;
 mod cli;
@@ -16,6 +18,7 @@ mod controller_device;
 mod drm_lease;
 mod drm_probe;
 mod focus_ring;
+mod frame_stats;
 mod wallpaper;
 #[cfg(feature = "native-session")]
 mod gbm_scanout;
@@ -23,6 +26,7 @@ mod grabs;
 mod handlers;
 mod input;
 mod input_config;
+mod input_mapping;
 mod ipc;
 #[cfg(feature = "native-session")]
 mod native_session;
@@ -40,6 +44,7 @@ mod recording_control;
 mod recording_lease;
 mod reload;
 mod shell;
+mod screen_reader;
 mod snapshot;
 mod backdrop_blur;
 mod spawn;
@@ -267,7 +272,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                 {
                     let (session, notifier) = native_session::open()?;
                     let render = options.render_node.as_deref().ok_or("missing render node")?;
-                    let (path, render, monitor, device_id) = native_session::discover(&session, path, render)?;
+                    let single_connector = options.native_multi_connectors.is_empty().then_some(connector.as_str());
+                    let (path, render, monitor, device_id) = native_session::discover(&session, path, render, single_connector)?;
                     let input = native_session::input(&session, &options.input_devices, options.input_auto)?;
                     let (backend, output) = if options.native_multi_connectors.is_empty() {
                         backend::headless::init_native(&session, &path, connector, Some(&render), options.native_gbm, options.native_takeover())?
@@ -324,6 +330,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     if multi_outputs.is_empty() {
         multi_outputs = backend::headless::virtual_outputs(&state.output, &options.extra_outputs)?;
     }
+    // Apply the primary and additional output preferences together at startup.
+    state.pending_output_configs.insert(state.output.name());
     state.add_extra_outputs(multi_outputs);
 
     match winit_events {
@@ -331,6 +339,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         None => backend::headless::register(&mut state)?,
     }
 
+    #[cfg(feature = "native-session")]
+    let native_session_running = native_events.is_some();
+    #[cfg(not(feature = "native-session"))]
+    let native_session_running = false;
     #[cfg(feature = "native-session")]
     if let Some((session, notifier, input, monitor, device_id, resume, adopt_new)) = native_events {
         state.vt_switcher = Some(native_session::vt_switcher(&session));
@@ -361,13 +373,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
 
     if options.record_control {
         state.recording_control = Some(recording_control::Control::bind(&state.socket_name)?);
-        handle.insert_source(Timer::from_duration(Duration::ZERO), |_, _, state| {
-            if let Some(mut control) = state.recording_control.take() {
-                control.poll(state);
-                state.recording_control = Some(control);
-            }
-            TimeoutAction::ToDuration(Duration::from_millis(20))
-        })?;
+        recording_control::sync_source(&mut state)?;
     }
     if let (Some(path), Some(seconds)) = (&options.record, options.record_for) {
         state.begin_recording(path, seconds, recording_lease::RecordingLease::acquire()?)?;
@@ -402,11 +408,27 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
 
     state.start_ipc();
 
-    let mut commands: Vec<Vec<String>> = Vec::new();
-    if options.autostart {
-        commands.extend(state.config.autostart.iter().cloned());
+    let a11y_override = std::env::var("MARSHMALLOW_A11Y_BUS").ok();
+    if screen_reader::bus_wanted(native_session_running, a11y_override.as_deref()) {
+        match a11y_dbus::A11yBus::start(state.a11y.clone(), None) {
+            Ok(bus) => state.a11y_bus = Some(bus),
+            Err(err) => warn!(%err, "cannot start the screen-reader keyboard monitor"),
+        }
     }
-    commands.extend(options.spawn.iter().map(|command| spawn::shell_argv(command)));
+    if options.autostart && state.config.accessibility.screen_reader_autostart {
+        state.start_screen_reader();
+    }
+
+    let safe_mode = spawn::session_safe_mode(std::env::var_os(spawn::SESSION_SAFE_MODE_ENV).as_deref());
+    let configured = state.config.autostart.len();
+    if options.autostart && configured > 0 {
+        if safe_mode {
+            info!(configured, "session safe mode: config autostart skipped");
+        } else {
+            info!(configured, "starting config autostart");
+        }
+    }
+    let commands = spawn::startup_commands(&state.config.autostart, options.autostart, safe_mode, &options.spawn);
     for argv in &commands {
         spawn::spawn_with_env(
             argv,
@@ -427,11 +449,24 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     run_event_loop(&mut event_loop, &mut state, |state| {
         state.service_occluded_frames();
         state.poll_xwayland();
+        if let Some(control) = state.recording_control.as_mut() {
+            control.expire_request();
+        }
     }, |state| {
         if state.auto_restore.as_ref().is_some_and(|job| job.expired(group_auto_restore::RestoreClock::now())) {
             state.auto_restore = None;
         }
         state.refresh();
+        if state.recording_control.is_some() {
+            if let Err(err) = recording_control::sync_source(state) {
+                warn!(%err, "recording control unavailable");
+                state.recording_control = None;
+                state.clear_recording_capture();
+                if let Some(mut recording) = state.recording.take() {
+                    recording.discard();
+                }
+            }
+        }
         if matches!(&state.backend, Backend::Headless(_)) {
             state.fanout_redraw();
             if let Err(err) = backend::headless::schedule_virtual_frames(state) {
@@ -452,6 +487,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(mut xw) = state.xwayland.take() {
         xw.shutdown();
     }
+    state.screen_reader.stop(&state.a11y);
     info!("compositor stopped");
     Ok(())
 }

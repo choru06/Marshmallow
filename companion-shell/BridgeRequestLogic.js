@@ -53,16 +53,21 @@ const nativeHelpers = {
         "open-trash", "open-file-manager", "file-place", "file-folder",
         "network-addresses", "network-routing", "network-connectivity-check", "time-settings",
         "sinks", "set-sink", "sound", "volume", "mic", "mic-volume", "desktop-shortcut",
-        "capabilities", "session"],
+        "capabilities", "session", "wifi-nearby",
+        "default-app", "set-default-app", "startup-apps", "startup-apps-run"],
     "snap_zone_profile.py": ["read", "save", "slots", "slot-read", "slot-save"],
     "session_extras.py": ["paste-key", "palette-pick", "palette-file"],
     "recent_files.py": ["list", "list-properties", "preview", "reveal", "properties", "resolve", "search", "resolve-search"],
     "favorite_folders.py": ["open-result", "search-all-open", "copy-result", "preview-result", "search-all", "search",
         "resolve-result", "validate", "resolve"],
-    "recording_result.py": ["inspect", "play"]
+    "recording_result.py": ["inspect", "play"],
+    "originals.py": ["--bridge-catalogue", "--bridge-pack"],
+    "cli.py": ["--request"],
+    "session_diagnostics.py": ["--bridge"]
 };
 const helperPrefix = {"snap_zone_profile.py": ["snap-zones"], "recording_result.py": ["recording"],
-    "recent_files.py": ["recent"], "favorite_folders.py": ["folders"]};
+    "recent_files.py": ["recent"], "favorite_folders.py": ["folders"], "originals.py": ["icons"],
+    "session_diagnostics.py": ["diagnostics"]};
 function nativeCommand(command, daemon, compositor) {
     if (!daemon || command[0] !== "python3") return command;
     const at = command[1] === "-B" ? 2 : 1;
@@ -73,7 +78,14 @@ function nativeCommand(command, daemon, compositor) {
     const verb = command[at + 1];
     // KWin's own screen locker is still reached through bridge.py.
     if (compositor === "kwin" && (verb === "capabilities" || verb === "session")) return command;
+    if (script === "cli.py") {
+        // Only this one is asked at every start; it falls back to the lab.
+        return command.length === at + 3 && command[at].endsWith("/lab/cli.py") && command[at + 2] === '{"op":"overrides"}'
+            ? [daemon, "--helper", "app-overrides", command[at]] : command;
+    }
     const native = [daemon, "--helper"].concat(helperPrefix[script] || [], command.slice(at + 1));
+    if (script === "session_diagnostics.py")
+        native.push(command[at].slice(0, -("standalone/" + script).length) + "shell.qml");
     // This one asks the running shell whether its lock screen is up.
     if (verb === "session" && command[at + 2] === "suspend-locked")
         native.push(command[at].slice(0, -script.length) + "shell.qml");

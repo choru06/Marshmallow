@@ -50,6 +50,7 @@ Item {
         property string widgetFlow: "reading"
         property string widgetClockFormat: "24h"
         property bool widgetShowMascot: true
+        property string calendarWeekStart: "system"
         property string memo: ""
         property var pinnedApps: []
         property string ddayTitle: "목표일"
@@ -1379,6 +1380,109 @@ Item {
             compare(findChild(board, "widgetClockMemo").visible, true);
             compare(findChild(board, "widgetClockMemo").text, "<b>태그가 아닌 메모</b>");
         }
+        function test_clock_compact_korean_period_and_date_fit_beside_mascot() {
+            const previousScale = theme.typeScale, previousFamily = theme.fontFamily;
+            const previousDate = clock.date;
+            try {
+                tryCompare(koreanWrap, "ready", true);
+                theme.fontFamily = koreanWrap.family;
+                theme.typeScale = {caption: 18, control: 21, body: 22, section: 34};
+                theme.widgetSize = "compact";
+                theme.widgetClockFormat = "12h";
+                viewport.width = 300;
+                clock.date = new Date(2026, 11, 31, 23, 59);
+                const time = findChild(board, "widgetTime");
+                verify(!!time);
+                compare(time.text, "11:59");
+                const period = findChild(board, "widgetClockPeriod");
+                const date = findChild(board, "widgetClockDate");
+                const mascot = findChild(board, "boardMascot");
+                verify(!!period && !!date && !!mascot);
+                compare(period.text, "오후");
+                compare(date.text, "12월 31일 목요일");
+                tryVerify(() => date.width > 0 && !date.truncated && !time.truncated
+                    && time.contentWidth <= time.width + 1 && !period.truncated);
+                verify(time.mapToItem(mascot, time.width, 0).x <= 0);
+                verify(mascot.width >= 48 && mascot.height >= 48);
+                clock.date = new Date(2027, 0, 1, 0, 0);
+                compare(period.text, "오전");
+                compare(time.text, "12:00");
+                compare(date.text, "1월 1일 금요일");
+                theme.widgetClockFormat = "24h";
+                compare(period.visible, false);
+                compare(time.text, "00:00");
+            } finally {
+                clock.date = previousDate;
+                theme.typeScale = previousScale;
+                theme.fontFamily = previousFamily;
+            }
+        }
+        function test_clock_week_follows_preference_midnight_and_calendar_action() {
+            const previousDate = clock.date;
+            try {
+                theme.calendarWeekStart = "monday";
+                clock.date = new Date(2026, 11, 31, 23, 59);
+                const button = findChild(board, "widgetOpenCalendar");
+                verify(!!button && button.width >= 48 && button.height >= 48);
+                const first = findChild(button, "widgetWeekDate_0");
+                const fourth = findChild(button, "widgetWeekDate_3");
+                const fifth = findChild(button, "widgetWeekDate_4");
+                verify(!!first && !!fourth && !!fifth);
+                compare(first.text, "28");
+                compare(fourth.text, "31");
+                compare(fifth.text, "1");
+                compare(fourth.color, theme.berry);
+                clock.date = new Date(2027, 0, 1, 0, 0);
+                compare(fifth.color, theme.berry);
+                verify(fourth.color !== theme.berry);
+                theme.calendarWeekStart = "sunday";
+                compare(first.text, "27");
+                compare(fifth.text, "31");
+                button.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                tryCompare(scene, "calendarOpen", true);
+                compare(scene.openedPage, "controls");
+                theme.widgetOrder = ["clock", "calendar"];
+                theme.widgetEnabled = theme.widgetOrder;
+                tryCompare(button, "visible", false);
+                tryVerify(() => !findChild(button, "widgetWeekDate_0"));
+            } finally {
+                scene.calendarOpen = false;
+                theme.calendarWeekStart = "system";
+                clock.date = previousDate;
+            }
+        }
+        function test_clock_releases_disabled_mascot_and_gives_time_the_space() {
+            const time = findChild(board, "widgetTime");
+            verify(!!time);
+            const originalWidth = time.width;
+            theme.widgetShowMascot = false;
+            tryVerify(() => !findChild(board, "boardMascot"), 500);
+            tryVerify(() => time.width > originalWidth);
+            theme.widgetShowMascot = true;
+            tryVerify(() => !!findChild(board, "boardMascot"));
+            tryCompare(time, "width", originalWidth);
+        }
+        function test_covered_board_suspends_countdown_readouts_and_catches_up() {
+            const status = findChild(board, "widgetClockStatus");
+            const readout = findChild(board, "widgetTimerReadout");
+            verify(!!status && !!readout);
+            countdown.start(5);
+            countdown.togglePause();
+            const before = status.text;
+            compare(readout.text, "05:00");
+            try {
+                board.presentationActive = false;
+                countdown.subtractMinute();
+                compare(countdown.remaining, 240);
+                compare(readout.text, "05:00");
+                compare(status.text, before);
+            } finally {
+                board.presentationActive = true;
+            }
+            compare(readout.text, "04:00");
+            verify(status.text.includes("04:00"));
+        }
         function test_timer_and_memo_actions_use_the_shared_state() {
             theme.widgetEnabled = ["timer", "memo"];
             wait(20);
@@ -1611,6 +1715,36 @@ Item {
             fitBoard.fitHeight = 1;
             settle();
             verify(fitBoard.inputItem("clock") === null);
+        }
+        function test_omitted_calendar_keeps_shortcut_without_resizing_the_clock() {
+            fitBoard.visible = true;
+            theme.widgetOrder = ["clock", "calendar"];
+            theme.widgetEnabled = theme.widgetOrder;
+            theme.widgetSize = "compact";
+            fitBoard.fitWidth = 380;
+            fitBoard.fitHeight = 1000;
+            settle();
+            compare(fitBoard.shownIds.join(), "clock,calendar");
+            const height = cardHeight("clock");
+            const both = fitBoard.implicitHeight;
+            for (const limit of [height + 1, both, both - 1, both]) {
+                fitBoard.fitHeight = limit;
+                settle();
+                const omitted = limit < both;
+                compare(fitBoard.shownIds.join(), omitted ? "clock" : "clock,calendar");
+                compare(cardHeight("clock"), height);
+                compare(fitBoard.layoutPending, false);
+                assertWhole();
+                const shortcut = findChild(card("clock"), "widgetClockCalendarShortcut");
+                compare(!!shortcut && shortcut.visible, omitted);
+                if (omitted) {
+                    verify(shortcut.width >= 48 && shortcut.height >= 48);
+                    shortcut.forceActiveFocus(Qt.TabFocusReason);
+                    keyClick(Qt.Key_Return);
+                    tryCompare(scene, "calendarOpen", true);
+                    scene.calendarOpen = false;
+                }
+            }
         }
         function test_settings_header_cannot_oscillate_at_fit_boundary() {
             // The fit fixture is intentionally hidden in other tests.

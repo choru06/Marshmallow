@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "reviewed_on": "2026-12-10",
+  "reviewed_on": "2026-12-11",
   "review_timezone": "Asia/Seoul",
   "canonical_root": ".agents/skills",
   "alias_roots": [
@@ -39,6 +39,14 @@
       "pushed_at": "2026-12-09T22:41:41Z",
       "default_branch_commit_at": "2026-12-09T22:41:41Z",
       "license": "MIT"
+    },
+    "unslop": {
+      "repository": "heydamir/unslop",
+      "revision": "3e8d27c9469ea62fd28fff3a03a9c76f47e3d174",
+      "stars": 28889,
+      "pushed_at": "2026-12-10T23:46:25Z",
+      "default_branch_commit_at": "2026-12-10T23:46:23Z",
+      "license": "CC-BY-4.0"
     }
   },
   "skills": {
@@ -472,6 +480,108 @@
           "upstream_path": "skills/review-animations/STANDARDS.md",
           "upstream_sha256": "2d2c28e9fe98dd55a879bafa1684827c812eb31f6b63fe578141d3978ddc664e",
           "sha256": "2d2c28e9fe98dd55a879bafa1684827c812eb31f6b63fe578141d3978ddc664e"
+        }
+      }
+    },
+    "unslop": {
+      "source": "unslop",
+      "upstream_path": "skills/unslop",
+      "upstream_url": "https://github.com/heydamir/unslop/tree/3e8d27c9469ea62fd28fff3a03a9c76f47e3d174/skills/unslop",
+      "last_change_commit": "8091f22aaf303843caf45528541f746b4767e3de",
+      "last_changed_at": "2026-12-04T23:47:49Z",
+      "adaptations": [
+        "Bundle the upstream root CC BY 4.0 license as LICENSE.txt."
+      ],
+      "files": {
+        "LICENSE.txt": {
+          "upstream_path": "LICENSE",
+          "upstream_sha256": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411",
+          "sha256": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411"
+        },
+        "SKILL.md": {
+          "upstream_path": "skills/unslop/SKILL.md",
+          "upstream_sha256": "722481fe9782dcfb28f66620a208a105c53c22560d6fc609cdde5dee3f43962d",
+          "sha256": "722481fe9782dcfb28f66620a208a105c53c22560d6fc609cdde5dee3f43962d"
+        },
+        "agents/openai.yaml": {
+          "upstream_path": "skills/unslop/agents/openai.yaml",
+          "upstream_sha256": "170d0b33a418d9d82beb7d15f8a91e314adef2edf53a81c37155b6f40dd52f06",
+          "sha256": "170d0b33a418d9d82beb7d15f8a91e314adef2edf53a81c37155b6f40dd52f06"
+        },
+        "references/cjk.md": {
+          "upstream_path": "skills/unslop/references/cjk.md",
+          "upstream_sha256": "065f9a4efea41580ff4ab5aebfdf591ed8b8ed66f0c266b2e354170127789bcc",
+          "sha256": "065f9a4efea41580ff4ab5aebfdf591ed8b8ed66f0c266b2e354170127789bcc"
+        },
+        "references/effects.md": {
+          "upstream_path": "skills/unslop/references/effects.md",
+          "upstream_sha256": "fde56f95dabe8f104452009bd3595dea65553805c929ec1c954c5cdc16cf7fa2",
+          "sha256": "fde56f95dabe8f104452009bd3595dea65553805c929ec1c954c5cdc16cf7fa2"
+        },
+        "references/refs.md": {
+          "upstream_path": "skills/unslop/references/refs.md",
+          "upstream_sha256": "12a70ce17d574914ea69eb0809e5a9605de044df1b66619159c6d0b38d6b8353",
+          "sha256": "12a70ce17d574914ea69eb0809e5a9605de044df1b66619159c6d0b38d6b8353"
+        },
+        "references/refs/beacon-engraving.webp": {
+          "upstream_path": "skills/unslop/references/refs/beacon-engraving.webp",
+          "upstream_sha256": "44e7680e9c944f03c8fe45df999bdf74077a106925a8189eebf89e751e306e5b",
+          "sha256": "44e7680e9c944f03c8fe45df999bdf74077a106925a8189eebf89e751e306e5b"
+        },
+        "references/refs/meadow-3d.webp": {
+          "upstream_path": "skills/unslop/references/refs/meadow-3d.webp",
+          "upstream_sha256": "84f526b68021a06fc6d32f162406fab6cc8074da1ef76d2ae4530e1b58219b14",
+          "sha256": "84f526b68021a06fc6d32f162406fab6cc8074da1ef76d2ae4530e1b58219b14"
+        },
+        "references/refs/story-dashboard-frames.webp": {
+          "upstream_path": "skills/unslop/references/refs/story-dashboard-frames.webp",
+          "upstream_sha256": "cfbf837e40b7626d5a5789dbce54f5c197aab303aa350d13a042048310717137",
+          "sha256": "cfbf837e40b7626d5a5789dbce54f5c197aab303aa350d13a042048310717137"
+        },
+        "references/refs/unslop-dashboard-after.webp": {
+          "upstream_path": "skills/unslop/references/refs/unslop-dashboard-after.webp",
+          "upstream_sha256": "48067794f86b43dab20515b3810f245d67bff05d10bfa83c0f5885bee93cea52",
+          "sha256": "48067794f86b43dab20515b3810f245d67bff05d10bfa83c0f5885bee93cea52"
+        },
+        "references/refs/unslop-hero-after.webp": {
+          "upstream_path": "skills/unslop/references/refs/unslop-hero-after.webp",
+          "upstream_sha256": "92b2d796c5b6116a2039f5ca2b0f3edf700c92b41846b11b9501a4e32f72af6e",
+          "sha256": "92b2d796c5b6116a2039f5ca2b0f3edf700c92b41846b11b9501a4e32f72af6e"
+        },
+        "references/rtl.md": {
+          "upstream_path": "skills/unslop/references/rtl.md",
+          "upstream_sha256": "bfa83d78954d51b88ecbe83b68bb0f491c98ca07bf11e54b6375eb39bad0fc5a",
+          "sha256": "bfa83d78954d51b88ecbe83b68bb0f491c98ca07bf11e54b6375eb39bad0fc5a"
+        },
+        "references/signs.md": {
+          "upstream_path": "skills/unslop/references/signs.md",
+          "upstream_sha256": "ed051b2ed17758145ff5563a3b20fbc9203380f882130b1f25bf6c2e22b69120",
+          "sha256": "ed051b2ed17758145ff5563a3b20fbc9203380f882130b1f25bf6c2e22b69120"
+        },
+        "references/tokens.md": {
+          "upstream_path": "skills/unslop/references/tokens.md",
+          "upstream_sha256": "97d932a6a8908cd820f6c56479e9dc12a05b2bf5e61c4db069a80cbb4adb30fc",
+          "sha256": "97d932a6a8908cd820f6c56479e9dc12a05b2bf5e61c4db069a80cbb4adb30fc"
+        },
+        "references/visuals.md": {
+          "upstream_path": "skills/unslop/references/visuals.md",
+          "upstream_sha256": "7247da579d2d95ace1e051b867c757bd1e05aa02f3ab8dea0ead4cd4bf14d7d7",
+          "sha256": "7247da579d2d95ace1e051b867c757bd1e05aa02f3ab8dea0ead4cd4bf14d7d7"
+        },
+        "scripts/snapshot.mjs": {
+          "upstream_path": "skills/unslop/scripts/snapshot.mjs",
+          "upstream_sha256": "20f2af03472e64be72f1c342f8d1fc09d523a590d78e2166e2f055d7892e5a28",
+          "sha256": "20f2af03472e64be72f1c342f8d1fc09d523a590d78e2166e2f055d7892e5a28"
+        },
+        "scripts/story-path.mjs": {
+          "upstream_path": "skills/unslop/scripts/story-path.mjs",
+          "upstream_sha256": "9929d89fcf1df5c10bdc6576e74f55cf39ec60f01c3f076736fe0305092c3927",
+          "sha256": "9929d89fcf1df5c10bdc6576e74f55cf39ec60f01c3f076736fe0305092c3927"
+        },
+        "scripts/story.mjs": {
+          "upstream_path": "skills/unslop/scripts/story.mjs",
+          "upstream_sha256": "9c174d940302fb1dffeaebb6a37c74712e04121caba8c6449c489b3e6fe51006",
+          "sha256": "9c174d940302fb1dffeaebb6a37c74712e04121caba8c6449c489b3e6fe51006"
         }
       }
     }

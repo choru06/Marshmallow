@@ -134,6 +134,42 @@ class NativeCrashDiagnosticsTests(unittest.TestCase):
                     shell_components.main()
                 self.assertEqual(error.exception.code, 2)
 
+    def test_parallel_suites_report_in_suite_order_and_keep_failures(self):
+        import threading
+        import time
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            names = ("alpha", "beta", "gamma", "delta")
+            for name in names:
+                (root / f"tst_{name}.qml").touch()
+            active = []
+            peak = []
+            lock = threading.Lock()
+
+            def fake_run(command, suite, env, cases, native_backtrace, emit=print):
+                name = suite.stem[4:]
+                with lock:
+                    active.append(name)
+                    peak.append(len(active))
+                # The first suite finishes last; its report must still come first.
+                time.sleep(0.15 if name == "alpha" else 0.02)
+                with lock:
+                    active.remove(name)
+                emit(f"[{name}]")
+                return name != "gamma"
+
+            output = io.StringIO()
+            with patch.object(shell_components, "QML_TESTS", root), \
+                 patch.object(shell_components, "runner_command", return_value=["qt-runner"]), \
+                 patch.object(shell_components, "run_suite", side_effect=fake_run), \
+                 patch.object(sys, "argv", ["shell_components.py", "--jobs", "4"]), \
+                 contextlib.redirect_stdout(output):
+                self.assertEqual(shell_components.main(), 1)
+            headings = [line for line in output.getvalue().splitlines() if line.startswith("[")]
+            self.assertEqual(headings, [f"[{name}]" for name in sorted(names)])
+            self.assertGreater(max(peak), 1)
+            self.assertIn("Suites: 3 passed, 1 failed, 4 discovered", output.getvalue())
+
     def test_crash_log_cli(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "qt.log"

@@ -51,6 +51,14 @@ mod file_search;
 mod recent_files;
 #[path = "favorite_folders.rs"]
 mod favorite_folders;
+#[path = "app_icons.rs"]
+mod app_icons;
+#[path = "wifi_nearby.rs"]
+mod wifi_nearby;
+#[path = "desktop_apps.rs"]
+mod desktop_apps;
+#[path = "session_diagnostics.rs"]
+mod session_diagnostics;
 const LOGIN: &str = "org.freedesktop.login1";
 const LOGIN_PATH: &str = "/org/freedesktop/login1";
 const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";

@@ -71,7 +71,10 @@ function muteFixture() {
     const names=["muteIntent","sameMuteIntent","toggleSelectedMute"].filter(n=>qml.includes("    function "+n+"("));
     const funcs=names.map(n=>{const start=qml.indexOf("    function "+n+"(");return qml.slice(start,qml.indexOf("\n    }",start)+6);}).join("\n");
     Object.assign(scope,new Function("s","with(s){"+funcs+";return {"+names.join(",")+"}}")(scope));
-    const button=qml.slice(qml.indexOf('            id: muteButton'),qml.indexOf('            id: markReadButton'));
+    const start=qml.indexOf('            id: muteButton');
+    const end=qml.indexOf('\n        }',start);
+    assert.ok(start>=0 && end>start);
+    const button=qml.slice(start,end);
     const b={page:scope,heldIntent:null};
     Object.defineProperty(b,"currentIntent",{get:()=>scope.muteIntent?scope.muteIntent():null});
     const handler=name=>{

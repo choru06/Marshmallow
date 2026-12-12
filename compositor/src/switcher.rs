@@ -54,16 +54,15 @@ pub struct WindowSwitcher<W = Window> {
 }
 
 impl<W: PartialEq> WindowSwitcher<W> {
-    /// `entries` are most-recently-used first. With two or more windows the
-    /// previous window is pre-selected so a quick Alt+Tab tap toggles.
-    pub fn open_from_entries(entries: Vec<SwitcherEntry<W>>, reverse: bool) -> Option<Self> {
+    /// Skip the first MRU card only when the user already has window focus.
+    pub fn open_from_entries(entries: Vec<SwitcherEntry<W>>, has_focus: bool, reverse: bool) -> Option<Self> {
         if entries.is_empty() {
             return None;
         }
         let selected = match entries.len() {
-            1 => 0,
             len if reverse => len - 1,
-            _ => 1,
+            len if has_focus && len > 1 => 1,
+            _ => 0,
         };
         Some(Self { entries, selected, active_modifier_held: true })
     }
@@ -418,17 +417,17 @@ mod tests {
 
     #[test]
     fn open_preselects_the_previous_window() {
-        assert!(WindowSwitcher::<u32>::open_from_entries(vec![], false).is_none());
-        assert_eq!(WindowSwitcher::open_from_entries(entries(1), false).unwrap().selected, 0);
-        assert_eq!(WindowSwitcher::open_from_entries(entries(1), true).unwrap().selected, 0);
-        assert_eq!(WindowSwitcher::open_from_entries(entries(4), false).unwrap().selected, 1);
-        assert_eq!(WindowSwitcher::open_from_entries(entries(4), true).unwrap().selected, 3);
-        assert_eq!(WindowSwitcher::open_from_entries(entries(2), true).unwrap().selected, 1);
+        assert!(WindowSwitcher::<u32>::open_from_entries(vec![], true, false).is_none());
+        assert_eq!(WindowSwitcher::open_from_entries(entries(1), true, false).unwrap().selected, 0);
+        assert_eq!(WindowSwitcher::open_from_entries(entries(1), true, true).unwrap().selected, 0);
+        assert_eq!(WindowSwitcher::open_from_entries(entries(4), true, false).unwrap().selected, 1);
+        assert_eq!(WindowSwitcher::open_from_entries(entries(4), true, true).unwrap().selected, 3);
+        assert_eq!(WindowSwitcher::open_from_entries(entries(2), true, true).unwrap().selected, 1);
     }
 
     #[test]
     fn step_wraps_in_both_directions() {
-        let mut switcher = WindowSwitcher::open_from_entries(entries(3), false).unwrap();
+        let mut switcher = WindowSwitcher::open_from_entries(entries(3), true, false).unwrap();
         assert_eq!(switcher.selected_window(), Some(&1));
         switcher.step(false);
         assert_eq!(switcher.selected, 2);
@@ -443,7 +442,7 @@ mod tests {
 
     #[test]
     fn remove_window_keeps_selection_valid_and_reports_empty() {
-        let mut switcher = WindowSwitcher::open_from_entries(entries(4), false).unwrap();
+        let mut switcher = WindowSwitcher::open_from_entries(entries(4), true, false).unwrap();
         switcher.selected = 2;
         assert!(switcher.remove_window(&0));
         assert_eq!(switcher.selected_window(), Some(&2), "earlier removal follows the selection");
@@ -458,7 +457,7 @@ mod tests {
 
     #[test]
     fn visible_range_scrolls_around_the_selection() {
-        let mut switcher = WindowSwitcher::open_from_entries(entries(10), false).unwrap();
+        let mut switcher = WindowSwitcher::open_from_entries(entries(10), true, false).unwrap();
         assert_eq!(switcher.visible_range(), 0..6);
         switcher.selected = 5;
         assert_eq!(switcher.visible_range(), 3..9);
@@ -478,7 +477,7 @@ mod tests {
 
     #[test]
     fn hud_raster_is_rounded_frosted_and_marks_the_selected_card() {
-        let mut switcher = WindowSwitcher::open_from_entries(entries(3), false).unwrap();
+        let mut switcher = WindowSwitcher::open_from_entries(entries(3), true, false).unwrap();
         switcher.entries[2].minimized = true;
         let mut glyphs = Glyphs::default();
         let raster = render_hud_rgba(&switcher, 1, &mut glyphs).unwrap();
@@ -508,7 +507,7 @@ mod tests {
 
     #[test]
     fn hud_rasterizes_at_hidpi_and_scrolls_long_lists() {
-        let mut switcher = WindowSwitcher::open_from_entries(entries(9), false).unwrap();
+        let mut switcher = WindowSwitcher::open_from_entries(entries(9), true, false).unwrap();
         let mut glyphs = Glyphs::default();
         let one = render_hud_rgba(&switcher, 1, &mut glyphs).unwrap();
         let two = render_hud_rgba(&switcher, 2, &mut glyphs).unwrap();

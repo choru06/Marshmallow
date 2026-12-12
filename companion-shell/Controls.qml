@@ -343,7 +343,8 @@ Item {
     property string btForgetName: ""
     readonly property var btPaired: device ? device.btDevices : undefined
     readonly property var btSummary: Standalone.btPairedSummary(btPaired)
-    readonly property var btNameIndex: Standalone.btPairedNameIndex(btPaired)
+    readonly property var btNameIndex: radioDrawer.rowsBuilt && !radioDrawer.isWifi
+        ? Standalone.btPairedNameIndex(btPaired) : null
     readonly property bool btFresh: stateModel.deviceState?.stale !== true
     readonly property bool btRowsEditable: btFresh && stateModel.deviceState?.mutationBusy !== true
         && !btSession
@@ -1092,7 +1093,10 @@ Item {
     readonly property bool hasSystemPages: systemPages.some(page => modules.includes(page[0]))
     implicitHeight: contents.implicitHeight + (sessionFooter.visible ? sessionFooter.height + 8 : 0)
     // Cards follow the roundness setting like every Group on this sheet.
-    readonly property real cardRadius: typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius
+    readonly property real cardRadius: Catalog.roleRadius(theme, "panel", theme.surfaceRoundness ?? theme.radius)
+    // Compact split tiles have a fixed outer contour unless the role is customized.
+    readonly property real splitTileRadius: Catalog.roleRadius(theme, "control", Design.spacing[2])
+    readonly property real tileRadius: Catalog.controlRadius(theme)
 
     onVisibleChanged: if (!visible) {
         networkInfoExpanded = false;
@@ -1160,11 +1164,12 @@ Item {
         suspendConfirmation = kind === "suspend";
         if (logoutConfirmation) { suspendDeadline.stop(); logoutDeadline.restart(); }
         else { logoutDeadline.stop(); suspendDeadline.restart(); }
-        if (sessionCancel.visible) sessionCancel.forceActiveFocus(fromKeyboard ? Qt.TabFocusReason : Qt.OtherFocusReason);
+        const cancel = confirmActions.item?.cancelButton;
+        if (cancel?.visible) cancel.forceActiveFocus(fromKeyboard ? Qt.TabFocusReason : Qt.OtherFocusReason);
     }
     // Closing returns keyboard focus to the session button that asked.
     function closeSessionConfirmation(restoreFocus) {
-        const hadFocus = sessionCancel.activeFocus || sessionConfirm.activeFocus;
+        const hadFocus = confirmActions.activeFocus;
         powerConfirmation = false;
         logoutConfirmation = false;
         suspendConfirmation = false;
@@ -1231,7 +1236,17 @@ Item {
         const find = () => findControl(contents, name) || findControl(sessionFooter, name);
         let target = name ? find() : null;
         if (!target && name) {
-            buildDisclosures();
+            // Launcher destinations have known owners. A storage search must
+            // not instantiate every unrelated form and its service bindings.
+            if (["homeStorageRefresh", "externalStorageRefresh", "standaloneDiagnosticsToggle", "inputCheckToggle"].includes(name)
+                    || name.startsWith("kcm_"))
+                infoSection.build();
+            else if (name === "focusStart" || name === "breakStart" || name.startsWith("timerCustom"))
+                timerOptions.build();
+            else if (Object.keys(shortcutInfo).some(key => shortcutInfo[key][0] === name))
+                secondaryGrid.build();
+            else
+                buildDisclosures();
             target = find();
         }
         if (!target) return false;
@@ -1262,7 +1277,6 @@ Item {
     component ActionButton: TouchButton {
         theme: controls.theme
         baseHeight: 48
-        curve: 12
         property var keyboardAction: () => click()
         function activateFromKey(event) {
             event.accepted = true;
@@ -1275,7 +1289,7 @@ Item {
     // Related controls share one milk-glass bed; rows remain independent
     // keyboard/touch targets, with no additional input layer over them.
     component SpecularEdge: Rectangle {
-        property real corner: 14
+        required property real corner
         anchors.top: parent.top
         anchors.topMargin: 1
         anchors.left: parent.left
@@ -1303,13 +1317,13 @@ Item {
         default property alias rows: sectionBody.data
         Layout.fillWidth: true
         implicitHeight: sectionBody.implicitHeight + 16
-        radius: 14
+        radius: Math.min(controls.cardRadius, width / 2, height / 2)
         color: Qt.rgba(controls.theme.card.r, controls.theme.card.g, controls.theme.card.b,
             controls.theme.reduceTransparency === true || controls.theme.highContrast === true ? 1 : 0.84)
         border.width: controls.theme.highContrast === true ? 2 : 1
         border.color: controls.theme.highContrast === true ? controls.theme.ink
             : Qt.rgba(controls.theme.ink.r, controls.theme.ink.g, controls.theme.ink.b, 0.10)
-        SpecularEdge { parent: section }
+        SpecularEdge { parent: section; corner: section.radius }
         ColumnLayout {
             id: sectionBody
             anchors.left: parent.left
@@ -1353,6 +1367,7 @@ Item {
         property bool expanded: false
         // Called by focusControl() to open a closed disclosure.
         property var opener: null
+        property bool animateFirstOpen: false
         readonly property alias transition: pose
         readonly property real reveal: pose.progress
         readonly property real effectProgress: pose.retained ? pose.paintOpacity : 0
@@ -1398,6 +1413,7 @@ Item {
             id: pose
             style: motion
             shown: disclosure.expanded
+            animateOnCompleted: disclosure.animateFirstOpen
             presentationActive: controls.visible
             collapsedScale: Math.max(0.9, Math.min(0.97, motion.entryScale))
             travelLimit: Math.min(18, motion.travel / 2)
@@ -1405,43 +1421,57 @@ Item {
         }
     }
 
-    // A Reveal whose one child is built when it first opens, then kept for
-    // focus, drafts and exit motion. The sheet itself is rebuilt on every open,
-    // so closed content must not cost it anything.
-    component LazyReveal: Reveal {
+    // Synchronous activation keeps the first key event and all subsequent
+    // focus, layout and transition state on the same visual instance.
+    component FirstUseLoader: Loader {
+        required property bool requested
+        Layout.fillWidth: true
+        active: false
+        visible: requested
+        function build() { active = true; }
+        onRequestedChanged: if (requested) build()
+        Component.onCompleted: if (requested) build()
+    }
+
+    // Defer the layout and motion clocks along with the page. Build synchronously
+    // for first-frame focus and keep the same instance for drafts and reversals.
+    component LazyReveal: FirstUseLoader {
         id: lazy
         default property Component pageComponent: null
         readonly property bool deferredDisclosure: true
-        // Other content that reads this page while it is still closed.
+        readonly property bool revealDisclosure: true
+        property bool expanded: false
+        property var opener: null
         property bool wanted: false
-        property bool built: false
-        // Null until built: ids inside the page are not visible outside it.
-        readonly property var page: pageLoader.item
-        function build() { built = true; }
-        function buildIfNeeded() { if (expanded || wanted) build(); }
-        onExpandedChanged: buildIfNeeded()
-        onWantedChanged: buildIfNeeded()
-        Component.onCompleted: buildIfNeeded()
-        content: Loader {
-            id: pageLoader
-            Layout.fillWidth: true
-            active: lazy.built
-            sourceComponent: lazy.pageComponent
+        readonly property var page: item?.loadedPage ?? null
+        readonly property real reveal: item?.reveal ?? 0
+        readonly property real effectProgress: item?.effectProgress ?? 0
+        requested: expanded || wanted
+        visible: item?.transition.paintVisible ?? false
+        sourceComponent: Reveal {
+            // Qt 6.10 cannot resolve an alias into this inline component's Loader.
+            readonly property Item loadedPage: pageLoader.item
+            expanded: lazy.expanded
+            animateFirstOpen: true
+            Loader {
+                id: pageLoader
+                Layout.fillWidth: true
+                sourceComponent: lazy.pageComponent
+            }
         }
     }
 
     // A short Korean heading above each tier.
     component SectionHeader: Text {
         Layout.fillWidth: true
-        Layout.topMargin: 0
-        leftPadding: 4
+        leftPadding: Design.spacing[0]
         textFormat: Text.PlainText
         elide: Text.ElideRight
         font.family: controls.theme.fontFamily
         font.variableAxes: controls.theme.fontAxes(Font.Bold)
         font.weight: Font.Bold
-        font.pixelSize: controls.theme.typeScale.caption
-        color: controls.theme.secondary
+        font.pixelSize: controls.theme.typeScale.body
+        color: controls.theme.ink
         Accessible.role: Accessible.Heading
         Accessible.name: text
     }
@@ -1454,7 +1484,6 @@ Item {
         Layout.fillWidth: true
         leftPadding: 12
         rightPadding: 12
-        curve: 12
         Component.onCompleted: A11y.bindDisclosure(Accessible, () => disclosureRow.expanded)
         Accessible.description: note
         contentItem: RowLayout {
@@ -1510,7 +1539,6 @@ Item {
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         baseHeight: 48
-        curve: 12
         plain: !selected
         accent: selected
         Accessible.role: Accessible.RadioButton
@@ -1522,7 +1550,6 @@ Item {
     component TimerChip: TouchButton {
         theme: controls.theme
         baseHeight: 48
-        curve: 12
     }
 
 
@@ -1537,7 +1564,6 @@ Item {
         Layout.fillWidth: true
         leftPadding: 12
         rightPadding: 12
-        curve: Math.min(controls.cardRadius, 12)
         baseHeight: detail ? Math.max(48, rowContent.implicitHeight + 12) : 48
         Accessible.description: [status, detail].filter(value => value !== "").join(", ")
         contentItem: RowLayout {
@@ -1786,6 +1812,30 @@ Item {
         }
     }
 
+    // A split tile reserves room for a four-syllable name and a separate
+    // 48px action. A missing partner always leaves the full row available.
+    component TileRow: GridLayout {
+        required property bool paired
+        property bool split: true
+        readonly property real nameWidth: Math.ceil(4.5 * controls.theme.typeScale.control)
+        readonly property real minimumCell: Design.spacing[5] + 3 * Design.spacing[1] + nameWidth
+            + (split ? Design.touchTarget + Design.spacing[0] : 0)
+        Layout.fillWidth: true
+        columns: paired && width >= 2 * minimumCell + columnSpacing ? 2 : 1
+        uniformCellWidths: true
+        columnSpacing: Design.spacing[1]
+        rowSpacing: Design.spacing[1]
+    }
+
+    component TileDetail: ActionButton {
+        curve: controls.splitTileRadius
+        Layout.preferredWidth: Design.touchTarget
+        Layout.fillHeight: true
+        // The two short inner corners frame the gap between independent targets.
+        Binding { target: background; property: "topLeftRadius"; value: Design.spacing[0] }
+        Binding { target: background; property: "bottomLeftRadius"; value: Design.spacing[0] }
+    }
+
     component RadioTile: RowLayout {
         id: radio
         property alias text: power.text
@@ -1799,13 +1849,11 @@ Item {
         z: Math.max(power.z, toggleDrawer.z)
         Layout.fillWidth: true
         Layout.preferredWidth: 1
-        spacing: 4
+        spacing: Design.spacing[0]
 
         ToggleTile {
             id: power
-            // A radio reserves both text lines before its parent is polished.
-            // Changing width must not move the target during the first tap.
-            implicitHeight: 68
+            split: true
             objectName: radio.action + "Toggle"
             symbol: radio.action
             Accessible.description: radio.opensList ? status + ". 누르면 네트워크 목록을 엽니다" : status
@@ -1819,12 +1867,11 @@ Item {
                     controls.stateModel.runAction(radio.action === "wifi" ? "wifi-list" : "bt-list", "");
             }
         }
-        ActionButton {
+        TileDetail {
             id: toggleDrawer
             objectName: radio.action + "Settings"
-            Layout.preferredWidth: 48
-            Layout.fillHeight: true
             label: radio.drawerLabel
+            accent: radio.expanded
             Component.onCompleted: A11y.bindDisclosure(Accessible, () => radio.expanded)
             contentItem: Item {
                 transform: Translate {
@@ -1841,18 +1888,29 @@ Item {
         }
     }
 
-    // A radio that is on carries the accent colour. One that is off stays quiet.
+    // Resolve shared optics once, independently of each face's colour animation.
+    readonly property real tileGloss: Catalog.opticalStrength(theme, "control", "glossStrength", 60)
+    readonly property real tileTexture: Catalog.opticalStrength(theme, "control", "textureStrength", 45)
+    readonly property bool tileFinishAllowed: visible && !theme.highContrast
+        && (theme.effectiveGraphicsQuality || theme.graphicsQuality) !== "simple"
+
     component ToggleTile: Button {
         id: tile
         property bool on: false
+        property bool split: false
+        property string title: text
         property string symbol: ""
         property string status: ""
         Layout.fillWidth: true
         Layout.preferredWidth: 1
-        Layout.minimumWidth: 48
-        implicitHeight: 56
-        leftPadding: 12
-        rightPadding: 12
+        Layout.minimumWidth: Design.touchTarget
+        Layout.fillHeight: true
+        implicitWidth: Design.touchTarget
+        // Reserve both lines before layout so the first tap stays on its target.
+        implicitHeight: Math.max(split ? 72 : 60, tileTextColumn.implicitHeight + Design.spacing[3])
+        padding: 0
+        leftPadding: width < 160 ? Design.spacing[1] : Design.spacing[2]
+        rightPadding: leftPadding
         focusPolicy: Qt.StrongFocus
         Accessible.name: text
         Accessible.description: status
@@ -1876,9 +1934,11 @@ Item {
             id: tileFace
             transform: Translate { x: tilePull.offset.x; y: tilePull.offset.y }
             property bool snappingMotion: false
-            radius: 12
-            border.width: tile.visualFocus ? 2 : 0
-            border.color: controls.theme.berry
+            radius: Math.min(tile.split ? controls.splitTileRadius : controls.tileRadius, width / 2, height / 2)
+            topRightRadius: tile.split ? Design.spacing[0] : radius
+            bottomRightRadius: topRightRadius
+            border.width: tile.visualFocus || controls.theme.highContrast ? 2 : 0
+            border.color: tile.visualFocus ? controls.theme.berry : controls.theme.ink
             readonly property color targetColor: tile.visualPressed && tile.on ? controls.theme.pressedStrong
                 : tile.visualPressed || tile.visualFocus ? controls.theme.pressed
                 // A switched-on tile stays recognisably on under the pointer.
@@ -1887,14 +1947,12 @@ Item {
             color: targetColor
             // Restrict the sugar-coated finish to the edges. The central
             // semantic fill, including text and icons, stays unchanged.
-            readonly property var finishProfile: TileFinish.profile(width, height,
-                Math.max(34, tileTextColumn.implicitHeight),
-                Catalog.opticalStrength(controls.theme, "control", "glossStrength", 60),
-                Catalog.opticalStrength(controls.theme, "control", "textureStrength", 45),
-                !tile.enabled || tile.visualFocus || tile.visualPressed
-                    || controls.theme.highContrast === true || color.a !== 1
-                    || (controls.theme.effectiveGraphicsQuality || controls.theme.graphicsQuality) === "simple",
-                tile.hovered)
+            readonly property bool solidFace: color.a === 1
+            readonly property var finishProfile: !controls.tileFinishAllowed || !tile.visible
+                || !tile.enabled || tile.visualFocus || tile.visualPressed || !solidFace
+                ? TileFinish.flat
+                : TileFinish.profile(width, height, tileTextColumn.implicitHeight,
+                    controls.tileGloss, controls.tileTexture, false, tile.hovered)
             readonly property bool finishEnabled: finishProfile.enabled
             readonly property real edgeFraction: finishProfile.edge / Math.max(1, height)
             readonly property color rimLight: controls.theme.isDark ? controls.theme.ink : controls.theme.paper
@@ -1916,7 +1974,7 @@ Item {
                 }
             }
             Behavior on color {
-                enabled: motion.enabled && !tileFace.snappingMotion
+                enabled: tile.visible && motion.enabled && !tileFace.snappingMotion
                 ColorAnimation { id: tileColorMotion; duration: motion.duration(tile.visualPressed ? "press" : "fade") }
             }
             // A tile dips a little under the finger.
@@ -1924,7 +1982,7 @@ Item {
             scale: targetScale
             Behavior on scale {
                 id: tileScaleBehavior
-                enabled: motion.spatial && !tileFace.snappingMotion
+                enabled: tile.visible && motion.spatial && !tileFace.snappingMotion
                 NumberAnimation {
                     id: tileScaleMotion
                     duration: motion.duration(tileScaleBehavior.targetValue < 1 ? "press" : "release")
@@ -1943,32 +2001,31 @@ Item {
                 }
             }
         }
-        contentItem: GridLayout {
+        contentItem: Item {
             id: tileTextColumn
-            readonly property bool stackedStatus: tile.width < 180
-            columns: 2
-            columnSpacing: 8
-            rowSpacing: 4
+            readonly property bool stackedStatus: tile.width < 148
+            readonly property real titleHeight: stackedStatus ? Math.max(iconPlate.height, tileTitle.implicitHeight)
+                                                              : tileTitle.implicitHeight
+            readonly property real statusGap: stackedStatus ? Design.spacing[1] : Design.spacing[0]
+            implicitHeight: titleHeight + statusGap + tileStatus.implicitHeight
+            readonly property real topInset: Math.round((height - implicitHeight) / 2)
             transform: Translate { x: tilePull.offset.x; y: tilePull.offset.y }
             Rectangle {
                 id: iconPlate
                 objectName: "tileCandyPlate"
-                Layout.row: 0
-                Layout.column: 0
-                Layout.rowSpan: tileTextColumn.stackedStatus ? 1 : 2
-                Layout.preferredWidth: 32
-                Layout.preferredHeight: 32
+                width: Design.spacing[5]
+                height: width
+                y: tileTextColumn.stackedStatus ? tileTextColumn.topInset : Math.round((parent.height - height) / 2)
                 radius: tile.on ? 10 : 15
-                color: "transparent"
+                color: tile.lit ? controls.theme.paper : controls.theme.tint
                 Accessible.ignored: true
                 ShellGlyph {
                     objectName: "tileCandyGlyph"
-                    x: 0
-                    y: 0
+                    anchors.centerIn: parent
                     width: 18
                     height: width
                     theme: controls.theme
-                    tone: tile.lit ? controls.theme.paper : controls.theme.berry
+                    tone: controls.theme.berry
                     source: Fluent.urlFor(tile.symbol)
                 }
                 // Shape follows reported state, not a press or a pending command.
@@ -1977,18 +2034,22 @@ Item {
                     objectName: "tileCandyCheck"
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
+                    anchors.margins: -6
                     visible: tile.on
-                    color: tile.lit ? controls.theme.paper : controls.theme.berry
-                    markColor: tile.lit ? controls.theme.berry : controls.theme.paper
+                    color: controls.theme.berry
+                    markColor: controls.theme.paper
                 }
             }
             Text {
-                Layout.row: 0
-                Layout.column: 1
-                Layout.fillWidth: true
-                text: tile.text
+                id: tileTitle
+                objectName: "tileTitle"
+                x: iconPlate.width + Design.spacing[2]
+                y: tileTextColumn.topInset + Math.round((tileTextColumn.titleHeight - height) / 2)
+                width: Math.max(0, parent.width - x)
+                text: tile.title
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
+                Accessible.ignored: true
                 font.family: controls.theme.fontFamily
                 font.variableAxes: controls.theme.fontAxes(Font.Bold)
                 font.weight: Font.Bold
@@ -1996,13 +2057,15 @@ Item {
                 color: tile.lit ? controls.theme.paper : controls.theme.ink
             }
             Text {
-                Layout.row: 1
-                Layout.column: tileTextColumn.stackedStatus ? 0 : 1
-                Layout.columnSpan: tileTextColumn.stackedStatus ? 2 : 1
-                Layout.fillWidth: true
+                id: tileStatus
+                objectName: "tileStatus"
+                x: tileTextColumn.stackedStatus ? 0 : tileTitle.x
+                y: tileTextColumn.topInset + tileTextColumn.titleHeight + tileTextColumn.statusGap
+                width: Math.max(0, parent.width - x)
                 text: tile.status
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
+                Accessible.ignored: true
                 font.family: controls.theme.fontFamily
                 font.variableAxes: controls.theme.fontAxes(Font.Normal)
                 font.pixelSize: controls.theme.typeScale.caption
@@ -2196,21 +2259,12 @@ Item {
                 text: "연결과 소리"
             }
 
-            GridLayout {
+            TileRow {
                 id: toggles
-                Layout.fillWidth: true
-                visible: controls.wifi !== null || controls.bluetooth !== null || controls.dnd !== null || controls.sound !== null || !!controls.stateModel.notify
-                         || controls.nightLight !== null
-                readonly property bool wideRadios: width >= 360
-                columns: width >= 240 ? 2 : 1
-                // Radios sharing a row get equal columns. Otherwise, with Do not
-                // disturb below, Wi-Fi took the row and pushed Bluetooth out of the panel.
-                uniformCellWidths: wideRadios
-                columnSpacing: 8
-                rowSpacing: 8
+                visible: controls.wifi !== null || controls.bluetooth !== null
+                paired: controls.wifi !== null && controls.bluetooth !== null
                 RadioTile {
                     id: wifiTile
-                    Layout.columnSpan: toggles.wideRadios ? 1 : toggles.columns
                     visible: controls.wifi !== null
                     action: "wifi"
                     drawerLabel: "저장된 Wi-Fi"
@@ -2221,7 +2275,6 @@ Item {
                 }
                 RadioTile {
                     id: bluetoothTile
-                    Layout.columnSpan: toggles.wideRadios ? 1 : toggles.columns
                     visible: controls.bluetooth !== null
                     action: "bluetooth"
                     drawerLabel: "페어링된 블루투스 기기"
@@ -2230,71 +2283,6 @@ Item {
                     status: !on ? "꺼짐" : !controls.btFresh || !controls.btSummary ? "켜짐"
                         : controls.btSummary.connected > 0 ? qsTr("%1개 연결됨").arg(controls.btSummary.connected)
                         : qsTr("켜짐 · 연결 안 됨")
-                }
-                ToggleTile {
-                    objectName: "dndToggle"
-                    // With the shell's own notifications this is a shell setting. Otherwise it is Plasma's.
-                    visible: !!controls.stateModel.notify || controls.dnd !== null
-                    text: "방해 금지"
-                    symbol: "moon"
-                    // Keep the pending manual/focus choice reversible, and
-                    // display the shared temporary period on every output.
-                    readonly property bool persistentOn: controls.stateModel.notify
-                        ? (controls.theme.editingOptions ? controls.theme.editingOptions.doNotDisturb === true
-                            : controls.theme.doNotDisturb === true) : controls.stateModel.quiet === true
-                    readonly property bool timedQuiet: !!controls.stateModel.notify
-                        && controls.stateModel.notify.temporaryQuietRemaining > 0
-                    on: persistentOn || timedQuiet
-                    status: persistentOn ? "알림 숨김" : timedQuiet
-                        ? controls.stateModel.notify.temporaryQuietRemaining + "분 남음" : "꺼짐"
-                    onClicked: {
-                        if (!controls.stateModel.notify) {
-                            controls.stateModel.runAction("dnd", on ? "off" : "on");
-                            return;
-                        }
-                        const wasTimed = timedQuiet;
-                        const wasPersistent = persistentOn;
-                        if (wasTimed) controls.stateModel.notify.stopTemporaryQuiet();
-                        if (wasPersistent || !wasTimed)
-                            controls.theme.setOption("doNotDisturb", !wasPersistent);
-                    }
-                }
-                ToggleTile {
-                    objectName: "muteToggle"
-                    visible: controls.sound !== null
-                    enabled: !controls.sinkSelectionBusy
-                    text: "음소거"
-                    symbol: "audio-volume-high"
-                    on: !!controls.sound && controls.sound.muted === true
-                    status: on ? "소리 꺼짐" : "꺼짐"
-                    onClicked: controls.stateModel.runAction("sound", "mute")
-                }
-                RowLayout {
-                    objectName: "nightLightRow"
-                    visible: controls.nightLight !== null
-                    Layout.columnSpan: toggles.wideRadios ? 1 : toggles.columns
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 1
-                    spacing: 4
-                    ToggleTile {
-                        id: nightLightTile
-                        objectName: "nightLightToggle"
-                        text: "야간 모드"
-                        symbol: "night-light"
-                        on: !!controls.nightLight && controls.nightLight.on === true
-                        status: controls.nightLight ? controls.nightLight.statusText : ""
-                        Accessible.description: controls.nightLight && controls.nightLight.supported !== true
-                            ? status + ". 누르면 야간 모드 설정을 엽니다" : status
-                        onClicked: controls.toggleNightLight()
-                    }
-                    ActionButton {
-                        objectName: "nightLightSettings"
-                        Layout.preferredWidth: 48
-                        Layout.fillHeight: true
-                        symbol: "settings"
-                        label: "야간 모드 설정"
-                        onClicked: controls.stateModel.openPage("nightlight")
-                    }
                 }
             }
 
@@ -2310,8 +2298,10 @@ Item {
                 readonly property bool loadFailed: radioOn && !entries && !!controls.stateModel.actionMessage
                 readonly property string module: isWifi ? "kcm_networkmanagement" : "kcm_bluetooth"
                 readonly property bool moduleReady: controls.modules.includes(module)
-                readonly property var savedWifiRows: Standalone.savedWifiFilter(isWifi ? entries : [], "")
-                readonly property var shownSavedWifiRows: Standalone.savedWifiFilter(savedWifiRows, page?.savedWifiField.text ?? "")
+                readonly property var savedWifiRows: rowsBuilt && isWifi ? Standalone.savedWifiFilter(entries, "") : []
+                readonly property string savedWifiSearch: page?.savedWifiField.text ?? ""
+                readonly property var shownSavedWifiRows: savedWifiSearch === "" ? savedWifiRows
+                    : Standalone.savedWifiFilter(savedWifiRows, savedWifiSearch)
                 function resetSavedWifiFilter() {
                     if (page) page.savedWifiField.clear();
                 }
@@ -2342,7 +2332,8 @@ Item {
                 property string btStateFilter: ""
                 readonly property bool btSearchActive: btSearch.trim() !== ""
                 readonly property string btSearch: page?.btField.text ?? ""
-                readonly property var shownBtRows: Standalone.btPairedRows(controls.btPaired, btStateFilter, btSearch)
+                readonly property var shownBtRows: rowsBuilt && !isWifi
+                    ? Standalone.btPairedRows(controls.btPaired, btStateFilter, btSearch) : []
                 readonly property var btStateChoices: [
                     {id:"",label: controls.btFresh && controls.btSummary ? qsTr("모든 기기 · %1개").arg(controls.btSummary.total) : qsTr("모든 기기")},
                     {id:"connected",label: controls.btFresh && controls.btSummary ? qsTr("연결됨 · %1개").arg(controls.btSummary.connected) : qsTr("연결됨")},
@@ -2743,7 +2734,6 @@ Item {
                                     plain: true
                                     text: controls.stateModel.wifiDisconnecting === targetId ? "해제 중…" : "연결 해제"
                                     label: entryRow.modelData.name + " Wi-Fi 연결 해제"
-                                    curve: Math.min(controls.cardRadius, 12)
                                     Layout.minimumWidth: implicitWidth
                                     property string pressedDisconnectId: ""
                                     onPressed: pressedDisconnectId = targetId
@@ -2767,7 +2757,6 @@ Item {
                                     symbol: "dismiss"
                                     text: ""
                                     label: (entryRow.modelData.name || entryRow.modelData.address) + " 기기 지우기"
-                                    curve: Math.min(controls.cardRadius, 12)
                                     Layout.preferredWidth: 48
                                     onClicked: controls.askForgetBtDevice(entryRow.modelData)
                                 }
@@ -2886,7 +2875,6 @@ Item {
                                 theme: controls.theme
                                 plain: true
                                 baseHeight: 52
-                                curve: 14
                                 text: controls.securePasswordVisible ? "숨김" : "보기"
                                 label: controls.securePasswordVisible ? "암호 숨기기" : "암호 보기"
                                 onClicked: controls.securePasswordVisible = !controls.securePasswordVisible
@@ -2915,7 +2903,6 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.preferredWidth: 1
                                 baseHeight: 48
-                                curve: 24
                                 plain: true
                                 text: "취소"
                                 label: "Wi-Fi 암호 입력 취소"
@@ -2928,7 +2915,6 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.preferredWidth: 1
                                 baseHeight: 48
-                                curve: 24
                                 accent: true
                                 text: controls.nearbyJoining !== "" ? "연결 중…" : "연결"
                                 label: (controls.secureJoinTarget ? controls.secureJoinTarget.name + " " : "") + "Wi-Fi에 연결"
@@ -2960,7 +2946,7 @@ Item {
                         visible: controls.btPairingShown && !!controls.btSession
                         Layout.fillWidth: true
                         implicitHeight: promptColumn.implicitHeight + 24
-                        radius: Math.min(controls.cardRadius, 16)
+                        radius: Math.min(controls.cardRadius, width / 2, height / 2)
                         color: controls.theme.card
                         Accessible.role: Accessible.AlertMessage
                         Accessible.name: promptText.text + (passkeyText.visible ? " " + passkeyText.text.split("").join(" ") : "")
@@ -3010,7 +2996,6 @@ Item {
                                     Layout.fillWidth: true
                                     Layout.preferredWidth: 1
                                     baseHeight: 48
-                                    curve: 24
                                     plain: true
                                     text: "취소"
                                     label: "블루투스 페어링 취소"
@@ -3024,7 +3009,6 @@ Item {
                                     Layout.fillWidth: true
                                     Layout.preferredWidth: 1
                                     baseHeight: 48
-                                    curve: 24
                                     strong: true
                                     text: "같은 숫자예요"
                                     label: "두 기기의 숫자가 같음, 페어링 확인"
@@ -3038,7 +3022,7 @@ Item {
                         visible: controls.btPairingShown && controls.btForgetAddress !== "" && !controls.btSession
                         Layout.fillWidth: true
                         implicitHeight: forgetColumn.implicitHeight + 24
-                        radius: Math.min(controls.cardRadius, 16)
+                        radius: Math.min(controls.cardRadius, width / 2, height / 2)
                         color: controls.theme.card
                         Accessible.role: Accessible.AlertMessage
                         Accessible.name: forgetText.text
@@ -3070,7 +3054,6 @@ Item {
                                     Layout.fillWidth: true
                                     Layout.preferredWidth: 1
                                     baseHeight: 48
-                                    curve: 24
                                     plain: true
                                     text: "취소"
                                     label: "기기 지우기 취소"
@@ -3082,7 +3065,6 @@ Item {
                                     Layout.fillWidth: true
                                     Layout.preferredWidth: 1
                                     baseHeight: 48
-                                    curve: 24
                                     strong: true
                                     text: "기기 지우기"
                                     label: controls.btForgetName + " 기기 지우기 확인"
@@ -3203,7 +3185,7 @@ Item {
                     Layout.fillWidth: true
                     visible: controls.micAvailable && controls.micLevel >= 0
                     enabled: !controls.sourceSelectionBusy
-                    adaptiveLabel: true
+                    adaptiveLabel: levels.width < 360
                     label: "마이크 음량"
                     symbol: "audio-input-microphone"
                     level: Math.max(0, controls.micLevel)
@@ -3212,12 +3194,41 @@ Item {
                             controls.stateModel.runAction("mic-volume", String(level));
                     }
                 }
-                GridLayout {
-                    Layout.fillWidth: true
-                    columns: width >= 240 ? 2 : 1
-                    columnSpacing: 6
-                    rowSpacing: 6
-                    visible: controls.micAvailable || controls.hasOutputs
+                TileRow {
+                    visible: controls.sound !== null || controls.micAvailable
+                    paired: controls.sound !== null && controls.micAvailable
+                    split: false
+                    ToggleTile {
+                        objectName: "muteToggle"
+                        visible: controls.sound !== null
+                        enabled: !controls.sinkSelectionBusy
+                        text: qsTr("음소거")
+                        symbol: on ? "audio-volume-muted" : "audio-volume-high"
+                        on: !!controls.sound && controls.sound.muted === true
+                        status: on ? qsTr("소리 꺼짐") : qsTr("소리 켜짐")
+                        onClicked: controls.stateModel.runAction("sound", "mute")
+                    }
+                    ToggleTile {
+                        objectName: "micToggle"
+                        visible: controls.micAvailable
+                        enabled: !controls.sourceSelectionBusy
+                        text: on ? qsTr("마이크 음소거") : qsTr("마이크 켜짐")
+                        title: qsTr("마이크")
+                        symbol: "audio-input-microphone"
+                        on: controls.micMuted
+                        status: on ? qsTr("음소거") : qsTr("켜짐")
+                        Accessible.description: on ? qsTr("누르면 마이크를 켭니다.") : qsTr("누르면 마이크를 음소거합니다.")
+                        onClicked: {
+                            if (controls.liveMic) controls.microphoneState.toggleMic();
+                            else controls.stateModel.runAction("mic", "toggle");
+                        }
+                    }
+                }
+                SectionDivider { visible: controls.hasOutputs || controls.sourceChoices.length > 0 }
+                TileRow {
+                    visible: controls.hasOutputs || controls.sourceChoices.length > 0
+                    paired: controls.hasOutputs && controls.sourceChoices.length > 0
+                    split: false
                     ShortcutTile {
                         id: outputPicker
                         plain: true
@@ -3238,21 +3249,21 @@ Item {
                         onVisibleChanged: if (!visible) expanded = false
                     }
                     ShortcutTile {
-                        objectName: "micToggle"
+                        id: sourcePicker
+                        objectName: "audioInputPicker"
+                        visible: controls.sourceChoices.length > 0
+                        text: "소리 입력"
                         plain: true
-                        visible: controls.micAvailable
-                        enabled: !controls.sourceSelectionBusy
-                        text: controls.micMuted ? "마이크 음소거" : "마이크 켜짐"
-                        Accessible.description: controls.micMuted ? "누르면 마이크를 켭니다." : "누르면 마이크를 음소거합니다."
-                        Accessible.role: Accessible.CheckBox
-                        Accessible.checkable: true
-                        Accessible.checked: controls.micMuted
-                        Accessible.onToggleAction: if (visible) click()
-                        accent: controls.micMuted
+                        hasChevron: true
+                        Component.onCompleted: A11y.bindDisclosure(Accessible, () => sourcePicker.expanded)
+                        note: controls.sourceName(controls.activeSource) || "기본 입력 미확인"
+                        Accessible.name: "소리 입력 선택"
+                        Accessible.description: note + (controls.sourceSelectionBusy ? " · 입력 전환 중" : "")
                         onClicked: {
-                            if (controls.liveMic) controls.microphoneState.toggleMic();
-                            else controls.stateModel.runAction("mic", "toggle");
+                            expanded = !expanded;
+                            if (expanded) outputPicker.expanded = false;
                         }
+                        onVisibleChanged: if (!visible) expanded = false
                     }
                 }
                 DrawerMessage {
@@ -3261,7 +3272,7 @@ Item {
                     text: controls.sinkSelectionMessage
                     Accessible.role: Accessible.StaticText
                 }
-                Reveal {
+                LazyReveal {
                     id: audioOutputDrawer
                     objectName: "audioOutputDrawer"
                     expanded: outputPicker.expanded
@@ -3315,53 +3326,7 @@ Item {
                         }
                     }
                 }
-                // Output and input devices and per-app volume, read straight from
-                // PipeWire. The panel and its node bindings exist only while open.
-                SectionDivider { visible: audioDevicesToggle.visible }
-                DisclosureRow {
-                    id: audioDevicesToggle
-                    objectName: "audioDevicesToggle"
-                    visible: controls.micAvailable || controls.hasOutputs
-                    plain: true
-                    symbol: "speaker"
-                    text: "장치 · 앱 음량"
-                    label: controls.audioDevicesExpanded ? "소리 장치와 앱 음량 접기" : "소리 장치와 앱 음량 열기"
-                    expanded: controls.audioDevicesExpanded
-                    onClicked: controls.audioDevicesExpanded = !controls.audioDevicesExpanded
-                }
-                Reveal {
-                    id: audioDevicesSection
-                    objectName: "audioDevicesSection"
-                    expanded: controls.audioDevicesExpanded && audioDevicesToggle.visible
-                    opener: () => { controls.audioDevicesExpanded = true; }
-                    Loader {
-                        objectName: "audioDevicesLoader"
-                        Layout.fillWidth: true
-                        active: audioDevicesSection.visible && controls.visible
-                        sourceComponent: AudioDevicePanel {
-                            theme: controls.theme
-                            fallbackFocus: audioDevicesToggle
-                            microphoneTestRequested: controls.visible && controls.audioDevicesExpanded && audioDevicesToggle.visible
-                        }
-                    }
-                }
-                DisclosureRow {
-                    id: sourcePicker
-                    objectName: "audioInputPicker"
-                    visible: controls.sourceChoices.length > 0
-                    text: "소리 입력"
-                    plain: true
-                    symbol: "audio-input-microphone"
-                    note: controls.sourceName(controls.activeSource) || "기본 입력 미확인"
-                    Accessible.name: "소리 입력 선택"
-                    Accessible.description: note + (controls.sourceSelectionBusy ? " · 입력 전환 중" : "")
-                    onClicked: {
-                        expanded = !expanded;
-                        if (expanded) outputPicker.expanded = false;
-                    }
-                    onVisibleChanged: if (!visible) expanded = false
-                }
-                Reveal {
+                LazyReveal {
                     objectName: "audioInputDrawer"
                     expanded: sourcePicker.expanded
                     Group {
@@ -3400,28 +3365,34 @@ Item {
                         }
                     }
                 }
-            }
-
-            // This is independent of the Wi-Fi tile: wired and virtual
-            // interfaces are visible even without a wireless adapter.
-            AcrylicSection {
+                // Output and input devices and per-app volume, read straight from
+                // PipeWire. The panel and its node bindings exist only while open.
+                SectionDivider { visible: audioDevicesToggle.visible }
                 DisclosureRow {
-                    id: networkInfoToggle
-                    objectName: "networkInfoToggle"
-                    text: qsTr("네트워크 정보")
-                    label: controls.networkInfoExpanded ? qsTr("네트워크 정보 접기") : qsTr("네트워크 정보 열기")
-                    symbol: "configure"
+                    id: audioDevicesToggle
+                    objectName: "audioDevicesToggle"
+                    visible: controls.micAvailable || controls.hasOutputs
                     plain: true
-                    expanded: controls.networkInfoExpanded
-                    onClicked: controls.networkInfoExpanded = !controls.networkInfoExpanded
+                    symbol: "speaker"
+                    text: "장치 · 앱 음량"
+                    label: controls.audioDevicesExpanded ? "소리 장치와 앱 음량 접기" : "소리 장치와 앱 음량 열기"
+                    expanded: controls.audioDevicesExpanded
+                    onClicked: controls.audioDevicesExpanded = !controls.audioDevicesExpanded
                 }
-                LazyReveal {
-                    expanded: controls.networkInfoExpanded
-                    opener: () => { controls.networkInfoExpanded = true; }
-                    NetworkInfoCard {
-                        objectName: "networkInfoCard"
-                        theme: controls.theme
-                        requested: controls.visible && controls.networkInfoExpanded
+                Reveal {
+                    id: audioDevicesSection
+                    objectName: "audioDevicesSection"
+                    expanded: controls.audioDevicesExpanded && audioDevicesToggle.visible
+                    opener: () => { controls.audioDevicesExpanded = true; }
+                    Loader {
+                        objectName: "audioDevicesLoader"
+                        Layout.fillWidth: true
+                        active: audioDevicesSection.visible && controls.visible
+                        sourceComponent: AudioDevicePanel {
+                            theme: controls.theme
+                            fallbackFocus: audioDevicesToggle
+                            microphoneTestRequested: controls.visible && controls.audioDevicesExpanded && audioDevicesToggle.visible
+                        }
                     }
                 }
             }
@@ -3431,12 +3402,74 @@ Item {
                 objectName: "nowHeader"
                 text: "지금"
             }
+            TileRow {
+                id: quietModes
+                readonly property bool hasQuiet: !!controls.stateModel.notify || controls.dnd !== null
+                visible: hasQuiet || controls.nightLight !== null
+                paired: hasQuiet && controls.nightLight !== null
+                ToggleTile {
+                    objectName: "dndToggle"
+                    // With the shell's own notifications this is a shell setting. Otherwise it is Plasma's.
+                    visible: quietModes.hasQuiet
+                    text: "방해 금지"
+                    symbol: "moon"
+                    // Keep the pending manual/focus choice reversible, and
+                    // display the shared temporary period on every output.
+                    readonly property bool persistentOn: controls.stateModel.notify
+                        ? (controls.theme.editingOptions ? controls.theme.editingOptions.doNotDisturb === true
+                            : controls.theme.doNotDisturb === true) : controls.stateModel.quiet === true
+                    readonly property bool timedQuiet: !!controls.stateModel.notify
+                        && controls.stateModel.notify.temporaryQuietRemaining > 0
+                    on: persistentOn || timedQuiet
+                    status: persistentOn ? "알림 숨김" : timedQuiet
+                        ? controls.stateModel.notify.temporaryQuietRemaining + "분 남음" : "꺼짐"
+                    onClicked: {
+                        if (!controls.stateModel.notify) {
+                            controls.stateModel.runAction("dnd", on ? "off" : "on");
+                            return;
+                        }
+                        const wasTimed = timedQuiet;
+                        const wasPersistent = persistentOn;
+                        if (wasTimed) controls.stateModel.notify.stopTemporaryQuiet();
+                        if (wasPersistent || !wasTimed)
+                            controls.theme.setOption("doNotDisturb", !wasPersistent);
+                    }
+                }
+                RowLayout {
+                    objectName: "nightLightRow"
+                    visible: controls.nightLight !== null
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    spacing: Design.spacing[0]
+                    ToggleTile {
+                        id: nightLightTile
+                        split: true
+                        objectName: "nightLightToggle"
+                        text: "야간 모드"
+                        symbol: "night-light"
+                        on: !!controls.nightLight && controls.nightLight.on === true
+                        status: controls.nightLight ? controls.nightLight.statusText : ""
+                        Accessible.description: controls.nightLight && controls.nightLight.supported !== true
+                            ? status + ". 누르면 야간 모드 설정을 엽니다" : status
+                        onClicked: controls.toggleNightLight()
+                    }
+                    TileDetail {
+                        objectName: "nightLightSettings"
+                        symbol: "settings"
+                        label: "야간 모드 설정"
+                        onClicked: controls.stateModel.openPage("nightlight")
+                    }
+                }
+            }
 
             Loader {
                 id: media
                 objectName: "controlMediaLoader"
                 Layout.fillWidth: true
-                visible: status === Loader.Ready && item.present === true
+                // The shared player model already observes MPRIS. A host without
+                // one still needs the card's own observer to discover players.
+                active: controls.stateModel.standaloneMode !== true || controls.stateModel.shellMedia?.present !== false
+                visible: status === Loader.Ready && item?.present === true
                 Component.onCompleted: setSource(Qt.resolvedUrl("MediaCard.qml"), {theme: controls.theme})
                 Binding {
                     target: media.item
@@ -3500,10 +3533,14 @@ Item {
                             ? "자체 화면 · 최대 60초 · 소리 없음" : "최대 30분 · 약 2 GiB까지 녹화합니다."
                         visible: !!controls.recording && !controls.recording.busy
                     }
-                    RecordingResults {
-                        theme: controls.theme
-                        recording: controls.recording
+                    Loader {
                         Layout.fillWidth: true
+                        active: (controls.recording?.recentRecordings?.length ?? 0) > 0
+                        visible: active
+                        sourceComponent: RecordingResults {
+                            theme: controls.theme
+                            recording: controls.recording
+                        }
                     }
                 }
             }
@@ -3524,7 +3561,9 @@ Item {
                     // A start from the choices keeps keyboard focus on the card.
                     const focusInside = timerStartRow.activeFocus || timerOptions.holds(controls.Window.window?.activeFocusItem);
                     optionsOpen = false;
-                    if (focusInside && counting) Qt.callLater(() => timerPause.forceActiveFocus(Qt.TabFocusReason));
+                    if (focusInside && counting) Qt.callLater(() => {
+                        if (counting && timerActions.item) timerActions.item.pauseButton.forceActiveFocus(Qt.TabFocusReason);
+                    });
                 }
                 Layout.fillWidth: true
                 implicitHeight: timerLayout.implicitHeight + (idle ? 8 : 24)
@@ -3734,83 +3773,86 @@ Item {
                         }
                     }
                     // Actions wrap on narrow sheets instead of squeezing the time label.
-                    Flow {
-                        visible: !timerCard.idle
-                        Layout.fillWidth: true
-                        spacing: 6
-                        enabled: !!timerCard.timer
-                        TimerChip {
-                            id: timerPause
-                            objectName: "timerPause"
-                            visible: timerCard.counting
-                            strong: true
-                            symbol: timerCard.timer && timerCard.timer.paused ? "play" : "pause"
-                            text: timerCard.timer && timerCard.timer.paused ? "재개" : "일시 정지"
-                            label: "타이머 " + text
-                            onClicked: timerCard.timer.togglePause()
-                        }
-                        TimerChip {
-                            objectName: "timerResetPaused"
-                            visible: timerCard.counting && timerCard.timer.paused
-                            enabled: visible && timerCard.timer.canResetPaused === true
-                            plain: true
-                            text: qsTr("시간 초기화")
-                            label: qsTr("일시 정지한 타이머를 전체 설정 시간으로 초기화")
-                            onClicked: {
-                                if (activeFocus) timerPause.forceActiveFocus(Qt.TabFocusReason);
-                                timerCard.timer.resetPaused();
+                    FirstUseLoader {
+                        id: timerActions
+                        requested: !timerCard.idle
+                        sourceComponent: Flow {
+                            readonly property alias pauseButton: timerPause
+                            spacing: 6
+                            enabled: !!timerCard.timer
+                            TimerChip {
+                                id: timerPause
+                                objectName: "timerPause"
+                                visible: timerCard.counting
+                                strong: true
+                                symbol: timerCard.timer && timerCard.timer.paused ? "play" : "pause"
+                                text: timerCard.timer && timerCard.timer.paused ? "재개" : "일시 정지"
+                                label: "타이머 " + text
+                                onClicked: timerCard.timer.togglePause()
                             }
-                        }
-                        TimerChip {
-                            objectName: "timerSubtractMinute"
-                            visible: timerCard.counting
-                            enabled: visible && timerCard.timer.canSubtractMinute === true
-                            plain: true
-                            text: "−1분"
-                            label: "타이머 1분 빼기"
-                            disabledReason: "남은 시간이 1분 이하면 줄일 수 없습니다."
-                            onClicked: timerCard.timer.subtractMinute()
-                        }
-                        TimerChip {
-                            objectName: "timerAddMinute"
-                            visible: timerCard.counting
-                            enabled: visible && timerCard.timer.total < 180 * 60
-                            plain: true
-                            accent: true
-                            text: "+1분"
-                            label: "타이머 1분 더하기"
-                            onClicked: timerCard.timer.add(1)
-                        }
-                        TimerChip {
-                            objectName: "timerCancel"
-                            symbol: "window-close"
-                            text: timerCard.finished ? "확인" : "취소"
-                            label: timerCard.finished ? "타이머 완료 확인" : "타이머 취소"
-                            onClicked: timerCard.timer.cancel()
-                        }
-                        TimerChip {
-                            id: repeatTimer
-                            objectName: "timerRepeat"
-                            visible: timerCard.finished && timerCard.timer.canRepeat === true
-                            strong: true
-                            text: visible ? controls.clock(timerCard.timer.total) + " 다시" : "다시"
-                            label: visible ? controls.clock(timerCard.timer.total) + " 타이머 다시 시작" : "타이머 다시 시작"
-                            onClicked: {
-                                const restoreFocus = activeFocus;
-                                if (timerCard.timer.repeatCompleted() && restoreFocus)
-                                    Qt.callLater(() => {
-                                        if (timerCard.counting && timerPause.visible && timerPause.enabled)
-                                            timerPause.forceActiveFocus(Qt.TabFocusReason);
-                                    });
+                            TimerChip {
+                                objectName: "timerResetPaused"
+                                visible: timerCard.counting && timerCard.timer.paused
+                                enabled: visible && timerCard.timer.canResetPaused === true
+                                plain: true
+                                text: qsTr("시간 초기화")
+                                label: qsTr("일시 정지한 타이머를 전체 설정 시간으로 초기화")
+                                onClicked: {
+                                    if (activeFocus) timerPause.forceActiveFocus(Qt.TabFocusReason);
+                                    timerCard.timer.resetPaused();
+                                }
                             }
-                        }
-                        TimerChip {
-                            objectName: "breakNext"
-                            visible: timerCard.finished
-                            plain: true
-                            text: "휴식 " + controls.theme.breakMinutes + "분"
-                            label: text + " 시작"
-                            onClicked: timerCard.timer.startBreak()
+                            TimerChip {
+                                objectName: "timerSubtractMinute"
+                                visible: timerCard.counting
+                                enabled: visible && timerCard.timer.canSubtractMinute === true
+                                plain: true
+                                text: "−1분"
+                                label: "타이머 1분 빼기"
+                                disabledReason: "남은 시간이 1분 이하면 줄일 수 없습니다."
+                                onClicked: timerCard.timer.subtractMinute()
+                            }
+                            TimerChip {
+                                objectName: "timerAddMinute"
+                                visible: timerCard.counting
+                                enabled: visible && timerCard.timer.total < 180 * 60
+                                plain: true
+                                accent: true
+                                text: "+1분"
+                                label: "타이머 1분 더하기"
+                                onClicked: timerCard.timer.add(1)
+                            }
+                            TimerChip {
+                                objectName: "timerCancel"
+                                symbol: "window-close"
+                                text: timerCard.finished ? "확인" : "취소"
+                                label: timerCard.finished ? "타이머 완료 확인" : "타이머 취소"
+                                onClicked: timerCard.timer.cancel()
+                            }
+                            TimerChip {
+                                id: repeatTimer
+                                objectName: "timerRepeat"
+                                visible: timerCard.finished && timerCard.timer.canRepeat === true
+                                strong: true
+                                text: visible ? controls.clock(timerCard.timer.total) + " 다시" : "다시"
+                                label: visible ? controls.clock(timerCard.timer.total) + " 타이머 다시 시작" : "타이머 다시 시작"
+                                onClicked: {
+                                    const restoreFocus = activeFocus;
+                                    if (timerCard.timer.repeatCompleted() && restoreFocus)
+                                        Qt.callLater(() => {
+                                            if (timerCard.counting && timerPause.visible && timerPause.enabled)
+                                                timerPause.forceActiveFocus(Qt.TabFocusReason);
+                                        });
+                                }
+                            }
+                            TimerChip {
+                                objectName: "breakNext"
+                                visible: timerCard.finished
+                                plain: true
+                                text: "휴식 " + controls.theme.breakMinutes + "분"
+                                label: text + " 시작"
+                                onClicked: timerCard.timer.startBreak()
+                            }
                         }
                     }
                 }
@@ -3909,10 +3951,14 @@ Item {
                             onChosen: value => controls.choosePower(value)
                         }
                     }
-                    PowerPolicyCard {
-                        theme: controls.theme
-                        policy: controls.powerPolicy
-                        visible: controls.powerPolicy !== null
+                    Loader {
+                        Layout.fillWidth: true
+                        active: controls.powerPolicy !== null
+                        visible: active
+                        sourceComponent: PowerPolicyCard {
+                            theme: controls.theme
+                            policy: controls.powerPolicy
+                        }
                     }
                     ToolLabel {
                         objectName: "powerModeStatus"
@@ -3953,28 +3999,30 @@ Item {
                                 color: controls.theme.secondary
                             }
                         }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 4
-                            Repeater {
-                                model: [[15, "15분"], [30, "30분"], [60, "1시간"]]
-                                ChoiceChip {
-                                    required property var modelData
-                                    objectName: "keepAwake-" + modelData[0]
-                                    text: modelData[1]
-                                    label: "화면 " + modelData[1] + " 켜 두기"
-                                    selected: controls.keepAwakeActive && controls.keepAwakeMinutes === modelData[0]
-                                    enabled: controls.keepAwakeAllowed && (!controls.keepAwakeActive || selected)
-                                    onClicked: if (!selected) controls.startKeepAwake(modelData[0])
+                        FirstUseLoader {
+                            requested: controls.keepAwakeAvailable
+                            sourceComponent: RowLayout {
+                                spacing: 4
+                                Repeater {
+                                    model: [[15, "15분"], [30, "30분"], [60, "1시간"]]
+                                    ChoiceChip {
+                                        required property var modelData
+                                        objectName: "keepAwake-" + modelData[0]
+                                        text: modelData[1]
+                                        label: "화면 " + modelData[1] + " 켜 두기"
+                                        selected: controls.keepAwakeActive && controls.keepAwakeMinutes === modelData[0]
+                                        enabled: controls.keepAwakeAllowed && (!controls.keepAwakeActive || selected)
+                                        onClicked: if (!selected) controls.startKeepAwake(modelData[0])
+                                    }
                                 }
-                            }
-                            ChoiceChip {
-                                objectName: "keepAwakeOff"
-                                text: "끄기"
-                                label: "화면 켜 두기 끄기"
-                                selected: !controls.keepAwakeActive
-                                enabled: controls.keepAwakeStoppable
-                                onClicked: controls.stopKeepAwake()
+                                ChoiceChip {
+                                    objectName: "keepAwakeOff"
+                                    text: "끄기"
+                                    label: "화면 켜 두기 끄기"
+                                    selected: !controls.keepAwakeActive
+                                    enabled: controls.keepAwakeStoppable
+                                    onClicked: controls.stopKeepAwake()
+                                }
                             }
                         }
                     }
@@ -3997,76 +4045,79 @@ Item {
                     onClicked: controls.editingShortcuts = !controls.editingShortcuts
                 }
             }
-            Reveal {
+            LazyReveal {
                 id: shortcutEditor
                 objectName: "shortcutEditor"
                 expanded: controls.editingShortcuts
                 opener: () => { controls.editingShortcuts = true; }
-                Text {
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                    font.family: controls.theme.fontFamily
-                    font.pixelSize: controls.theme.typeScale.caption
-                    color: controls.theme.secondary
-                    text: "표시된 항목 중 처음 6개가 바로 가기에 표시됩니다. 모양 바꾸기와 쓰는 법은 항상 표시됩니다."
-                }
-                Repeater {
-                    model: shortcutEditor.visible ? controls.shortcutOrder : []
-                    GridLayout {
-                        id: editRow
-                        required property string modelData
-                        required property int index
-                        readonly property string title: controls.shortcutInfo[modelData][1]
+                ColumnLayout {
+                    spacing: 8
+                    Text {
                         Layout.fillWidth: true
-                        columns: width >= 340 ? 4 : 2
-                        rowSpacing: 0
-                        columnSpacing: 4
-                        Text {
+                        wrapMode: Text.Wrap
+                        font.family: controls.theme.fontFamily
+                        font.pixelSize: controls.theme.typeScale.caption
+                        color: controls.theme.secondary
+                        text: "표시된 항목 중 처음 6개가 바로 가기에 표시됩니다. 모양 바꾸기와 쓰는 법은 항상 표시됩니다."
+                    }
+                    Repeater {
+                        model: shortcutEditor.visible ? controls.shortcutOrder : []
+                        GridLayout {
+                            id: editRow
+                            required property string modelData
+                            required property int index
+                            readonly property string title: controls.shortcutInfo[modelData][1]
                             Layout.fillWidth: true
-                            text: editRow.title
-                            font.family: controls.theme.fontFamily
-                            font.pixelSize: controls.theme.typeScale.control
-                            color: controls.theme.ink
-                            elide: Text.ElideRight
-                        }
-                        ActionButton {
-                            objectName: "visibility_" + editRow.modelData
-                            enabled: !controls.lockedShortcut(editRow.modelData)
-                            plain: true
-                            text: !enabled ? "항상 표시" : controls.hiddenShortcuts.includes(editRow.modelData) ? "숨김" : "표시"
-                            label: editRow.title + " " + text
-                            Accessible.checkable: true
-                            Accessible.checked: !enabled || !controls.hiddenShortcuts.includes(editRow.modelData)
-                            onClicked: {
-                                const key = editRow.modelData;
-                                const hidden = controls.hiddenShortcuts;
-                                controls.theme.setOption("controlCenterHidden", hidden.includes(key)
-                                    ? hidden.filter(id => id !== key) : hidden.concat(key));
+                            columns: width >= 340 ? 4 : 2
+                            rowSpacing: 0
+                            columnSpacing: 4
+                            Text {
+                                Layout.fillWidth: true
+                                text: editRow.title
+                                font.family: controls.theme.fontFamily
+                                font.pixelSize: controls.theme.typeScale.control
+                                color: controls.theme.ink
+                                elide: Text.ElideRight
+                            }
+                            ActionButton {
+                                objectName: "visibility_" + editRow.modelData
+                                enabled: !controls.lockedShortcut(editRow.modelData)
+                                plain: true
+                                text: !enabled ? "항상 표시" : controls.hiddenShortcuts.includes(editRow.modelData) ? "숨김" : "표시"
+                                label: editRow.title + " " + text
+                                Accessible.checkable: true
+                                Accessible.checked: !enabled || !controls.hiddenShortcuts.includes(editRow.modelData)
+                                onClicked: {
+                                    const key = editRow.modelData;
+                                    const hidden = controls.hiddenShortcuts;
+                                    controls.theme.setOption("controlCenterHidden", hidden.includes(key)
+                                        ? hidden.filter(id => id !== key) : hidden.concat(key));
+                                }
+                            }
+                            ActionButton {
+                                objectName: "earlier_" + editRow.modelData
+                                Layout.fillWidth: true
+                                text: "앞으로"
+                                label: editRow.title + " 앞으로"
+                                enabled: editRow.index > 0
+                                onClicked: controls.moveShortcut(editRow.modelData, -1, visualFocus)
+                            }
+                            ActionButton {
+                                objectName: "later_" + editRow.modelData
+                                Layout.fillWidth: true
+                                text: "뒤로"
+                                label: editRow.title + " 뒤로"
+                                enabled: editRow.index < controls.shortcutOrder.length - 1
+                                onClicked: controls.moveShortcut(editRow.modelData, 1, visualFocus)
                             }
                         }
-                        ActionButton {
-                            objectName: "earlier_" + editRow.modelData
-                            Layout.fillWidth: true
-                            text: "앞으로"
-                            label: editRow.title + " 앞으로"
-                            enabled: editRow.index > 0
-                            onClicked: controls.moveShortcut(editRow.modelData, -1, visualFocus)
-                        }
-                        ActionButton {
-                            objectName: "later_" + editRow.modelData
-                            Layout.fillWidth: true
-                            text: "뒤로"
-                            label: editRow.title + " 뒤로"
-                            enabled: editRow.index < controls.shortcutOrder.length - 1
-                            onClicked: controls.moveShortcut(editRow.modelData, 1, visualFocus)
-                        }
                     }
-                }
-                ActionButton {
-                    objectName: "resetShortcuts"
-                    Layout.fillWidth: true
-                    text: "기본값 복원"
-                    onClicked: controls.theme.setOptions({controlCenterShortcuts: SettingsSchema.defaultShortcuts.slice(), controlCenterHidden: []})
+                    ActionButton {
+                        objectName: "resetShortcuts"
+                        Layout.fillWidth: true
+                        text: "기본값 복원"
+                        onClicked: controls.theme.setOptions({controlCenterShortcuts: SettingsSchema.defaultShortcuts.slice(), controlCenterHidden: []})
+                    }
                 }
             }
             ShortcutGrid {
@@ -4102,18 +4153,11 @@ Item {
                 expanded: controls.moreExpanded
                 opener: () => { controls.moreExpanded = true; }
                 onSettled: sessionCard.scrollIntoView()
-                Loader {
+                FirstUseLoader {
                     id: secondaryGrid
                     readonly property bool deferredDisclosure: true
-                    property bool built: false
-                    function build() { built = true; }
-                    Layout.fillWidth: true
-                    active: built
-                    Connections {
-                        target: moreSection
-                        function onExpandedChanged() { if (moreSection.expanded) secondaryGrid.build(); }
-                    }
-                    Component.onCompleted: if (moreSection.expanded) build()
+                    requested: moreSection.expanded
+                    visible: active
                     sourceComponent: ShortcutGrid {
                         objectName: "secondaryShortcuts"
                         keys: controls.visibleShortcuts.slice(6)
@@ -4562,6 +4606,28 @@ Item {
                     objectName: "magnifierCard"
                     theme: controls.theme
                     requested: controls.visible && controls.magnifierExpanded && magnifierToggle.visible
+                }
+            }
+
+            // This is independent of the Wi-Fi tile: wired and virtual
+            // interfaces are visible even without a wireless adapter.
+            DisclosureRow {
+                id: networkInfoToggle
+                objectName: "networkInfoToggle"
+                text: qsTr("네트워크 정보")
+                label: controls.networkInfoExpanded ? qsTr("네트워크 정보 접기") : qsTr("네트워크 정보 열기")
+                symbol: "configure"
+                filled: false
+                expanded: controls.networkInfoExpanded
+                onClicked: controls.networkInfoExpanded = !controls.networkInfoExpanded
+            }
+            LazyReveal {
+                expanded: controls.networkInfoExpanded
+                opener: () => { controls.networkInfoExpanded = true; }
+                NetworkInfoCard {
+                    objectName: "networkInfoCard"
+                    theme: controls.theme
+                    requested: controls.visible && controls.networkInfoExpanded
                 }
             }
 
@@ -5556,13 +5622,13 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         visible: controls.sessionActions.length > 0
-        radius: 14
+        radius: Math.min(controls.cardRadius, width / 2, height / 2)
         color: Qt.rgba(controls.theme.card.r, controls.theme.card.g, controls.theme.card.b,
             controls.theme.reduceTransparency === true || controls.theme.highContrast === true ? 1 : 0.84)
         border.width: controls.theme.highContrast === true ? 2 : 1
         border.color: controls.theme.highContrast === true ? controls.theme.ink
             : Qt.rgba(controls.theme.ink.r, controls.theme.ink.g, controls.theme.ink.b, 0.10)
-        SpecularEdge { }
+        SpecularEdge { corner: sessionFooter.radius }
         readonly property alias transition: sessionExchange
         readonly property real confirmReveal: sessionExchange.progress
         readonly property real confirmEffect: sessionExchange.effect
@@ -5601,15 +5667,22 @@ Item {
                 },
                 Translate { y: motion.spatial ? sessionFooter.confirmReveal * Math.min(24, 2 * motion.travel) : 0 }
             ]
-            RowLayout {
+            GridLayout {
                 id: sessionRowContent
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.margins: 8
-                spacing: 4
+                columnSpacing: Design.spacing[0]
+                rowSpacing: Design.spacing[1]
+                uniformCellWidths: true
+                // Fit the widest Korean caption as well as the actual button.
+                readonly property real cellWidth: Math.max(Design.touchTarget, Math.ceil(4.5 * controls.theme.typeScale.caption))
+                readonly property int count: controls.sessionActions.length
+                readonly property bool wrapActions: count > 3 && width < count * cellWidth + (count - 1) * columnSpacing
+                columns: wrapActions ? Math.ceil(count / 2) : Math.max(1, count)
                 Repeater {
-                    model: [["lock", "잠금", "lock"], ["suspend", "절전", "power"], ["logout", "로그아웃", "logout"],
+                    model: [["lock", "잠금", "lock"], ["suspend", "절전", "moon"], ["logout", "로그아웃", "logout"],
                             ["reboot", "다시 시작", "restart"], [controls.stateModel.standaloneMode === true ? "poweroff" : "shutdown", "종료", "power"]]
                     Item {
                         id: leave
@@ -5617,6 +5690,7 @@ Item {
                         visible: controls.sessionActions.includes(modelData[0])
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
+                        Layout.minimumWidth: Design.touchTarget
                         implicitHeight: leaveColumn.implicitHeight
                         ColumnLayout {
                             id: leaveColumn
@@ -5628,7 +5702,7 @@ Item {
                                 Layout.alignment: Qt.AlignHCenter
                                 Layout.preferredWidth: 48
                                 Layout.preferredHeight: 48
-                                curve: 10
+                                curve: height / 2
                                 symbol: leave.modelData[2]
                                 label: leave.modelData[1]
                                 onClicked: {
@@ -5664,7 +5738,7 @@ Item {
             visible: sessionExchange.confirmationVisible
             enabled: controls.confirming
             Accessible.ignored: !controls.confirming
-            radius: 14
+            radius: sessionFooter.radius
             color: controls.theme.card
             opacity: motion.fade ? Math.max(0, Math.min(1, sessionFooter.confirmEffect)) : 1
             Accessible.role: Accessible.AlertMessage
@@ -5700,36 +5774,38 @@ Item {
                     font.variableAxes: controls.theme.fontAxes(Font.Normal)
                     font.pixelSize: controls.theme.typeScale.control
                 }
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-                    enabled: controls.confirming
-                    TouchButton {
-                        id: sessionCancel
-                        objectName: "cancelStandalone" + controls.confirmSuffix
-                        theme: controls.theme
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        baseHeight: 48
-                        curve: 10
-                        plain: true
-                        text: "취소"
-                        label: controls.confirmLabel + " 취소"
-                        onClicked: controls.closeSessionConfirmation(true)
-                    }
-                    TouchButton {
-                        id: sessionConfirm
-                        objectName: "confirmStandalone" + controls.confirmSuffix
-                        theme: controls.theme
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        baseHeight: 48
-                        curve: 10
-                        strong: true
-                        text: controls.confirmLabel
-                        label: controls.confirmLabel + " 확인"
-                        enabled: controls.sessionActions.includes(controls.confirmKind)
-                        onClicked: controls.confirmSessionAction()
+                FirstUseLoader {
+                    id: confirmActions
+                    requested: controls.confirming
+                    visible: active
+                    sourceComponent: RowLayout {
+                        readonly property alias cancelButton: sessionCancel
+                        spacing: 8
+                        enabled: controls.confirming
+                        TouchButton {
+                            id: sessionCancel
+                            objectName: "cancelStandalone" + controls.confirmSuffix
+                            theme: controls.theme
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            baseHeight: 48
+                            plain: true
+                            text: "취소"
+                            label: controls.confirmLabel + " 취소"
+                            onClicked: controls.closeSessionConfirmation(true)
+                        }
+                        TouchButton {
+                            objectName: "confirmStandalone" + controls.confirmSuffix
+                            theme: controls.theme
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            baseHeight: 48
+                            strong: true
+                            text: controls.confirmLabel
+                            label: controls.confirmLabel + " 확인"
+                            enabled: controls.sessionActions.includes(controls.confirmKind)
+                            onClicked: controls.confirmSessionAction()
+                        }
                     }
                 }
             }
