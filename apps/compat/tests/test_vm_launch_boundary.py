@@ -79,6 +79,31 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
                 vm.execute_vm(plan)
             run.assert_not_called()
 
+    def test_nvram_edit_during_lock_with_unchanged_timestamps(self):
+        plan = self.plan()
+        original = self.vars.stat()
+        lock, stat, fstat = vm.fcntl.flock, os.stat, os.fstat
+
+        def same_tick(info):
+            # Only the NVRAM contents change within this clock tick.
+            return original if os.path.samestat(info, original) else info
+
+        def change(fd, op):
+            lock(fd, op)
+            if os.path.samestat(fstat(fd), original):
+                with self.vars.open('r+b') as stream:
+                    stream.seek(-1, os.SEEK_END)
+                    stream.write(b'X')
+
+        with patch.object(vm.fcntl, 'flock', side_effect=change), \
+             patch.object(os, 'stat', side_effect=lambda *a, **kw: same_tick(stat(*a, **kw))), \
+             patch.object(os, 'fstat', side_effect=lambda fd: same_tick(fstat(fd))), \
+             patch.object(vm.subprocess, 'run') as run:
+            with self.assertRaises(vm.CompatError):
+                vm.execute_vm(plan)
+            run.assert_not_called()
+        self.assertEqual(self.vars.read_bytes()[-1:], b'X')
+
     def test_disk_changed_during_sidecar_readiness(self):
         self.check_readiness_change(lambda: self.edit(self.disk))
 

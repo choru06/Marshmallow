@@ -9,6 +9,7 @@ import unittest
 try:
     from PySide6.QtCore import QObject, QMetaObject, Qt
     from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQuick import QQuickItem
     from PySide6.QtTest import QTest
 except ModuleNotFoundError as error:
     if error.name != 'PySide6':
@@ -97,6 +98,7 @@ class ReaderApprovalQtTests(unittest.TestCase):
         self.assertTrue(dialog.property('confirmationEnabled'))
         self.assertIn(self.link, dialog.property('message'))
         view = dialog.property('contentItem')
+        self.assertIsInstance(view, QQuickItem)
         self.assertEqual(view.objectName(), 'mallowDialogMessageView')
         self.window.resize(340, 560)
         QTest.qWait(80)

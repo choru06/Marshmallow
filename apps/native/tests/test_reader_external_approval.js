@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
-const qml = fs.readFileSync(path.join(__dirname,'../qml/Reader.qml'),'utf8');
+const qml = fs.readFileSync(path.join(__dirname,'../qml/Reader.qml'),'utf8').replace(/\r\n/g, '\n');
 function model(){
     const a={id:'a',title:'A'}, b={id:'b',title:'B'};
     const s={feeds:[a,b],feed:'',queryPending:false,pageError:false,readerDialogVisible:false,

@@ -2,6 +2,7 @@
 """Explicit software TPM 2.0 sidecar with private persistent state."""
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import stat
@@ -53,7 +54,7 @@ def create_state(value):
                 os.fsync(child)
                 os.fsync(fd)
                 if (optional_fingerprint(path.parent, directory=True) != parent_identity
-                        or snapshot(child, path) != (*identity, ())
+                        or snapshot(child, path) != (*identity, (), ())
                         or _directory_stamp(os.fstat(child)) != _directory_stamp(info)):
                     raise CompatError("TPM 상태 폴더가 생성 중 변경되었습니다.")
             finally:
@@ -78,6 +79,30 @@ def _state_file_stamp(name, meta):
             meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns)
 
 
+def _state_file_digest(directory, stamp):
+    """Read only the bounded regular file identified by the directory scan."""
+    name = stamp[0]
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    fd = os.open(name, flags, dir_fd=directory)
+    try:
+        info = os.fstat(fd)
+        if _state_file_stamp(name, info) != stamp:
+            raise CompatError("TPM 상태 파일이 검사 중 변경되었습니다.")
+        digest = hashlib.sha256()
+        remaining = info.st_size
+        while remaining:
+            chunk = os.read(fd, min(remaining, 128 * 1024))
+            if not chunk:
+                raise CompatError("TPM 상태 파일을 끝까지 읽을 수 없습니다.")
+            digest.update(chunk)
+            remaining -= len(chunk)
+        if _state_file_stamp(name, os.fstat(fd)) != stamp:
+            raise CompatError("TPM 상태 파일이 검사 중 변경되었습니다.")
+        return digest.hexdigest()
+    finally:
+        os.close(fd)
+
+
 def snapshot(fd, path):
     info = os.fstat(fd)
     if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
@@ -89,18 +114,25 @@ def snapshot(fd, path):
             if entry.name not in STATE_FILES:
                 raise CompatError("TPM 전용 폴더에 알 수 없는 파일이 있습니다.")
             files.append(_state_file_stamp(entry.name, entry.stat(follow_symlinks=False)))
+    # Same-size writes can share both timestamps. Check the bytes on each
+    # side of the path lookup, including when there is no prior approval.
+    files = tuple(sorted(files))
+    digests = tuple(_state_file_digest(fd, entry) for entry in files)
     if optional_fingerprint(path, directory=True) != identity:
         raise CompatError("TPM 상태 폴더가 변경되었습니다.")
     # At most four names. Detect changed content/metadata as well as entries
     # added, removed or renamed during the observed snapshot.
-    for observed in files:
+    for observed, digest in zip(files, digests):
+        if _state_file_digest(fd, observed) != digest:
+            raise CompatError("TPM 상태 파일이 검사 중 변경되었습니다.")
         current = os.stat(observed[0], dir_fd=fd, follow_symlinks=False)
         if _state_file_stamp(observed[0], current) != observed:
             raise CompatError("TPM 상태 파일이 검사 중 변경되었습니다.")
     if (_directory_stamp(os.fstat(fd)) != _directory_stamp(info)
             or _directory_stamp(path.lstat()) != _directory_stamp(info)):
         raise CompatError("TPM 상태 폴더가 검사 중 변경되었습니다.")
-    return (*identity, tuple(sorted(files)))
+    # Profiles use the first five fields and backup consumes the final stamps.
+    return (*identity, digests, files)
 
 
 @contextmanager

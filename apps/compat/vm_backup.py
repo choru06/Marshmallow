@@ -5,6 +5,7 @@ A manifest is the last publication step, not an authenticity signature.
 No live RAM, guest-consistency guarantee, or automatic guest launch.
 """
 from contextlib import ExitStack, contextmanager
+import ctypes
 from dataclasses import asdict, replace
 import errno
 import fcntl
@@ -159,7 +160,49 @@ def _check_tpm(directory, receipt):
         os.close(child)
 
 
-def copy_bytes(fd, size, directory, name, deadline):
+@contextmanager
+def _watch_copies():
+    """Catch writes within one timestamp tick without rescanning large ISOs."""
+    events = -1
+    add = None
+
+    def watch(fd):
+        nonlocal events, add
+        # Disk-only conversions use their own publication receipt.
+        if events < 0:
+            libc = ctypes.CDLL(None)
+            try:
+                init, add = libc.inotify_init1, libc.inotify_add_watch
+            except AttributeError as exc:
+                raise CompatError("복사된 미디어의 변경 감시를 지원하지 않습니다.") from exc
+            init.argtypes = (ctypes.c_int,)
+            add.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
+            events = init(os.O_NONBLOCK | os.O_CLOEXEC)
+            if events < 0:
+                raise CompatError("복사된 미디어의 변경 감시를 시작할 수 없습니다.")
+        # IN_MODIFY on the pinned inode, after our own writes and before fsync.
+        if add(events, os.fsencode(f"/proc/self/fd/{fd}"), 0x00000002) < 0:
+            raise CompatError("복사된 미디어의 변경을 감시할 수 없습니다.")
+
+    def check():
+        if events < 0:
+            return
+        try:
+            os.read(events, 4096)
+        except BlockingIOError:
+            return
+        # Any event, including a lost watch or queue overflow, invalidates
+        # the copy. Never consume a change and then accept the file.
+        raise CompatError("복사된 미디어가 변경되었거나 감시가 중단되었습니다.")
+
+    try:
+        yield watch, check
+    finally:
+        if events >= 0:
+            os.close(events)
+
+
+def copy_bytes(fd, size, directory, name, deadline, *, watch=None):
     """Copy pinned media without materializing sparse holes or overwriting."""
     out = os.open(name, WRITE_FLAGS, 0o600, dir_fd=directory)
     with os.fdopen(out, "wb") as stream:
@@ -209,6 +252,8 @@ def copy_bytes(fd, size, directory, name, deadline):
             raise CompatError("원본 미디어가 복사 중 변경되었습니다.")
         stream.truncate(size)
         stream.flush()
+        if watch is not None:
+            watch(stream.fileno())
         receipt = _copied_stamp(os.fstat(stream.fileno()))
         os.fsync(stream.fileno())
         if _copied_stamp(os.fstat(stream.fileno())) != receipt:
@@ -217,7 +262,7 @@ def copy_bytes(fd, size, directory, name, deadline):
         return receipt
 
 
-def tpm_copy(tpm, directory, deadline):
+def tpm_copy(tpm, directory, deadline, *, watch=None):
     os.mkdir("tpm", 0o700, dir_fd=directory)
     child = os.open("tpm", DIR_FLAGS, dir_fd=directory)
     try:
@@ -237,7 +282,7 @@ def tpm_copy(tpm, directory, deadline):
                            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
                 if current != entry or not stat.S_ISREG(info.st_mode):
                     raise CompatError("TPM 상태 파일이 변경되었습니다.")
-                files[name] = copy_bytes(fd, info.st_size, child, name, deadline)
+                files[name] = copy_bytes(fd, info.st_size, child, name, deadline, watch=watch)
                 info = os.fstat(fd)
                 if (name, info.st_dev, info.st_ino, info.st_uid, info.st_mode,
                         info.st_size, info.st_mtime_ns, info.st_ctime_ns) != entry:
@@ -376,7 +421,7 @@ def clone(plan, destination, *, manifest, check_source=None):
         raise CompatError("TPM 상태 폴더 안에 백업/복구할 수 없습니다.")
     relative = relative_request(req)
     with locked_media(plan) as (files, tpm, verify):
-        with new_directory(destination) as (path, directory):
+        with new_directory(destination) as (path, directory), _watch_copies() as (watch, check_writes):
             receipts = {}
             if "disk" in files:
                 fd, evidence = files["disk"]
@@ -388,8 +433,8 @@ def clone(plan, destination, *, manifest, check_source=None):
                 if field in files:
                     fd, evidence = files[field]
                     name = getattr(relative, field)
-                    receipts[name] = copy_bytes(fd, evidence[5], directory, name, deadline)
-            tpm_receipt = tpm_copy(tpm, directory, deadline) if tpm else None
+                    receipts[name] = copy_bytes(fd, evidence[5], directory, name, deadline, watch=watch)
+            tpm_receipt = tpm_copy(tpm, directory, deadline, watch=watch) if tpm else None
             expected_files = {getattr(relative, field) for field in FIELDS
                               if field != "tpm_state" and getattr(relative, field)}
             if set(receipts) != expected_files or bool(tpm_receipt) != bool(relative.tpm_state):
@@ -403,6 +448,7 @@ def clone(plan, destination, *, manifest, check_source=None):
                 if tpm_receipt:
                     _check_tpm(directory, tpm_receipt)
                 directory_identity(directory, path)
+                check_writes()
 
             verify()
             if check_source is not None:

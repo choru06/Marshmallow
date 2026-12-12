@@ -306,12 +306,41 @@ test('queued native gestures keep their epoch through coalescing and cannot be r
     assert.deepEqual(plain(old), [['brightness','20','2:0']]);
     const pending = queue.append(old, 'brightness', '70', 1, '2:0');
     assert.deepEqual(plain(pending), [['brightness','70','2:0']]);
+    assert.deepEqual(plain(old), [['brightness','20','2:0']]);
     assert.equal(queue.retiredNative(pending[0], '2:0', true), false);
     assert.equal(queue.retiredNative(pending[0], '2:0', false), true);
-    assert.equal(queue.retiredNative(pending[0], '2:1', true), true);
-    assert.equal(queue.retiredNative(pending[0], '3:0', true), true);
-    assert.deepEqual(plain(queue.append(pending, 'brightness', '80', 1, '3:0')), [['brightness','80','3:0']]);
+    // A service restart and a daemon restart both require a separate slot.
+    for (const epoch of ['2:1', '3:0']) {
+        assert.equal(queue.retiredNative(pending[0], epoch, true), true);
+        assert.equal(queue.append(pending, 'brightness', '80', 1, epoch), null);
+        assert.deepEqual(plain(queue.append(pending, 'brightness', '80', 2, epoch)),
+            [['brightness', '70', '2:0'], ['brightness', '80', epoch]]);
+        assert.deepEqual(plain(pending), [['brightness', '70', '2:0']]);
+    }
     assert.equal(queue.retiredNative(['brightness','70'], '', false), false);
+});
+
+test('production admission frees a retired brightness slot before checking capacity', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../companion-shell', 'ScreenShell.qml'), 'utf8');
+    const start = source.indexOf('    function runAction(');
+    const end = source.indexOf('\n    }', start);
+    assert.ok(start >= 0 && end > start);
+    const makeRun = new Function('scope', 'with (scope) {' + source.slice(start, end + 6) + '; return runAction;}');
+    for (const [previous, current] of [['2:0', '2:1'], ['2:0', '3:0'], ['3:0', '4:0']]) {
+        const legacy = Array.from({length: 7}, () => ['sound', 'up']);
+        const scope = {
+            actionDispatchGate: {launching: false, finishing: false}, action: {running: true},
+            actionQueue: [['brightness', '20', previous], ...legacy], actionMessage: '',
+            standaloneMode: true, standaloneMonitor: true, ActionQueue: queue,
+            taskMonitor: {radioService: () => 'backlight', radioQueueEpoch: () => current},
+            nativeRadio: verb => verb === 'brightness', audioAuthority: () => null,
+            Qt: {callLater() {}}, nextAction() {}
+        };
+        const run = makeRun(scope);
+        run('brightness', '80');
+        assert.deepEqual(plain(scope.actionQueue), [...legacy, ['brightness', '80', current]]);
+        assert.equal(scope.actionMessage, '');
+    }
 });
 
 test('production queue pump discards stale native work before any fallback', () => {
@@ -415,7 +444,10 @@ test('native and legacy writes never erase each other or a dispatch barrier', ()
     const pending = queue.append([busy, legacy], 'brightness', '20', 8, '3:0');
     const service = verb => verb === 'wifi' ? 'network' : 'backlight';
     assert.equal(queue.nextIndex(pending, true, service, entry => entry[0] !== 'wifi'), -1);
-    assert.deepEqual(plain(queue.append([native], 'brightness', '80', 1, '4:0')), [['brightness', '80', '4:0']]);
+    assert.deepEqual(plain(queue.append([native], 'brightness', '80', 1, '3:0')), [['brightness', '80', '3:0']]);
+    assert.equal(queue.append([native], 'brightness', '80', 1, '4:0'), null);
+    assert.deepEqual(plain(queue.append(pending, 'brightness', '80', 4, '4:0')),
+        [busy, legacy, native, ['brightness', '80', '4:0']]);
     assert.deepEqual(plain(queue.append([legacy], 'brightness', '80', 1)), [['brightness', '80']]);
 });
 

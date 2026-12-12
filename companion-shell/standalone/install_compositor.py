@@ -873,7 +873,7 @@ class StagedInstallFile:
             raise ValueError("설치 임시 파일이 변경되었습니다: " + self.name)
 
 
-def stage_file(stack, directory, name, data, mode):
+def stage_file(stack, directory, name, data, mode, digest):
     tmp = "." + name + "." + secrets.token_hex(12)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                  0o600, dir_fd=directory)
@@ -889,6 +889,11 @@ def stage_file(stack, directory, name, data, mode):
                 or stat.S_IMODE(stage.receipt[2]) != mode or stage.receipt[3] != len(data)):
             raise ValueError("설치 임시 파일 권한 또는 크기가 변경되었습니다: " + name)
         os.fsync(fd)
+    stage.verify()
+    # A same-size write can fall in the same filesystem timestamp tick.
+    # Check the bytes before recording ownership in the recovery journal.
+    if content_digest(directory, tmp, stage.receipt[:5]) != digest:
+        raise ValueError("설치 임시 파일의 내용이 변경되었습니다: " + name)
     stage.verify()
     return stage
 
@@ -966,7 +971,7 @@ def install_files(prefix, payloads):
                     published.append((directory, target.name, before))
                     continue
                 current = before
-            stage = stage_file(stack, directory, target.name, data, mode)
+            stage = stage_file(stack, directory, target.name, data, mode, digest)
             identities.append(ownership_id(stage.receipt[:5], digest))
             records[str(target)] = identities
             staged.append((directory, target.name, stage, current))
@@ -981,7 +986,7 @@ def install_files(prefix, payloads):
                 "ownership": records,
             }
             data = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
-            stage = stage_file(stack, sharedir, MANIFEST_NAME, data, 0o644)
+            stage = stage_file(stack, sharedir, MANIFEST_NAME, data, 0o644, hashlib.sha256(data).hexdigest())
             return publish_file(sharedir, MANIFEST_NAME, stage, expected)
 
         def verify_published():

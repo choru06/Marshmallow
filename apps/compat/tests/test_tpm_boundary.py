@@ -49,6 +49,40 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
     def session(self):
         return tpm.tpm_session(str(self.binary), str(self.state), self.evidence, self.binary_fp)
 
+    def same_tick(self):
+        # Keep the real file, permissions and size. Only mtime and ctime
+        # are indistinguishable when both writes land in one filesystem tick.
+        stamp = tpm._state_file_stamp
+
+        def coarse_stamp(name, info):
+            return (*stamp(name, info)[:-2], 0, 0)
+
+        return patch.object(tpm, '_state_file_stamp', side_effect=coarse_stamp)
+
+    def test_same_tick_rewrite_invalidates_approved_state(self):
+        with self.same_tick():
+            with tpm.state_fd(str(self.state)) as (_, approved):
+                pass
+            self.permall.write_bytes(b'changed!')
+            with self.assertRaises(tpm.CompatError):
+                with tpm.state_fd(str(self.state), approved):
+                    pass
+        self.assertEqual(self.permall.read_bytes(), b'changed!')
+
+    def test_same_tick_rewrite_during_initial_snapshot_is_rejected(self):
+        original = tpm.optional_fingerprint
+
+        def change(path, *args, **kwargs):
+            if str(path) == str(self.state):
+                self.permall.write_bytes(b'changed!')
+            return original(path, *args, **kwargs)
+
+        with self.same_tick(), patch.object(tpm, 'optional_fingerprint', side_effect=change):
+            with self.assertRaises(tpm.CompatError):
+                with tpm.state_fd(str(self.state)):
+                    pass
+        self.assertEqual(self.permall.read_bytes(), b'changed!')
+
     def test_normal_child_initialization_allows_state_writes(self):
         with self.session() as endpoint:
             self.assertTrue(Path(endpoint).is_socket())

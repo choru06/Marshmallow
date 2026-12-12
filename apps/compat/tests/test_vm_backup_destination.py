@@ -144,6 +144,19 @@ class VMBackupDestinationTests(unittest.TestCase):
     def test_backup_rejects_same_inode_edit_before_manifest_publication(self):
         self.change_media_on_sync(False, 'manifest', edit=True)
 
+    def test_same_tick_edit_is_rejected_before_publication_and_registration(self):
+        stamp = m.file_stamp
+
+        def coarse_stamp(info):
+            # The edit restores mtime. Model a filesystem where ctime has
+            # not advanced either, without changing the actual file writes.
+            return (*stamp(info)[:-1], 0)
+
+        with patch.object(m, 'file_stamp', side_effect=coarse_stamp):
+            self.change_media_on_sync(False, 'manifest', edit=True)
+            self.destination = self.parent / 'restored'
+            self.change_media_on_sync(True, 'final', edit=True)
+
     def test_backup_rejects_replaced_output_during_final_sync(self):
         self.change_media_on_sync(False, 'final')
 

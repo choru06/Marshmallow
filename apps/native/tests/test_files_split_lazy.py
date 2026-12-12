@@ -10,7 +10,7 @@ class SplitLifetimeTests(unittest.TestCase):
     def test_files_split_is_created_on_demand_and_keeps_same_pane(self):
         from apps.native.tests import test_qml
         from PySide6.QtCore import Qt
-        from PySide6.QtTest import QTest
+        from PySide6.QtTest import QSignalSpy, QTest
         probe = test_qml.QmlTests()
         probe.setUpClass()
         tmp = tempfile.TemporaryDirectory()
@@ -20,8 +20,12 @@ class SplitLifetimeTests(unittest.TestCase):
         (root / 'match.txt').touch()
         (root / 'other.txt').touch()
         probe.load('files', files_home=root)
-        probe.window.resize(1060,760)
-        probe.files_until(lambda: not probe.host.busy)
+        # The scan may be idle while the narrow layout still hides the button.
+        split = probe.item('filesSplit')
+        frames = QSignalSpy(probe.window.frameSwapped)
+        probe.window.resize(1060, 760)
+        probe.files_until(lambda: frames.count() > 0 and split.isVisible()
+                          and split.isEnabled() and not probe.host.busy)
         loader = probe.item('filesSplitLoader')
         self.assertIsNone(loader.property('item'))
         self.assertFalse(probe.window.property('splitComposing'))

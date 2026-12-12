@@ -19,10 +19,13 @@ from apps.native.files_preview import file_identity
 unneeded = {'apps.compat.setup', 'apps.compat.inventory', 'apps.compat.prefixes',
             'apps.compat.engines'}
 assert unneeded.isdisjoint(sys.modules), unneeded.intersection(sys.modules)
+from apps.compat.tests.test_binary_details import pe
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     target = root / 'app.exe'
-    target.write_bytes(b'MZ')
+    target.write_bytes(pe())
+    ambiguous = root / 'ambiguous.exe'
+    ambiguous.write_bytes(b'MZ')
     (root / 'scene.blend').touch()
     snap = scan_directory(directory)
     expected = snap['identities'][str(target)]
@@ -39,9 +42,19 @@ with tempfile.TemporaryDirectory() as directory:
     result = inspect_compat(str(target), expected, lookup=lambda _: None)
     assert unneeded.issubset(sys.modules), unneeded.difference(sys.modules)
     assert result['auto_engine'] == 'wine', result
+    assert result['inspection']['format'] == 'windows-pe', result
+    assert result['recommendation']['engine'] == 'wine', result
     assert result['verification'] == 'hints-only', result
     assert result['preparation']['engine'] == 'wine', result
     assert 'plan' not in result
+    # The extension alone is a candidate, not enough for setup advice.
+    path = str(ambiguous)
+    result = inspect_compat(path, snap['identities'][path], lookup=lambda _: None)
+    assert result['auto_engine'] == 'wine', result
+    assert result['inspection']['format'] == 'mz-unclassified', result
+    assert result['recommendation']['engine'] is None, result
+    assert result['preparation'] is None and result['install_plan'] is None, result
+    assert result['verification'] == 'hints-only' and 'plan' not in result, result
 """
         result = subprocess.run([sys.executable, '-I', '-B', '-c', script, str(ROOT)],
                                 capture_output=True, text=True, timeout=30)

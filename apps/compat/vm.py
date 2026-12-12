@@ -281,11 +281,15 @@ def make_vm_plan(request, lookup=shutil.which, machine=None, kvm_check=kvm_avail
     return VMPlan(request, tuple(argv), tuple(identities))
 
 
-def _verify_launch_media(media):
+def _verify_launch_media(media, nvram):
     """Recheck all pinned media after the remaining launch preparations."""
     for value, fd, evidence, private in media:
         if optional_fingerprint(value) != evidence:
             raise CompatError("승인한 VM 미디어 경로가 실행 준비 중 변경되었습니다.")
+    if nvram is not None:
+        fd, contents = nvram
+        if os.pread(fd, len(contents) + 1, 0) != contents:
+            raise CompatError("NVRAM 내용이 실행 준비 중 변경되었습니다.")
     # Check every descriptor after all path observations: preparing or
     # verifying a later medium must not silently retire an earlier one.
     for value, fd, evidence, private in media:
@@ -323,12 +327,19 @@ def execute_vm(plan, *, monitor_fd=None):
             media.append((value, fd, evidence, disk))
             fds.append(fd)
             options.extend(("-add-fd", f"fd={fd},set={number}"))
+        nvram = None
         if plan.request.firmware == "uefi":
             for value, writable, number in ((plan.request.firmware_code, False, 3),
                                             (plan.request.firmware_vars, True, 4)):
                 fd, evidence = stack.enter_context(flash_fd(value, writable, plan.identities[index]))
                 index += 1
                 if writable:
+                    # flash_fd bounds NVRAM below 4 MiB. Writes during flock
+                    # can leave both mtime and ctime in the same clock tick.
+                    contents = os.pread(fd, evidence[5] + 1, 0)
+                    if len(contents) != evidence[5]:
+                        raise CompatError("NVRAM 내용을 확인할 수 없습니다.")
+                    nvram = (fd, contents)
                     try:
                         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except OSError as exc:
@@ -341,7 +352,7 @@ def execute_vm(plan, *, monitor_fd=None):
         argv = plan.argv
         if plan.request.tpm_state:
             # Do not start even the sidecar if media admission has expired.
-            _verify_launch_media(media)
+            _verify_launch_media(media, nvram)
             backend, state = plan.identities[index:index + 2]
             socket = stack.enter_context(tpm_session(backend[0], plan.request.tpm_state, state, backend))
             argv = tuple("socket,id=chrtpm,path=" + socket if arg == SOCKET_OPTION else arg
@@ -351,7 +362,7 @@ def execute_vm(plan, *, monitor_fd=None):
             fds.append(monitor_fd)
         if optional_fingerprint(plan.argv[0]) != plan.identities[0]:
             raise CompatError("QEMU 실행 파일이 변경되었습니다.")
-        _verify_launch_media(media)
+        _verify_launch_media(media, nvram)
         try:
             result = subprocess.run((argv[0], *options, *argv[1:]),
                                     pass_fds=tuple(fds), shell=False, check=False)
