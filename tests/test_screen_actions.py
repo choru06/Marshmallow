@@ -105,7 +105,7 @@ def screen_fixture(source):
             raise AssertionError(f"Expected the production {module} import")
         imports.extend(matches)
     parts = [block(source, r"^    function " + name + r"\([^\n]*\) \{")
-             for name in ("nativeAudio", "audioAuthority", "audioAuthorityCurrent", "startNativeAudio", "finishNativeAudio", "nativeRadio", "nativeMutationScope", "deviceActionBlocked", "finishNativeRadio", "acquireRadioSlot", "finishRadioSlot", "startRadioSlot", "joinSecureWifi", "runAction", "startAction", "completeAction", "nextAction", "cancelFilePlace", "cancelDisplayIdentification", "hasFavoriteFolder", "openFilePlace", "discardPendingMicLevels")]
+             for name in ("nativeAudio", "audioAuthority", "audioAuthorityCurrent", "startNativeAudio", "finishNativeAudio", "nativeRadio", "nativeMutationScope", "deviceActionBlocked", "finishNativeRadio", "acquireRadioSlot", "finishRadioSlot", "startRadioSlot", "joinSecureWifi", "runAction", "startAction", "releaseActionMutation", "completeAction", "nextAction", "cancelFilePlace", "cancelDisplayIdentification", "hasFavoriteFolder", "openFilePlace", "discardPendingMicLevels")]
     parts.extend([
         block(source, r"^    BridgeProcess \{\n        id: action\b"),
         block(source, r"^    BridgeProcess \{\n        id: filePlaceRequest\b"),
@@ -160,6 +160,7 @@ def screen_fixture(source):
     function probeCapabilities() {}
     function refreshWindows() { windowRefreshes++; }
     function showNotice(text) { notices = notices.concat([text]); }
+    function retireSharedLease() { deviceState.forget(scene); }
     function closeSheet() { page = ""; return true; }
     Timer { id: closeRefresh; interval: 450; onTriggered: scene.refreshWindows() }
 """ + "\n".join(declarations + parts) + "\n}\n"
@@ -322,6 +323,24 @@ QtObject {
              "requestId":request["requestId"],"ok":ok,"error":error,
              "value":{"wifi":{"enabled":enabled,"name":""},"radioControl":True,"radioSetting":enabled}}))
         QTest.qWait(10)
+
+    def test_revoked_bridge_lease_does_not_start_or_block_other_output(self):
+        revoked = []
+        def retire():
+            token = self.action_a.property("mutationToken")
+            if token and not revoked:
+                revoked.append(token)
+                call(self.a, "retireSharedLease")
+        QObject.connect(self.action_a, SIGNAL("mutationTokenChanged()"), retire)
+        self.assertFalse(call(self.a, "runAction", "volume", "42"))
+        self.assertEqual(len(revoked), 1)
+        self.assertEqual(self.worker_a.property("starts"), 0)
+        self.assertEqual(self.action_a.property("mutationToken"), 0)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertTrue(call(self.b, "runAction", "volume", "60"))
+        self.assertEqual(self.command(self.worker_b), ["volume", "60"])
+        self.complete(self.worker_b, {"ok": True, "value": FULL})
+        self.assertFalse(self.state.property("mutationBusy"))
 
     def test_rejected_bridge_start_releases_shared_mutation(self):
         # A non-string argv is rejected before any Process starts.
@@ -766,6 +785,60 @@ QtObject {
         self.assertFalse(self.state.property("mutationBusy"))
         self.assertEqual(value(self.state,"value")["sound"]["value"],70)
         self.assertFalse(value(self.state,"displayValue")["wifi"]["enabled"])
+
+    def test_native_audio_completion_cannot_retire_replacement_provider_lease(self):
+        self.enable_native_radios()
+        self.a.setProperty("audioState", self.audio)
+        self.b.setProperty("audioState", self.audio)
+        component = QQmlComponent(self.engine, self.component.url().resolved(QUrl("DeviceState.qml")))
+        self.assertEqual(component.status(), QQmlComponent.Ready,
+                         "\n".join(error.toString() for error in component.errors()))
+        replacement = component.create()
+        self.assertIsNotNone(replacement)
+        replacement.setParent(self.harness)
+        QTest.qWait(10)
+        reader = replacement.findChild(QObject, "deviceReader").findChild(QObject, "bridgeWorker")
+        self.complete(reader, {"ok": True, "value": FULL})
+
+        self.assertTrue(call(self.a, "runAction", "volume", "70"))
+        self.assertTrue(self.state.property("mutationBusy"))
+        token = value(self.state, "scopedMutations")["audio"]["token"]
+        # Token numbers are local to DeviceState; force an equal number in
+        # the replacement so releasing the wrong owner is observable.
+        replacement.setProperty("serial", token - 1)
+        self.assertEqual(call(replacement, "beginScopedMutation", self.b, "audio"), token)
+        self.a.setProperty("deviceState", replacement)
+        QTest.qWait(220)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertTrue(replacement.property("mutationBusy"))
+        self.assertEqual(value(replacement, "value")["sound"]["value"], FULL["sound"]["value"])
+        self.assertEqual(self.audio.property("writes"), 1)
+
+        # The original provider must immediately serve a second screen.
+        self.assertTrue(call(self.b, "runAction", "volume", "60"))
+        QTest.qWait(220)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(value(self.state, "value")["sound"]["value"], 60)
+        call(replacement, "finishMutation", token, {"ok": True, "value": {"sound": FULL["sound"]}})
+        self.a.setProperty("deviceState", self.state)
+
+        # A fresh gesture must wait for the original receipt even when the
+        # replacement DeviceState has no active mutation of its own.
+        self.assertTrue(call(self.a, "runAction", "volume", "72"))
+        self.a.setProperty("deviceState", replacement)
+        self.assertFalse(replacement.property("mutationBusy"))
+        call(self.a, "runAction", "volume", "80")
+        self.assertEqual([row[:2] for row in value(self.a, "actionQueue")], [["volume", "80"]])
+        call(self.a, "nextAction")
+        self.assertEqual([row[:2] for row in value(self.a, "actionQueue")], [["volume", "80"]])
+        self.assertEqual(self.audio.property("writes"), 3)
+        QTest.qWait(440)
+        self.assertEqual(self.audio.property("writes"), 4)
+        self.assertEqual(value(self.a, "actionQueue"), [])
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertFalse(replacement.property("mutationBusy"))
+        self.assertEqual(value(replacement, "value")["sound"]["value"], 80)
+        self.a.setProperty("deviceState", self.state)
 
     def test_native_volume_holds_lease_until_observed_without_cli(self):
         self.enable_native_radios()

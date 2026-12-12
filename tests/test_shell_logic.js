@@ -234,6 +234,10 @@ test('production session dispatch refuses busy requests in Plasma and standalone
                 assert.deepEqual(calls, []);
                 assert.equal(run('session', kind), true);
                 assert.deepEqual(calls, [['session', kind]]);
+                const startAction = scope.startAction;
+                scope.startAction = () => false;
+                assert.equal(run('session', kind), false, 'a refused bridge start must reach the caller');
+                scope.startAction = startAction;
                 // The Marshmallow lock takes lock/suspend only in standalone mode,
                 // after the same busy checks; everything else keeps the bridge.
                 const routed = [];
@@ -292,6 +296,8 @@ test('production power profile dispatch rejects contention and rechecks live sup
         assert.deepEqual(calls,[], 'becoming ready cannot replay a request');
         assert.equal(run('power-profile','power-saver'),true,reason);
         assert.deepEqual(calls,[['power-profile','power-saver']]);
+        scope.startAction=()=>false;
+        assert.equal(run('power-profile','power-saver'),false,'a refused start must reach the caller');
     }
 });
 
@@ -411,4 +417,19 @@ test('native and legacy writes never erase each other or a dispatch barrier', ()
     assert.equal(queue.nextIndex(pending, true, service, entry => entry[0] !== 'wifi'), -1);
     assert.deepEqual(plain(queue.append([native], 'brightness', '80', 1, '4:0')), [['brightness', '80', '4:0']]);
     assert.deepEqual(plain(queue.append([legacy], 'brightness', '80', 1)), [['brightness', '80']]);
+});
+
+test('production dispatch and queue pump refuse synchronous legacy reentry', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../companion-shell', 'ScreenShell.qml'), 'utf8');
+    const names=['runAction','nextAction'];
+    const funcs=names.map(name=>{const start=source.indexOf('    function '+name+'(');
+        return source.slice(start,source.indexOf('\n    }',start)+6);}).join('\n');
+    for (const phase of ['launching','finishing']) {
+        const scope={actionDispatchGate:{launching:false,finishing:false,[phase]:true},
+            actionQueue:[['volume','30']],action:{running:false}};
+        const {runAction,nextAction}=new Function('scope','with(scope){'+funcs+';return {runAction,nextAction};}')(scope);
+        assert.equal(runAction('session','lock'),false);
+        nextAction();
+        assert.deepEqual(scope.actionQueue,[['volume','30']]);
+    }
 });

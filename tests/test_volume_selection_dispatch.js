@@ -54,8 +54,8 @@ function screenFixture(){
         sinkSelectionBusy:false,microphoneSelectionBusy:false,nativeRadioBusy:false,
         deviceVerbs:["volume","sound","mic-volume","brightness"],helper:"fixture",
         Qt:{callLater(){}},ActionQueue:AQ,
-        action:{running:false,mutationToken:0,start(command){cli.push(command);}},
-        audioConfirm:{token:0,expected:null,restart(){},stop(){}},
+        action:{running:false,mutationToken:0,start(command){cli.push(command);return true;}},
+        audioConfirm:{token:0,expected:null,gate:{launching:false,finishing:false,lease:null},restart(){},stop(){}},
         deviceState:{mutationBusy:false,canBeginScopedMutation(){return true;},beginScopedMutation(){return 1;},
             liveMutation(){return true;},beginMutation(){return 2;},finishMutation(){}}
     };
@@ -132,4 +132,94 @@ test("replacement provider cannot confirm an old receipt even when it shares the
     const body=timer.slice(timer.indexOf("        onTriggered: {")+22,timer.indexOf("\n        }"));
     new Function("s","with(s){with(audioConfirm){"+body+"}}")(s);
     assert.equal(observed,0);assert.equal(result.ok,false);assert.equal(s.audioConfirm.token,0);
+});
+
+function leaseFixture(){
+    const f=screenFixture(),old=f.s.deviceState,oldResults=[],newResults=[];
+    old.finishMutation=(t,r)=>oldResults.push([t,r.ok]);
+    const replacement={...old,finishMutation:(t,r)=>newResults.push([t,r.ok])};
+    return {...f,old,replacement,oldResults,newResults};
+}
+test("audio provider replacement during lease acquisition never retargets its token",()=>{
+    const {s,old,replacement,oldResults,newResults,writes}=leaseFixture();
+    old.beginScopedMutation=()=>{s.deviceState=replacement;return 1;};
+    assert.equal(s.runAction("volume","50"),false);
+    assert.deepEqual(writes,[]);assert.deepEqual(oldResults,[[1,false]]);
+    assert.deepEqual(newResults,[]);assert.equal(s.audioConfirm.token,0);
+});
+test("audio provider replacement during token publication prevents write",()=>{
+    const {s,replacement,oldResults,newResults,writes}=leaseFixture();let token=0;
+    Object.defineProperty(s.audioConfirm,"token",{get:()=>token,set:v=>{token=v;if(v)s.deviceState=replacement;}});
+    assert.equal(s.runAction("volume","50"),false);
+    assert.deepEqual(writes,[]);assert.deepEqual(oldResults,[[1,false]]);
+    assert.deepEqual(newResults,[]);assert.equal(token,0);
+});
+test("audio provider replacement before observation cannot confirm against new owner",()=>{
+    const {s,a,replacement,oldResults,newResults}=leaseFixture();
+    assert.equal(s.runAction("volume","50"),true);
+    let reads=0;a.soundObservation=()=>{reads++;return {matches:true,value:{}};};
+    s.deviceState=replacement;
+    const timer=screenSource.slice(screenSource.indexOf("    Timer {\n        id: audioConfirm"));
+    const body=timer.slice(timer.indexOf("        onTriggered: {")+22,timer.indexOf("\n        }"));
+    new Function("s","with(s){with(audioConfirm){"+body+"}}")(s);
+    assert.equal(reads,0);assert.deepEqual(oldResults,[[1,false]]);
+    assert.deepEqual(newResults,[]);assert.equal(s.audioConfirm.token,0);
+});
+test("audio provider retired during synchronous write cannot arm confirmation",()=>{
+    const {s,a,replacement,oldResults,newResults}=leaseFixture();let armed=0;
+    a.requestSound=()=>{s.deviceState=replacement;return {level:50};};
+    s.audioConfirm.restart=()=>armed++;
+    assert.equal(s.runAction("volume","50"),false);
+    assert.deepEqual(oldResults,[[1,false]]);assert.deepEqual(newResults,[]);
+    assert.equal(armed,0);assert.equal(s.audioConfirm.token,0);
+});
+test("audio admission reserves before reentrant provider replacement",()=>{
+    const {s,old,replacement,oldResults,newResults,writes}=leaseFixture();let nested;
+    old.beginScopedMutation=()=>{s.deviceState=replacement;nested=s.runAction("volume","70");return 1;};
+    assert.equal(s.runAction("volume","50"),false);
+    assert.equal(nested,false);assert.deepEqual(writes,[]);
+    assert.deepEqual(oldResults,[[1,false]]);assert.deepEqual(newResults,[]);
+});
+test("audio completion retires only once and blocks synchronous replacement admission",()=>{
+    const {s,replacement,oldResults,newResults,writes}=leaseFixture();
+    assert.equal(s.runAction("volume","50"),true);
+    let token=s.audioConfirm.token,nested;
+    Object.defineProperty(s.audioConfirm,"token",{get:()=>token,set:v=>{
+        token=v;if(!v){s.deviceState=replacement;nested=s.runAction("volume","70");}
+    }});
+    s.finishNativeAudio({ok:true});s.finishNativeAudio({ok:true});
+    assert.equal(nested,false);assert.equal(writes.length,1);
+    assert.deepEqual(oldResults,[[1,true]]);assert.deepEqual(newResults,[]);
+    assert.equal(token,0);
+});
+
+test("queued native audio remains queued while the original issuer still owns confirmation",()=>{
+    const {s,replacement,writes,oldResults,newResults}=leaseFixture();
+    assert.equal(s.runAction("volume","50"),true);
+    s.action.running=true;s.runAction("volume","70");s.action.running=false;
+    s.deviceState=replacement;s.nextAction();
+    assert.equal(s.actionQueue.length,1);assert.equal(writes.length,1);
+    s.finishNativeAudio({ok:false});s.nextAction();
+    assert.equal(s.actionQueue.length,0);assert.equal(writes.length,2);
+    assert.equal(writes[1][2],"70");
+    assert.deepEqual(oldResults,[[1,false]]);assert.deepEqual(newResults,[]);
+});
+test("fresh native audio intent queues while old issuer confirmation is pending",()=>{
+    const {s,replacement,writes}=leaseFixture();
+    assert.equal(s.runAction("volume","50"),true);
+    s.deviceState=replacement;s.runAction("volume","70");
+    assert.equal(s.actionQueue.length,1);assert.equal(writes.length,1);
+    s.finishNativeAudio({ok:false});s.nextAction();
+    assert.equal(s.actionQueue.length,0);assert.equal(writes.length,2);
+    assert.equal(writes[1][2],"70");
+});
+test("local audio gate blocks only the audio lane across issuer replacement",()=>{
+    const {s,replacement}=leaseFixture();
+    assert.equal(s.runAction("volume","50"),true);
+    s.deviceState=replacement;s.standaloneMonitor=true;
+    s.taskMonitor={canRadio:verb=>verb==="brightness",radioBusyFor:()=>false};
+    assert.equal(s.deviceActionBlocked("volume"),true);
+    assert.equal(s.deviceActionBlocked("brightness"),false);
+    s.finishNativeAudio({ok:false});
+    assert.equal(s.deviceActionBlocked("volume"),false);
 });
