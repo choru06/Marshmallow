@@ -222,75 +222,127 @@ DockState {
     property bool filePlacePending: false
     property string filePlaceFavorite: ""
     property string filePlaceMessage: ""
-    readonly property bool filePlaceBusy: filePlaceRequest.running
+    property bool filePlaceReserved: false
+    readonly property bool filePlaceBusy: filePlaceReserved || filePlaceRequest.running
+    // The bridge can publish running=false before finished. Reserve ownership
+    // without a QML notification and hold it through terminal publication.
+    readonly property var filePlaceGate: ({current:null, launching:false, clearing:false})
     function cancelFilePlace() {
-        filePlacePending = false;
-        filePlaceFavorite = "";
-        filePlaceMessage = "";
+        const op = filePlaceGate.current;
+        if (op) op.cancelled = true;
+        if (filePlaceGate.clearing) return;
+        filePlaceGate.clearing = true;
+        try {
+            filePlacePending = false;
+            filePlaceFavorite = "";
+            filePlaceMessage = "";
+        } finally {
+            filePlaceGate.clearing = false;
+            releaseFilePlaceBusy();
+        }
+    }
+    function releaseFilePlaceBusy() {
+        if (!filePlaceGate.current && !filePlaceGate.launching && !filePlaceGate.clearing)
+            filePlaceReserved = false;
     }
     function hasFavoriteFolder(path) {
         return theme.settingsLoaded === true && typeof path === "string" && !!path
             && Folders.folderPath(path) === path && Array.isArray(theme.favoriteFolders)
             && theme.favoriteFolders.includes(path);
     }
+    function filePlaceCurrent(op) {
+        return !!op && filePlaceGate.current === op && !op.cancelled && page === "apps"
+            && (!op.favorite || hasFavoriteFolder(op.favorite));
+    }
     // Once the selected favorite disappears, this request is no longer
     // authorized even if another output re-adds the same literal path.
     function validatePendingFavorite() {
-        if (!filePlacePending || !filePlaceFavorite || hasFavoriteFolder(filePlaceFavorite)) return;
+        const op = filePlaceGate.current;
+        if (!op || op.cancelled || !op.favorite || hasFavoriteFolder(op.favorite)) return;
         cancelFilePlace();
-        filePlaceMessage = qsTr("즐겨찾는 폴더를 다시 확인하세요.");
+        if (filePlaceGate.current === op)
+            filePlaceMessage = qsTr("즐겨찾는 폴더를 다시 확인하세요.");
+    }
+    function startFilePlace(favorite, args) {
+        if (page !== "apps" || filePlaceBusy || filePlaceGate.current || filePlaceGate.launching
+                || filePlaceGate.clearing || (favorite && !hasFavoriteFolder(favorite))) return false;
+        const op = {favorite:favorite, cancelled:false, finishing:false};
+        filePlaceGate.current = op;
+        filePlaceGate.launching = true;
+        let accepted = false;
+        try {
+            filePlaceReserved = true;
+            if (!filePlaceCurrent(op)) return false;
+            filePlacePending = true;
+            if (!filePlaceCurrent(op)) return false;
+            filePlaceFavorite = favorite;
+            if (!filePlaceCurrent(op)) return false;
+            filePlaceMessage = qsTr("폴더를 확인하는 중입니다.");
+            if (!filePlaceCurrent(op)) return false;
+            accepted = filePlaceRequest.start(args);
+            if (!accepted && filePlaceCurrent(op))
+                filePlaceMessage = qsTr("폴더를 열지 못했습니다. 다시 시도하세요.");
+            return accepted && !op.cancelled;
+        } finally {
+            if (!accepted && filePlaceGate.current === op) {
+                filePlacePending = false;
+                filePlaceFavorite = "";
+                filePlaceGate.current = null;
+            }
+            filePlaceGate.launching = false;
+            releaseFilePlaceBusy();
+        }
     }
     function openFavoriteFolder(path) {
-        if (page !== "apps" || filePlaceBusy || !hasFavoriteFolder(path)) return false;
-        filePlacePending = true;
-        filePlaceFavorite = path;
-        filePlaceMessage = qsTr("폴더를 확인하는 중입니다.");
-        if (filePlaceRequest.start(["python3","-B",Quickshell.shellPath("favorite_folders.py"),"resolve",path])) return true;
-        filePlacePending = false;
-        filePlaceFavorite = "";
-        filePlaceMessage = qsTr("폴더를 열지 못했습니다. 다시 시도하세요.");
-        return false;
+        if (!hasFavoriteFolder(path)) return false;
+        return startFilePlace(path,["python3","-B",Quickshell.shellPath("favorite_folders.py"),"resolve",path]);
     }
     function openFilePlace(id) {
-        if (page !== "apps" || filePlaceBusy || typeof id !== "string") return false;
+        if (typeof id !== "string") return false;
         const folder = id.startsWith("folder:") ? id.slice(7) : null;
         // The bridge independently resolves and confines the literal path.
         if (folder !== null ? !folder || folder.length > 4096
                 : !["home","downloads","documents","pictures","desktop","music","videos"].includes(id)) return false;
-        filePlacePending = true;
-        filePlaceFavorite = "";
-        filePlaceMessage = qsTr("폴더를 확인하는 중입니다.");
-        if (!filePlaceRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),
-                folder !== null ? "file-folder" : "file-place",folder !== null ? folder : id])) {
-            filePlacePending = false;
-            filePlaceMessage = qsTr("폴더를 열지 못했습니다. 다시 시도하세요.");
-            return false;
-        }
-        return true;
+        return startFilePlace("",["python3","-B",Quickshell.shellPath("bridge.py"),
+                folder !== null ? "file-folder" : "file-place",folder !== null ? folder : id]);
     }
     BridgeProcess {
         id: filePlaceRequest
         objectName: "filePlaceRequest"
         timeoutMs: 6000
         onFinished: result => {
-            if (!scene.filePlacePending || scene.page !== "apps") return;
-            scene.filePlacePending = false;
-            const favorite = scene.filePlaceFavorite;
-            scene.filePlaceFavorite = "";
-            const url = result.ok && result.value && (favorite ? result.value.uri : result.value.url);
-            if (favorite && (!scene.hasFavoriteFolder(favorite) || !Folders.acceptedUri(url, favorite))) {
-                scene.filePlaceMessage = qsTr("즐겨찾는 폴더를 다시 확인하세요.");
-                return;
+            const op = scene.filePlaceGate.current;
+            if (!op || op.finishing) return;
+            op.finishing = true;
+            try {
+                if (!scene.filePlaceCurrent(op)) return;
+                scene.filePlacePending = false;
+                if (!scene.filePlaceCurrent(op)) return;
+                scene.filePlaceFavorite = "";
+                if (!scene.filePlaceCurrent(op)) return;
+                const favorite = op.favorite;
+                const url = result.ok && result.value && (favorite ? result.value.uri : result.value.url);
+                if (favorite && !Folders.acceptedUri(url, favorite)) {
+                    scene.filePlaceMessage = qsTr("즐겨찾는 폴더를 다시 확인하세요.");
+                    return;
+                }
+                if (typeof url !== "string" || !url.startsWith("file:///") || /[?#\x00-\x1f]/.test(url)) {
+                    scene.filePlaceMessage = qsTr("이 폴더를 찾지 못했습니다. 파일 관리자에서 위치를 확인하세요.");
+                    return;
+                }
+                if (!scene.filePlaceCurrent(op)) return;
+                if (!Qt.openUrlExternally(url)) {
+                    if (scene.filePlaceCurrent(op))
+                        scene.filePlaceMessage = qsTr("폴더를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
+                    return;
+                }
+                if (scene.filePlaceCurrent(op)) scene.closeSheet();
+            } finally {
+                scene.filePlacePending = false;
+                scene.filePlaceFavorite = "";
+                scene.filePlaceGate.current = null;
+                scene.releaseFilePlaceBusy();
             }
-            if (typeof url !== "string" || !url.startsWith("file:///") || /[?#\x00-\x1f]/.test(url)) {
-                scene.filePlaceMessage = qsTr("이 폴더를 찾지 못했습니다. 파일 관리자에서 위치를 확인하세요.");
-                return;
-            }
-            if (!Qt.openUrlExternally(url)) {
-                scene.filePlaceMessage = qsTr("폴더를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
-                return;
-            }
-            scene.closeSheet();
         }
     }
     Connections {

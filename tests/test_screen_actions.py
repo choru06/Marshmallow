@@ -105,10 +105,18 @@ def screen_fixture(source):
             raise AssertionError(f"Expected the production {module} import")
         imports.extend(matches)
     parts = [block(source, r"^    function " + name + r"\([^\n]*\) \{")
-             for name in ("nativeAudio", "audioAuthority", "audioAuthorityCurrent", "startNativeAudio", "finishNativeAudio", "nativeRadio", "nativeMutationScope", "deviceActionBlocked", "finishNativeRadio", "acquireRadioSlot", "finishRadioSlot", "startRadioSlot", "joinSecureWifi", "runAction", "startAction", "releaseActionMutation", "completeAction", "nextAction", "cancelFilePlace", "cancelDisplayIdentification", "hasFavoriteFolder", "openFilePlace", "discardPendingMicLevels")]
+             for name in ("nativeAudio", "audioAuthority", "audioAuthorityCurrent", "startNativeAudio",
+                          "finishNativeAudio", "nativeRadio", "nativeMutationScope", "deviceActionBlocked",
+                          "finishNativeRadio", "acquireRadioSlot", "finishRadioSlot", "startRadioSlot",
+                          "joinSecureWifi", "runAction", "startAction", "releaseActionMutation",
+                          "completeAction", "nextAction", "cancelDisplayIdentification", "discardPendingMicLevels",
+                          "cancelFilePlace", "releaseFilePlaceBusy", "hasFavoriteFolder", "filePlaceCurrent",
+                          "validatePendingFavorite", "startFilePlace", "openFavoriteFolder", "openFilePlace")]
     parts.extend([
         block(source, r"^    BridgeProcess \{\n        id: action\b"),
         block(source, r"^    BridgeProcess \{\n        id: filePlaceRequest\b"),
+        block(source, r"^    Connections \{\n        target: scene\.theme\n        ignoreUnknownSignals: true\n"
+                      r"        function onFavoriteFoldersChanged\(\)"),
         block(source, r"^    Timer \{\n        id: audioConfirm\b"),
         block(source, r"^    Connections \{\n        target: scene\.deviceState\b"),
         block(source, r"^    Connections \{\n        target: scene\.standaloneMonitor \? scene\.taskMonitor : null"),
@@ -119,7 +127,7 @@ def screen_fixture(source):
     declarations = []
     for name in ("deviceVerbs", "actionQueue", "actionDispatchGate", "nativeRadioTokens", "nativeRadioBusy", "sinkSelectionBusy", "volumeTarget", "device", "displayedPage", "pendingSettingTarget",
                  "wallpaperPicking", "wallpaperPickerMessage", "filePlacePending",
-                 "filePlaceFavorite", "filePlaceMessage", "filePlaceBusy", "wifiSecureJoinReady",
+                 "filePlaceFavorite", "filePlaceMessage", "filePlaceReserved", "filePlaceGate", "filePlaceBusy", "wifiSecureJoinReady",
                  "microphoneSelectionBusy", "microphoneTarget", "wifiDisconnecting"):
         declarations.append(production_property(source, name))
     for name in ("wifiSecureJoinFinished", "wifiOpenJoinFinished", "btPairingReplied"):
@@ -1138,7 +1146,9 @@ QtObject {
         self.a.setProperty("page", "controls")
         self.assertFalse(self.a.property("filePlacePending"))
         self.assertEqual(self.a.property("filePlaceMessage"), "")
+        self.assertTrue(self.a.property("filePlaceBusy"))
         self.a.setProperty("page", "apps")
+        self.assertFalse(call(self.a, "openFilePlace", "documents"))
         self.complete(worker, {"ok": False, "message": "late"})
         self.assertEqual(self.a.property("filePlaceMessage"), "")
         self.assertFalse(self.a.property("filePlaceBusy"))
