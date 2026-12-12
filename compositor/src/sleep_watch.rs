@@ -79,27 +79,64 @@ async fn login1_owner(bus: &fdo::DBusProxy<'_>) -> Option<String> {
     bus.get_name_owner(name).await.ok().map(|owner| owner.to_string())
 }
 
+const DBUS: &str = "org.freedesktop.DBus";
+const NAME_OWNER_CHANGED: &str = "NameOwnerChanged";
+
+/// The owner of `org.freedesktop.login1` after a `NameOwnerChanged`
+/// signal, given the owner known so far. A change whose old owner is not
+/// the known one happened before the initial lookup and is already in it.
+fn next_owner(known: Option<String>, old: &str, new: &str) -> Option<String> {
+    if known.as_deref().unwrap_or("") != old {
+        return known;
+    }
+    (!new.is_empty()).then(|| new.to_owned())
+}
+
 async fn watch(address: Option<String>, events: Sender<SleepEvent>) -> zbus::Result<()> {
     let connection = connect(address.as_deref()).await?;
     let bus = fdo::DBusProxy::new(&connection).await?;
-    // The rule names no sender: a well-known sender in a match rule is
+    // The sleep rule names no sender: a well-known sender in a match rule is
     // resolved by the bus, but not by every client library's local filter.
-    // The owner is checked here instead.
-    let rule = zbus::MatchRule::builder()
+    // The owner is tracked here instead, from the bus's own name changes.
+    let sleep_rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .path(LOGIN1_PATH)?
         .interface(LOGIN1_MANAGER)?
         .member(PREPARE_FOR_SLEEP)?
         .build();
-    let mut stream = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
-    info!(logind = login1_owner(&bus).await.is_some(), "following system sleep");
+    let owner_rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(DBUS)?
+        .interface(DBUS)?
+        .member(NAME_OWNER_CHANGED)?
+        .build();
+    // One stream for both kinds keeps the bus's order between them, so a
+    // signal is judged by the owner at the moment it was sent, even if
+    // logind restarts or the sender leaves right after.
+    let mut stream = zbus::MessageStream::from(&connection);
+    bus.add_match_rule(sleep_rule).await?;
+    bus.add_match_rule(owner_rule).await?;
+    let mut owner = login1_owner(&bus).await;
+    info!(logind = owner.is_some(), "following system sleep");
     while let Some(message) = stream.next().await {
         let Ok(message) = message else { continue };
         let header = message.header();
+        if header.message_type() != zbus::message::Type::Signal { continue; }
+        let (Some(interface), Some(member)) = (header.interface(), header.member()) else { continue };
         let Some(sender) = header.sender().map(|name| name.to_string()) else { continue };
-        // Signals come twice per sleep, so ask the bus every time instead of
-        // remembering an owner that may have restarted or given the name up.
-        if login1_owner(&bus).await.as_deref() != Some(sender.as_str()) {
+        if interface.as_str() == DBUS && member.as_str() == NAME_OWNER_CHANGED {
+            if sender != DBUS { continue; }
+            let Ok((name, old, new)) = message.body().deserialize::<(String, String, String)>() else { continue };
+            if name == LOGIN1 {
+                owner = next_owner(owner, &old, &new);
+            }
+            continue;
+        }
+        let path_matches = header.path().is_some_and(|path| path.as_str() == LOGIN1_PATH);
+        if !path_matches || interface.as_str() != LOGIN1_MANAGER || member.as_str() != PREPARE_FOR_SLEEP {
+            continue;
+        }
+        if owner.as_deref() != Some(sender.as_str()) {
             debug!(%sender, "ignoring PrepareForSleep from a peer that is not logind");
             continue;
         }
@@ -206,6 +243,17 @@ mod tests {
     }
 
     #[test]
+    fn owner_follows_name_changes_in_order() {
+        let first = Some(":1.1".to_owned());
+        assert_eq!(next_owner(first.clone(), ":1.1", ""), None);
+        assert_eq!(next_owner(None, "", ":1.2"), Some(":1.2".to_owned()));
+        assert_eq!(next_owner(first.clone(), ":1.1", ":1.2"), Some(":1.2".to_owned()));
+        // Already reflected in the initial lookup.
+        assert_eq!(next_owner(first.clone(), "", ":1.1"), first);
+        assert_eq!(next_owner(first.clone(), ":1.0", ""), first);
+    }
+
+    #[test]
     fn only_logind_can_announce_sleep() {
         let Some(daemon) = private_bus() else { return };
         // Asks for one event more than logind sends, so an accepted
@@ -232,8 +280,6 @@ mod tests {
             let first = join(&daemon.address, Some(LOGIN1)).await;
             tokio::time::sleep(SUBSCRIBE).await;
             emit(&first, true).await;
-            // The owner is checked when the watcher reads the signal.
-            tokio::time::sleep(SUBSCRIBE).await;
             first.release_name(LOGIN1).await.unwrap();
             let second = join(&daemon.address, Some(LOGIN1)).await;
             emit(&first, false).await;
