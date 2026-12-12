@@ -245,6 +245,14 @@ impl State {
             .unwrap_or_else(|| self.window_output(&drag.window))
     }
 
+    /// The drag-snap drop zone a secondary output draws: the same candidate
+    /// the drop applies (edge or custom zone), only while it lies on that
+    /// output.
+    pub(crate) fn drag_snap_scene_on(&self, output: &Output) -> Option<(Window, Rectangle<i32, Logical>)> {
+        let area = self.space.output_geometry(output)?;
+        self.drop_preview_scene().filter(|(_, rect)| area.intersection(*rect).is_some())
+    }
+
     /// The fullscreen window shown on `output`: the topmost window on that
     /// output, or one of its visible ancestors, when it is fullscreen there.
     /// Always-on-top pins never mask a fullscreen window beneath them. With

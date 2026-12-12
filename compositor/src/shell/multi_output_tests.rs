@@ -445,6 +445,61 @@ fn dragging_onto_another_output_edge_snaps_on_that_output() {
     assert_eq!(pending_size(&window), Some(target.size));
 }
 
+/// `main` takes the left 70% of the usable area, `tools` the top of the
+/// remaining 30%.
+fn custom_zones(server: &mut TestServer) -> (crate::wm::geometry::SnapSide, crate::wm::geometry::SnapSide) {
+    use crate::wm::geometry::{SnapSide, SnapZone};
+    let main = SnapZone::new([0, 0, 7000, 10000]).expect("main zone");
+    let tools = SnapZone::new([7000, 0, 10000, 5000]).expect("tools zone");
+    server.state.config.drag_snap_zones = true;
+    server.state.config.snap_zones.insert("main".into(), main);
+    server.state.config.snap_zones.insert("tools".into(), tools);
+    (SnapSide::Zone(main), SnapSide::Zone(tools))
+}
+
+fn shift(server: &mut TestServer, pressed: bool) {
+    use smithay::backend::input::KeyState;
+    let state = if pressed { KeyState::Pressed } else { KeyState::Released };
+    server.state.on_key((42 + 8u32).into(), state, 0);
+}
+
+/// Start a compositor move of `window`, grabbed at (100, 100).
+fn start_move(server: &mut TestServer, client: &mut crate::test_support::TestClient, window: &TestWindow) {
+    let serial = server.pointer_press(&window.server_surface, 0x110);
+    window.toplevel._move(client.data.seat.as_ref().expect("seat"), serial.into());
+    server.roundtrip(client);
+}
+
+#[test]
+fn single_output_shift_drag_and_keyboard_zones_are_unchanged() {
+    use smithay::utils::Rectangle;
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let primary = server.state.output.clone();
+    let (main, tools) = custom_zones(&mut server);
+    let window = server.window(&mut client, 200, 150);
+    place(&mut server, &window, 50, 50);
+    start_move(&mut server, &mut client, &window);
+
+    server.pointer_motion((200.0, 300.0).into());
+    shift(&mut server, true);
+    let zone = Rectangle::new((0, 0).into(), (560, 600).into());
+    assert_eq!(server.state.drag_snap_candidate(&window.window), Some((main, zone)));
+    assert_eq!(server.state.snap_preview_rect(), Some(zone));
+    server.pointer_release(0x110);
+    shift(&mut server, false);
+    assert!(server.state.is_snapped(&window.window));
+    assert_eq!(location(&server, &window), zone.loc);
+    assert_eq!(pending_size(&window), Some(zone.size));
+    assert_eq!(server.state.snap_output_of(&window.window), primary);
+
+    server.state.run_action(Action::Snap(tools));
+    let zone = Rectangle::new((560, 0).into(), (240, 300).into());
+    assert_eq!(snap_target(&server, &window, &primary, tools), zone);
+    assert_eq!(location(&server, &window), zone.loc);
+    assert_eq!(pending_size(&window), Some(zone.size));
+}
+
 mod layer_output {
     use smithay::{
         desktop::{layer_map_for_output, WindowSurfaceType},
@@ -775,5 +830,88 @@ mod layer_output {
         assert_eq!(server.state.usable_area().size.h, 480);
         map_panel(&mut server, &mut shell, &root, &layer);
         assert_eq!(server.state.usable_area().size.h, 450);
+    }
+
+    /// A 30 px panel on the secondary output leaves (800, 30) 640x450.
+    fn secondary_panel(server: &mut TestServer) -> (TestClient, Output) {
+        let extra = extra_output(server);
+        let mut shell = server.connect();
+        let proxy = output_proxy(server, &shell, &extra);
+        let (root, layer) = panel(server, &mut shell, Some(&proxy), KeyboardInteractivity::None);
+        map_panel(server, &mut shell, &root, &layer);
+        assert_eq!(
+            server.state.output_usable_area(&extra),
+            smithay::utils::Rectangle::new((800, 30).into(), (640, 450).into()),
+        );
+        (shell, extra)
+    }
+
+    #[test]
+    fn shift_drag_zone_on_a_secondary_output_uses_its_usable_area() {
+        use smithay::utils::Rectangle;
+        let mut server = two_outputs();
+        let (_shell, extra) = secondary_panel(&mut server);
+        let primary = server.state.output.clone();
+        let (main, _) = super::custom_zones(&mut server);
+        let mut client = server.connect();
+        let window = server.window(&mut client, 200, 150);
+        super::place(&mut server, &window, 50, 50);
+        super::start_move(&mut server, &mut client, &window);
+
+        // Pointer on the secondary output, left of its 70% boundary.
+        server.pointer_motion((1000.0, 240.0).into());
+        super::shift(&mut server, true);
+        let zone = Rectangle::new((800, 30).into(), (448, 450).into());
+        assert_eq!(server.state.drag_snap_candidate(&window.window), Some((main, zone)));
+        assert_eq!(server.state.snap_preview_rect(), Some(zone));
+        // The secondary output draws the preview, the primary does not.
+        assert_eq!(server.state.drag_snap_scene_on(&extra), Some((window.window.clone(), zone)));
+        assert_eq!(server.state.drag_snap_scene_on(&primary), None);
+
+        server.pointer_release(0x110);
+        super::shift(&mut server, false);
+        assert!(server.state.is_snapped(&window.window));
+        assert_eq!(super::snap_target(&server, &window, &extra, main), zone);
+        assert_eq!(super::location(&server, &window), zone.loc);
+        assert_eq!(super::pending_size(&window), Some(zone.size));
+        assert_eq!(server.state.snap_output_of(&window.window), extra);
+        assert_eq!(server.state.drag_snap_scene_on(&extra), None);
+        // A layout pass keeps the zone on the secondary output.
+        server.state.output_layout_changed();
+        assert_eq!(super::location(&server, &window), zone.loc);
+        assert_eq!(super::pending_size(&window), Some(zone.size));
+    }
+
+    #[test]
+    fn keyboard_zone_uses_the_focused_window_output() {
+        use smithay::utils::Rectangle;
+        let mut server = two_outputs();
+        let (_shell, extra) = secondary_panel(&mut server);
+        let primary = server.state.output.clone();
+        let (_, tools) = super::custom_zones(&mut server);
+        let mut client = server.connect();
+        let window = server.window(&mut client, 200, 150);
+        super::place(&mut server, &window, 1000, 100);
+        server.state.activate_window(&window.window);
+
+        server.state.run_action(crate::config::Action::Snap(tools));
+        let zone = Rectangle::new((1248, 30).into(), (192, 225).into());
+        assert!(server.state.is_snapped(&window.window));
+        assert_eq!(super::snap_target(&server, &window, &extra, tools), zone);
+        assert_eq!(super::location(&server, &window), zone.loc);
+        assert_eq!(super::pending_size(&window), Some(zone.size));
+        assert_eq!(server.state.snap_output_of(&window.window), extra);
+
+        // The same zone for a window on the primary output divides the primary.
+        let other = server.window(&mut client, 200, 150);
+        super::place(&mut server, &other, 100, 100);
+        server.state.activate_window(&other.window);
+        server.state.run_action(crate::config::Action::Snap(tools));
+        let zone = Rectangle::new((560, 0).into(), (240, 300).into());
+        assert_eq!(super::snap_target(&server, &other, &primary, tools), zone);
+        assert_eq!(super::location(&server, &other), zone.loc);
+        assert_eq!(super::pending_size(&other), Some(zone.size));
+        // The first window stays in its zone on the secondary output.
+        assert_eq!(super::location(&server, &window), (1248, 30).into());
     }
 }

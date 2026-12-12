@@ -1077,6 +1077,12 @@ impl State {
             osd.opacity(std::time::Instant::now(), self.config.window_animation_ms > 0)
                 .map(|opacity| (&osd.kind, &self.osd_paint, opacity))
         });
+        // A drag snap (edge or custom zone) on this output shows its outline
+        // and drop zone here, from the same candidate the drop applies.
+        let drop_preview = if locked { None } else {
+            self.extra_outputs.get(index).and_then(|extra| self.drag_snap_scene_on(&extra.output))
+        };
+        let snap_preview = drop_preview.as_ref().map(|(_, rect)| (*rect, &self.snap_preview_paint));
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() || extra.backend.halted()
             || (!extra.dirty && !(pending && extra.lock_epoch != Some(epoch))) { return; }
@@ -1096,7 +1102,7 @@ impl State {
             cursor_paint: &self.constraint_cursor_paint,
             cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()),
             dnd_icon: self.dnd_icon.as_ref().map(|icon| (icon, pointer.to_i32_round())),
-            previews: [None, None], switcher, osd, drop_preview: None, zoom: None,
+            previews: [None, snap_preview], switcher, osd, drop_preview, zoom: None,
             assist_cards: Vec::new(),
             thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
