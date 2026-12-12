@@ -18,6 +18,8 @@ MAX_FEEDS = 32
 MAX_ARTICLES = 500
 MAX_MERGE_ROWS = MAX_ARTICLES
 MAX_BODY = 8192
+# HTMLParser.close() repeatedly rescans incomplete markup during recovery.
+MAX_INCOMPLETE_HTML = 2048
 # Bound SQLite's row and string materialization, including externally edited
 # databases. Allow the complete maximum UTF-8 article, normalized search
 # strings (which can expand), and SQLite record/sort-key overhead.
@@ -81,6 +83,12 @@ def plain(value, limit):
     if type(value) is not str or '<' in value or '&' in value:
         parser = Plain()
         parser.feed(value)
+        # CPython HTMLParser keeps the unconsumed suffix in rawdata. Bound
+        # malformed-markup recovery, not the size of a complete article or
+        # an ordinary text/entity suffix (which closes in linear time).
+        pending = parser.rawdata
+        if len(pending) > MAX_INCOMPLETE_HTML and '<' in pending:
+            raise ValueError('html-incomplete-limit')
         parser.close()
         value = ''.join(parser.parts)
     return _bounded_plain_text(value, limit)
