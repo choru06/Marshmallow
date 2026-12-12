@@ -291,6 +291,36 @@ test("secured Wi-Fi joins name a scanned network and never carry the password ba
  assert.equal(context.radioResult({...failed,error:"target-unavailable"},"wifi-connect","Home").message,"저장된 연결 대상을 찾을 수 없습니다.", "saved-profile wording is unchanged");
 });
 
+test("hidden Wi-Fi joins name an SSID and a security choice, never a password",()=>{
+ for (const [name, problem] of [["", "empty"], [null, "empty"], ["Lab", ""], [" Lab ", ""], ["가".repeat(10), ""],
+        ["가".repeat(11), "long"], ["x".repeat(32), ""], ["x".repeat(33), "long"], ["bad\nname", "invalid"], ["줄\u0085바꿈", "invalid"]])
+  assert.equal(context.hiddenWifiNameProblem(name), problem, JSON.stringify(name));
+ assert.deepEqual(JSON.parse(JSON.stringify(context.hiddenWifiSetting("Lab","wpa3"))), {name:"Lab",security:"wpa3"});
+ for (const security of ["personal","wpa3","open"]) assert.ok(context.hiddenWifiSetting("Lab",security));
+ for (const security of ["wep","enterprise","",undefined]) assert.equal(context.hiddenWifiSetting("Lab",security), null);
+ const setting = {name:"Lab",security:"personal"};
+ assert.equal(context.validDeviceSetting("wifi-join-hidden", setting), true);
+ assert.equal(context.validDeviceSetting("wifi-join-hidden", {...setting, password:"12345678"}), false, "the pending setting holds no password");
+ assert.equal(context.validDeviceSetting("wifi-join-hidden", {...setting, bssid:"AA:BB:CC:DD:EE:0F"}), false);
+ assert.equal(context.validDeviceSetting("wifi-join-hidden", null), false);
+ assert.equal(context.radioService("wifi-join-hidden"), "network");
+ const joined = {version:1,kind:"device-action",service:"network",ok:true,error:"",value:{wifi:{enabled:true,name:"Lab"},hiddenJoinControl:true}};
+ assert.equal(context.radioResult(joined,"wifi-join-hidden",setting).ok,true);
+ assert.equal(context.radioResult({...joined,value:{wifi:{enabled:true,name:"Other"}}},"wifi-join-hidden",setting),null, "success needs the joined name");
+ const failed = {...joined, ok:false, value:{wifi:{enabled:true,name:""}}};
+ for (const [error, text] of [["not-found","이 이름의 네트워크를 찾지 못했습니다"],["wrong-password","암호가 맞지 않습니다"],
+        ["timeout","시간이 초과"],["unsupported-security","802.1X"],["security-mismatch","보안 방식을 확인"],
+        ["profile-exists","저장된 네트워크 목록"],["no-device","Wi-Fi 장치"],["ambiguous-device","여러 개"],["cleanup-failed","지우지 못했습니다"]]) {
+  const result = context.radioResult({...failed,error:error},"wifi-join-hidden",setting);
+  assert.equal(result.ok,false);
+  assert.equal(result.error,error);
+  assert.ok(result.message.includes(text), error + ": " + result.message);
+ }
+ assert.equal(context.radioResult({...failed,error:"surprise"},"wifi-join-hidden",setting).message,"Wi-Fi에 연결하지 못했습니다.");
+ assert.ok(context.radioResult({...failed,error:"not-found"},"wifi-join-secure",{name:"Home",bssid:"AA:BB:CC:DD:EE:0F"}).message.includes("다시 검색"),
+  "a scanned network that vanished keeps scan wording");
+});
+
 test("power profiles use advertised supported values",()=>{
  const r={version:1,kind:"device-action",service:"power-profiles",ok:true,value:{powerProfile:"balanced",powerProfiles:["balanced","power-saver"],profileControl:true}};
  assert.equal(context.radioResult(r,"power-profile","balanced").ok,true);

@@ -184,6 +184,22 @@ Item {
             radioDrawer.nearbyRows = [];
             radioDrawer.nearbyMessage = ok ? "연결했습니다. 다시 검색하세요." : message || "연결하지 못했습니다. 다시 검색하세요.";
         }
+        // A hidden network keeps its form for anything the user can fix by
+        // hand (password, name, security choice); nothing retries itself.
+        function onWifiHiddenJoinFinished(ok, error, message) {
+            if (controls.nearbyJoining === "hidden") controls.nearbyJoining = "";
+            if (!radioDrawer.nearbyOpen || !controls.hiddenJoinOpen) return;
+            if (!ok && ["wrong-password", "auth-timeout", "timeout", "join-failed", "not-found", "security-mismatch"].includes(error)) {
+                controls.hiddenJoinError = message || "연결하지 못했습니다. 이름과 보안 방식을 확인하세요.";
+                const password = ["wrong-password", "auth-timeout"].includes(error) && controls.hiddenJoinSecurity !== "open";
+                Qt.callLater(password ? controls.focusHiddenPassword : controls.focusHiddenName, true);
+                return;
+            }
+            const name = radioDrawer.page ? radioDrawer.page.hiddenNameField.text : "";
+            controls.closeHiddenJoin(false);
+            radioDrawer.nearbyMessage = ok ? "‘" + name + "’에 연결했습니다."
+                : message || "숨겨진 네트워크에 연결하지 못했습니다.";
+        }
     }
     // Password entry for a scanned secured network without a saved profile,
     // only where the standalone daemon can join it. The password lives in the
@@ -219,6 +235,7 @@ Item {
         }
         const target = Standalone.wifiJoinSetting(row);
         if (!target) return;
+        closeHiddenJoin(false);
         radioDrawer.nearbyMessage = "";
         secureJoinTarget = target;
         secureJoinOpener = opener || null;
@@ -251,10 +268,7 @@ Item {
         const password = radioDrawer.page ? radioDrawer.page.passwordField.text : "";
         const problem = Standalone.wifiPasswordProblem(password);
         if (problem !== "") {
-            secureJoinError = problem === "short" ? "암호는 8자 이상이어야 합니다."
-                : problem === "long" ? "암호가 너무 깁니다. 63자까지 입력할 수 있습니다."
-                : problem === "invalid" ? "암호에 쓸 수 없는 문자가 있습니다."
-                : "암호를 입력하세요.";
+            secureJoinError = passwordProblemText(problem);
             focusSecurePassword(false);
             return;
         }
@@ -264,6 +278,103 @@ Item {
         }
         secureJoinError = "";
         nearbyJoining = secureJoinTarget.bssid;
+    }
+    function passwordProblemText(problem) {
+        return problem === "short" ? "암호는 8자 이상이어야 합니다."
+            : problem === "long" ? "암호가 너무 깁니다. 63자까지 입력할 수 있습니다."
+            : problem === "invalid" ? "암호에 쓸 수 없는 문자가 있습니다."
+            : "암호를 입력하세요.";
+    }
+    // A hidden network (its name is not broadcast) is named by hand, only
+    // where the standalone daemon offers it (hiddenJoinControl). Like the
+    // password above, name and password live in the form until it closes.
+    // Company/school 802.1X is not offered.
+    readonly property bool hiddenJoinReady: stateModel.standaloneMode === true && stateModel.wifiHiddenJoinReady === true
+        && typeof stateModel.joinHiddenWifi === "function"
+    readonly property var hiddenSecurityOptions: [["personal", "개인용 암호"], ["wpa3", "WPA3 전용"], ["open", "암호 없음"]]
+    property bool hiddenJoinOpen: false
+    property var hiddenJoinOpener: null
+    property string hiddenJoinSecurity: "personal"
+    property string hiddenJoinError: ""
+    property bool hiddenPasswordVisible: false
+    function openHiddenJoin(opener) {
+        if (!hiddenJoinReady || !radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn || !radioDrawer.nearbyOpen
+                || nearbyScan.running || nearbyJoining !== "" || wifiConnecting !== "") return;
+        closeSecureJoin(false);
+        radioDrawer.nearbyMessage = "";
+        if (radioDrawer.page) {
+            radioDrawer.page.hiddenNameField.text = "";
+            radioDrawer.page.hiddenPasswordField.text = "";
+        }
+        hiddenJoinSecurity = "personal";
+        hiddenJoinError = "";
+        hiddenPasswordVisible = false;
+        hiddenJoinOpener = opener || null;
+        hiddenJoinOpen = true;
+        Qt.callLater(focusHiddenName, false);
+    }
+    function focusHiddenName(select) {
+        const field = radioDrawer.page ? radioDrawer.page.hiddenNameField : null;
+        if (!hiddenJoinOpen || !field || !field.visible) return;
+        field.forceActiveFocus(Qt.TabFocusReason);
+        if (select) field.selectAll();
+    }
+    function focusHiddenPassword(select) {
+        const field = radioDrawer.page ? radioDrawer.page.hiddenPasswordField : null;
+        if (!hiddenJoinOpen || !field || !field.visible) return;
+        field.forceActiveFocus(Qt.TabFocusReason);
+        if (select) field.selectAll();
+    }
+    function chooseHiddenSecurity(value) {
+        if (nearbyJoining !== "" || !hiddenSecurityOptions.some(option => option[0] === value)) return;
+        hiddenJoinSecurity = value;
+        hiddenJoinError = "";
+        // A password typed for another choice is not kept for "no password".
+        if (value === "open" && radioDrawer.page) radioDrawer.page.hiddenPasswordField.text = "";
+    }
+    function closeHiddenJoin(restoreFocus) {
+        const opener = hiddenJoinOpener;
+        if (radioDrawer.page) {
+            radioDrawer.page.hiddenNameField.text = "";
+            radioDrawer.page.hiddenPasswordField.text = "";
+        }
+        hiddenJoinOpen = false;
+        hiddenJoinOpener = null;
+        hiddenJoinError = "";
+        hiddenJoinSecurity = "personal";
+        hiddenPasswordVisible = false;
+        if (restoreFocus && opener && opener.visible) opener.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function cancelHiddenJoin() {
+        if (nearbyJoining !== "") return;
+        closeHiddenJoin(true);
+    }
+    function submitHiddenJoin() {
+        if (!hiddenJoinOpen || nearbyJoining !== "" || wifiConnecting !== "" || nearbyScan.running || !radioDrawer.page) return;
+        const name = radioDrawer.page.hiddenNameField.text;
+        const nameProblem = Standalone.hiddenWifiNameProblem(name);
+        if (nameProblem !== "" || savedWifi(name)) {
+            hiddenJoinError = nameProblem === "long" ? "네트워크 이름이 너무 깁니다. 32바이트(한글은 10자 정도)까지 입력할 수 있습니다."
+                : nameProblem === "invalid" ? "네트워크 이름에 쓸 수 없는 문자가 있습니다."
+                : nameProblem === "empty" ? "네트워크 이름을 입력하세요."
+                : "이미 저장된 네트워크입니다. 저장된 네트워크 목록에서 연결하세요.";
+            focusHiddenName(false);
+            return;
+        }
+        const open = hiddenJoinSecurity === "open";
+        const password = open ? "" : radioDrawer.page.hiddenPasswordField.text;
+        const problem = open ? "" : Standalone.wifiPasswordProblem(password);
+        if (problem !== "") {
+            hiddenJoinError = passwordProblemText(problem);
+            focusHiddenPassword(false);
+            return;
+        }
+        if (!stateModel.joinHiddenWifi({name: name, security: hiddenJoinSecurity}, password)) {
+            hiddenJoinError = "지금은 연결을 시작할 수 없습니다. 잠시 뒤 다시 시도하세요.";
+            return;
+        }
+        hiddenJoinError = "";
+        nearbyJoining = "hidden";
     }
     // Nearby networks are transient and read only on a deliberate gesture.
     // A late response after closing the drawer or switching radios is ignored.
@@ -297,6 +408,7 @@ Item {
     function scanNearbyWifi() {
         if (!radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn || nearbyScan.running || nearbyJoining !== "") return;
         controls.closeSecureJoin(false);
+        controls.closeHiddenJoin(false);
         radioDrawer.nearbyOpen = true;
         radioDrawer.resetNearbyFilter();
         radioDrawer.nearbyRows = [];
@@ -322,6 +434,7 @@ Item {
             return;
         }
         closeSecureJoin(false);
+        closeHiddenJoin(false);
         nearbyJoining = row.bssid;
         stateModel.runAction("wifi-join-open", JSON.stringify({bssid: row.bssid, name: row.name}));
     }
@@ -2315,13 +2428,14 @@ Item {
                     nearbyBands.map(band => ({id:band,label:band === "unknown" ? qsTr("대역 미확인") : band + " GHz"})))
                 readonly property var shownNearbyRows: Standalone.nearbyWifiFilter(nearbyRows, nearbyBand, page?.nearbyWifiField.text ?? "")
                 readonly property bool nearbyFilterEditable: !nearbyScan.running && controls.nearbyJoining === ""
-                    && controls.wifiConnecting === "" && controls.secureJoinTarget === null
+                    && controls.wifiConnecting === "" && controls.secureJoinTarget === null && !controls.hiddenJoinOpen
                 function resetNearbyFilter() {
                     nearbyBand = "";
                     if (page) page.nearbyWifiField.clear();
                 }
                 function clearNearby() {
                     controls.closeSecureJoin(false);
+                    controls.closeHiddenJoin(false);
                     nearbyGeneration++;
                     nearbyOpen = false;
                     resetNearbyFilter();
@@ -2357,6 +2471,8 @@ Item {
                     property alias nearbyWifiField: wifiNameFilter
                     property alias btField: btNameFilter
                     property alias passwordField: securePassword
+                    property alias hiddenNameField: hiddenName
+                    property alias hiddenPasswordField: hiddenPassword
                     property alias pairingRejectButton: btPairingReject
                     property alias forgetCancelButton: btForgetCancel
                     theme: controls.theme
@@ -2800,6 +2916,18 @@ Item {
                                     onClicked: controls.joinNearbyWifi(modelData, nearbyRow)
                                 }
                             }
+                            DrawerRow {
+                                id: hiddenJoinEntry
+                                objectName: "wifiHiddenJoin"
+                                visible: radioDrawer.isWifi && radioDrawer.radioOn && radioDrawer.nearbyOpen
+                                    && controls.hiddenJoinReady && !nearbyScan.running
+                                enabled: !controls.hiddenJoinOpen && controls.nearbyJoining === "" && controls.wifiConnecting === ""
+                                    && !wifiNameFilter.inputMethodComposing
+                                text: "숨겨진 네트워크에 연결"
+                                status: controls.nearbyJoining === "hidden" ? "연결 중…" : ""
+                                label: "이름이 보이지 않는 숨겨진 Wi-Fi 네트워크에 연결"
+                                onClicked: controls.openHiddenJoin(hiddenJoinEntry)
+                            }
                             DrawerMessage {
                                 objectName: "btNearbyHeading"
                                 visible: controls.btPairingShown && radioDrawer.btNearbyOpen
@@ -2920,6 +3048,144 @@ Item {
                                 label: (controls.secureJoinTarget ? controls.secureJoinTarget.name + " " : "") + "Wi-Fi에 연결"
                                 enabled: controls.nearbyJoining === "" && securePassword.text !== ""
                                 onClicked: controls.submitSecureJoin()
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        id: hiddenJoinForm
+                        objectName: "wifiHiddenJoinForm"
+                        visible: radioDrawer.isWifi && radioDrawer.nearbyOpen && controls.hiddenJoinOpen
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        Layout.topMargin: 4
+                        Layout.bottomMargin: 6
+                        spacing: 6
+                        // Escape from a field or a button closes the form, never the sheet.
+                        Keys.onEscapePressed: event => { event.accepted = true; controls.cancelHiddenJoin(); }
+                        Text {
+                            objectName: "wifiHiddenJoinTitle"
+                            Layout.fillWidth: true
+                            text: "숨겨진 네트워크에 연결"
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.DemiBold)
+                            font.pixelSize: controls.theme.typeScale.control
+                            color: controls.theme.ink
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: text
+                        }
+                        ToolField {
+                            id: hiddenName
+                            objectName: "wifiHiddenName"
+                            theme: controls.theme
+                            Layout.fillWidth: true
+                            label: "숨겨진 Wi-Fi 네트워크 이름(SSID)"
+                            placeholderText: "네트워크 이름"
+                            maximumLength: 32
+                            inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                            enabled: controls.nearbyJoining === ""
+                            Accessible.description: controls.hiddenJoinError || "대소문자와 띄어쓰기까지 정확히 입력"
+                            onTextEdited: controls.hiddenJoinError = ""
+                            Keys.onReturnPressed: event => { event.accepted = true; controls.submitHiddenJoin(); }
+                            Keys.onEnterPressed: event => { event.accepted = true; controls.submitHiddenJoin(); }
+                        }
+                        Segmented {
+                            objectName: "wifiHiddenSecurity"
+                            theme: controls.theme
+                            Layout.fillWidth: true
+                            label: "숨겨진 Wi-Fi 보안 방식"
+                            options: controls.hiddenSecurityOptions
+                            current: controls.hiddenJoinSecurity
+                            enabled: controls.nearbyJoining === ""
+                            onChosen: value => controls.chooseHiddenSecurity(value)
+                        }
+                        Text {
+                            objectName: "wifiHiddenSecurityHint"
+                            Layout.fillWidth: true
+                            text: controls.hiddenJoinSecurity === "open" ? "암호 없이 연결합니다. 다음에 자동으로 연결하지 않습니다."
+                                : controls.hiddenJoinSecurity === "wpa3" ? "WPA3(SAE)만 쓰는 네트워크입니다. 회사·학교용(802.1X)은 지원하지 않습니다."
+                                : "WPA·WPA2·WPA3 개인용 암호입니다. 회사·학교용(802.1X)은 지원하지 않습니다."
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                            font.pixelSize: controls.theme.typeScale.caption
+                            color: controls.theme.secondary
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: text
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: controls.hiddenJoinSecurity !== "open"
+                            spacing: 6
+                            ToolField {
+                                id: hiddenPassword
+                                objectName: "wifiHiddenPassword"
+                                theme: controls.theme
+                                label: "숨겨진 Wi-Fi 암호"
+                                placeholderText: "Wi-Fi 암호"
+                                echoMode: controls.hiddenPasswordVisible ? TextInput.Normal : TextInput.Password
+                                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                                    | (controls.hiddenPasswordVisible ? 0 : Qt.ImhHiddenText)
+                                enabled: controls.nearbyJoining === ""
+                                Accessible.description: controls.hiddenJoinError || "8자 이상"
+                                onTextEdited: controls.hiddenJoinError = ""
+                                Keys.onReturnPressed: event => { event.accepted = true; controls.submitHiddenJoin(); }
+                                Keys.onEnterPressed: event => { event.accepted = true; controls.submitHiddenJoin(); }
+                            }
+                            TouchButton {
+                                objectName: "wifiHiddenPasswordToggle"
+                                theme: controls.theme
+                                plain: true
+                                baseHeight: 52
+                                text: controls.hiddenPasswordVisible ? "숨김" : "보기"
+                                label: controls.hiddenPasswordVisible ? "암호 숨기기" : "암호 보기"
+                                onClicked: controls.hiddenPasswordVisible = !controls.hiddenPasswordVisible
+                            }
+                        }
+                        Text {
+                            objectName: "wifiHiddenJoinError"
+                            visible: text !== ""
+                            Layout.fillWidth: true
+                            text: controls.hiddenJoinError
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                            font.pixelSize: controls.theme.typeScale.caption
+                            color: controls.theme.berry
+                            Accessible.role: Accessible.AlertMessage
+                            Accessible.name: text
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            TouchButton {
+                                objectName: "wifiHiddenJoinCancel"
+                                theme: controls.theme
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                baseHeight: 48
+                                plain: true
+                                text: "취소"
+                                label: "숨겨진 네트워크 연결 취소"
+                                enabled: controls.nearbyJoining === ""
+                                onClicked: controls.cancelHiddenJoin()
+                            }
+                            TouchButton {
+                                objectName: "wifiHiddenJoinSubmit"
+                                theme: controls.theme
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                baseHeight: 48
+                                accent: true
+                                text: controls.nearbyJoining === "hidden" ? "연결 중…" : "연결"
+                                label: "숨겨진 네트워크에 연결"
+                                enabled: controls.nearbyJoining === "" && hiddenName.text !== ""
+                                    && (controls.hiddenJoinSecurity === "open" || hiddenPassword.text !== "")
+                                onClicked: controls.submitHiddenJoin()
                             }
                         }
                     }
