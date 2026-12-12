@@ -1030,6 +1030,20 @@ Item {
             compare(stage.visible,false);
             verify(part("motionGestureInput").visible);
         }
+        function test_pinch_reset_respects_driver_lifetime() {
+            const stage = part("motionPinchPreview");
+            const initial = stage.pose;
+            stage.ready = false;
+            try {
+                stage.resetPose();
+                verify(stage.pose === initial);
+            } finally {
+                stage.ready = true;
+            }
+            stage.pose = [8, 2, 0, 0];
+            stage.resetPose();
+            compare(stage.pose, [0,0,0,0]);
+        }
         function test_two_finger_preview_returns_on_shared_clock() {
             const preview = part("motionPreview");
             preview.mode = "gesture";
