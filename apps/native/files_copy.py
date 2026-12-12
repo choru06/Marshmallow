@@ -192,8 +192,16 @@ def copy_file(source, expected, destination, destination_id, cancel, progress=No
         published = False
         cleaned = True
         try:
+            # Observe the reserved name before opening it. Do not adopt a
+            # directory substituted between that observation and open.
+            observed = os.stat(stage_name, dir_fd=dst, follow_symlinks=False)
+            if not stat.S_ISDIR(observed.st_mode):
+                raise ValueError('staging directory changed')
+            candidate_id = directory_identity(observed)
             stage = opened(stage_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dst)
-            stage_id = directory_identity(os.fstat(stage))
+            if directory_identity(os.fstat(stage)) != candidate_id:
+                raise ValueError('staging directory changed')
+            stage_id = candidate_id
             out = opened('data', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                          mode=0o600, dir_fd=stage)
             out_id = directory_identity(os.fstat(out))
@@ -207,7 +215,7 @@ def copy_file(source, expected, destination, destination_id, cancel, progress=No
             written = file_identity(written_info)
             os.fsync(out)
             check_cancel(cancel)
-            # The final cancellation callback may yield to another actor.
+            # The cancellation checkpoint may yield to another actor.
             # Recheck selected paths before publication, as the move engine does.
             if (file_identity(os.fstat(src)) != expected
                     or file_identity(os.lstat(source)) != expected
@@ -225,6 +233,7 @@ def copy_file(source, expected, destination, destination_id, cancel, progress=No
             # Link the pinned output, never resolve the staging name again.
             # A name swap between validation and link must not publish a
             # foreign inode. Linux linkat follows this procfd magic link.
+            check_cancel(cancel)
             os.link(f'/proc/self/fd/{out}', name, dst_dir_fd=dst, follow_symlinks=True)
             published = True
         finally:
