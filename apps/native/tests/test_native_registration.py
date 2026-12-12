@@ -56,11 +56,52 @@ class RegistrationTests(unittest.TestCase):
         processes = self.applications / "org.marshmallow.processes.desktop"
         self.assertEqual(processes.read_bytes(), task_entry(ROOT, sys.executable))
         files = self.applications / "org.marshmallow.files.desktop"
-        self.assertIn(b" -E -s -B -m apps.native files\n", files.read_bytes())
+        self.assertIn(b" -E -s -B -m apps.native files -- %f\n", files.read_bytes())
+        self.assertIn(b"MimeType=inode/directory;\n", files.read_bytes())
         result = self.cli("remove", "all")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual({p.name for p in self.applications.iterdir()},
                          {"org.marshmallow.notes.desktop", "org.marshmallow.compat.desktop"})
+
+    def test_files_registration_upgrades_only_our_old_entry_and_keeps_defaults(self):
+        from apps.native.launcher import manage_apps
+
+        self.applications.mkdir(parents=True)
+        entry = self.applications / "org.marshmallow.files.desktop"
+        config = self.root / "config"
+        config.mkdir()
+        defaults = b"[Default Applications]\ninode/directory=org.example.Folders.desktop;\n"
+        for directory in (config, self.applications):
+            (directory / "mimeapps.list").write_bytes(defaults)
+        repo = self.root / "bundle"
+        qml = repo / "apps/native/qml"
+        qml.mkdir(parents=True)
+        (qml / "Files.qml").touch()
+        legacy = ("[Desktop Entry]\nType=Application\nName=Marshmallow Files\n"
+                  "Name[ko]=마시멜로 파일\nGenericName=File Manager\n"
+                  "Exec=/usr/bin/python3 -E -s -B -m apps.native files\n"
+                  "TryExec=/usr/bin/python3\nPath=" + str(repo).replace(" ", r"\s") + "\n"
+                  "Icon=system-file-manager\nTerminal=false\nCategories=System;FileTools;FileManager;\n"
+                  "Keywords=File;Folder;Explorer;파일;폴더;\n").encode()
+
+        def action(name):
+            return manage_apps(self.data, repo, "/usr/bin/python3", ["files"], name)["files"]
+
+        entry.write_bytes(legacy)
+        with patch.dict(os.environ, self.env):
+            self.assertEqual(action("status"), "legacy")
+            self.assertEqual(entry.read_bytes(), legacy)
+            self.assertEqual(action("register"), "registered")
+            self.assertIn(b"apps.native files -- %f\n", entry.read_bytes())
+            self.assertIn(b"MimeType=inode/directory;\n", entry.read_bytes())
+            for original in (entry.read_bytes(), legacy):
+                custom = original + b"NoDisplay=true\n"
+                entry.write_bytes(custom)
+                for operation in ("register", "remove"):
+                    self.assertEqual(action(operation), "conflict")
+                    self.assertEqual(entry.read_bytes(), custom)
+        for directory in (config, self.applications):
+            self.assertEqual((directory / "mimeapps.list").read_bytes(), defaults)
 
     def photos_fixture(self):
         temp = TemporaryDirectory(prefix="mallow-photos-legacy-")

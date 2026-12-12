@@ -1,4 +1,5 @@
 """Select standalone native app runtime files without tests or build caches."""
+import re
 import stat
 from pathlib import Path
 
@@ -15,7 +16,7 @@ COMPAT_RUNTIME = frozenset('apps/compat/' + name for name in (
 REQUIRED = COMPAT_RUNTIME | REQUIRED_QML | frozenset({
     'apps/native/app_catalog.py', 'apps/native/launcher.py', 'apps/native/photos_launcher.py',
     'apps/native/files_compat.py', 'apps/native/qml/FilesCompatDialog.qml',
-    'apps/native/files_open_request.py', 'apps/native/files_trash_selection.py',
+    'apps/native/files_launch.py', 'apps/native/files_open_request.py', 'apps/native/files_trash_selection.py',
     'apps/native/qml/FilesPreviewDialog.qml', 'apps/native/qml/FilesSplitPane.qml',
     'apps/native/files_batch.py',
     'apps/native/files_trash.py', 'apps/native/files_standard_trash.py', 'apps/native/qml/FilesTrashDialog.qml',
@@ -125,3 +126,29 @@ def native_sources(root):
 def managed_entry(bundle):
     # Distinguish receipt-owned entries from manual task_launcher registrations.
     return desktop_entry(bundle, Path('/usr/bin/python3')) + b'X-Marshmallow-Managed=standalone\n'
+
+
+def menu_entries(source, bundle, python):
+    """Render the normal launcher entries for the destination, before copying it."""
+    from .app_catalog import available_apps
+    from .launcher import desktop_entry as render
+
+    # A venv under HOME can contain Unicode letters too. Keep the launcher's
+    # punctuation allowlist and quote only the executable argument in Exec.
+    python = Path(python)
+    executable = str(python)
+    if not re.fullmatch(r'/[\w./ -]+', executable) or '..' in python.parts:
+        raise ValueError('Python 실행 경로를 확인하세요. ' + executable)
+    exec_arg = (f'"{executable}"' if ' ' in executable else executable).encode('utf-8')
+    try_exec = executable.replace(' ', r'\s').encode('utf-8')
+    root = str(bundle)
+    if not bundle.is_absolute() or '..' in bundle.parts or not root.isprintable():
+        raise ValueError('앱 실행 경로를 확인하세요. ' + root)
+    working_dir = root.replace('\\', r'\\').replace(' ', r'\s').encode('utf-8')
+    entries = {}
+    for app in available_apps(source, menu=True):
+        entry = render(app.id, Path('/bundle'), Path('/python'))
+        entry = entry.replace(b'\nExec=/python ', b'\nExec=' + exec_arg + b' ')
+        entry = entry.replace(b'\nTryExec=/python\n', b'\nTryExec=' + try_exec + b'\n')
+        entries[app.desktop_id] = entry.replace(b'\nPath=/bundle\n', b'\nPath=' + working_dir + b'\n')
+    return entries

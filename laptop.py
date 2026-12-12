@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: MIT
 """Marshmallow 독립 세션을 현재 사용자 계정에 설치하거나 시험합니다."""
 import argparse
+import configparser
 import hashlib
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -88,6 +90,12 @@ def defaults(config=None):
                        (ic.portal_config_dir() / ic.PORTALS_NAME, ic.PORTALS_CONFIG.encode())]:
         created = ic.publish_new_config(path, data)
         print("설정 생성" if created else "기존 설정 유지", path)
+        if path.name == "compositor.toml":
+            if created:
+                print("Super+A로 앱 목록에서 ‘계산기’나 ‘설정’을 검색하세요. Super+E로 파일을 엽니다.")
+                print("Super+C로 제어 센터에서 소리와 네트워크를 확인하세요. Super+Shift+E로 종료합니다.")
+            else:
+                print("단축키와 입력기 자동 시작은 기존 compositor.toml 설정을 확인하세요.")
 
 
 def build(directory):
@@ -113,6 +121,45 @@ def connected_outputs(drm=Path("/sys/class/drm")):
     return outputs
 
 
+def check_hangul():
+    roots = [ts.xdg_home("XDG_DATA_HOME", ".local/share")]
+    shared = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+    roots.extend(Path(path) for path in shared.split(os.pathsep) if os.path.isabs(path))
+    if not any((root / "fcitx5/inputmethod/hangul.conf").is_file() for root in roots):
+        print("[선택 누락] fcitx5-hangul 한글 엔진을 설치하고 Fcitx5 설정에서 한글 입력기를 추가하세요.")
+        return
+    profile = ts.xdg_home("XDG_CONFIG_HOME", ".config") / "fcitx5/profile"
+    groups = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        if profile.is_file():
+            with profile.open(encoding="utf-8") as stream:
+                groups.read_file(stream)
+    except (OSError, UnicodeError, configparser.Error):
+        print("[확인 필요] Fcitx5 프로필을 읽을 수 없습니다. 설정에서 한글 입력기와 전환 키를 확인하세요.")
+        return
+    if any(re.fullmatch(r"Groups/\d+/Items/\d+", section) and groups[section].get("Name") == "hangul"
+           for section in groups.sections()):
+        print("[확인] Fcitx5 프로필에 한글 입력기 등록 확인. 로그인 후 한영 전환과 조합을 시험하세요.")
+    else:
+        print("[확인 필요] Fcitx5 설정에서 한글 입력기를 추가하고 한영 전환 키를 확인하세요.")
+
+
+def check_app_modules():
+    from apps.native.app_catalog import available_apps
+
+    packages = {("PySide6.QtQuick", "PySide6"): ["내장 앱 공통"]}
+    for app in available_apps(ROOT, menu=True):
+        for dependency in app.optional:
+            packages.setdefault(dependency, []).append(app.ko)
+    for (module, package), names in packages.items():
+        try:
+            if find_spec(module) is not None:
+                continue
+        except (ImportError, OSError, ValueError):
+            pass
+        print(f"[선택 누락] {package} · {', '.join(names)} 실행에 필요합니다.")
+
+
 def requirements(native, source):
     build_deps, runtime = ic.collect_report(native=native, runtime_only=not source)
     missing = [row for row in build_deps + runtime if row["required"] and not row["ok"]]
@@ -120,6 +167,11 @@ def requirements(native, source):
         if row["required"] or not row["ok"] or row["name"].startswith("/dev/dri"):
             label = "확인" if row["ok"] else ("필수 누락" if row["required"] else "선택 누락")
             print(f"[{label}] {row['name']} {row['detail']}")
+    for command, purpose in (("swaylock", "화면 잠금"), ("swayidle", "유휴·절전 전 잠금 요청")):
+        if not shutil.which(command):
+            print(f"[선택 누락] {command} 일반 로그인에서 {purpose}에 필요합니다.")
+    check_hangul()
+    check_app_modules()
     if native:
         outputs = connected_outputs()
         for card, ports in outputs.items():
@@ -267,7 +319,8 @@ def main(argv=None):
         manage(action, binaries)
     defaults(config)
     print("중첩 실행", shlex.join(["python3", str(INSTALLED / "laptop.py"), "nested"]))
-    print("기본 로그인 세션은 변경하지 않았습니다. 종료 단축키는 Super+Shift+E입니다.")
+    print("기본 로그인 세션은 변경하지 않았습니다. 로그인 메뉴에 등록했다면 Marshmallow (Laptop Beta)를 선택하세요.")
+    print("기존 데스크톱으로 돌아가려면 로그아웃 후 로그인 메뉴에서 원래 세션을 선택하세요.")
 
 
 if __name__ == "__main__":

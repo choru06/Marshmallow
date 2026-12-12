@@ -69,10 +69,11 @@ class FilesHost(AppHost):
     autoRefreshApplied = Signal()
     manualRefreshApplied = Signal(str)
 
-    def __init__(self, *args, files_home=None, favorites_path=None, trash_root=None,
+    def __init__(self, *args, files_home=None, files_start=None, favorites_path=None, trash_root=None,
                  standard_trash_data_home=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._home = str(Path.home() if files_home is None else files_home)
+        self._startup_directory = files_start
         self._tabs = BrowserTabs()
         self._private_trash = TrashStore(trash_path() if trash_root is None else trash_root)
         try:
@@ -862,7 +863,10 @@ class FilesHost(AppHost):
 
     @Slot()
     def goHome(self):
-        self._start(self._home)
+        # Files.qml calls goHome on completion. Consume the launch target once,
+        # keeping the real home for subsequent navigation and standard trash.
+        directory, self._startup_directory = self._startup_directory, None
+        self._start(directory or self._home)
 
     @Slot()
     def goUp(self):

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Laptop release checks with an isolated home and no access to a real seat."""
+import configparser
 import io
 import json
 import os
@@ -137,6 +138,127 @@ class LaptopInstallation(unittest.TestCase):
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result
 
+    def laptop_manage(self, action, *, success=True):
+        # Use the laptop wrapper's private bundle root and the user's real
+        # XDG menu root. No seat, Qt runtime, or prebuilt payload is needed.
+        command = [sys.executable, "-B", "-c",
+                   "import laptop, sys; laptop.manage(sys.argv[1], *sys.argv[2:])", action]
+        if action in ("install", "update"):
+            command.append(str(self.bins))
+        result = subprocess.run(command, cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def test_menu_keeps_venv_python_as_one_argument(self):
+        layout = ts.Layout(self.home / "data", self.home / "config", standalone=True)
+        layout.session_bin_dir = self.bins
+        for python in ("/home/한글/.venv/bin/python3", "/home/한글 사용자/내 환경/bin/python3"):
+            with self.subTest(python=python), patch.dict(os.environ, self.env), patch.object(sys, "executable", python):
+                payload = ts.sources(layout, set())
+                for app, suffix in (("processes", []), ("files", ["--", "%f"])):
+                    entry = configparser.ConfigParser(interpolation=None)
+                    entry.read_string(payload[f"org.marshmallow.{app}.desktop"].decode())
+                    fields = entry["Desktop Entry"]
+                    self.assertEqual(shlex.split(fields["Exec"]),
+                                     [python, "-E", "-s", "-B", "-m", "apps.native", app, *suffix])
+                    self.assertEqual(fields["TryExec"], python.replace(" ", r"\s"))
+                    self.assertEqual(fields["Path"], str(layout.bundle).replace(" ", r"\s"))
+
+    def test_menu_rejects_unsafe_interpreter_paths(self):
+        from apps.native.native_package import menu_entries
+
+        for python in ("bin/python3", "/home/한글/../python3", '/한글/python3" -c "x',
+                       "/한글/$HOME", "/한글/a;b", "/한글/a\\b", "/한글/%f", "/한글/%U",
+                       "/한글/\nExec=other", "/한글/\r", "/한글/\t", "/한글/\0", "/한글/\x7f"):
+            with self.subTest(python=python), self.assertRaises(ValueError):
+                menu_entries(ROOT, self.bundle, Path(python))
+
+    def test_menu_bundle_requires_files_launch(self):
+        from apps.native.native_package import native_sources
+
+        iterdir = Path.iterdir
+        missing = ROOT / "apps/native/files_launch.py"
+        with patch.object(Path, "iterdir", lambda folder: (p for p in iterdir(folder) if p != missing)):
+            with self.assertRaisesRegex(ValueError, r"apps/native/files_launch\.py"):
+                native_sources(ROOT)
+
+    def test_laptop_registers_discoverable_apps_and_preserves_personal_entries(self):
+        menu = self.home / "data/applications"
+        menu.mkdir(parents=True)
+        personal = menu / "org.marshmallow.notes.desktop"
+        personal.write_text("personal")
+        link = menu / "org.marshmallow.video.desktop"
+        link.symlink_to(personal)
+        mime = self.home / "config/mimeapps.list"
+        mime.parent.mkdir()
+        mime.write_text("[Default Applications]\ninode/directory=user.desktop\n")
+        output = self.laptop_manage("install")
+        calculator = menu / "org.marshmallow.calculator.desktop"
+        self.assertTrue(calculator.is_file(), output)
+        self.assertIn(personal.name, output)
+        self.assertIn(link.name, output)
+        bundle = self.home / ".local/share/marshmallow-laptop" / ts.STANDALONE_PRODUCT / ts.VERSION
+        self.assertFalse((bundle.parent.parent / "applications").exists())
+        entry = configparser.ConfigParser(interpolation=None)
+        entry.read(calculator)
+        app = entry["Desktop Entry"]
+        self.assertEqual(app["Name[ko]"], "마시멜로 계산기")
+        cwd = Path(app["Path"].replace(r"\s", " "))
+        self.assertEqual(cwd, bundle)
+        argv = shlex.split(app["Exec"])
+        self.assertEqual(argv[-3:], ["-m", "apps.native", "calculator"])
+        # Launch the registered interpreter in the published working directory.
+        listed = subprocess.run([*argv[:-1], "--list-apps"], cwd=cwd, env=self.env,
+                                text=True, capture_output=True, check=True, timeout=10)
+        ids = {line.split()[0] for line in listed.stdout.splitlines()}
+        self.assertTrue({"files", "photos", "processes", "calculator"} <= ids)
+        self.assertEqual({p.name for p in menu.iterdir()}, {f"org.marshmallow.{i}.desktop" for i in ids})
+        self.assertIn("image/jpeg", (menu / "org.marshmallow.photos.desktop").read_text())
+        self.assertIn("계산기", self.laptop_manage("status"))
+        edited = menu / "org.marshmallow.files.desktop"
+        edited.write_text("custom")
+        hidden = menu / "org.marshmallow.music.desktop"
+        hidden.unlink()
+        self.script("marshmallow-compositor", "second")
+        self.laptop_manage("update")
+        self.laptop_manage("update")
+        self.assertTrue(calculator.is_file())
+        self.assertFalse(hidden.exists())
+        self.assertEqual(edited.read_text(), "custom")
+        self.laptop_manage("remove")
+        self.assertFalse(bundle.exists())
+        self.assertEqual(set(menu.iterdir()), {personal, edited, link})
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(personal.read_text(), "personal")
+        self.assertEqual(edited.read_text(), "custom")
+        self.assertEqual(mime.read_text(), "[Default Applications]\ninode/directory=user.desktop\n")
+
+    def test_update_registers_apps_for_a_pre_menu_receipt_and_pins_the_xdg_root(self):
+        self.laptop_manage("install")
+        base = self.home / ".local/share/marshmallow-laptop" / ts.STANDALONE_PRODUCT
+        receipt = base / ts.RECEIPT
+        record = json.loads(receipt.read_bytes())
+        # A previous laptop release owned the bundle alone.
+        old = {key: record[key] for key in ("format", "version", "config")}
+        old["units"] = {"bundle": record["units"]["bundle"]}
+        receipt.write_bytes(ts.json_bytes(old))
+        menu = self.home / "data/applications"
+        for path in menu.glob("org.marshmallow.*.desktop"):
+            path.unlink()
+        self.laptop_manage("update")
+        entry = menu / "org.marshmallow.processes.desktop"
+        self.assertTrue(entry.is_file())
+        other = self.home / "other/applications"
+        other.mkdir(parents=True)
+        copy = other / entry.name
+        copy.write_bytes(entry.read_bytes())
+        with patch.dict(self.env, XDG_DATA_HOME=str(other.parent)):
+            self.assertIn("XDG_DATA_HOME", self.laptop_manage("remove", success=False))
+        self.assertEqual(copy.read_bytes(), entry.read_bytes())
+        self.laptop_manage("remove")
+        self.assertFalse(entry.exists())
+        self.assertTrue(copy.exists())
+
     def test_paired_upgrade_and_remove_leave_the_existing_desktop_alone(self):
         desktop = self.home / "config/autostart/example.desktop"
         desktop.parent.mkdir(parents=True)
@@ -199,14 +321,68 @@ class LaptopInstallation(unittest.TestCase):
     def test_config_keeps_user_edits_and_enables_only_available_media_keys(self):
         import laptop
         with patch.dict(os.environ, self.env), patch("shutil.which", side_effect=lambda cmd: cmd == "wpctl"):
-            laptop.defaults()
+            with patch("sys.stdout", new_callable=io.StringIO) as messages:
+                laptop.defaults()
+            for chord in ("Super+A", "Super+C", "Super+E"):
+                self.assertIn(chord, messages.getvalue())
             conf = self.home / "config/marshmallow/compositor.toml"
             active = [line.strip() for line in conf.read_text().splitlines() if not line.lstrip().startswith("#")]
             self.assertIn('keys = "XF86AudioRaiseVolume"', active)
             self.assertNotIn('keys = "XF86MonBrightnessUp"', active)
             conf.write_text("custom")
-            laptop.defaults()
+            with patch("sys.stdout", new_callable=io.StringIO) as messages:
+                laptop.defaults()
+            self.assertNotIn("Super+A", messages.getvalue())
             self.assertEqual(conf.read_text(), "custom")
+
+    def first_check(self):
+        import laptop
+        env = dict(self.env, PATH=str(self.bins), XDG_DATA_DIRS=str(self.home / "share"))
+        with patch.dict(os.environ, env, clear=True), patch("sys.stdout", new_callable=io.StringIO) as output:
+            laptop.requirements(False, False)
+        return output.getvalue()
+
+    def test_optional_lock_commands_and_hangul_profile_checked_without_launching_them(self):
+        for command in ("qs", "busctl", "python3"):
+            self.script(command, "available")
+        initial = self.first_check()
+        for package in ("fcitx5", "fcitx5-hangul", "swaylock", "swayidle"):
+            with self.subTest(package=package):
+                self.assertIn("[선택 누락] " + package, initial)
+        self.script("swaylock", "unused")
+        self.script("fcitx5", "unused")
+        engine = self.home / "share/fcitx5/inputmethod/hangul.conf"
+        engine.parent.mkdir(parents=True)
+        engine.write_text("[InputMethod]\nName=Hangul\n")
+        profile = self.home / "config/fcitx5/profile"
+        profile.parent.mkdir(parents=True)
+        profile.write_text("[Groups/0]\nName=hangul\n[Groups/0/Items/0]\nName=keyboard-kr\n")
+        partial = self.first_check()
+        self.assertIn("[선택 누락] swayidle", partial)
+        self.assertNotIn("[선택 누락] swaylock", partial)
+        self.assertNotIn("[선택 누락] fcitx5-hangul", partial)
+        self.assertIn("한글 입력기를 추가", partial)
+        self.script("swayidle", "unused")
+        registered = "[Groups/0/Items/1]\nName=hangul\nLayout=\n"
+        profile.write_text(registered)
+        ready = self.first_check()
+        self.assertNotIn("[선택 누락] swayidle", ready)
+        self.assertIn("한글 입력기 등록 확인", ready)
+        self.assertEqual(profile.read_text(), registered)
+
+    def test_missing_application_modules_report_the_affected_apps_and_packages(self):
+        for command in ("qs", "busctl", "python3"):
+            self.script(command, "available")
+        # A site-free interpreter cannot see any desktop Python packages.
+        result = subprocess.run([sys.executable, "-S", "-B", "-c",
+                                 "import laptop; laptop.requirements(False, False)"],
+                                env=dict(self.env, PATH=str(self.bins)), cwd=ROOT,
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name, package in (("PDF", "pypdfium2"), ("음악", "mutagen"), ("동영상", "PySide6-Addons")):
+            self.assertTrue(any(name in line and package in line for line in result.stdout.splitlines()),
+                            result.stdout)
+        self.assertIn("PySide6", result.stdout)
 
     def test_native_session_cannot_replace_a_graphical_or_remote_login(self):
         import laptop

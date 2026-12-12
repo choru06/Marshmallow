@@ -103,6 +103,8 @@ class Layout:
         self.data, self.config = data, config
         self.standalone = standalone
         self.session_bin_dir = None
+        self.applications = None
+        self.menu_labels = {}
         self.base = data / (STANDALONE_PRODUCT if standalone else PRODUCT)
         self.bundle = self.base / VERSION
         self.autostart = config / "autostart/org.marshmallow.touch.desktop"
@@ -118,6 +120,18 @@ class Layout:
                             "autostart": self.autostart, "receipt": self.receipt}
             for flavour in FLAVOURS:
                 self.targets["gtk3-" + flavour] = data / f"themes/Marshmallow-{flavour}"
+
+    def enable_menu(self):
+        # laptop.py isolates the bundle and receipt with --data-home. The
+        # drawer, however, reads the desktop user's XDG applications folder.
+        from apps.native.app_catalog import APPS
+
+        self.applications = xdg_home("XDG_DATA_HOME", ".local/share").resolve() / "applications"
+        self.menu_labels = {app.desktop_id: "마시멜로 " + app.ko for app in APPS}
+        self.targets.update({key: self.applications / key for key in self.menu_labels})
+
+    def label(self, key):
+        return self.menu_labels[key] if key in self.menu_labels else UNIT_LABELS[key]
 
     def mode_args(self):
         return ["--standalone"] if self.standalone else []
@@ -274,11 +288,13 @@ def format_drift(layout, units, drift, details):
         if key not in drift:
             continue
         state, actual = drift[key]
-        label, path = UNIT_LABELS[key], layout.targets[key]
+        label, path = layout.label(key), layout.targets[key]
         if state == "missing":
             lines.append(f"설치 이후 지워진 항목: {label} {path}")
             if key == "bundle":
                 lines.append("  install --apply 또는 update --apply로 다시 설치하거나 remove --apply로 남은 항목을 제거하세요.")
+            elif key in layout.menu_labels:
+                lines.append("  자동으로 복원하지 않습니다. 다시 등록하려면 배포 폴더에서 python3 laptop.py install을 실행하세요.")
             else:
                 lines.append(f"  다시 설치하려면 install {UNIT_OPTIONS[key]} --apply를 실행하세요. "
                              "update --apply와 remove --apply는 이 항목을 설치 기록에서 뺍니다.")
@@ -321,6 +337,13 @@ def check_configuration(layout, record, path):
         raise ConfigurationMismatch(f"설치 당시 설정 경로와 다릅니다. {path}\n"
                                     "기존 --data-home을 유지하고 다음 설정 경로로 다시 실행하세요: "
                                     + shlex.join(["--config-home", config]))
+    if "applications" in record:
+        if not layout.standalone:
+            raise ValueError(f"잘못된 앱 메뉴 설치 기록입니다. {path}")
+        layout.enable_menu()
+        if record["applications"] != str(layout.applications):
+            raise ConfigurationMismatch(f"설치 당시 앱 메뉴 경로와 다릅니다. {path}\n"
+                                        "설치할 때 사용한 XDG_DATA_HOME으로 다시 실행하세요.")
 
 
 def require_distribution(layout):
@@ -427,6 +450,13 @@ def sources(layout, requested):
         result["bundle"].update(native_sources(SOURCE))
         if "task-manager" in requested:
             result["task-manager"] = managed_entry(layout.bundle)
+        if layout.session_bin_dir is not None:
+            from apps.native.native_package import menu_entries
+            layout.enable_menu()
+            entries = menu_entries(SOURCE, layout.bundle, Path(sys.executable))
+            if "task-manager" in requested and layout.task_manager.parent == layout.applications:
+                entries.pop(layout.task_manager.name, None)
+            result.update(entries)
     if daemon and daemon != SOURCE / "companion-shell/bin/marshmallow-daemon":
         result["bundle"]["companion-shell/bin/marshmallow-daemon"] = daemon
     if "desktop-font" in requested:
@@ -475,6 +505,9 @@ def load_receipt(layout):
         raise ValueError(f"설치 기록이 이 경로와 일치하지 않습니다. {layout.receipt}")
     units = record["units"]
     if ("bundle" not in units or set(units) - (layout.targets.keys() - {"receipt"})
+            or not isinstance(record.get("menu", []), list)
+            or any(not isinstance(key, str) for key in record.get("menu", []))
+            or (units.keys() & layout.menu_labels.keys() and "applications" not in record)
             # Receipts written before this change also carry an "identity" entry, which is ignored.
             or any(not valid_item(item) for item in units.values())):
         raise ValueError(f"예상하지 않은 설치 기록입니다. {layout.receipt}")
@@ -508,14 +541,31 @@ def plan(layout, action, flags):
         if any(key.startswith("gtk3-") for key in units):
             installed_options.add("gtk3")
         changed = {}
-        for key, payload in sources(layout, installed_options).items():
-            if key not in units or (key in drift and key != "bundle"):
+        previous_menu = set(json.loads(old_receipt).get("menu", []))
+        payloads = sources(layout, installed_options)
+        for key, payload in payloads.items():
+            if key not in units:
+                # Upgrade pre-menu installations and add newly shipped apps.
+                # A previous conflict or deletion is a user choice, even after
+                # an update has dropped that entry from the owned units.
+                if key in layout.menu_labels and key not in previous_menu:
+                    path = layout.targets[key]
+                    check_parent(path)
+                    if present(path):
+                        print("기존 앱 등록 유지", path)
+                    else:
+                        changed[key] = (payload, source_item(payload))
+                continue
+            if key in drift and key != "bundle":
                 continue
             item = source_item(payload)
             if key in drift or not matches_source(units[key], item):
                 changed[key] = (payload, item)
         # A deleted bundle is reinstalled; there is nothing to move aside.
-        return changed, [key for key in changed if key not in drift], units, old_receipt
+        removed = [key for key in changed if key in units and key not in drift]
+        if layout.session_bin_dir is not None:
+            removed.extend(key for key in units if key in layout.menu_labels and key not in payloads and key not in drift)
+        return changed, removed, units, old_receipt
     added = {}
     for key, payload in sources(layout, flags).items():
         path = layout.targets[key]
@@ -526,6 +576,9 @@ def plan(layout, action, flags):
                 raise ValueError(f"배포 원본이 설치된 베타와 다릅니다. 새 배포 폴더에서 update로 갱신하세요. {path}")
             continue
         if present(path):
+            if key in layout.menu_labels:
+                print("기존 앱 등록 유지", path)
+                continue
             if key in drift:
                 raise ValueError(f"설치 이후 바뀐 파일을 보존합니다. {path}\n"
                                  "다시 설치하려면 이 파일을 다른 곳에 보관한 뒤 실행하세요.")
@@ -819,6 +872,9 @@ def transact(layout, added, removed, current, old_receipt, forget=(), meta=None,
                 if key == "receipt":
                     record = {"format": "marshmallow-touch-1", "version": VERSION,
                               "config": str(layout.config), "units": units}
+                    if layout.applications is not None:
+                        record["applications"] = str(layout.applications)
+                        record["menu"] = sorted(layout.menu_labels)
                     if meta is not None:
                         record["kwin_meta"] = meta
                     payload = json_bytes(record)
@@ -835,6 +891,8 @@ def transact(layout, added, removed, current, old_receipt, forget=(), meta=None,
         record = {"format": "marshmallow-touch-transaction-1", "token": token,
                   "base": identity(layout.base), "config": str(layout.config), "steps": steps,
                   "stores": {str(p): original for p, original in stores.items()}, "committed": False}
+        if layout.applications is not None:
+            record["applications"] = str(layout.applications)
         boot = boot_id()
         if boot:
             record["boot"] = boot
@@ -1202,7 +1260,7 @@ def run():
             print("설치 상태:", "설치됨" if current else "설치되지 않음")
             print("대상 버전:", VERSION)
             if current:
-                print("설치 항목:", ", ".join(UNIT_LABELS[key] for key in layout.targets if key in current))
+                print("설치 항목:", ", ".join(layout.label(key) for key in layout.targets if key in current))
                 if drift:
                     print(format_drift(layout, current, drift, args.details))
                 else:
@@ -1210,7 +1268,7 @@ def run():
                 print("셸 실행 명령", shlex.join(layout.launch_args()))
                 for key in added:
                     print("업데이트 가능", layout.targets[key])
-                    if key not in drift:
+                    if key in current and key not in drift:
                         print_changes(current[key], added[key][1], args.details)
                 if SOURCE == layout.bundle:
                     print("설치된 번들의 파일만 검증했습니다. 새 배포본과 비교하지 않았습니다.")
@@ -1241,12 +1299,12 @@ def run():
         if drift:
             print(format_drift(layout, current, drift, args.details))
         print("셸 실행 명령", shlex.join(layout.launch_args()))
-        for key in added or removed:
+        for key in [*added, *(key for key in removed if key not in added)]:
             reinstall = key in drift and drift[key][0] == "missing"
-            verb = ("다시 설치" if reinstall else "갱신" if args.action == "update"
-                    else "추가" if added else "제거")
+            verb = ("다시 설치" if reinstall else "제거" if key not in added
+                    else "갱신" if key in current else "추가")
             print(verb, layout.targets[key])
-            if args.action == "update" and not reinstall:
+            if key in added and key in current and not reinstall:
                 print_changes(current[key], added[key][1], args.details)
         for key in layout.targets:
             if key in forget or (args.action == "remove" and key in drift):
@@ -1273,7 +1331,7 @@ def run():
             if release_meta and read_kwin_meta(layout) == {"present": True, "value": META_BINDING}:
                 write_kwin_meta(layout, meta)
             transact(layout, added, removed, current, previous, forget, new_meta,
-                     refresh_receipt=new_meta != meta)
+                     refresh_receipt=new_meta != meta or (args.action == "update" and bool(removed)))
             print("업데이트를 완료했습니다." if args.action == "update" else "설치를 완료했습니다." if added else "제거를 완료했습니다.")
         else:
             print("미리보기입니다. 실행하려면 --apply를 추가하세요.")
