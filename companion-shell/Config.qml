@@ -95,6 +95,9 @@ Scope {
     property int weatherIntensity: 60
     // Standalone sessions draw their own wallpaper (standalone/NativeWallpaper.qml).
     property string wallpaperMode: "theme"
+    property string wallpaperScene: "hills"
+    property string wallpaperMascot: "right"
+    property bool wallpaperDrift: true
     property string wallpaperMediaPath: ""
     // Night light (standalone/NightLightState.qml); minutes of the local day.
     property bool nightLightEnabled: false

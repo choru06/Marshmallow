@@ -67,7 +67,8 @@ Item {
             const card = strip.itemAtIndex(index);
             if (!card) return false;
             const point = card.mapToItem(strip, 0, 0);
-            return point.x >= -1 && point.x + card.width <= strip.width + 1;
+            return point.x >= -1 && point.x + card.width <= strip.width + 1
+                && point.y >= -1 && point.y + card.height <= strip.height + 1;
         }
         function show() {
             compare(switcher.open(false, true), "opened");
@@ -122,6 +123,113 @@ Item {
             compare(switcher.open(false, true), "opened");
             compare(loader.item, panel);
             tryVerify(() => inView(switcher.currentIndex));
+        }
+
+        function test_narrow_screen_shows_neighbors_and_keeps_selection_on_rotation() {
+            show();
+            const strip = part("nativeSwitcherStrip");
+            compare(strip.orientation, ListView.Vertical);
+            verify(inView(0) && inView(1));
+            const row = strip.itemAtIndex(1);
+            const title = findChild(row, "nativeSwitcherCardTitle");
+            const context = findChild(row, "nativeSwitcherCardContext");
+            verify(!!title && !!context);
+            verify(title.width >= 160 && title.y + title.height <= context.y);
+            verify(context.visible && context.y + context.height <= row.height);
+            verify(part("nativeSwitcherPositionRail").visible);
+            assertBounds();
+            keyClick(Qt.Key_Down);
+            tryVerify(() => switcher.currentRow.id === "window-2" && inView(2));
+            keyClick(Qt.Key_Up);
+            tryVerify(() => switcher.currentRow.id === "window-1" && inView(1));
+            keyClick(Qt.Key_End);
+            tryVerify(() => inView(9));
+            output.width = 800;
+            tryCompare(strip, "orientation", ListView.Horizontal);
+            tryVerify(() => inView(9));
+            output.width = 240;
+            output.height = 320;
+            tryVerify(() => inView(7) && inView(8) && inView(9));
+            assertBounds();
+            keyClick(Qt.Key_Return);
+            tryCompare(root, "activated", ["window-9"]);
+        }
+
+        function test_page_keys_skip_whole_visible_groups_and_stop_at_ends() {
+            output.width = 800;
+            output.height = 480;
+            show();
+            const strip = part("nativeSwitcherStrip");
+            const card = strip.itemAtIndex(1);
+            verify(!!card);
+            const page = Math.floor((strip.width + strip.spacing) / (card.width + strip.spacing));
+            verify(page > 1);
+            keyClick(Qt.Key_PageDown);
+            compare(switcher.currentRow.id, "window-" + (1 + page));
+            tryVerify(() => inView(1 + page));
+            keyClick(Qt.Key_PageUp);
+            compare(switcher.currentRow.id, "window-1");
+            keyClick(Qt.Key_PageUp);
+            compare(switcher.currentRow.id, "window-0");
+            keyClick(Qt.Key_End);
+            keyClick(Qt.Key_PageDown);
+            compare(switcher.currentRow.id, "window-9");
+            tryVerify(() => inView(9));
+        }
+
+        function test_selected_title_and_app_identity_survive_long_context() {
+            const title = "기획 자료 — 같은 제목의 아주 긴 작업 문서 최종본.odt";
+            testMonitor.windows = ["firefox", "org.kde.kate"].map((id, i) => ({
+                id: String(i), appId: id, title: title, active: !i, workspace: 12, output: "HDMI-A-1"
+            }));
+            show();
+            const strip = part("nativeSwitcherStrip");
+            const selected = strip.itemAtIndex(1);
+            verify(selected.Accessible.name.includes("Kate"));
+            verify(selected.Accessible.name.includes(title));
+            verify(selected.Accessible.name.includes("작업 공간 12 · HDMI-A-1"));
+            const info = findChild(selected, "nativeSwitcherCardContext");
+            verify(!!info);
+            verify(info.visible && info.text.startsWith("Kate"));
+            const heading = part("nativeSwitcherSelectedTitle");
+            const counter = part("nativeSwitcherHeader");
+            compare(heading.text, title);
+            compare(heading.elide, Text.ElideMiddle);
+            verify(heading.width > counter.width && heading.x + heading.width <= counter.x);
+            verify(heading.visible && !counter.truncated);
+            keyClick(Qt.Key_Home);
+            tryVerify(() => inView(0));
+            verify(strip.itemAtIndex(0).Accessible.name.includes("Firefox"));
+        }
+
+        function test_app_name_is_only_suppressed_as_a_separate_title_suffix() {
+            testMonitor.windows = ["Skate", "Notes — Kate", "KATE"].map((title, i) => ({
+                id: String(i), appId: "org.kde.kate", title, active: i === 0, output: "DP-1"
+            }));
+            show();
+            const strip = part("nativeSwitcherStrip");
+            for (let i = 0; i < 3; ++i) {
+                switcher.select(i);
+                tryVerify(() => inView(i));
+                const row = strip.itemAtIndex(i);
+                const info = findChild(row, "nativeSwitcherCardContext");
+                verify(!!info);
+                compare(info.text.startsWith("Kate · "), i === 0);
+                verify(info.text.endsWith("DP-1"));
+                compare(row.Accessible.name.includes(", Kate · DP-1"), i === 0);
+            }
+        }
+
+        function test_closed_switcher_releases_delegates_and_keeps_the_strip() {
+            show();
+            const strip = part("nativeSwitcherStrip");
+            compare(strip.count, 10);
+            switcher.cancel();
+            compare(strip.count, 0);
+            compare(part("nativeSwitcherStrip"), strip);
+            show();
+            compare(strip.count, 10);
+            verify(inView(1));
         }
 
         function test_geometry_rotation_and_keyboard_commit() {

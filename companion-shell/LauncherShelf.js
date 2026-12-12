@@ -7,7 +7,7 @@
 function geometry(width) {
     width = Number.isFinite(width) ? Math.max(0, width) : 0;
     const iconSize = Math.max(0, Math.min(56, Math.floor(width - 44)));
-    const iconX = Math.max(0, Math.min(Math.round((width - iconSize) / 2) - 8, width - 44 - iconSize));
+    const iconX = Math.max(0, Math.min(Math.round((width - iconSize) / 2), width - 44 - iconSize));
     const shelfWidth = Math.min(width, iconSize + 12);
     const shelfX = Math.max(0, Math.min(width - shelfWidth, iconX + (iconSize - shelfWidth) / 2));
     return {iconSize, iconX, shelfWidth, shelfX, showShelf: iconSize >= 32};

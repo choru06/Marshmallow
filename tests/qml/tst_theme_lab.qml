@@ -64,6 +64,24 @@ Item {
             specimens = [];
             wait(10);
         }
+        function test_mix_samples_load_once_on_first_visit() {
+            compare(studio.mode, "recipes");
+            compare(findChild(studio, "materialSample_milk"), null);
+            compare(findChild(studio, "decorationSample"), null);
+            compare(findChild(studio, "effect_prism"), null);
+            compare(findChild(studio, "surfaceMaterial_panel"), null);
+            studio.mode = "mix";
+            const milk = findChild(studio, "materialSample_milk");
+            const decoration = findChild(studio, "decorationSample");
+            verify(!!milk && !!decoration);
+            verify(!!findChild(studio, "effect_prism"));
+            verify(!!findChild(studio, "surfaceMaterial_panel"));
+            studio.mode = "recipes";
+            studio.mode = "mix";
+            compare(findChild(studio, "materialSample_milk"), milk);
+            compare(findChild(studio, "decorationSample"), decoration);
+            compare(store.writeCount, 0);
+        }
         function cleanup() {
             // The separately captured specimens reference workspace's Config.
             // Dispose of them before QtTest tears down that temporary workspace.

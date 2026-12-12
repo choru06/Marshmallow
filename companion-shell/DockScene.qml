@@ -19,9 +19,13 @@ DockWindow {
     readonly property bool windowAnchorEnabled: dockMotion.resolved.dockWindowAnchor
     readonly property alias pinnedViewport: pinnedScroll
     readonly property var focusWindow: dockBody.Window.window
+    readonly property Item focusedApp: {
+        const item = focusWindow ? focusWindow.activeFocusItem : null;
+        return item && item.parent === pinnedRow ? item : null;
+    }
     readonly property bool inputHeld: bubbleMenu || edgePress.pressed || edgeSwipe.pressed || dockSwipe.pressed
         || dockPress.active || dockApps.down || dockHome.down || dockWindows.down || dockOverflow.down || dockControls.down
-        || (scene.dockKeyboard && (dockApps.visualFocus || dockHome.visualFocus || dockWindows.visualFocus || dockOverflow.visualFocus || dockControls.visualFocus))
+        || (scene.dockKeyboard && (focusedApp || dockApps.visualFocus || dockHome.visualFocus || dockWindows.visualFocus || dockOverflow.visualFocus || dockControls.visualFocus))
         || (!scene.dockTouch && (edgeHover.hovered || dockHover.hovered))
     function focusApps() { dockApps.forceActiveFocus(Qt.TabFocusReason); }
     function cancelGestures() {
@@ -58,6 +62,8 @@ DockWindow {
     }
     readonly property int contentInset: 8
     readonly property int buttonSize: scene.targetScreen.width < 600 ? 48 : 56
+    readonly property real gloss: typeof scene.theme.glossStrength === "number"
+        ? Math.max(0, Math.min(100, scene.theme.glossStrength)) / 100 : 0.6
     readonly property int baseHeight: dockRow.implicitHeight + 2 * (contentInset + dockShadow.padding)
     // A small label above a dock icon. A long press turns it into a menu for that app.
     property string bubbleText: ""
@@ -437,9 +443,7 @@ DockWindow {
             enabled: false
             Accessible.ignored: true
             readonly property real progress: Math.max(0, Math.min(1, dock.reveal))
-            readonly property real gloss: typeof scene.theme.glossStrength === "number"
-                ? Math.max(0, Math.min(100, scene.theme.glossStrength)) / 100 : 0.6
-            opacity: 0.48 * gloss * 4 * progress * (1 - progress) * dockBody.color.a
+            opacity: 0.48 * dock.gloss * 4 * progress * (1 - progress) * dockBody.color.a
             visible: dockMotion.spatial && dockBody.width >= 4 && dockBody.height >= 4
                 && scene.theme.highContrast !== true
                 && (scene.theme.effectiveGraphicsQuality || scene.theme.graphicsQuality) !== "simple"
@@ -576,6 +580,14 @@ DockWindow {
                 contentWidth: pinnedRow.implicitWidth
                 contentHeight: height
                 clip: true
+                function revealButton(button) {
+                    if (!button || !button.visualFocus) return;
+                    const left = button.x + button.orderOffset;
+                    contentX = Math.max(0, Math.min(contentWidth - width,
+                        Math.max(left + button.width - width, Math.min(contentX, left))));
+                }
+                onWidthChanged: revealButton(dock.focusedApp)
+                onContentWidthChanged: revealButton(dock.focusedApp)
                 // A finger resting on an icon keeps the row still, so the icon
                 // can follow it (see PointerPull). The row is all icons, so a
                 // drag that starts at once still scrolls it.
@@ -687,6 +699,12 @@ DockWindow {
                                 onSampled: values => pinned.orderOffset = values[0]
                             }
                             padding: 0
+                            // Leave the outer 3px for PressSurface's keyboard ring inside the clip.
+                            // Insets affect the face only; the entire slot remains interactive.
+                            topInset: 3
+                            bottomInset: topInset
+                            leftInset: topInset
+                            rightInset: topInset
                             focusPolicy: Qt.StrongFocus
                             hoverEnabled: true
                             Accessible.name: row.entry.name + (windowCount >= 2 ? ", 창 " + windowCount + "개 열림"
@@ -728,8 +746,7 @@ DockWindow {
                             onHoveredChanged: hovered ? dock.showBubble(row.entry.name, pinned, row, false) : dock.leaveBubble(pinned)
                             onVisualFocusChanged: {
                                 if (visualFocus) {
-                                    pinnedScroll.contentX = Math.max(0, Math.min(pinnedScroll.contentWidth - pinnedScroll.width,
-                                        Math.max(x + orderOffset + width - pinnedScroll.width, Math.min(pinnedScroll.contentX, x + orderOffset))));
+                                    pinnedScroll.revealButton(pinned);
                                     dock.showBubble(row.entry.name, pinned, row, false);
                                 } else dock.leaveBubble(pinned);
                             }
@@ -741,7 +758,7 @@ DockWindow {
                                 selected: pinned.frontApp
                                 keyboardFocus: pinned.visualFocus
                                 baseColor: "transparent"
-                                curve: 18
+                                curve: Math.max(0, dockBody.radius - dock.contentInset - pinned.topInset)
                             }
                             contentItem: Item {
                                 // Entry affects only paint; the 48/56px
@@ -759,8 +776,11 @@ DockWindow {
                                     property bool snappingMotion: false
                                     property real pressScale: pinned.down ? dockMotion.pressedScale : 1
                                     anchors.centerIn: parent
-                                    width: 44
-                                    height: 44
+                                    // One baseline for every icon, including apps without windows.
+                                    // Reserve a separate strip below for the candy and its clearance.
+                                    anchors.verticalCenterOffset: -3
+                                    width: pinned.width - 16
+                                    height: width
                                     sourceSize: Qt.size(64, 64)
                                     fillMode: Image.PreserveAspectFit
                                     source: Artwork.AppIcons.source(pinned.row.entry, "", "application-x-executable")
@@ -769,7 +789,7 @@ DockWindow {
                                     readonly property var hoverPose: DockCandy.hoverPose(
                                         dockMotion.spatial && scene.dockShown && !pinned.down && !pinnedFace.pullActive
                                             && pinnedFace.responseMode !== "lift" ? pinnedFace.responseHover : 0,
-                                        pinned.width, pinned.height, width)
+                                        pinned.width, pinned.height + 2 * anchors.verticalCenterOffset, width)
                                     scale: pressScale * hoverPose.scale
                                     transform: Translate { y: -pinnedImage.hoverPose.lift }
                                     Behavior on pressScale {
@@ -810,42 +830,53 @@ DockWindow {
                                         }
                                     }
                                     anchors.bottom: parent.bottom
-                                    anchors.bottomMargin: 1
+                                    anchors.bottomMargin: 5
                                     opacity: pinned.markerPose.opacity
                                     width: pinned.indicatorWidth
                                     Behavior on width {
-                                        enabled: dockMotion.spatial && !runningIndicator.snappingMotion
+                                        enabled: dockMotion.spatial && scene.dockShown && !runningIndicator.snappingMotion
                                         NumberAnimation { duration: dockMotion.duration("settle"); easing.type: dockMotion.easing("settle"); easing.bezierCurve: dockMotion.bezierCurve("settle"); easing.overshoot: dockMotion.overshoot }
                                     }
                                     Behavior on opacity {
-                                        enabled: dockMotion.fade && !runningIndicator.snappingMotion
+                                        enabled: dockMotion.fade && !runningIndicator.snappingMotion && scene.dockShown
                                         NumberAnimation { duration: dockMotion.duration("fade") }
                                     }
-                                    height: 4
-                                    radius: 2
-                                    color: pinned.markerPose.outline ? "transparent" : scene.theme.berry
+                                    height: pinned.frontApp || pinned.markerPose.outline || scene.theme.highContrast ? 4 : 3
+                                    radius: height / 2
+                                    color: pinned.markerPose.outline ? "transparent" : pinned.frontApp ? scene.theme.berry
+                                        : scene.theme.highContrast ? scene.theme.ink : scene.theme.secondary
                                     border.width: pinned.markerPose.outline ? 1 : 0
                                     border.color: scene.theme.berry
                                     antialiasing: true
+                                    // A single reflection on the foreground candy tracks the existing split.
+                                    Rectangle {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 3
+                                        y: 1
+                                        width: Math.max(0, Math.round((parent.width - 6) / 2))
+                                        height: 1
+                                        color: scene.theme.isDark ? scene.theme.ink : scene.theme.paper
+                                        opacity: 0.7 * dock.gloss
+                                        visible: pinned.frontApp && pinnedFace.decorativeFeedbackAllowed && opacity > 0
+                                        Accessible.ignored: true
+                                    }
+                                    function settleMarker() {
+                                        runningIndicator.snappingMotion = true;
+                                        runningIndicator.width = Qt.binding(() => pinned.indicatorWidth);
+                                        runningIndicator.splitProgress = Qt.binding(() => pinned.markerPose.multi ? 1 : 0);
+                                        runningIndicator.opacity = Qt.binding(() => pinned.markerPose.opacity);
+                                        runningIndicator.snappingMotion = false;
+                                        secondWindowDot.snappingMotion = true;
+                                        secondWindowDot.opacity = Qt.binding(() => secondWindowDot.targetOpacity());
+                                        secondWindowDot.snappingMotion = false;
+                                    }
                                     Connections {
                                         target: dockMotion
-                                        function onSignatureChanged() {
-                                            runningIndicator.snappingMotion = true;
-                                            runningIndicator.width = Qt.binding(() => pinned.indicatorWidth);
-                                            runningIndicator.splitProgress = Qt.binding(() => pinned.markerPose.multi ? 1 : 0);
-                                            runningIndicator.opacity = Qt.binding(() => pinned.markerPose.opacity);
-                                            runningIndicator.snappingMotion = false;
-                                        }
+                                        function onSignatureChanged() { runningIndicator.settleMarker(); }
                                     }
                                     Connections {
                                         target: scene
-                                        function onDockShownChanged() {
-                                            if (!scene.dockShown) {
-                                                runningIndicator.snappingMotion = true;
-                                                runningIndicator.splitProgress = Qt.binding(() => pinned.markerPose.multi ? 1 : 0);
-                                                runningIndicator.snappingMotion = false;
-                                            }
-                                        }
+                                        function onDockShownChanged() { if (!scene.dockShown) runningIndicator.settleMarker(); }
                                     }
                                 }
                                 Rectangle {
@@ -869,12 +900,11 @@ DockWindow {
                                     anchors.horizontalCenterOffset: dockMotion.spatial
                                         ? runningIndicator.splitPose.secondary : DockCandy.secondaryOffset(runningIndicator.width)
                                     anchors.alignWhenCentered: false
-                                    anchors.bottom: parent.bottom
-                                    anchors.bottomMargin: 1
+                                    anchors.bottom: runningIndicator.bottom
                                     width: dockMotion.spatial ? runningIndicator.splitPose.dotWidth : 6
-                                    height: 4
+                                    height: runningIndicator.height
                                     radius: Math.min(width, height) / 2
-                                    color: scene.theme.berry
+                                    color: runningIndicator.color
                                     visible: opacity > 0 && width > 0
                                     function targetOpacity() {
                                         if (!dockMotion.spatial) return pinned.markerPose.multi ? 1 : 0;
@@ -883,16 +913,8 @@ DockWindow {
                                     }
                                     opacity: targetOpacity()
                                     Behavior on opacity {
-                                        enabled: !dockMotion.spatial && dockMotion.fade && !secondWindowDot.snappingMotion
+                                        enabled: !dockMotion.spatial && dockMotion.fade && scene.dockShown && !secondWindowDot.snappingMotion
                                         NumberAnimation { duration: dockMotion.duration("fade") }
-                                    }
-                                    Connections {
-                                        target: dockMotion
-                                        function onSignatureChanged() {
-                                            secondWindowDot.snappingMotion = true;
-                                            secondWindowDot.opacity = Qt.binding(() => secondWindowDot.targetOpacity());
-                                            secondWindowDot.snappingMotion = false;
-                                        }
                                     }
                                 }
                             }
@@ -1031,7 +1053,7 @@ DockWindow {
                 font.family: scene.theme.fontFamily
                 font.variableAxes: scene.theme.fontAxes(Font.Bold)
                 font.weight: Font.Bold
-                font.pixelSize: 14
+                font.pixelSize: scene.theme.typeScale.control
             }
             Flickable {
                 id: previewStrip
@@ -1131,7 +1153,7 @@ DockWindow {
                                         color: scene.theme.ink
                                         textFormat: Text.PlainText
                                         font.family: scene.theme.fontFamily
-                                        font.pixelSize: 13
+                                        font.pixelSize: scene.theme.typeScale.caption
                                         elide: Text.ElideRight
                                         wrapMode: Text.Wrap
                                         maximumLineCount: 2
@@ -1194,9 +1216,10 @@ DockWindow {
                         id: choice
                         objectName: "dockMenuChoice-" + index
                         required property var modelData
-                        implicitHeight: 48
-                        leftPadding: 14
-                        rightPadding: 14
+                        implicitHeight: Math.max(48, contentItem.implicitHeight + 12)
+                        implicitWidth: Math.max(48, contentItem.implicitWidth + leftPadding + rightPadding)
+                        leftPadding: 12
+                        rightPadding: 12
                         required property int index
                         // Reachable with Tab and the arrow keys once the menu key has opened the menu.
                         focusPolicy: Qt.StrongFocus
@@ -1256,7 +1279,7 @@ DockWindow {
                             color: bubble.text
                             font.family: scene.theme.fontFamily
                             font.variableAxes: scene.theme.fontAxes(Font.Normal)
-                            font.pixelSize: 14
+                            font.pixelSize: scene.theme.typeScale.control
                         }
                     }
                 }

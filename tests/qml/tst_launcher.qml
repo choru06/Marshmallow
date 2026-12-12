@@ -185,17 +185,32 @@ Item {
         function test_catalog_is_shared_and_invalidates_when_applications_change() {
             const before = launcher.searchIndex;
             const beforeRanking = launcher.ranking;
+            const beforeEntries = launcher.entries;
             launcher.destroy();
             wait(0);
             launcher = createTemporaryObject(launcherComponent, root);
             verify(launcher !== null);
             verify(launcher.searchIndex === before, "closing and reopening must reuse the index");
             verify(launcher.ranking === beforeRanking, "reopening must reuse the default ranking");
+            verify(launcher.entries === beforeEntries);
 
             DesktopEntries.applications = {values: [{id: "replacement", name: "Replacement", keywords: [], categories: []}]};
             tryVerify(() => launcher.searchIndex !== before);
             tryVerify(() => launcher.entries.length === 1);
             compare(launcher.entries[0].id, "replacement");
+        }
+        function test_browsing_reuses_the_grid_model_after_category_and_search_round_trips() {
+            const all = launcher.entries;
+            launcher.category = "Office";
+            const office = launcher.entries;
+            compare(office.length, 20);
+            launcher.replaceSearch("01 앱");
+            compare(launcher.entries[0].id, "test.app1");
+            launcher.clearSearch();
+            verify(launcher.entries === office);
+            launcher.category = "";
+            verify(launcher.entries === all);
+            compare(launcher.entries.length, 40);
         }
         function test_running_marker_rejects_colliding_desktop_ids() {
             const upper = {id:"Editor", name:"Editor Upper", startupClass:"upper-alias", categories:[]};
@@ -440,6 +455,29 @@ Item {
             // is completing the touch scroll. Test the actual settled state.
             tryCompare(grid,"moving",false,3000);
         }
+        function test_category_keys_preview_without_changing_the_filter_and_reveal_the_ring() {
+            root.width = 360;
+            const strip = part("categoryStrip");
+            const first = part("category-0");
+            const last = part("category-8");
+            waitForRendering(strip);
+            first.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_End);
+            compare(last.activeFocus, true);
+            compare(launcher.category, "");
+            const ring = findChild(last.background, "pressFocusRing");
+            verify(!!ring);
+            verify(ring.visible && ring.mapToItem(strip, ring.width, 0).x <= strip.width);
+            keyClick(Qt.Key_Home);
+            compare(first.activeFocus, true);
+            keyClick(Qt.Key_Right);
+            compare(part("category-1").activeFocus, true);
+            keyClick(Qt.Key_Return);
+            tryCompare(launcher, "category", "Office");
+            keyClick(Qt.Key_Down);
+            tryCompare(part("appTile-0"), "activeFocus", true);
+            compare(launcher.entries.length, 20);
+        }
         function test_category_chips_follow_a_swipe_to_the_last_category() {
             root.width = 360;
             waitForRendering(launcher);
@@ -639,6 +677,162 @@ Item {
             compare(menu.opacity, 1);
             wait(300);
             compare(menu.opacity, 1);
+        }
+        function test_compact_search_reclaims_clear_space_and_recent_tray_leaves_a_grid_row() {
+            root.width = 320;
+            root.height = 480;
+            const search = part("appSearch");
+            const clear = part("clearLauncherSearch");
+            const grid = part("appGrid");
+            testTheme.recentApps = catalog().slice(0, 7).map(app => app.id);
+            waitForRendering(launcher);
+            verify(search.rightPadding < clear.width);
+            verify(grid.height >= grid.cellHeight);
+            const first = part("recentApp-0");
+            verify(first.height >= 48 && first.width >= 48);
+            const name = part("recentName-0");
+            const icon = part("recentIcon-0");
+            verify(name.mapToItem(icon, 0, 0).x >= icon.width);
+            search.text = "한글";
+            verify(clear.visible && search.rightPadding >= clear.width);
+            mouseClick(clear);
+            tryCompare(search, "text", "");
+            tryCompare(part("recentAppsScroll"), "visible", true);
+        }
+        function test_recent_row_fits_with_gaps_and_shows_live_state() {
+            testTheme.recentApps = catalog().slice(0, 6).map(app => app.id);
+            const row = part("recentAppsScroll");
+            waitForRendering(row);
+            verify(row.contentWidth <= row.width);
+            const last = part("recentApp-5");
+            last.forceActiveFocus(Qt.TabFocusReason);
+            compare(row.contentX, 0);
+            const ring = findChild(last.background, "pressFocusRing");
+            verify(!!ring);
+            verify(ring.visible && ring.mapToItem(row, ring.width, 0).x <= row.width);
+            const mark = part("recentRunningMark-5");
+            compare(mark.visible, false);
+            scene.runningIds = ["TEST.APP5"];
+            tryCompare(mark, "visible", true);
+            verify(last.Accessible.description.includes("실행 중"));
+            testTheme.highContrast = true;
+            compare(mark.visible, true);
+            scene.runningIds = [];
+            tryCompare(mark, "visible", false);
+            compare(launcher.appLauncher.launches, 0);
+        }
+        function test_recent_keyboard_path_reveals_the_target_and_returns_to_search() {
+            root.width = 360;
+            testTheme.recentApps = catalog().slice(0, 7).map(app => app.id);
+            const row = part("recentAppsScroll");
+            const search = part("appSearch");
+            waitForRendering(row);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(part("recentApp-0"), "activeFocus", true);
+            keyClick(Qt.Key_Right);
+            compare(part("recentApp-1").activeFocus, true);
+            keyClick(Qt.Key_End);
+            const last = part("recentApp-6");
+            compare(last.activeFocus, true);
+            verify(row.contentX > 0);
+            const ring = findChild(last.background, "pressFocusRing");
+            verify(!!ring);
+            verify(ring.mapToItem(row, ring.width, 0).x <= row.width);
+            keyClick(Qt.Key_Down);
+            tryCompare(part("appTile-0"), "activeFocus", true);
+            keyClick(Qt.Key_Up);
+            compare(last.activeFocus, true);
+            keyClick(Qt.Key_Home);
+            compare(part("recentApp-0").activeFocus, true);
+            compare(row.contentX, 0);
+            keyClick(Qt.Key_Up);
+            compare(search.activeFocus, true);
+            search.text = "05 앱";
+            keyClick(Qt.Key_Down);
+            tryCompare(part("appTile-0"), "activeFocus", true);
+            compare(launcher.appLauncher.launches, 0);
+        }
+        function test_recent_focus_stays_visible_when_height_changes() {
+            root.width = 440;
+            testTheme.recentApps = catalog().slice(0, 4).map(app => app.id);
+            const row = part("recentAppsScroll");
+            waitForRendering(row);
+            verify(row.contentWidth <= row.width);
+            const last = part("recentApp-3");
+            last.forceActiveFocus(Qt.TabFocusReason);
+            const ring = findChild(last.background, "pressFocusRing");
+            verify(!!ring, "Object exists");
+            root.height = 480;
+            tryVerify(() => row.contentWidth > row.width);
+            tryVerify(() => ring.visible && ring.mapToItem(row, 0, 0).x >= 0
+                && ring.mapToItem(row, ring.width, 0).x <= row.width, 1000);
+            compare(last.activeFocus, true);
+        }
+        function test_grid_paging_at_column_ends_data() {
+            return [
+                {tag: "first row", width: 360, index: 1, key: Qt.Key_PageUp},
+                {tag: "last row", width: 360, index: 38, key: Qt.Key_PageDown},
+                {tag: "partial last row", width: 520, index: 37, key: Qt.Key_PageDown}
+            ];
+        }
+        function test_grid_paging_at_column_ends(data) {
+            root.width = data.width;
+            root.height = 640;
+            const grid = part("appGrid");
+            waitForRendering(grid);
+            verify(launcher.focusEntry(data.index));
+            const target = part("appTile-" + data.index);
+            tryCompare(target, "activeFocus", true);
+            keyClick(data.key);
+            compare(target.activeFocus, true);
+        }
+        function test_grid_paging_keeps_column_and_can_jump_to_both_ends() {
+            root.width = 360;
+            root.height = 640;
+            const grid = part("appGrid");
+            waitForRendering(grid);
+            const step = Math.floor(grid.height / grid.cellHeight) * grid.columns;
+            verify(step >= grid.columns);
+            launcher.focusEntry(1);
+            keyClick(Qt.Key_PageDown);
+            tryVerify(() => grid.currentItem && grid.currentItem.index === step + 1
+                      && grid.currentItem.children[0].activeFocus);
+            keyClick(Qt.Key_PageUp);
+            tryCompare(part("appTile-1"), "activeFocus", true);
+            keyClick(Qt.Key_End);
+            tryVerify(() => grid.currentItem && grid.currentItem.index === 39
+                      && grid.currentItem.children[0].activeFocus);
+            keyClick(Qt.Key_Home);
+            tryVerify(() => grid.currentItem && grid.currentItem.index === 0
+                      && grid.currentItem.children[0].activeFocus);
+            compare(launcher.appLauncher.launches, 0);
+        }
+        function test_large_korean_labels_fit_below_icons_in_both_sections() {
+            const previous = testTheme.typeScale;
+            try {
+                root.width = 360;
+                testTheme.typeScale = {caption: 17, control: 20, body: 21};
+                const apps = catalog();
+                apps[0].name = "00 아주 긴 한글 문서 편집기와 파일 관리자";
+                DesktopEntries.applications = {values: apps};
+                testTheme.recentApps = ["test.app0", "test.app1"];
+                waitForRendering(launcher);
+                for (const names of [["appTile-0", "appName-0", "appShelfIcon-0"],
+                                     ["recentApp-0", "recentName-0", "recentIcon-0"]]) {
+                    const button = part(names[0]);
+                    const label = part(names[1]);
+                    const icon = part(names[2]);
+                    compare(button.Accessible.name, apps[0].name);
+                    compare(label.lineCount, 2);
+                    verify(label.truncated);
+                    verify(label.mapToItem(button, 0, label.paintedHeight).y <= button.height);
+                    verify(Math.abs(label.mapToItem(icon, label.width / 2, 0).x - icon.width / 2) <= 1);
+                }
+                compare(launcher.appLauncher.launches, 0);
+            } finally {
+                testTheme.typeScale = previous;
+            }
         }
         function test_compact_recents_keep_touch_targets_and_scroll() {
             root.width = 360;

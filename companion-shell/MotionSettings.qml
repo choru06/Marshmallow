@@ -15,6 +15,10 @@ Item {
     property var requestedRecipe: null
     // Fine tuning is a second level; rhythm and texture cover the common choice.
     property bool tuningOpen: false
+    // Sliders have live value bindings and save handlers. Allocate them on
+    // first use and retain pending edits across folds of the tuning section.
+    property bool tuningVisited: false
+    onTuningOpenChanged: if (tuningOpen) tuningVisited = true
     property bool changedOnly: false
     property bool exchangeOpen: false
     readonly property var changedControls: Recipes.changedControls(options)
@@ -935,7 +939,7 @@ Item {
                         spacing: 16
                         Repeater {
                             // Keep the columns independent so groups never share empty rows.
-                            model: controlGroups.twoColumns
+                            model: !studio.tuningVisited ? [] : controlGroups.twoColumns
                                 ? [studio.groups.slice(0, 3), studio.groups.slice(3)] : [studio.groups]
                             ColumnLayout {
                                 id: controlColumn

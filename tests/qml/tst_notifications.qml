@@ -469,6 +469,36 @@ Item {
             keyClick(Qt.Key_Space);
             compare(notificationCenter.mutedApps,["메일"]);
         }
+        function test_history_actions_share_space_only_when_both_labels_fit() {
+            notificationCenter.list = [root.note(1), root.note(2)];
+            notificationCenter.arrivalOrder = ({1:2, 2:1});
+            notificationCenter.readOrder = ({});
+            const history = createTemporaryObject(historyComponent, root, {width:440, height:650});
+            const list = findChild(history, "notificationHistory");
+            tryVerify(() => !!list.itemAtIndex(0));
+            const card = list.itemAtIndex(0);
+            const copy = findChild(card, "notificationCopyText");
+            const read = findChild(card, "notificationMarkOneRead");
+            const filter = findChild(history, "notificationUnreadToggle");
+            const bulk = findChild(history, "notificationMarkRead");
+            for (const [first, second] of [[copy, read], [filter, bulk]]) {
+                tryVerify(() => first.mapToItem(history,0,0).y === second.mapToItem(history,0,0).y);
+                verify(first.mapToItem(history,first.width,0).x <= second.mapToItem(history,0,0).x);
+                for (const button of [first, second])
+                    verify(button.height >= 48 && button.width >= button.implicitWidth);
+            }
+            const oldScale = notificationTheme.typeScale;
+            try {
+                notificationTheme.typeScale = ({caption:18, control:22, body:23});
+                history.width = 240;
+                tryVerify(() => copy.mapToItem(history,0,copy.height).y <= read.mapToItem(history,0,0).y);
+                tryVerify(() => filter.mapToItem(history,0,filter.height).y <= bulk.mapToItem(history,0,0).y);
+                compare(list.count, 2);
+                compare(root.dismissCalls, 0);
+            } finally {
+                notificationTheme.typeScale = oldScale;
+            }
+        }
         function test_mark_read_keeps_notifications_and_limits_app_scope() {
             const first = root.note(1), second = root.note(2);
             first.appName = "메일";

@@ -21,6 +21,15 @@ test('shelf and icon fit the content area without entering the menu hit target',
     assert.equal(shelf.geometry(NaN).iconSize, 0);
 });
 
+test('an icon stays on the label axis and uses all the available centering room', () => {
+    for (let width = 124; width <= 320; width++) {
+        const p = shelf.geometry(width);
+        const center = p.iconX + p.iconSize / 2;
+        assert.ok(Math.abs(center - width / 2) <= 0.5 || p.iconX + p.iconSize === width - 44);
+        assert.ok(Math.abs(p.shelfX + p.shelfWidth / 2 - center) <= 0.5);
+    }
+});
+
 test('indexed running identity preserves first unambiguous catalogue match', () => {
     const a = {id:'A'}, b = {id:'B'}, clone = {id:'A'};
     const known = Object.assign(Object.create(null), {a, b, alias:a, aliasb:b, constructor:b});

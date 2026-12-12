@@ -410,6 +410,20 @@ for (const bad of [[], "x", {total: 0, endsAt: 1}, {total: 99999, endsAt: 1}, {t
 // Standalone wallpaper (Wave 4A): legacy files without the keys load as the
 // theme wallpaper; the mode is part of the look, the photo path stays private.
 equal(defaults.wallpaperMode, "theme");
+equal([defaults.wallpaperScene, defaults.wallpaperMascot, defaults.wallpaperDrift], ["hills", "right", true]);
+for (const bad of ["", 8, null, false, ["ribbon"], "unknown"]) {
+    const normalized = schema.normalize({wallpaperScene: bad, wallpaperMascot: bad});
+    equal([normalized.wallpaperScene, normalized.wallpaperMascot], ["hills", "right"]);
+}
+for (const scene of ["hills", "ribbon", "solid"]) {
+    for (const side of ["left", "right", "hidden"]) {
+        const art = {wallpaperScene: scene, wallpaperMascot: side, wallpaperDrift: false};
+        const options = schema.normalize({...art, wallpaperMediaPath: "/tmp/private.png"});
+        const look = schema.importProfile(schema.exportProfile(options, true, "appearance"));
+        for (const key of Object.keys(art)) equal(look[key], art[key]);
+        equal(Object.hasOwn(look, "wallpaperMediaPath"), false);
+    }
+}
 equal(defaults.wallpaperMediaPath, "");
 equal(schema.normalize({schemaVersion: 5, flavour: "Mint"}).wallpaperMode, "theme");
 for (const mode of ["theme", "weather", "media"]) equal(schema.normalize({wallpaperMode: mode}).wallpaperMode, mode);

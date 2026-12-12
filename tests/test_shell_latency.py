@@ -10,6 +10,20 @@ import benchmark_shell_latency as benchmark
 
 
 class ShellLatencyTests(unittest.TestCase):
+    def test_standalone_latency_uses_primary_output_and_real_loader(self):
+        output = io.StringIO()
+        with patch("shell_smoke.shutil.which", return_value=None), contextlib.redirect_stdout(output):
+            code = shell_smoke.main(["--marshmallow-headless", "--latency-report", "--latency-common",
+                                     "--latency-page-load", "--require-runtime"])
+        report = json.loads(next(line[11:] for line in output.getvalue().splitlines()
+                                 if line.startswith("MM-LATENCY ")))
+        self.assertEqual(code, 1)
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["compositor"], "marshmallow-headless")
+        self.assertEqual(report["sessionMode"], "standalone")
+        self.assertEqual(report["outputSize"], [1024, 768])
+        self.assertEqual(report["readinessEndpoint"], "pageLoadState")
+
     def test_nearest_rank_and_partial_samples(self):
         self.assertEqual(shell_smoke.summarize_samples([], 20),
                          {"samples": [], "expected": 20, "complete": False, "p50": None, "p95": None})

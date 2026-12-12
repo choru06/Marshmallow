@@ -1553,6 +1553,51 @@ Item {
             compare(launcher.searchScope, "");
             verify(search.activeFocus);
         }
+        function test_wallpaper_queries_open_only_the_standalone_page() {
+            model.standaloneMode = true;
+            for (const prefix of ["", "설정: "]) {
+                for (const query of ["바탕화면", "마시멜로 위치", "배경 그림", "리본 배경"]) {
+                    launcher.replaceSearch(prefix + query);
+                    const destinations = launcher.actions.concat(launcher.settingRows).map(row => row.destination);
+                    compare(destinations, ["wallpaper//"]);
+                    compare(launcher.enterTarget, "action");
+                    keyClick(Qt.Key_Return);
+                    tryCompare(model, "page", "wallpaper");
+                    model.page = "apps";
+                }
+            }
+            launcher.setSearchScope("settings", "배경 그림");
+            const stale = launcher.actions[0];
+            model.standaloneMode = false;
+            stale.run();
+            compare(model.page, "apps");
+            for (const scope of ["", "settings"]) {
+                for (const query of ["바탕화면", "마시멜로 위치", "배경 그림", "리본 배경", "wallpaper", "배경"]) {
+                    launcher.setSearchScope(scope, query);
+                    verify(!launcher.actions.concat(launcher.settingRows).some(row => row.destination === "wallpaper//"));
+                }
+            }
+            compare(model.page, "apps");
+        }
+        function test_weather_and_widget_routes_keep_their_existing_destinations() {
+            for (const standaloneMode of [false, true]) {
+                model.standaloneMode = standaloneMode;
+                for (const query of ["날씨", "날씨 정보", "배경", "weather", "wallpaper", "설정: 날씨"]) {
+                    launcher.replaceSearch(query);
+                    compare(launcher.actions[0].destination, "weather//");
+                    const rows = launcher.actions.concat(launcher.settingRows);
+                    compare(rows.filter(row => row.destination === "weather//").length, 1);
+                    keyClick(Qt.Key_Return);
+                    tryCompare(model, "page", "weather");
+                    model.page = "apps";
+                }
+                launcher.replaceSearch("바탕 화면 카드");
+                keyClick(Qt.Key_Return);
+                tryCompare(model, "page", "appearance");
+                compare(model.customization, "widgets");
+                model.page = "apps";
+            }
+        }
         function test_each_destination_is_listed_once() {
             model.captureReady = true;
             for (const query of ["위젯", "바탕 화면 카드", "테마", "날씨", "모션", "아일랜드", "진행 중인 일",

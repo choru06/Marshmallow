@@ -16,6 +16,10 @@ ColumnLayout {
     property bool blurAvailable: false
     readonly property var options: theme.editingOptions
     property string mode: "recipes"
+    // The recipe gallery does not need a second catalogue of live material
+    // specimens. Keep them after the first visit so tab changes stay cheap.
+    property bool mixVisited: false
+    onModeChanged: if (mode === "mix") mixVisited = true
     property string recipeFilter: "all"
     property string recipeScope: "all"
     property string recipeMaterialTarget: "global"
@@ -1490,7 +1494,7 @@ ColumnLayout {
                 columnSpacing: 8
                 rowSpacing: 8
                 Repeater {
-                    model: studio.theme.materialCatalog
+                    model: studio.mixVisited ? studio.theme.materialCatalog : []
                     Button {
                         id: materialButton
                         required property var modelData
@@ -1613,7 +1617,7 @@ ColumnLayout {
                 columnSpacing: 8
                 rowSpacing: 8
                 Repeater {
-                    model: studio.theme.decorationCatalog
+                    model: studio.mixVisited ? studio.theme.decorationCatalog : []
                     Button {
                         id: decorationButton
                         required property var modelData
@@ -1689,13 +1693,17 @@ ColumnLayout {
             }
         }
 
-        ThemeEffectsSettings {
-            theme: studio.theme
-            previewTheme: studio.editingPreview.sampleTheme
-            options: studio.detailOptions
-            editOption: studio.editOption
+        Loader {
+            active: studio.mixVisited
             Layout.fillWidth: true
+            Layout.preferredWidth: 1
             Layout.alignment: Qt.AlignTop
+            sourceComponent: ThemeEffectsSettings {
+                theme: studio.theme
+                previewTheme: studio.editingPreview.sampleTheme
+                options: studio.detailOptions
+                editOption: studio.editOption
+            }
         }
 
         Section {
@@ -1748,13 +1756,17 @@ ColumnLayout {
                 }
             }
         }
-        ThemeRoleSettings {
-            theme: studio.theme
-            options: studio.detailOptions
-            editOption: studio.editOption
-            editRole: studio.editRole
+        Loader {
+            active: studio.mixVisited
             Layout.fillWidth: true
+            Layout.preferredWidth: 1
             Layout.alignment: Qt.AlignTop
+            sourceComponent: ThemeRoleSettings {
+                theme: studio.theme
+                options: studio.detailOptions
+                editOption: studio.editOption
+                editRole: studio.editRole
+            }
         }
     }
 }

@@ -98,6 +98,35 @@ test('shared ranking cache preserves search semantics, is bounded, and refreshes
     assert.deepEqual(ids(Array.from(refreshed('firefox', ''), result => result.entry)), ['new']);
 });
 
+test('launcher views reuse the ranked entries and expire with the query cache', () => {
+    const rank = logic.createRanker(logic.buildIndex(applications));
+    const view = rank.view('', 'Utility');
+    assert.equal(view.ranking, rank('', 'Utility'));
+    assert.deepEqual(ids(view.entries), ids(logic.matches(logic.buildIndex(applications), '', 'Utility')));
+    assert.deepEqual(ids(rank.view('ㅍㅇ', '').entries), ['files']);
+    assert.equal(rank.view('', 'Utility').entries, view.entries);
+    for (let i = 0; i < 16; i++) rank('missing ' + i, '');
+    assert.notEqual(rank.view('', 'Utility').entries, view.entries);
+});
+
+test('recent changes consult only visible exact IDs without rereading the catalogue', () => {
+    let reads = 0;
+    const apps = ['Editor', 'editor', 'constructor', '__proto__', 'hidden'].map(id => ({
+        get id() { ++reads; return id; }, name: id, noDisplay: id === 'hidden'
+    }));
+    const rank = logic.createRanker(logic.buildIndex(apps));
+    reads = 0;
+    assert.deepEqual(Array.from(rank.recents([])), []);
+    assert.equal(reads, 0);
+    assert.deepEqual(Array.from(rank.recents(['hidden', 'editor', 'EDITOR', 'Editor'])), [apps[1], apps[0]]);
+    reads = 0;
+    assert.deepEqual(Array.from(rank.recents(['constructor', '__proto__', 'gone'])), [apps[2], apps[3]]);
+    assert.equal(reads, 0);
+    const replacement = {id: 'Editor', name: '새 편집기'};
+    const next = logic.createRanker(logic.buildIndex([replacement]));
+    assert.deepEqual(Array.from(next.recents(['Editor', 'editor'])), [replacement]);
+});
+
 const desktop = [
     {id: 'org.libreoffice.writer', name: 'LibreOffice Writer', keywords: ['문서'], categories: ['Office']},
     {id: 'org.darktable', name: 'darktable', genericName: '사진 현상', categories: ['Graphics']},
@@ -437,6 +466,25 @@ test('folder path namespace preserves case, Unicode and literal percent characte
     for (const value of ['', 'relative', '~other/Work','file:///home/me','https://example.com',
         '~/../etc','~/a/../b','~/a\\b','//etc','~/a//b','~/a\u202eb','~/a\nb','~/a\0b','~/'+'a'.repeat(4096)])
         assert.equal(logic.validFolderPath(value),false,value);
+});
+
+test('wallpaper is a standalone destination distinct from weather and desktop cards', () => {
+    const standalone = {standalone: true};
+    for (const query of ['바탕화면', '마시멜로 위치', '배경 그림', '리본 배경']) {
+        assert.deepEqual(Array.from(logic.settingMatches(query, standalone), e => e.page), ['wallpaper']);
+        assert.deepEqual(Array.from(logic.settingSuggestions(query, standalone), e => e.page), ['wallpaper']);
+        assert.equal(logic.settingSuggestions(query, standalone, ['wallpaper//']).length, 0);
+        for (const features of [undefined, {}, {standalone: false}]) {
+            assert.ok(!logic.settingMatches(query, features).some(e => e.page === 'wallpaper'));
+            assert.ok(!logic.settingSuggestions(query, features).some(e => e.page === 'wallpaper'));
+        }
+    }
+    for (const features of [standalone, {standalone: false}]) {
+        assert.equal(logic.settingMatches('날씨', features)[0].page, 'weather');
+        assert.equal(logic.settingMatches('바탕 화면 카드', features)[0].section, 'widgets');
+        assert.equal(logic.settingMatches('', features).filter(e => e.page === 'wallpaper').length,
+            features.standalone ? 1 : 0);
+    }
 });
 
 test('explicit settings browse returns the entire available closed catalog', () => {

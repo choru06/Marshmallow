@@ -60,8 +60,8 @@ def main(argv=None):
     parser.add_argument("--shell-root", type=Path, default=ROOT,
                         help="checkout containing companion-shell/shell.qml")
     args = parser.parse_args(argv)
-    if args.marshmallow_headless and args.latency_report:
-        parser.error("--latency-report requires virtual KWin")
+    if args.marshmallow_headless and args.latency_report and not args.latency_common:
+        parser.error("standalone latency measurement requires --latency-common")
     if args.latency_common and not args.latency_report:
         parser.error("--latency-common requires --latency-report")
     if args.latency_page_load and not args.latency_common:
@@ -81,6 +81,8 @@ def main(argv=None):
                "sessionMode": "plasma-compat", "commonRoutes": args.latency_common,
                "startupIpcMs": None,
                "firstPageMs": {}, "repeatPageMs": {}}
+    if args.marshmallow_headless:
+        latency.update(compositor="marshmallow-headless", sessionMode="standalone", outputSize=[1024, 768])
 
     def emit_latency(failures, skipped=False):
         if args.latency_report:
@@ -153,6 +155,45 @@ def main(argv=None):
                 raise
             return "timeout"
 
+    def exercise_pages(target):
+        for call, page in pages:
+            ipc("call", target, "closePage")
+            if args.latency_report:
+                if not wait(lambda: ipc("call", target, endpoint) == ":empty", 5):
+                    failures.append("first page close " + call)
+                    break
+            else:
+                time.sleep(0.5)
+            opened_at = time.monotonic()
+            ipc("call", target, call)
+            expected = page + ":ready" if page else ":empty"
+            ready = wait(lambda: ipc("call", target, endpoint) == expected, 5)
+            if args.latency_report and ready and page:
+                latency["firstPageMs"][call] = round((time.monotonic() - opened_at) * 1000, 3)
+            print(("통과" if ready else "실패"), call)
+            if not ready:
+                failures.append(call)
+                break  # a stalled shell answers nothing further
+        if not failures and args.latency_report:
+            # Start each measured request with the previous sheet destroyed.
+            # Include IPC round trips and polling, not compositor presentation.
+            for call, page in COMMON_PAGES:
+                samples = []
+                for _ in range(args.latency_repeats):
+                    ipc("call", target, "closePage")
+                    if not wait(lambda: ipc("call", target, endpoint) == ":empty", 5):
+                        failures.append("latency close " + page)
+                        break
+                    opened_at = time.monotonic()
+                    ipc("call", target, call)
+                    if not wait(lambda: ipc("call", target, endpoint) == page + ":ready", 5):
+                        failures.append("latency open " + page)
+                        break
+                    samples.append(round((time.monotonic() - opened_at) * 1000, 3))
+                latency["repeatPageMs"][page] = summarize_samples(samples, args.latency_repeats)
+                if failures:
+                    break
+
     def run_marshmallow():
         compositor = executables["compositor"]
         env.update(LANG="C.UTF-8", MARSHMALLOW_STANDALONE="1", MARSHMALLOW_COMPOSITOR="marshmallow",
@@ -164,6 +205,7 @@ def main(argv=None):
         if not wait(lambda: (runtime / "mm-smoke").is_socket(), 20):
             raise SystemExit("Marshmallow가 시작되지 않았습니다.")
         env["WAYLAND_DISPLAY"] = "mm-smoke"
+        startup_at = time.monotonic()
         start([executables["qs"], "--path", str(shell)], "qs.log")
 
         def msg(*command):
@@ -201,7 +243,14 @@ def main(argv=None):
         outputs = [("HEADLESS-1", 1024, 768), ("HEADLESS-2", 800, 600)]
         targets = ["dock-" + name for name, _, _ in outputs]
         expect("Quickshell", docks, targets, 20)
+        latency["startupIpcMs"] = round((time.monotonic() - startup_at) * 1000, 3)
         expect("msg outputs", lambda: records("outputs", "name", "width", "height"), outputs)
+        if args.latency_report:
+            exercise_pages(targets[0])
+            if failures:
+                raise SystemExit("독립 세션 화면 준비 시간 측정 실패")
+            ipc("call", targets[0], "closePage")
+            expect("close after measurement", lambda: ipc("call", targets[0], endpoint), ":empty")
         for target, call, page in ((targets[0], "showControls", "controls"), (targets[1], "showWindows", "windows")):
             ipc("call", target, call)
             expect(f"{target} {call}", lambda: ipc("call", target, "pageState"), page + ":ready")
@@ -310,43 +359,7 @@ def main(argv=None):
         if not wait(found, 20):
             raise SystemExit("셸이 시작되지 않았습니다.\n" + (work / "qs.log").read_text(errors="replace")[-2000:])
         latency["startupIpcMs"] = round((time.monotonic() - startup_at) * 1000, 3)
-        for call, page in pages:
-            ipc("call", target, "closePage")
-            if args.latency_report:
-                if not wait(lambda: ipc("call", target, endpoint) == ":empty", 5):
-                    failures.append("first page close " + call)
-                    break
-            else:
-                time.sleep(0.5)
-            opened_at = time.monotonic()
-            ipc("call", target, call)
-            expected = page + ":ready" if page else ":empty"
-            ready = wait(lambda: ipc("call", target, endpoint) == expected, 5)
-            if args.latency_report and ready and page:
-                latency["firstPageMs"][call] = round((time.monotonic() - opened_at) * 1000, 3)
-            print(("통과" if ready else "실패"), call)
-            if not ready:
-                failures.append(call)
-                break  # a stalled shell answers nothing further
-        if not failures and args.latency_report:
-            # Start each measured request with the previous sheet destroyed.
-            # Include IPC round trips and polling, not compositor presentation.
-            for call, page in COMMON_PAGES:
-                samples = []
-                for _ in range(args.latency_repeats):
-                    ipc("call", target, "closePage")
-                    if not wait(lambda: ipc("call", target, endpoint) == ":empty", 5):
-                        failures.append("latency close " + page)
-                        break
-                    opened_at = time.monotonic()
-                    ipc("call", target, call)
-                    if not wait(lambda: ipc("call", target, endpoint) == page + ":ready", 5):
-                        failures.append("latency open " + page)
-                        break
-                    samples.append(round((time.monotonic() - opened_at) * 1000, 3))
-                latency["repeatPageMs"][page] = summarize_samples(samples, args.latency_repeats)
-                if failures:
-                    break
+        exercise_pages(target)
         if not failures and not args.latency_common:
             # Global toggles reach the output in use and close what they opened.
             ipc("call", target, "closePage")

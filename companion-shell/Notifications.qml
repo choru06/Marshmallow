@@ -224,12 +224,12 @@ Item {
         exitScale: entryScale
     }
     readonly property real muteFilterSpace: muteButton.visible ? muteButton.implicitHeight + 12 : 0
-    readonly property real unreadFilterSpace: unreadToggle.visible ? unreadToggle.implicitHeight + 12 : 0
+    readonly property real unreadFilterSpace: readingTools.visible ? readingTools.implicitHeight + 12 : 0
     readonly property real timedQuietSpace: timedQuietPanel.visible ? timedQuietPanel.implicitHeight + 12 : 0
     implicitHeight: Math.max((searchOpen ? 260 : 190) + unreadFilterSpace + muteFilterSpace + timedQuietSpace,
         Math.min(520, list.contentHeight + 60
         + (filterBar.visible ? filterBar.height + 12 : 0) + (searchSlot.visible ? searchSlot.implicitHeight + 12 : 0)
-        + (markReadButton.visible ? markReadButton.implicitHeight + 12 : 0) + unreadFilterSpace + muteFilterSpace + timedQuietSpace))
+        + unreadFilterSpace + muteFilterSpace + timedQuietSpace))
 
     ColumnLayout {
         anchors.fill: parent
@@ -384,22 +384,51 @@ Item {
                 }
             }
         }
-        TouchButton {
-            id: unreadToggle
-            objectName: "notificationUnreadToggle"
-            theme: page.theme
+        GridLayout {
+            id: readingTools
             Layout.fillWidth: true
-            baseHeight: 48
             visible: page.readAvailable && (page.notes.length > 0 || page.unreadOnly)
-            accent: page.unreadOnly
-            plain: !page.unreadOnly
-            text: page.unreadOnly ? "✓ 새 알림만" : "새 알림만"
-            label: "새 알림만 보기"
-            Accessible.role: Accessible.CheckBox
-            Accessible.checkable: true
-            Accessible.checked: page.unreadOnly
-            Accessible.onToggleAction: if (visible && enabled) page.unreadOnly = !page.unreadOnly
-            onClicked: page.unreadOnly = !page.unreadOnly
+            columns: width >= unreadToggle.implicitWidth + markReadButton.implicitWidth + columnSpacing ? 2 : 1
+            columnSpacing: 8
+            rowSpacing: 4
+            TouchButton {
+                id: unreadToggle
+                objectName: "notificationUnreadToggle"
+                theme: page.theme
+                Layout.fillWidth: true
+                baseHeight: 48
+                accent: page.unreadOnly
+                plain: !page.unreadOnly
+                text: "새 알림만"
+                symbol: page.unreadOnly ? "check" : ""
+                label: "새 알림만 보기"
+                Accessible.role: Accessible.CheckBox
+                Accessible.checkable: true
+                Accessible.checked: page.unreadOnly
+                Accessible.onToggleAction: if (visible && enabled) page.unreadOnly = !page.unreadOnly
+                onClicked: page.unreadOnly = !page.unreadOnly
+            }
+            TouchButton {
+                id: markReadButton
+                objectName: "notificationMarkRead"
+                theme: page.theme
+                Layout.fillWidth: true
+                baseHeight: 48
+                visible: page.unreadTargets.length > 0
+                text: (page.searchOpen ? "검색 결과 읽음" : "읽음 처리") + " · " + page.unreadTargets.length + "개"
+                label: (page.searchOpen ? "검색 결과의 " : page.selectedApp ? "이 앱의 " : "모든 ")
+                    + "새 알림 " + page.unreadTargets.length + "개 읽음 처리"
+                // Keep the delivery snapshots from press time. A replacement or
+                // newly matching delivery must not be acknowledged by this click.
+                property var pressedTargets: null
+                onPressed: pressedTargets = page.unreadTargets.slice()
+                onCanceled: pressedTargets = null
+                onClicked: {
+                    const targets = pressedTargets === null ? page.unreadTargets.slice() : pressedTargets;
+                    pressedTargets = null;
+                    page.markSelectionRead(targets);
+                }
+            }
         }
         Flickable {
             id: filterBar
@@ -444,7 +473,8 @@ Item {
                         objectName: app ? "notificationFilter_" + app : "notificationFilterAll"
                         theme: page.theme
                         baseHeight: 48
-                        curve: 24
+                        plain: !accent
+                        curve: Math.min(12, page.theme.radius)
                         width: Math.min(implicitWidth, Math.max(48, filterBar.width - 2 * filterBar.focusMargin))
                         text: caption
                         accent: page.selectedApp === app
@@ -604,26 +634,6 @@ Item {
                 const expected = heldIntent === null ? currentIntent : heldIntent;
                 heldIntent = null;
                 page.toggleSelectedMute(expected);
-            }
-        }
-        TouchButton {
-            id: markReadButton
-            objectName: "notificationMarkRead"
-            theme: page.theme
-            Layout.fillWidth: true
-            visible: page.unreadTargets.length > 0
-            text: (page.searchOpen ? "검색 결과 읽음" : "읽음 처리") + " · " + page.unreadTargets.length + "개"
-            label: (page.searchOpen ? "검색 결과의 " : page.selectedApp ? "이 앱의 " : "모든 ")
-                + "새 알림 " + page.unreadTargets.length + "개 읽음 처리"
-            // Keep the delivery snapshots from press time. A replacement or
-            // newly matching delivery must not be acknowledged by this click.
-            property var pressedTargets: null
-            onPressed: pressedTargets = page.unreadTargets.slice()
-            onCanceled: pressedTargets = null
-            onClicked: {
-                const targets = pressedTargets === null ? page.unreadTargets.slice() : pressedTargets;
-                pressedTargets = null;
-                page.markSelectionRead(targets);
             }
         }
         RowLayout {

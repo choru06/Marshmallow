@@ -734,65 +734,76 @@ FocusScope {
                     card.toggleBody(expected);
                 }
             }
-            TouchButton {
-                objectName: "notificationCopyText"
-                theme: card.theme
+            GridLayout {
+                // Reserve both read states so an acknowledgement cannot
+                // change the row count under a second pointer.
                 Layout.fillWidth: true
-                visible: card.copyableText !== ""
-                enabled: !card.dismissing && !card.activationBlocked && !swipe.active
-                plain: true
-                baseHeight: 48
-                symbol: "edit-copy"
-                accent: card.copied
-                text: card.copied ? "복사했습니다" : "내용 복사"
-                label: card.copied ? "알림 내용을 복사했습니다" : "알림 제목과 전체 본문 복사"
-                property var pressedTarget: undefined
-                onPressed: pressedTarget = card.deliveryTarget()
-                onCanceled: pressedTarget = undefined
-                onClicked: {
-                    const target = pressedTarget === undefined ? card.deliveryTarget() : pressedTarget;
-                    pressedTarget = undefined;
-                    card.copyContents(target);
+                visible: card.copyableText !== "" || card.historyReadTarget !== null || card.historyUnreadTarget !== null
+                columns: width >= copyButton.implicitWidth + Math.max(markOneRead.implicitWidth,
+                    markOneUnread.implicitWidth) + columnSpacing ? 2 : 1
+                rowSpacing: 4
+                columnSpacing: 8
+                TouchButton {
+                    id: copyButton
+                    objectName: "notificationCopyText"
+                    theme: card.theme
+                    Layout.fillWidth: true
+                    visible: card.copyableText !== ""
+                    enabled: !card.dismissing && !card.activationBlocked && !swipe.active
+                    plain: true
+                    baseHeight: 48
+                    symbol: "edit-copy"
+                    accent: card.copied
+                    text: card.copied ? "복사했습니다" : "내용 복사"
+                    label: card.copied ? "알림 내용을 복사했습니다" : "알림 제목과 전체 본문 복사"
+                    property var pressedTarget: undefined
+                    onPressed: pressedTarget = card.deliveryTarget()
+                    onCanceled: pressedTarget = undefined
+                    onClicked: {
+                        const target = pressedTarget === undefined ? card.deliveryTarget() : pressedTarget;
+                        pressedTarget = undefined;
+                        card.copyContents(target);
+                    }
                 }
-            }
-            TouchButton {
-                id: markOneRead
-                objectName: "notificationMarkOneRead"
-                theme: card.theme
-                Layout.fillWidth: true
-                visible: card.historyReadTarget !== null
-                enabled: !card.dismissing && !card.activationBlocked && !swipe.active
-                plain: true
-                baseHeight: 48
-                text: "읽음 처리"
-                label: "이 알림 읽음 처리"
-                property var pressedTarget: null
-                onPressed: pressedTarget = card.historyReadTarget
-                onCanceled: pressedTarget = null
-                onClicked: {
-                    const target = pressedTarget === null ? card.historyReadTarget : pressedTarget;
-                    pressedTarget = null;
-                    card.markHistoryRead(target);
+                TouchButton {
+                    id: markOneRead
+                    objectName: "notificationMarkOneRead"
+                    theme: card.theme
+                    Layout.fillWidth: true
+                    visible: card.historyReadTarget !== null
+                    enabled: !card.dismissing && !card.activationBlocked && !swipe.active
+                    plain: true
+                    baseHeight: 48
+                    text: "읽음 처리"
+                    label: "이 알림 읽음 처리"
+                    property var pressedTarget: null
+                    onPressed: pressedTarget = card.historyReadTarget
+                    onCanceled: pressedTarget = null
+                    onClicked: {
+                        const target = pressedTarget === null ? card.historyReadTarget : pressedTarget;
+                        pressedTarget = null;
+                        card.markHistoryRead(target);
+                    }
                 }
-            }
-            TouchButton {
-                id: markOneUnread
-                objectName: "notificationMarkOneUnread"
-                theme: card.theme
-                Layout.fillWidth: true
-                visible: card.historyUnreadTarget !== null
-                enabled: !card.dismissing && !card.activationBlocked && !swipe.active
-                plain: true
-                baseHeight: 48
-                text: "읽지 않음으로 표시"
-                label: "이 알림을 읽지 않음으로 표시"
-                property var pressedTarget: null
-                onPressed: pressedTarget = card.historyUnreadTarget
-                onCanceled: pressedTarget = null
-                onClicked: {
-                    const target = pressedTarget === null ? card.historyUnreadTarget : pressedTarget;
-                    pressedTarget = null;
-                    card.markHistoryUnread(target);
+                TouchButton {
+                    id: markOneUnread
+                    objectName: "notificationMarkOneUnread"
+                    theme: card.theme
+                    Layout.fillWidth: true
+                    visible: card.historyUnreadTarget !== null
+                    enabled: !card.dismissing && !card.activationBlocked && !swipe.active
+                    plain: true
+                    baseHeight: 48
+                    text: "읽지 않음으로 표시"
+                    label: "이 알림을 읽지 않음으로 표시"
+                    property var pressedTarget: null
+                    onPressed: pressedTarget = card.historyUnreadTarget
+                    onCanceled: pressedTarget = null
+                    onClicked: {
+                        const target = pressedTarget === null ? card.historyUnreadTarget : pressedTarget;
+                        pressedTarget = null;
+                        card.markHistoryUnread(target);
+                    }
                 }
             }
             Flow {

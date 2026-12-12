@@ -433,13 +433,21 @@ function outputForGeometry(g, screens) {
     return inferWindowOutput(g, windowOutputTopology(screens));
 }
 
-// Explicit compositor output always wins; no fallback means no screen reads.
+// Snapshots are read-only. Share resolved rows and copy the array only when
+// an output needs inference or normalization from null to the empty string.
 function windowsWithOutputs(windows, screens) {
-    const topology = windows.some(row => !row.output && row.geometry)
-        ? windowOutputTopology(screens) : null;
-    return windows.map(row => Object.assign({}, row, {
-        output: row.output || inferWindowOutput(row.geometry, topology)
-    }));
+    let result = windows;
+    let topology;
+    for (let i = 0; i < windows.length; ++i) {
+        const row = windows[i];
+        if (row.output) continue;
+        if (row.geometry && topology === undefined) topology = windowOutputTopology(screens);
+        const output = row.geometry ? inferWindowOutput(row.geometry, topology) : "";
+        if (output === row.output) continue;
+        if (result === windows) result = windows.slice();
+        result[i] = Object.assign({}, row, {output: output});
+    }
+    return result;
 }
 
 // Dock semantics: only a single currently active, explicitly minimizable window

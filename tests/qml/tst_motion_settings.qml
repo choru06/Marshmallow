@@ -33,6 +33,7 @@ Item {
             studio = createTemporaryObject(studioComponent, root, {theme: config});
             verify(studio !== null);
             // Fine tuning is a second level; these tests drive its sliders.
+            compare(findChild(studio, "motion-speed"), null);
             studio.tuningOpen = true;
             waitForRendering(studio);
         }
@@ -515,6 +516,7 @@ Item {
             compare(config.animationsEnabled, true);
         }
         function test_fine_tuning_is_a_second_level() {
+            const speed = part("motion-speed");
             studio.tuningOpen = false;
             waitForRendering(studio);
             verify(!part("motionControlGroups").visible, "sliders stay folded until asked for");
@@ -522,7 +524,8 @@ Item {
             verify(toggle.width >= 48 && toggle.height >= 48);
             tap("motionTuningToggle");
             verify(studio.tuningOpen);
-            verify(part("motion-speed").visible);
+            compare(part("motion-speed"), speed);
+            verify(speed.visible);
         }
         function test_choice_cards_are_compact_names() {
             const card = part("motionBase-house");

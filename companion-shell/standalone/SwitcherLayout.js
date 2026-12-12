@@ -14,9 +14,30 @@ function metrics(width, height, bodySize, controlSize, count, captionSize = 13, 
     const desiredHeader = Math.ceil((bodySize + 1) * 1.5);
     const headerHeight = count && innerHeight >= desiredHeader + 8 + 48 ? desiredHeader : 0;
     const headerGap = headerHeight ? 8 : 0;
-    const cardWidth = Math.min(168, Math.max(0, maxWidth - 2 * pad));
-    const cardHeight = Math.min(184, innerHeight - headerHeight - headerGap);
+    const innerWidth = Math.max(0, maxWidth - 2 * pad);
+    const available = innerHeight - headerHeight - headerGap;
     const gap = 12;
+    const cardWidth = Math.min(168, innerWidth);
+    // Below two full cards, spend the available height on whole rows.
+    // Keep the single-card fallback on very short or very thin outputs.
+    if (count > 1 && innerWidth >= 144 && innerWidth < 2 * cardWidth + gap) {
+        const titleHeight = Math.ceil(controlSize * 1.4);
+        const contextHeight = Math.ceil(captionSize * 1.4);
+        const rowHeight = Math.max(48, titleHeight + contextHeight + 16);
+        const rowGap = 4;
+        const visibleRows = Math.min(count, 7, Math.floor((available + rowGap) / (rowHeight + rowGap)));
+        if (visibleRows >= 2) {
+            const stripHeight = visibleRows * (rowHeight + rowGap) - rowGap;
+            return {stacked: true, pad, gap: rowGap, panelWidth: maxWidth,
+                panelHeight: stripHeight + 2 * pad + headerHeight + headerGap,
+                headerHeight, headerGap, stripHeight, cardWidth: innerWidth, cardHeight: rowHeight,
+                // The leading icon shares the text band's height.
+                cardInset: 8, leadingIconSize: innerWidth < 216 ? 32 : 40, iconSize: 0, iconGap: 0,
+                titleHeight, titleLines: 1, contextHeight, contextGap: 0,
+                badgeHeight: 0, badgeBand: 0, showBadge: false};
+        }
+    }
+    const cardHeight = Math.min(184, available);
     const panelWidth = count ? Math.min(maxWidth, count * (cardWidth + gap) - gap + 2 * pad)
         : Math.min(maxWidth, 360);
     const line = Math.max(1, Math.ceil(controlSize * 1.5));
@@ -43,7 +64,8 @@ function metrics(width, height, bodySize, controlSize, count, captionSize = 13, 
     const iconGap = iconSize ? 10 : 0;
     const titleHeight = Math.min(2 * line, Math.max(0, titleBodyHeight - iconSize - iconGap));
     const titleLines = Math.max(1, Math.min(2, Math.floor(titleHeight / line)));
-    return {pad, gap, panelWidth, panelHeight, headerHeight, headerGap, cardWidth, cardHeight,
+    return {stacked: false, pad, gap, panelWidth, panelHeight, headerHeight, headerGap,
+        stripHeight: cardHeight, cardWidth, cardHeight,
         cardInset, iconSize, iconGap, titleHeight, titleLines,
         badgeHeight, badgeBand, showBadge, contextHeight, contextGap};
 }

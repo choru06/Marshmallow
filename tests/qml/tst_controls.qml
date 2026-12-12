@@ -1197,6 +1197,109 @@ Item {
             verify(wifiSettings.visible && bluetoothSettings.visible);
             verify(!settings.visible);
         }
+        function test_daily_actions_precede_network_details() {
+            config.tipsSeen = true;
+            scene.standaloneMode = true;
+            scene.notify = {count: 2, temporaryQuietRemaining: 0};
+            scene.nightLight = nightLight([false, false, true, false]);
+            scene.device = {wifi: {enabled: true, name: "작업실"}, bluetooth: {enabled: false},
+                brightness: 61, sound: {value: 34, muted: false}, mic: {available: true, value: 47}};
+            controls.width = 360;
+            verify(waitForPolish(controls.Window.window));
+            const top = item => item.mapToItem(controls, 0, 0).y;
+            const now = findChild(controls, "nowHeader");
+            verify(!!now, "Object exists");
+            const dnd = button("dndToggle");
+            const night = button("nightLightToggle");
+            const volume = button("volumeSlider");
+            const mute = button("muteToggle");
+            verify(top(button("wifiToggle")) < top(volume));
+            verify(top(volume) < top(mute) && top(mute) < top(now));
+            verify(top(now) < top(dnd));
+            compare(top(dnd), top(night));
+            verify(top(button("networkInfoToggle")) > top(button("moreShortcutsToggle")));
+            compare(controls.networkInfoExpanded, false);
+            verify(controls.focusControl("networkInfoToggle"));
+            tryCompare(button("networkInfoToggle"), "activeFocus", true);
+            compare(controls.networkInfoExpanded, false);
+        }
+        function test_daily_tiles_reflow_without_losing_korean_titles() {
+            scene.standaloneMode = true;
+            scene.nightLight = nightLight([false, false, true, false]);
+            scene.device = {wifi: {enabled: true, name: "우리 집 거실 무선 네트워크 5GHz"},
+                bluetooth: {enabled: true}, dnd: {}, sound: {value: 42, muted: false}};
+            for (const [width, scale] of [[360, 1.3], [240, 1.3], [360, 1], [420, 1]]) {
+                config.textScale = scale;
+                controls.width = width;
+                const wifi = button("wifiToggle");
+                const bluetooth = button("bluetoothToggle");
+                tryVerify(() => controls.width === button("bluetoothSettings").mapToItem(controls, 48, 0).x
+                    && (scale === 1 || bluetooth.mapToItem(controls, 0, 0).y >= wifi.mapToItem(controls, 0, wifi.height).y));
+                for (const name of ["wifiToggle", "bluetoothToggle", "nightLightToggle", "dndToggle", "muteToggle"]) {
+                    const tile = button(name);
+                    const title = findChild(tile, "tileTitle");
+                    const status = findChild(tile, "tileStatus");
+                    verify(!!title && !!status, "Object exists");
+                    tryCompare(title, "truncated", false);
+                    verify(status.mapToItem(tile, 0, status.height).y <= tile.height);
+                    verify(status.mapToItem(tile, 0, 0).y >= title.mapToItem(tile, 0, title.height).y);
+                }
+                compare(wifi.Accessible.description, qsTr("연결됨 · 우리 집 거실 무선 네트워크 5GHz"));
+            }
+        }
+        function test_mute_reports_observed_sound_and_keeps_its_target() {
+            scene.standaloneMode = true;
+            scene.liveVolume = pipewire;
+            const mute = button("muteToggle");
+            tryCompare(mute, "status", qsTr("소리 켜짐"));
+            mute.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(scene.actions, [{action: "sound", value: "mute"}]);
+            compare(mute.Accessible.checked, false);
+            const before = mute.mapToItem(controls, 0, 0, mute.width, mute.height);
+            pipewire.muted = true;
+            tryCompare(mute, "symbol", "audio-volume-muted");
+            compare(mute.status, qsTr("소리 꺼짐"));
+            compare(mute.Accessible.checked, true);
+            compare(mute.mapToItem(controls, 0, 0, mute.width, mute.height), before);
+            mouseClick(mute);
+            tryCompare(scene, "actions", [{action: "sound", value: "mute"}, {action: "sound", value: "mute"}]);
+        }
+        function test_tile_glyph_is_centered_and_hidden_tiles_skip_finish() {
+            config.applyOptions(config.normalized({animationsEnabled: false, graphicsQuality: "balanced",
+                graphicsOnBattery: false, glossStrength: 60, textureStrength: 45}));
+            scene.device = {wifi: {enabled: false}};
+            controls.forceActiveFocus(Qt.OtherFocusReason);
+            const tile = button("wifiToggle");
+            const plate = findChild(tile, "tileCandyPlate");
+            const glyph = findChild(tile, "tileCandyGlyph");
+            verify(!!plate && !!glyph, "Object exists");
+            tryCompare(tile.background, "finishEnabled", true);
+            verify(plate.color.a > 0);
+            compare(glyph.x * 2 + glyph.width, plate.width);
+            compare(glyph.y * 2 + glyph.height, plate.height);
+            controls.visible = false;
+            tryCompare(tile.background, "finishEnabled", false);
+            controls.visible = true;
+            tryCompare(tile.background, "finishEnabled", true);
+        }
+        function test_footer_preserves_five_separate_targets_with_large_type() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "suspend", "logout", "reboot", "poweroff"];
+            config.textScale = 1.3;
+            controls.width = 240;
+            const footer = findChild(controls, "sessionFooter");
+            verify(!!footer, "Object exists");
+            const targets = scene.sessionActions.map(action => button("session_" + action));
+            tryVerify(() => targets.every(item => item.mapToItem(footer, 0, 0).x >= 0
+                && item.mapToItem(footer, item.width, 0).x <= footer.width));
+            const rects = targets.map(item => item.mapToItem(footer, 0, 0, item.width, item.height));
+            for (let i = 1; i < rects.length; ++i)
+                verify(rects[i].left >= rects[i - 1].right || rects[i].top >= rects[i - 1].bottom);
+            verify(new Set(rects.map(r => r.y)).size <= 2);
+            activate("session_poweroff");
+            tryCompare(button("cancelStandalonePoweroff"), "activeFocus", true);
+        }
         function test_connected_radios_share_the_row_evenly() {
             // A long network name must not push Bluetooth past the panel edge.
             scene.device = {wifi: {enabled: true, name: "U+Net4830", state: "connected"}, dnd: {enabled: false},
@@ -1220,6 +1323,9 @@ Item {
             config.applyOptions(config.normalized({animationsEnabled: false, glossStrength: 60,
                 textureStrength: 45, graphicsQuality: "balanced", graphicsOnBattery: false}));
             scene.device = {wifi: {enabled: false}, bluetooth: {enabled: false}};
+            // Before the first layout both hit targets can still be at (0, 0).
+            // Measure and tap the first frame that actually shows the radios.
+            verify(waitForPolish(controls.Window.window));
             const tile = button("wifiToggle");
             const plate = findChild(tile, "tileCandyPlate");
             const glyph = findChild(tile, "tileCandyGlyph");
@@ -1238,8 +1344,11 @@ Item {
             compare(plate.radius, 10);
             compare(tile.Accessible.checked, true);
             verify(glyph.x + glyph.width <= check.x && glyph.y + glyph.height <= check.y);
+            const status = findChild(tile, "tileStatus");
+            verify(!!status, "Object exists");
+            verify(status.mapToItem(tile, 0, 0).x >= check.mapToItem(tile, check.width, 0).x + 4);
             compare(tile.width, size.width);
-            verify(tile.height >= 48);
+            compare(tile.height, size.height);
             keyClick(Qt.Key_Tab);
             tryCompare(button("wifiSettings"), "activeFocus", true);
             keyClick(Qt.Key_Tab, Qt.ShiftModifier);
@@ -4247,6 +4356,7 @@ Item {
             activate("audioInputPicker");
             wait(20);
             const row = button("audioInput_52");
+            verify(row.mapToItem(controls, 0, row.height).y <= button("audioDevicesToggle").mapToItem(controls, 0, 0).y);
             verify(row.visible);
             verify(!row.current);
             activate("audioInput_52");
