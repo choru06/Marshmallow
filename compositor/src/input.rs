@@ -970,9 +970,11 @@ impl State {
             if !allowed {
                 return FilterResult::Forward;
             }
-            // A layer surface or an empty desktop must not consume the window
-            // cycle shortcut or let it change the hidden stacking order.
-            if matches!(&binding.action, Action::CycleWindows { .. }) && state.focused_window().is_none() {
+            // The live switcher can restore minimized windows even if the
+            // desktop has no focus. An exclusive layer still owns its keys.
+            if matches!(&binding.action, Action::CycleWindows { .. })
+                && !state.can_cycle_windows(modifiers.alt || modifiers.logo)
+            {
                 return FilterResult::Forward;
             }
             if let Action::FocusDirection(direction) = &binding.action {

@@ -111,6 +111,136 @@ fn alt_tab_can_return_to_a_minimized_window_and_unminimizes_it() {
 }
 
 #[test]
+fn alt_tab_after_minimizing_every_window_restores_only_the_latest_and_delivers_keys() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let first = server.window(&mut app, 200, 150);
+    let second = server.window(&mut app, 200, 150);
+    server.state.minimize(&second.window);
+    server.state.minimize(&first.window);
+    assert!(server.state.focus.is_none());
+
+    press(&mut server, ALT, 1);
+    tap(&mut server, TAB, 2);
+    let switcher = server.state.switcher.as_ref().expect("minimized windows remain reachable");
+    assert_eq!(switcher.selected_window(), Some(&first.window));
+    assert!(server.state.stack.top_visible().is_none(), "preview must not restore either window");
+    release(&mut server, ALT, 4);
+    tap(&mut server, 38, 5); // KEY_A + 8
+    server.roundtrip(&mut app);
+    assert_eq!(app.data.keyboard_focus.as_ref(), Some(&first.surface));
+    assert_eq!(app.data.keyboard_keys.iter().map(|(_, key, _)| *key).collect::<Vec<_>>(), [30, 30]);
+    assert!(server.state.stack.is_minimized(&second.window));
+}
+
+#[test]
+fn alt_tab_after_show_desktop_can_cancel_step_and_survive_a_closing_selection() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let first = server.window(&mut client, 200, 150);
+    let second = server.window(&mut client, 200, 150);
+    let dialog = server.window_with_parent(&mut client, 120, 80, Some(&second.toplevel));
+    server.state.toggle_desktop();
+
+    press(&mut server, ALT, 1);
+    press(&mut server, 50, 2); // Shift_L
+    tap(&mut server, TAB, 3);
+    let switcher = server.state.switcher.as_ref().expect("reverse from desktop");
+    assert_eq!(switcher.entries.len(), 2, "dialogs have no separate card");
+    assert_eq!(switcher.selected_window(), Some(&first.window));
+    release(&mut server, 50, 5);
+    tap(&mut server, ESC, 6);
+    release(&mut server, ALT, 8);
+    assert!(server.state.stack.top_visible().is_none());
+
+    press(&mut server, ALT, 9);
+    tap(&mut server, TAB, 10);
+    tap(&mut server, TAB, 12);
+    assert_eq!(server.state.switcher.as_ref().unwrap().selected_window(), Some(&first.window));
+    server.state.remove_window(&first.window);
+    release(&mut server, ALT, 14);
+    assert_eq!(server.state.focused_window().as_ref(), Some(&second.window));
+    assert!(server.state.stack.is_minimized(&dialog.window));
+}
+
+#[test]
+fn cycle_with_alt_and_no_focus_starts_at_the_top_visible_window() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let _first = server.window(&mut client, 200, 150);
+    let top = server.window(&mut client, 200, 150);
+    let keyboard = server.state.seat.get_keyboard().unwrap();
+    keyboard.set_focus(&mut server.state, None, SERIAL_COUNTER.next_serial());
+    server.state.focus = None;
+
+    press(&mut server, ALT, 1);
+    server.state.run_action(Action::CycleWindows { reverse: false });
+    assert_eq!(server.state.switcher.as_ref().and_then(|s| s.selected_window()), Some(&top.window));
+    release(&mut server, ALT, 2);
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.keyboard_focus.as_ref(), Some(&top.surface));
+}
+
+#[test]
+fn empty_workspace_does_not_consume_alt_tab_or_restore_another_workspaces_window() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let hidden = server.window(&mut client, 200, 150);
+    server.state.minimize(&hidden.window);
+    server.state.run_action(Action::CycleWindows { reverse: false });
+    assert!(server.state.switcher.is_none());
+    assert!(server.state.stack.is_minimized(&hidden.window));
+    assert!(server.state.switch_workspace(2));
+    press(&mut server, ALT, 1);
+    press(&mut server, TAB, 2);
+    assert!(!server.state.suppressed_keys.contains(&Keycode::new(TAB)));
+    assert!(server.state.switcher.is_none());
+    release(&mut server, TAB, 3);
+    release(&mut server, ALT, 4);
+    assert_eq!(server.state.stack.active_workspace(), 2);
+    assert!(server.state.stack.is_minimized(&hidden.window));
+}
+
+#[test]
+fn exclusive_keyboard_layer_cancels_the_preview_and_keeps_alt_tab() {
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
+
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let hidden = server.window(&mut app, 200, 150);
+    let _visible = server.window(&mut app, 200, 150);
+    server.state.minimize(&hidden.window);
+    press(&mut server, ALT, 1);
+    tap(&mut server, TAB, 2);
+    assert_eq!(server.state.switcher.as_ref().unwrap().selected_window(), Some(&hidden.window));
+
+    let mut shell = server.connect();
+    let qh = shell.queue.handle();
+    let surface = shell.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let layer = shell.data.layer_shell.as_ref().unwrap().get_layer_surface(
+        &surface, None, Layer::Overlay, "switcher-test".into(), &qh, (),
+    );
+    layer.set_size(200, 100);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    surface.commit();
+    server.roundtrip(&mut shell);
+    layer.ack_configure(shell.data.layer_configures.last().unwrap().1);
+    let buffer = server.buffer(&shell, 200, 100);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    server.roundtrip(&mut shell);
+    assert_eq!(shell.data.keyboard_focus.as_ref(), Some(&surface));
+    assert!(server.state.switcher.is_none());
+    tap(&mut server, TAB, 4);
+    release(&mut server, ALT, 6);
+    server.roundtrip(&mut shell);
+    assert!(shell.data.keyboard_keys.iter().any(|(_, key, _)| *key == TAB - 8));
+    assert!(server.state.stack.is_minimized(&hidden.window));
+}
+
+#[test]
 fn closing_a_window_mid_switch_updates_or_closes_the_hud() {
     let mut server = TestServer::new();
     let mut client = server.connect();

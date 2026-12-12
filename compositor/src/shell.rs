@@ -1321,16 +1321,31 @@ impl State {
 
     /// MRU-ordered windows of the active workspace: visible ones top first,
     /// then minimized ones most recently minimized first. Dialogs are skipped.
+    fn switcher_windows(&self) -> impl Iterator<Item = (&Window, bool)> {
+        let eligible = |window: &&Window| window.toplevel().is_some_and(|toplevel| toplevel.parent().is_none());
+        self.stack.visible_bottom_to_top().rev().filter(eligible).map(|window| (window, false))
+            .chain(self.stack.minimized_recent_first().filter(eligible).map(|window| (window, true)))
+    }
+
     pub(crate) fn switcher_entries(&self) -> Vec<crate::switcher::SwitcherEntry> {
         let workspace = self.stack.active_workspace();
-        let eligible = |window: &&Window| window.toplevel().is_some_and(|toplevel| toplevel.parent().is_none());
-        let entry = |window: &Window, minimized: bool| {
+        self.switcher_windows().map(|(window, minimized)| {
             let (title, app_id) = title_and_app_id(window);
             crate::switcher::SwitcherEntry { window: window.clone(), title, app_id, minimized, workspace }
-        };
-        self.stack.visible_bottom_to_top().rev().filter(eligible).map(|window| entry(window, false))
-            .chain(self.stack.minimized_recent_first().filter(eligible).map(|window| entry(window, true)))
-            .collect()
+        }).collect()
+    }
+
+    /// Only the live switcher can recover focus from an empty desktop.
+    /// A layer or lock owning the keyboard is never an unfocused desktop.
+    pub(crate) fn can_cycle_windows(&self, modifier_held: bool) -> bool {
+        if self.lock.is_locked() || self.seat.keyboard_shortcuts_inhibited() {
+            return false;
+        }
+        if self.focus.is_some() {
+            return self.focused_window().is_some();
+        }
+        modifier_held && self.overview.is_none() && self.overview_exit.is_none()
+            && self.can_toggle_desktop() && self.switcher_windows().next().is_some()
     }
 
     /// `CycleWindows` entry point. With Alt/Super held it drives the live
@@ -1340,7 +1355,10 @@ impl State {
             let mods = keyboard.modifier_state();
             mods.alt || mods.logo
         });
-        if !held || self.lock.is_locked() || self.overview.is_some() || self.overview_exit.is_some() {
+        if !self.can_cycle_windows(held) {
+            return;
+        }
+        if !held || self.overview.is_some() || self.overview_exit.is_some() {
             return self.cycle_windows(reverse);
         }
         if let Some(switcher) = self.switcher.as_mut() {
@@ -1348,8 +1366,9 @@ impl State {
             self.needs_redraw = true;
             return;
         }
-        if self.focused_window().is_none() { return; }
-        self.switcher = crate::switcher::WindowSwitcher::open_from_entries(self.switcher_entries(), reverse);
+        self.switcher = crate::switcher::WindowSwitcher::open_from_entries(
+            self.switcher_entries(), self.focus.is_some(), reverse,
+        );
         self.needs_redraw = true;
     }
 
@@ -2093,8 +2112,12 @@ impl State {
             None => {}
         }
         debug!(?target, "keyboard focus");
+        let shell_focus = matches!(&target, Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)));
+        if shell_focus {
+            self.cancel_switcher();
+        }
         let keep_overview = self.overview_editing && self.overview.is_some()
-            && !self.lock.is_locked() && !matches!(&target, Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)));
+            && !self.lock.is_locked() && !shell_focus;
         self.clear_snap_assist();
         self.focus = target.clone();
         if !keep_overview { self.close_overview(); }
