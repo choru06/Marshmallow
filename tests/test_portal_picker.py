@@ -531,5 +531,83 @@ class PortalPickerTests(unittest.TestCase):
                     parse(payload)
 
 
+class PortalAdmissionBoundaryTests(unittest.TestCase):
+    def request(self, bus, glib, parse, cancelled):
+        return picker.request_portal(bus, FakeGio, glib, picker.CHOOSER, 1,
+                                     'OpenFile', '(ssa{sv})', ('', 'Test'), {}, parse, cancelled)
+
+    def test_retirement_during_variant_preparation_never_dispatches(self):
+        for reason in ('cancel', 'deadline', 'owner'):
+            with self.subTest(reason=reason):
+                bus = FakeBus()
+                glib = FakeGLib(bus)
+                now = [100.0]
+                cancelled = [False]
+
+                def reply_type(signature):
+                    if signature == '(o)':
+                        if reason == 'cancel':
+                            cancelled[0] = True
+                        elif reason == 'deadline':
+                            now[0] += picker.REQUEST_TIMEOUT
+                        else:
+                            bus.change_owner(':1.7', ':1.8')
+                    return Variant(signature)
+
+                glib.VariantType = reply_type
+                error = {'cancel': picker.PortalCancelled, 'deadline': ValueError,
+                         'owner': ValueError}[reason]
+                with patch.object(picker.time, 'clock_gettime', side_effect=lambda _: now[0]), \
+                        self.assertRaises(error):
+                    self.request(bus, glib, picker.selected_uri, lambda: cancelled[0])
+                self.assertEqual([call[3] for call in bus.calls], ['GetNameOwner', 'Get', 'GetNameOwner'])
+                self.assertIsNone(bus.callback)
+                self.assertIsNone(bus.owner_callback)
+
+    def test_result_retired_during_parser_never_returns_selection(self):
+        for immediate in (False, True):
+            for reason in ('cancel', 'deadline', 'owner', 'queued-owner'):
+                with self.subTest(immediate=immediate, reason=reason):
+                    bus = FakeBus()
+                    bus.immediate = immediate
+                    glib = FakeGLib(bus)
+                    now = [100.0]
+                    cancelled = [False]
+
+                    def parse(response):
+                        result = picker.selected_uri(response)
+                        if reason == 'cancel':
+                            cancelled[0] = True
+                        elif reason == 'deadline':
+                            now[0] += picker.REQUEST_TIMEOUT
+                        elif reason == 'owner':
+                            bus.change_owner(':1.7', ':1.8')
+                        else:
+                            # The signal has not been dispatched to the loop.
+                            bus.owner_after_probe = ':1.8'
+                        return result
+
+                    with patch.object(picker.time, 'clock_gettime', side_effect=lambda _: now[0]), \
+                            self.assertRaises(picker.PortalCancelled if reason == 'cancel' else ValueError):
+                        self.request(bus, glib, parse, lambda: cancelled[0])
+                    methods = [call[3] for call in bus.calls]
+                    self.assertEqual(methods.count('OpenFile'), 1)
+                    self.assertNotIn('Close', methods)  # Completed request, not an open dialog.
+                    self.assertIsNone(bus.callback)
+                    self.assertIsNone(bus.owner_callback)
+
+    def test_success_retains_single_final_owner_query(self):
+        for immediate in (False, True):
+            with self.subTest(immediate=immediate):
+                bus = FakeBus()
+                bus.immediate = immediate
+                result = self.request(bus, FakeGLib(bus), picker.selected_uri, lambda: False)
+                self.assertEqual(result, Path('/tmp/my photo.png'))
+                self.assertEqual([call[3] for call in bus.calls],
+                                 ['GetNameOwner', 'Get', 'GetNameOwner', 'OpenFile', 'GetNameOwner'])
+                self.assertIsNone(bus.callback)
+                self.assertIsNone(bus.owner_callback)
+
+
 if __name__ == '__main__':
     unittest.main()
