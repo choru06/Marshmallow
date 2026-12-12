@@ -678,13 +678,6 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.non_minimized_on(screen, self.active_on(screen))
     }
 
-    /// Windows of the layout screen eligible to be shown in a workspace, even
-    /// when inactive.
-    #[cfg(test)]
-    pub fn non_minimized_in_workspace(&self, workspace: u8) -> impl DoubleEndedIterator<Item = &T> {
-        self.non_minimized_on(self.layout_screen, workspace)
-    }
-
     /// Windows of `screen` eligible to be shown in a workspace, even when inactive.
     pub fn non_minimized_on(&self, screen: Screen, workspace: u8) -> impl DoubleEndedIterator<Item = &T> {
         self.entries
