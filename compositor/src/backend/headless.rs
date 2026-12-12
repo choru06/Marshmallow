@@ -31,6 +31,8 @@ use smithay::{
 use super::{buffer_age::BufferAges, kms_recovery::RecoveryBudget, Backend, PendingPresentation};
 use crate::{drm_probe::{plan::OfferedMode, FlipCompletion, VkmsOutput}, render, state::State};
 #[cfg(feature = "native-session")]
+use crate::drm_probe::client_scanout::ClientScanout;
+#[cfg(feature = "native-session")]
 use crate::drm_probe::plan::{fallback_mode, ConnectorStatus, FallbackReason, ModeSpec, ModeWish};
 
 /// A display mode chosen after the display stopped offering the previous one.
@@ -484,6 +486,27 @@ impl HeadlessBackend {
 
     pub(crate) fn plane_formats(&self) -> &[(u32, u64)] {
         self.vkms.as_ref().map_or(&[], VkmsOutput::plane_formats)
+    }
+
+    /// Offer the fullscreen client's own buffer to the primary plane of a
+    /// native GBM output. `Ok(None)` means nothing was queued and the frame
+    /// has to be composited as usual.
+    #[cfg(feature = "native-session")]
+    pub(crate) fn scanout_client(&mut self, dmabuf: &Dmabuf, key: u64, hold: Box<dyn std::any::Any>)
+        -> Result<Option<ClientScanout>, String>
+    {
+        if !matches!(self.target, RenderTarget::GlesDirect { .. }) { return Ok(None); }
+        let Some(vkms) = self.vkms.as_mut().filter(|vkms| vkms.is_native() && vkms.uses_gbm()) else { return Ok(None); };
+        match vkms.present_client(dmabuf, key, hold).map_err(|err| err.to_string())? {
+            ClientScanout::Declined => Ok(None),
+            ClientScanout::Queued => {
+                // Our own scanout buffers fall behind the screen while the
+                // client's buffer is shown; draw the next composited frame in full.
+                self.buffer_ages.invalidate();
+                Ok(Some(ClientScanout::Queued))
+            }
+            ClientScanout::Unchanged => Ok(Some(ClientScanout::Unchanged)),
+        }
     }
 
     pub fn vrr_capable(&self) -> bool {

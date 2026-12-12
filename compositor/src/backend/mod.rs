@@ -32,6 +32,7 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
+    drm_probe::client_scanout::ClientScanout,
     frame_stats::{FrameMark, Presented},
     render::{self, Scene},
     state::{LockState, State},
@@ -272,7 +273,9 @@ impl State {
         let lock_epoch = pending_lock.then_some(self.lock_epoch);
         // A visible hardware cursor replaces the software element entirely.
         let hw_cursor = self.drive_hw_cursor(0);
-        let mut verdict = false;
+        // A frame KMS shows straight from the fullscreen client's buffer.
+        #[allow(unused_mut)]
+        let mut direct: Option<(ClientScanout, smithay::desktop::Window)> = None;
         let render_started = Duration::from(self.clock.now());
         let result = {
             let mut scene = scene!(
@@ -282,22 +285,43 @@ impl State {
             );
             scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer_location));
             if hw_cursor { scene.named_cursor = None; }
-            if let Backend::Headless(backend) = &self.backend {
-                if backend.is_native() {
-                    verdict = output_features::direct_scanout_verdict(&scene, backend.plane_formats()).is_some();
+            #[allow(unused_mut)]
+            let mut direct_error: Option<String> = None;
+            #[cfg(feature = "native-session")]
+            {
+                let candidate = matches!(&self.backend, Backend::Headless(backend) if backend.is_native()
+                    && output_features::direct_scanout_verdict(&scene, backend.plane_formats()).is_some());
+                if let (true, Backend::Headless(backend), Some((window, buffer, dmabuf))) =
+                    (candidate, &mut self.backend, output_features::direct_scanout_buffer(&scene))
+                {
+                    let key = output_features::buffer_key(&buffer);
+                    match backend.scanout_client(&dmabuf, key, Box::new(buffer)) {
+                        Ok(Some(outcome)) => direct = Some((outcome, window)),
+                        Ok(None) => {}
+                        Err(err) => direct_error = Some(err),
+                    }
                 }
             }
-            match &mut self.backend {
-                Backend::Winit(backend) => backend.render(&scene, pending_lock),
-                Backend::Headless(backend) => backend.render(&scene, pending_lock),
+            if let Some(err) = direct_error {
+                Err(err)
+            } else if direct.is_some() {
+                // KMS shows (or already showed) the client's own buffer.
+                Ok(None)
+            } else {
+                match &mut self.backend {
+                    Backend::Winit(backend) => backend.render(&scene, pending_lock),
+                    Backend::Headless(backend) => backend.render(&scene, pending_lock),
+                }
             }
         };
-        if let Backend::Headless(backend) = &mut self.backend { backend.direct_scanout = verdict; }
+        let direct_queued = matches!(direct, Some((ClientScanout::Queued, _)));
+        if let Backend::Headless(backend) = &mut self.backend { backend.direct_scanout = direct.is_some(); }
         let time = Duration::from(self.clock.now());
         let frame_rendered = matches!(&result, Ok(Some(_)));
         let primary_name = self.output.name();
         let mark = match &result {
             Ok(Some(_)) => Some(self.frame_stats.rendered(&primary_name, render_started, time)),
+            Ok(None) if direct_queued => Some(self.frame_stats.rendered(&primary_name, render_started, time)),
             Ok(None) => None,
             Err(_) => {
                 self.frame_stats.render_failed(&primary_name);
@@ -336,6 +360,9 @@ impl State {
             let feedback = if let Ok(Some(states)) = &result {
                 render::update_primary_outputs(&scene, states);
                 Some(render::take_presentation_feedback(&scene, states))
+            } else if let (true, Some((_, window))) = (direct_queued, &direct) {
+                // Every queued flip needs its presentation for the completion.
+                Some(render::take_direct_scanout_feedback(&scene, window))
             } else { None };
             render::send_frames(&scene, time);
             if let Some(mut feedback) = feedback {
@@ -1104,9 +1131,8 @@ impl State {
             wallpaper: Some(&self.wallpaper_paint),
             focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
         };
-        if extra.backend.is_native() {
-            extra.backend.direct_scanout = output_features::direct_scanout_verdict(&scene, extra.backend.plane_formats()).is_some();
-        }
+        // Only the primary output hands client buffers to KMS so far.
+        extra.backend.direct_scanout = false;
         let output_name = extra.output.name();
         match extra.backend.render(&scene, pending && extra.lock_epoch != Some(epoch)) {
             Ok(Some(states)) => {
