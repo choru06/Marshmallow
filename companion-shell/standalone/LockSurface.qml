@@ -54,6 +54,10 @@ FocusScope {
         : lockPresentation === "secure" ? "잠금됨"
         : lockPresentation === "pending" ? "잠금 확인 중" : "잠금 확인되지 않음"
     // Do not leave a revealed password on screen while PAM is working.
+    property bool keyboardOpen: false
+    readonly property bool keyboardAllowed: visible && inputEnabled && lockPresentation === "secure"
+    onKeyboardAllowedChanged: if (!keyboardAllowed) keyboardOpen = false
+    onControllerChanged: keyboardOpen = false
     onInputEnabledChanged: if (!inputEnabled) showPassword = false
     readonly property bool useArtwork: !!theme && theme.isDark !== true && theme.colorMode === "palette"
         && ["Strawberry", "Cream", "Lavender", "Mint"].includes(theme.flavour)
@@ -225,6 +229,24 @@ FocusScope {
     }
 
     // ---- prompt ----------------------------------------------------------
+    Loader {
+        id: touchKeyboard
+        objectName: "lockKeyboard"
+        active: surface.keyboardOpen && surface.keyboardAllowed
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        width: Math.min(740, surface.width)
+        height: active && item ? Math.min(item.implicitHeight, Math.max(0, surface.height - 84)) : 0
+        sourceComponent: Component {
+            TouchKeyboard {
+                theme: surface.theme
+                field: passwordField
+                enabled: surface.keyboardAllowed
+                onAccepted: surface.submit()
+                onDismissed: surface.keyboardOpen = false
+            }
+        }
+    }
     Flickable {
         id: promptViewport
         objectName: "lockPromptViewport"
@@ -234,8 +256,8 @@ FocusScope {
         // retry message. Authentication never moves the input plane.
         readonly property real reservedHeight: promptCard.controlsBottom + promptCard.padding + 36
         y: Math.max(0, Math.min(Math.round(surface.height * (surface.portrait ? 0.52 : 0.48)),
-            surface.height - reservedHeight - 8))
-        height: Math.max(0, surface.height - y - 8)
+            touchKeyboard.y - reservedHeight - 8))
+        height: Math.max(0, touchKeyboard.y - y - 8)
         contentWidth: width
         contentHeight: Math.max(height, promptCard.height)
         interactive: contentHeight > height
@@ -251,6 +273,7 @@ FocusScope {
             if (passwordField.activeFocus) revealControl(passwordField);
             else if (togglePassword.activeFocus) revealControl(togglePassword);
             else if (submitButton.activeFocus) revealControl(submitButton);
+            else if (keyboardToggle.activeFocus) revealControl(keyboardToggle);
         }
         function revealControl(control) {
             if (!visible || !interactive || !control) return;
@@ -266,7 +289,8 @@ FocusScope {
             readonly property real padding: width < 260 ? 8 : 16
             readonly property real gap: 10
             readonly property real innerWidth: Math.max(0, width - 2 * padding)
-            readonly property real controlsBottom: inputGrid.y + inputGrid.height
+            readonly property real controlsBottom: keyboardToggle.visible
+                ? keyboardToggle.y + keyboardToggle.height : inputGrid.y + inputGrid.height
             implicitHeight: Math.max(controlsBottom, feedbackColumn.visible
                 ? feedbackColumn.y + feedbackColumn.implicitHeight : 0) + padding
             height: implicitHeight
@@ -474,6 +498,26 @@ FocusScope {
                     enabled: surface.inputEnabled
                     focusPolicy: Qt.TabFocus
                     onClicked: surface.submit()
+                }
+            }
+            Shell.TouchButton {
+                id: keyboardToggle
+                objectName: "lockKeyboardToggle"
+                x: promptCard.padding
+                y: inputGrid.y + inputGrid.height + promptCard.gap
+                width: promptCard.innerWidth
+                height: 48
+                visible: !surface.preview
+                enabled: surface.keyboardAllowed
+                focusPolicy: Qt.TabFocus
+                onActiveFocusChanged: if (activeFocus) promptViewport.revealControl(keyboardToggle)
+                theme: surface.theme
+                plain: true
+                text: surface.keyboardOpen ? "자판 닫기" : "화면 자판"
+                onClicked: {
+                    surface.keyboardOpen = !surface.keyboardOpen;
+                    passwordField.forceActiveFocus();
+                    if (surface.keyboardOpen) Qt.inputMethod.hide();
                 }
             }
             Column {
