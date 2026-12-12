@@ -984,7 +984,7 @@ where
         let panel = paint.panel.borrow().clone();
         compose_hud(renderer, scene, elements, panel, &paint.blur, crate::switcher::PANEL_RADIUS, 1.0, factor, scale, output, params);
     }
-    if let Some((_, paint, opacity)) = scene.osd.as_ref() {
+    if let Some((_, paint, opacity, _)) = scene.osd.as_ref() {
         let pill = paint.pill.borrow().clone();
         compose_hud(renderer, scene, elements, pill, &paint.blur, crate::osd::RADIUS, *opacity, factor, scale, output, params);
     }

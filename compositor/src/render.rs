@@ -130,10 +130,13 @@ pub struct Scene<'a> {
     pub(crate) focus_ring: Option<(&'a crate::focus_ring::FocusRingPaint, &'a crate::focus_ring::AppearanceConfig, Option<Window>)>,
     pub(crate) ssd_titlebars: Option<&'a crate::ssd::Titlebars>,
     pub(crate) ssd_hover: Option<(Window, crate::ssd::SsdButton)>,
-    /// Live Alt+Tab HUD, drawn above windows and Top layers.
+    /// Live Alt+Tab HUD, drawn above windows and Top layers. Only the output
+    /// the HUD opened on has one.
     pub(crate) switcher: Option<(&'a crate::switcher::WindowSwitcher, &'a crate::switcher::SwitcherPaint)>,
-    /// Frosted OSD capsule with its current fade opacity, above windows and below the cursor.
-    pub(crate) osd: Option<(&'a crate::osd::OsdKind, &'a crate::osd::OsdPaint, f32)>,
+    /// Frosted OSD capsule with its current fade opacity and the usable area
+    /// of the output it appeared on, above windows and below the cursor.
+    /// Only that output has one.
+    pub(crate) osd: Option<(&'a crate::osd::OsdKind, &'a crate::osd::OsdPaint, f32, Rectangle<i32, Logical>)>,
     /// Frosted drag-snap drop zone, drawn just beneath the dragged window.
     pub(crate) drop_preview: Option<(Window, Rectangle<i32, Logical>)>,
     /// Accessibility magnification and the global pointer it is centred on.
@@ -1518,11 +1521,11 @@ fn unzoomed_rect(rect: Rectangle<i32, Logical>, factor: f64, pivot: Point<f64, L
 
 fn osd_elements<R>(renderer: &mut R, scene: &Scene<'_>, scale: Scale<f64>) -> Vec<SceneElement<R>>
 where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
-    let Some((kind, paint, opacity)) = scene.osd else { return Vec::new(); };
+    let Some((kind, paint, opacity, area)) = scene.osd else { return Vec::new(); };
     *paint.pill.borrow_mut() = None;
     if scene.lock.is_some() || !(opacity > 0.0) { return Vec::new(); }
     let zoom = zoom_logical_pivot(scene);
-    let usable = zoom.map_or(scene.usable, |(factor, pivot)| unzoomed_rect(scene.usable, factor, pivot));
+    let usable = zoom.map_or(area, |(factor, pivot)| unzoomed_rect(area, factor, pivot));
     let raster_scale = (scale.x * zoom.map_or(1.0, |(factor, _)| factor)).ceil().clamp(1.0, 4.0) as i32;
     paint.with_osd(kind, raster_scale, |buffer, geometry| {
         let (x, y) = crate::osd::buffer_origin(usable, &geometry)?;

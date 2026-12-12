@@ -282,8 +282,14 @@ pub struct State {
     /// Live Alt+Tab window switcher HUD, `Some` while the chord is held.
     pub switcher: Option<crate::switcher::WindowSwitcher>,
     pub switcher_paint: crate::switcher::SwitcherPaint,
+    /// Output under the pointer when the switcher opened. The HUD stays
+    /// there while it is open; see [`State::switcher_host`].
+    pub(crate) switcher_output: Option<Output>,
     /// Transient frosted OSD capsule (workspace, layout, reload, pin, floating).
     pub osd: Option<crate::osd::Osd>,
+    /// Output under the pointer when the visible OSD appeared. It stays
+    /// there until it fades out; see [`State::osd_host`].
+    pub(crate) osd_output: Option<Output>,
     pub osd_paint: crate::osd::OsdPaint,
     pub hot_corner: crate::hot_corner::HotCorner,
     /// Physical pointer buttons currently held, for the hot corner.
@@ -648,7 +654,9 @@ impl State {
             snap_preview_paint: crate::render::PreviewPaint::default(),
             switcher: None,
             switcher_paint: crate::switcher::SwitcherPaint::default(),
+            switcher_output: None,
             osd: None,
+            osd_output: None,
             osd_paint: crate::osd::OsdPaint::default(),
             hot_corner: crate::hot_corner::HotCorner::default(),
             buttons_down: Vec::new(),
