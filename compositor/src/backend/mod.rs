@@ -818,6 +818,58 @@ impl State {
         }
     }
 
+    /// The system woke from sleep (logind's `PrepareForSleep(false)`). The
+    /// session stayed active, so nothing was rebuilt, but the firmware, the
+    /// GPU or a display may have lost what the kernel restored: a monitor
+    /// that came back dark, a flip whose completion never arrived. Wake
+    /// outputs that were powered off, commit every lit output's mode again
+    /// with its last presented buffer and draw a fresh frame. A commit that
+    /// fails goes through the usual KMS fault recovery. Returns how many
+    /// outputs were committed; the caller probes the connectors next.
+    #[cfg(feature = "native-session")]
+    pub(crate) fn refresh_after_sleep(&mut self) -> usize {
+        // A VT switch during the sleep rebuilds everything on activation.
+        if !matches!(&self.backend, Backend::Headless(backend)
+            if backend.is_native() && !backend.failed() && !backend.is_suspended() && !backend.is_leased()) {
+            return 0;
+        }
+        // Waking the machine is a user action, like input after idle.
+        self.wake_outputs_on_input();
+        let mut refreshed = 0;
+        let mut faults = Vec::new();
+        if let Backend::Headless(backend) = &mut self.backend {
+            if kms_recovery::refresh_after_sleep(backend.parked(), backend.recovery_pending) {
+                match backend.refresh_after_sleep(&self.output) {
+                    Ok(()) => refreshed += 1,
+                    Err(err) => faults.push((KmsTarget::Primary, err)),
+                }
+            }
+        }
+        for extra in &mut self.extra_outputs {
+            if !extra.backend.is_native() || extra.backend.is_suspended()
+                || !kms_recovery::refresh_after_sleep(extra.backend.parked(), extra.backend.recovery_pending) {
+                continue;
+            }
+            match extra.backend.refresh_after_sleep(&extra.output) {
+                Ok(()) => {
+                    refreshed += 1;
+                    extra.dirty = true;
+                }
+                Err(err) => faults.push((KmsTarget::Extra(extra.output.name()), err)),
+            }
+        }
+        for (target, err) in faults {
+            self.kms_fault(target, &format!("refreshing the output after system sleep failed: {err}"));
+        }
+        if matches!(&self.backend, Backend::Headless(backend) if backend.failed()) {
+            return refreshed;
+        }
+        self.reapply_gamma_after_resume();
+        self.primary_dirty = true;
+        self.needs_redraw = true;
+        refreshed
+    }
+
     /// Whether output management may change this output's display mode and
     /// turn it on or off: true for native displays.
     pub(crate) fn output_reconfigurable(&self, output: &smithay::output::Output) -> bool {

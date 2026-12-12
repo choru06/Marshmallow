@@ -12,7 +12,7 @@
 set -euo pipefail
 
 script=$(readlink -f "$0")
-test_name=native_session_survives_vt_switches_lock_and_hotplug
+test_name=native_session_survives_vt_switches_lock_hotplug_and_sleep
 
 # The CRTC is active and every framebuffer on a plane was made by someone
 # other than the compositor (fbcon's is made at boot).
