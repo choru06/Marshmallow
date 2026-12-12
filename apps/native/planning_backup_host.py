@@ -122,7 +122,7 @@ class PlanningBackupHost(QObject):
 
     @Slot()
     def cancel(self):
-        if self.busy:
+        if self.busy and self._job is not None:
             self._cancel.set()
             self._status = '취소 요청 중입니다. 이미 완료된 작업은 유지됩니다.'
             self.changed.emit()
@@ -135,9 +135,9 @@ class PlanningBackupHost(QObject):
             self.changed.emit()
 
     def _finish(self):
-        if not self.busy or not self._future.done():
+        if not self.busy or self._job is None or not self._future.done():
             return
-        future, self._future = self._future, None
+        future = self._future
         action, path = self._job
         self._job = None
         did_restore = False
@@ -166,9 +166,15 @@ class PlanningBackupHost(QObject):
                             if error.code == 'export-sync-failed' else '백업 또는 저장소를 확인하세요.')
         except (OSError, ValueError, sqlite3.Error, OverflowError):
             self._status = '백업이 변경됐거나 형식, 용량 또는 저장소에 문제가 있습니다. 다시 검사하세요.'
-        self.changed.emit()
+        # The durable restore must refresh the parent view before the idle
+        # notification admits another operation. Synchronous observers can
+        # close the adapter, but cannot claim its completed worker lane.
         if did_restore:
             self.restored.emit()
+        if self._future is not future:
+            return
+        self._future = None
+        self.changed.emit()
 
     def close(self):
         if self._closed:
