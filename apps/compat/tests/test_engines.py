@@ -81,6 +81,54 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(CompatError):
             self.plan()
 
+    def during_bundle_access(self, name, mutate):
+        access = os.access
+
+        def inject(path, mode):
+            if Path(path).name == name and mode == os.X_OK:
+                mutate()
+            return access(path, mode)
+
+        return patch.object(os, "access", side_effect=inject)
+
+    def test_bundle_rejects_outside_link_after_metadata_check(self):
+        outside = self.base / "outside"
+        outside.write_bytes(b"outside")
+        outside.chmod(0o700)
+        wine = self.bin / "wine"
+
+        def swap():
+            wine.rename(self.bin / "saved-wine")
+            wine.symlink_to(outside)
+
+        with self.during_bundle_access("wine", swap), self.assertRaises(CompatError):
+            capture_bundle(str(self.bin))
+        self.assertFalse((self.root / ".engine-work.json").exists())
+
+    def test_bundle_rejects_unsafe_mode_after_metadata_check(self):
+        def change_mode():
+            (self.bin / "wine").chmod(0o777)
+
+        with self.during_bundle_access("wine", change_mode), self.assertRaises(CompatError):
+            capture_bundle(str(self.bin))
+
+    def test_bundle_rechecks_earlier_entry_after_later_check(self):
+        def edit():
+            (self.bin / "wine").write_bytes(b"changed")
+
+        with self.during_bundle_access("wineserver", edit), self.assertRaises(CompatError):
+            capture_bundle(str(self.bin))
+
+    def test_bundle_rejects_directory_replaced_during_checks(self):
+        retired = self.base / "retired"
+
+        def swap():
+            self.bin.rename(retired)
+            shutil.copytree(retired, self.bin)
+
+        with self.during_bundle_access("wine", swap), self.assertRaises(CompatError):
+            capture_bundle(str(self.bin))
+
     def test_binding_immutable_and_nonempty_rejected(self):
         self.bind()
         record = self.root / ".engine-work.json"
