@@ -198,6 +198,28 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(control.height(), 48)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_fonts_phrase_search_and_immediate_keyboard_selection(self):
+        storage = tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        self.load("fonts", fonts_path=Path(storage.name) / "private/favorites.sqlite3")
+        self.window.resize(1320, 820)
+        QTest.qWait(70)
+        # Use an installed family's exact name; do not require a particular
+        # Korean system font on the CI image.
+        from apps.native.font_catalog import key
+        family = next(name for name in self.host.fontFamilies if 0 < len(name) <= 118 and '"' not in name)
+        query = '"' + family + '"'
+        expected = [name for name in self.host.fontFamilies if key(family) in key(name)]
+        search = self.item("fontSearch")
+        search.forceActiveFocus()
+        search.setProperty("text", query)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertEqual(self.window.property("familyA"), expected[0])
+        self.assertEqual(self.item("fontFamilyList").property("count"), len(expected))
+        self.assertTrue(search.hasActiveFocus())
+        self.assertIn("초성", search.property("placeholderText"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_fonts_empty_filter_recovery_and_unchanged_favorites(self):
         from PySide6.QtTest import QSignalSpy
 

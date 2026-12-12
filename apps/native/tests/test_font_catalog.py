@@ -48,7 +48,8 @@ class FontCatalogTests(unittest.TestCase):
             self.assertIsNone(index._normalized)
             normalize.reset_mock()
             index.filter(set(), 'noto', False)
-            self.assertEqual(normalize.call_count, len(names) + 1)
+            # The sparse favorite query already normalized one family.
+            self.assertEqual(normalize.call_count, len(names))
             normalize.reset_mock()
             index.filter(set(), '한', False)
             index.filter(set(), 'cafe', False)

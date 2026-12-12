@@ -1,5 +1,6 @@
 """Bounded installed-family browsing and private favorite identities."""
 import os
+import re
 from pathlib import Path
 import sqlite3
 import stat
@@ -26,17 +27,61 @@ def catalog(names):
     return unique[:MAX_FAMILIES], len(unique) > MAX_FAMILIES
 
 
+_INITIALS = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ'
+_INITIAL_TERM = re.compile(f'[{_INITIALS}ᄀ-ᄒ]+')
+_INITIAL_CHAR = re.compile('[가-힣ᄀ-ᄒ]')
+_LEADING_TO_COMPAT = str.maketrans({chr(0x1100 + i): ch for i, ch in enumerate(_INITIALS)})
+
+
+def search_terms(query):
+    needle = key(query).strip()
+    if len(needle) > 2 and needle.startswith('"') and needle.endswith('"'):
+        return (needle[1:-1],), {}
+    terms = tuple(sorted(set(needle.split()), key=lambda term: (-len(term), term)))
+    return terms, {term: term.translate(_LEADING_TO_COMPAT) for term in terms
+                   if _INITIAL_TERM.fullmatch(term)}
+
+
+def initial_key(normalized):
+    """Project Hangul initials without joining across separators."""
+    def replace(match):
+        code = ord(match[0])
+        return _INITIALS[(code - 0xAC00) // 588 if code >= 0xAC00 else code - 0x1100]
+    return _INITIAL_CHAR.sub(replace, normalized)
+
+
+def _matches_initials(name, normalized, terms, initials, projections):
+    projected = None
+    for term in terms:
+        if term in normalized:
+            continue
+        initial = initials.get(term)
+        if initial is None:
+            return False
+        if projected is None:
+            projected = projections.get(name)
+            if projected is None:
+                projected = projections[name] = initial_key(normalized)
+        if initial not in projected:
+            return False
+    return True
+
+
 def filtered(names, favorites, query, only_favorites):
     if type(query) is not str or len(query) > 120 or type(only_favorites) is not bool:
         raise ValueError('invalid-filter')
-    terms = key(query).split()
+    terms, initials = search_terms(query)
     rows = []
+    projections = {}
     for name in names:
         if only_favorites and name not in favorites:
             continue
         if terms:
             normalized = key(name)
-            if not all(term in normalized for term in terms):
+            if initials:
+                if not _matches_initials(name, normalized, terms, initials, projections):
+                    continue
+            elif not all(term in normalized for term in terms):
                 continue
         rows.append(dict(family=name, favorite=name in favorites))
     return rows
@@ -47,32 +92,52 @@ class FontSearchIndex:
     def __init__(self, names):
         self._names = tuple(names)
         self._normalized = None
+        self._keys = {}
+        self._projections = {}
         self._last_terms = ()
+        self._last_initials = {}
         self._last_matches = ()
+
+    def _name_key(self, name):
+        normalized = self._keys.get(name)
+        if normalized is None:
+            normalized = self._keys[name] = key(name)
+        return normalized
 
     def filter(self, favorites, query, only_favorites):
         if type(query) is not str or len(query) > 120 or type(only_favorites) is not bool:
             raise ValueError('invalid-filter')
-        # Sparse favorites and empty queries need no full normalized index.
-        if only_favorites or not query.strip():
-            return filtered(self._names, favorites, query, only_favorites)
-        terms = tuple(key(query).split())
-        if self._normalized is None:
-            self._normalized = tuple((name, key(name)) for name in self._names)
-        # Every previous term must be implied by a new term. This is safe
-        # even for reordered words, normalization, and an empty previous result.
-        candidates = self._normalized
-        if self._last_terms and all(any(old in new for new in terms) for old in self._last_terms):
-            candidates = self._last_matches
-        if terms == self._last_terms:
+        if not query.strip():
+            return [dict(family=name, favorite=name in favorites) for name in self._names
+                    if not only_favorites or name in favorites]
+        terms, initials = search_terms(query)
+        if only_favorites:
+            # Sparse favorites populate only the keys they actually use.
+            candidates = ((name, self._name_key(name)) for name in self._names if name in favorites)
+        else:
+            if self._normalized is None:
+                self._normalized = tuple((name, self._name_key(name)) for name in self._names)
+            candidates = self._normalized
+            # A literal substring implies an older literal substring, and
+            # an initial term implies an older initial term. Never reuse a
+            # quoted literal hit for a newly broadened initial query.
+            if self._last_terms and all(any(old in new and (old in self._last_initials) == (new in initials)
+                                            for new in terms) for old in self._last_terms):
+                candidates = self._last_matches
+        if not only_favorites and terms == self._last_terms and initials == self._last_initials:
             matches = candidates
+        elif initials:
+            matches = tuple(entry for entry in candidates
+                            if _matches_initials(*entry, terms, initials, self._projections))
         elif len(terms) == 1:
             term = terms[0]
             matches = tuple(entry for entry in candidates if term in entry[1])
         else:
             matches = tuple(entry for entry in candidates if all(term in entry[1] for term in terms))
-        self._last_terms = terms
-        self._last_matches = matches
+        if not only_favorites:
+            self._last_terms = terms
+            self._last_initials = initials
+            self._last_matches = matches
         return [dict(family=name, favorite=name in favorites) for name, _ in matches]
 
 
