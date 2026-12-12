@@ -287,10 +287,13 @@ impl State {
             if hw_cursor { scene.named_cursor = None; }
             #[allow(unused_mut)]
             let mut direct_error: Option<String> = None;
+            // The planner runs on every native frame; only a native-session
+            // build can hand the buffer to KMS.
+            #[cfg_attr(not(feature = "native-session"), allow(unused_variables))]
+            let candidate = matches!(&self.backend, Backend::Headless(backend) if backend.is_native()
+                && output_features::direct_scanout_verdict(&scene, backend.plane_formats()).is_some());
             #[cfg(feature = "native-session")]
             {
-                let candidate = matches!(&self.backend, Backend::Headless(backend) if backend.is_native()
-                    && output_features::direct_scanout_verdict(&scene, backend.plane_formats()).is_some());
                 if let (true, Backend::Headless(backend), Some((window, buffer, dmabuf))) =
                     (candidate, &mut self.backend, output_features::direct_scanout_buffer(&scene))
                 {
