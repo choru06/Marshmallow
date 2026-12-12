@@ -21,6 +21,9 @@ pub(crate) struct TabletInput {
 
 struct Contact {
     device: String,
+    /// Output the tool came into proximity over. A pen is never carried onto
+    /// another output when its mapping changes mid-stroke.
+    output: String,
     location: Point<f64, Logical>,
     focus: Option<(WlSurface, Point<f64, Logical>)>,
     root_geometry: Option<(WlSurface, Rectangle<i32, Logical>)>,
@@ -85,13 +88,11 @@ fn release(tool: &TabletToolHandle, contact: &mut Contact, time: u32) {
 }
 
 impl State {
-    /// Native direct devices map to the primary output's logical geometry,
-    /// including transform and origin. Nested Winit already maps host samples.
+    /// Native direct devices map to their output's logical geometry, including
+    /// transform, scale and origin (see `input_mapping`). Nested Winit already
+    /// maps host samples.
     pub(crate) fn map_direct_input<B: InputBackend, E: AbsolutePositionEvent<B>>(&self, event: &E) -> Point<f64, Logical> {
-        let geometry = self.output_geometry();
-        let transform = self.output.current_transform();
-        let size = transform.invert().transform_size(geometry.size);
-        transform.transform_point_in(event.position_transformed(size), &size.to_f64()) + geometry.loc.to_f64()
+        self.direct_sample::<B, _>(event).location
     }
 
     pub(crate) fn register_tablet<D: Device>(&mut self, device: &D) {
@@ -211,12 +212,13 @@ impl State {
         // The same physical tool descriptor cannot be active on two devices.
         if self.tablet_input.active.contains_key(&key) { return; }
         self.register_tablet(&device);
-        let location = self.map_direct_input::<B, _>(event);
-        let blocked = !self.tablet_allowed() || !inside(location, self.output_geometry());
+        let sample = self.direct_sample::<B, _>(event);
+        let location = sample.location;
+        let blocked = !self.tablet_allowed() || !inside(location, sample.bounds);
         let dh = self.display_handle.clone();
         seat.add_tool::<Self>(self, &dh, &key);
         self.tablet_input.active.insert(key, Contact {
-            device: id, location, focus: None, root_geometry: None,
+            device: id, output: sample.output, location, focus: None, root_geometry: None,
             down: false, buttons: HashSet::new(), blocked_until_out: blocked,
         });
         self.tablet_sample::<B, _>(event);
@@ -237,8 +239,9 @@ impl State {
         }
         let seat = self.seat.tablet_seat();
         let Some(tool) = seat.get_tool(&key) else { return; };
-        let location = self.map_direct_input::<B, _>(event);
-        if !self.tablet_allowed() || !inside(location, self.output_geometry())
+        let sample = self.direct_sample::<B, _>(event);
+        let location = sample.location;
+        if !self.tablet_allowed() || sample.output != contact.output || !inside(location, sample.bounds)
             || contact.focus.as_ref().is_some_and(|(surface, _)| !surface.is_alive())
             || ((contact.down || !contact.buttons.is_empty()) && contact.root_geometry.as_ref()
                 .is_some_and(|(root, geometry)| self.surface_geometry(root) != Some(*geometry))) {
@@ -706,5 +709,40 @@ mod tests {
         server.roundtrip(&mut client);
         assert!(client.data.tablet_events.iter().any(|e| matches!(e,
             protocol::Event::ProximityIn { surface, .. } if surface == &first.surface)));
+    }
+
+    #[test]
+    fn pen_follows_map_to_output_and_a_stroke_ends_when_that_output_goes_away() {
+        use smithay::backend::input::InputEvent;
+        let mut server = TestServer::new();
+        let extra = crate::backend::headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+        let output = extra[0].output.clone();
+        server.state.add_extra_outputs(extra);
+        server.state.config.input_devices = vec![crate::input_mapping::InputDeviceRule {
+            name: "pen".into(), map_to_output: Some(output.name()),
+        }];
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        server.state.space.map_element(window.window.clone(), (900, 100), true);
+        let _subscription = subscribe(&mut server, &mut client);
+        server.state.process_input_event::<Backend>(InputEvent::DeviceAdded { device: DeviceId("pen") });
+        // Output-local (110, 160), inside the window at (900, 100), at panel scale 800x600.
+        let hover = Sample { device: DeviceId("pen"), time: 1, x: 137.5, y: 200.0,
+            pressure: 0.0, in_range: true, down: false };
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity { event: hover });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: Sample { time: 2, down: true, ..hover } });
+        server.roundtrip(&mut client);
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::ProximityIn { surface, .. } if surface == &window.surface)));
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::Down { .. })));
+        assert!(server.state.tablet_contact_active());
+        client.data.tablet_events.clear();
+
+        server.state.space.unmap_output(&output);
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolAxis { event: Sample { time: 3, down: true, ..hover } });
+        server.roundtrip(&mut client);
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::Up)));
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::ProximityOut)));
+        assert!(!client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::Motion { .. })));
+        assert!(!server.state.tablet_contact_active());
     }
 }

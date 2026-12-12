@@ -263,6 +263,17 @@ action = "quit"
 # blur = true
 # decoration_mode = "server"
 
+# Which output a touchscreen, pen or absolute pointer draws on (native
+# session). Exact libinput device names (see `libinput list-devices`) come
+# before name = "*". Without an entry, built-in touchscreens and pens follow
+# the built-in panel (eDP, LVDS, DSI), a plugged-in touchscreen follows a
+# display that is not the built-in panel, and everything else uses the first
+# output. While the chosen output is unplugged or off, the device falls back
+# to the next choice and returns when the output comes back.
+# [[input_device]]
+# name = "ELAN9008:00 04F3:2C82"
+# map_to_output = "eDP-1"
+
 # Per-output preferences (exact connector name first, then name = "*").
 # adaptive_sync: "off" (default), "on" (always variable refresh) or
 # "fullscreen" (only while a fullscreen window is on top and the session is
