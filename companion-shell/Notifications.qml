@@ -46,14 +46,24 @@ Item {
     function sameMuteIntent(a,b) {
         return !!a && !!b && a.owner===b.owner && a.app===b.app && a.muted===b.muted;
     }
+    readonly property var muteGate: ({active:false})
+    function muteIntentCurrent(expected) {
+        return !!expected && expected===muteButton.currentIntent && sameMuteIntent(expected,muteIntent());
+    }
     function toggleSelectedMute(expected) {
-        if (!sameMuteIntent(expected,muteIntent())) return;
-        if (expected.muted && !history.apps[expected.app] && muteButton.activeFocus)
-            searchButton.forceActiveFocus(Qt.TabFocusReason);
-        // Focus observers can synchronously select a different app, change
-        // the mute state or replace the notification service.
-        if (!sameMuteIntent(expected,muteIntent())) return;
-        expected.owner.setAppMuted(expected.app,!expected.muted);
+        if (muteGate.active) return;
+        muteGate.active=true;
+        try {
+            // Consuming the press can notify observers synchronously as well.
+            muteButton.heldIntent = null;
+            if (!muteIntentCurrent(expected)) return;
+            if (expected.muted && !history.apps[expected.app] && muteButton.activeFocus)
+                searchButton.forceActiveFocus(Qt.TabFocusReason);
+            // Focus observers can synchronously retire the presentation, even
+            // if the original app, service and mute state later return.
+            if (!muteIntentCurrent(expected)) return;
+            expected.owner.setAppMuted(expected.app,!expected.muted);
+        } finally { muteGate.active=false; }
     }
     readonly property var historyBuilder: Policy.createHistoryBuilder()
     readonly property var history: historyBuilder(notes, searchOpen, searchOpen ? center : null, !searchOpen || visible)
@@ -149,31 +159,66 @@ Item {
         } else { event.accepted = false; return; }
         event.accepted = true;
     }
+    // The confirmation belongs to one presentation, not just matching
+    // delivery IDs. Replacing the scope retires it even if it returns later.
+    readonly property var clearScope: ({owner:center, app:selectedApp,
+        available:visible && !searchOpen && !unreadOnly && !!center})
+    readonly property var clearGate: ({dismissing:false})
+    onClearScopeChanged: if (clearButton && clearButton.armed) clearButton.resetConfirmation()
     readonly property var clearTargets: Policy.clearTargets(history.entries, selectedApp, arrivalOrder)
     readonly property var unreadTargets: readAvailable && !(searchOpen && searchField.inputMethodComposing)
         ? Policy.unreadActionTargets(history.entries, selectedApp, searchOpen,
             searchOpen ? searchField.text : "", arrivalOrder, readOrder) : []
-    function markSelectionRead(targets) {
-        if (!readAvailable || !targets.length || !Policy.sameClearTargets(targets, unreadTargets)) return;
-        const owner = center;
-        if (markReadButton.activeFocus) {
-            if (searchOpen) searchField.forceActiveFocus(Qt.TabFocusReason);
-            else if (unreadOnly && unreadToggle.visible) unreadToggle.forceActiveFocus(Qt.TabFocusReason);
-            else searchButton.forceActiveFocus(Qt.TabFocusReason);
-        }
-        // Focus changes can synchronously change the query, provider or
-        // visible deliveries. Revalidate against the live selection.
-        if (center !== owner || !readAvailable || !Policy.sameClearTargets(targets, unreadTargets)) return;
-        owner.markRead(targets);
+    // A bulk acknowledgement belongs to one displayed scope, even if a
+    // different scope happens to contain exactly the same deliveries.
+    readonly property var readScope: ({owner:center, app:selectedApp, search:searchOpen,
+        query:searchOpen ? searchField.text : "", unread:unreadOnly,
+        available:visible && readAvailable && !(searchOpen && searchField.inputMethodComposing)})
+    readonly property var readGate: ({active:false})
+    onReadScopeChanged: {
+        if (markReadButton && markReadButton.pressedIntent)
+            markReadButton.pressedIntent = {scope:null, targets:[]};
     }
-    function clearSelection(targets) {
-        if (searchOpen || unreadOnly) return;
-        // Only dismiss the confirmed history rows, not hidden transient popups
-        // or a replacement that arrives while a preceding dismissal is handled.
-        for (const target of targets) {
-            const current = clearTargets.find(entry => entry.key === target.key);
-            if (Policy.sameClearTarget(target, current) && current.note) current.note.dismiss();
-        }
+    function readScopeCurrent(expected) {
+        return !!expected && expected===readScope && expected.available
+            && expected.owner===center && expected.app===selectedApp
+            && expected.search===searchOpen && expected.unread===unreadOnly
+            && expected.query===(searchOpen ? searchField.text : "")
+            && visible && readAvailable && !(searchOpen && searchField.inputMethodComposing);
+    }
+    function markSelectionRead(targets, expected) {
+        if (readGate.active || !readScopeCurrent(expected) || !targets.length
+                || !Policy.sameClearTargets(targets, unreadTargets)) return;
+        readGate.active=true;
+        try {
+            if (markReadButton.activeFocus) {
+                if (searchOpen) searchField.forceActiveFocus(Qt.TabFocusReason);
+                else if (unreadOnly && unreadToggle.visible) unreadToggle.forceActiveFocus(Qt.TabFocusReason);
+                else searchButton.forceActiveFocus(Qt.TabFocusReason);
+            }
+            // Focus observers may replace the scope or deliveries synchronously.
+            if (!readScopeCurrent(expected) || !Policy.sameClearTargets(targets, unreadTargets)) return;
+            expected.owner.markRead(targets);
+        } finally { readGate.active=false; }
+    }
+    function clearScopeCurrent(expected) {
+        return !!expected && expected===clearScope && expected.available
+            && expected.owner===center && expected.app===selectedApp
+            && visible && !searchOpen && !unreadOnly;
+    }
+    function clearSelection(targets, expectedScope) {
+        if (clearGate.dismissing || !clearScopeCurrent(expectedScope)
+                || !Policy.sameClearTargets(targets,clearTargets)) return;
+        clearGate.dismissing=true;
+        try {
+            // Each dismissal can synchronously change the scope or replace a
+            // later delivery. Never continue a retired presentation.
+            for (const target of targets) {
+                if (!clearScopeCurrent(expectedScope)) break;
+                const current = clearTargets.find(entry => entry.key === target.key);
+                if (Policy.sameClearTarget(target,current) && current.note) current.note.dismiss();
+            }
+        } finally { clearGate.dismissing=false; }
     }
     onClearTargetsChanged: {
         if (clearButton && clearButton.armed && !Policy.sameClearTargets(clearButton.confirmedTargets, clearTargets))
@@ -418,15 +463,20 @@ Item {
                 text: (page.searchOpen ? "검색 결과 읽음" : "읽음 처리") + " · " + page.unreadTargets.length + "개"
                 label: (page.searchOpen ? "검색 결과의 " : page.selectedApp ? "이 앱의 " : "모든 ")
                     + "새 알림 " + page.unreadTargets.length + "개 읽음 처리"
-                // Keep the delivery snapshots from press time. A replacement or
-                // newly matching delivery must not be acknowledged by this click.
-                property var pressedTargets: null
-                onPressed: pressedTargets = page.unreadTargets.slice()
-                onCanceled: pressedTargets = null
+                // Retire a held acknowledgement when its displayed scope changes.
+                property var pressedIntent: null
+                readonly property var activationGate: ({active:false})
+                onPressed: pressedIntent = {scope:page.readScope, targets:page.unreadTargets.slice()}
+                onCanceled: pressedIntent = null
                 onClicked: {
-                    const targets = pressedTargets === null ? page.unreadTargets.slice() : pressedTargets;
-                    pressedTargets = null;
-                    page.markSelectionRead(targets);
+                    if (activationGate.active) return;
+                    activationGate.active=true;
+                    try {
+                        const intent = pressedIntent === null
+                            ? {scope:page.readScope, targets:page.unreadTargets.slice()} : pressedIntent;
+                        pressedIntent = null;
+                        page.markSelectionRead(intent.targets,intent.scope);
+                    } finally { activationGate.active=false; }
                 }
             }
         }
@@ -623,16 +673,17 @@ Item {
             Accessible.checked: page.selectedMuted
             // A held contact owns the displayed app and requested direction.
             property var heldIntent: null
-            readonly property var currentIntent: visible && enabled ? page.muteIntent() : null
+            // A new object represents a new presentation. Do not recreate it
+            // for unrelated history or muted-app changes while still enabled.
+            readonly property var currentIntent: visible && enabled ? ({owner:page.center, app:page.selectedApp, muted:page.selectedMuted}) : null
             onPressed: heldIntent = currentIntent || {retired:true}
             onCurrentIntentChanged: {
-                if (heldIntent && !heldIntent.retired && !page.sameMuteIntent(heldIntent,currentIntent))
+                if (heldIntent && !heldIntent.retired && heldIntent !== currentIntent)
                     heldIntent = {retired:true};
             }
             onCanceled: heldIntent = null
             onClicked: {
                 const expected = heldIntent === null ? currentIntent : heldIntent;
-                heldIntent = null;
                 page.toggleSelectedMute(expected);
             }
         }
@@ -667,12 +718,15 @@ Item {
                 objectName: "notificationClearAll"
                 property bool armed: false
                 property var confirmedTargets: []
+                property var confirmedScope: null
+                readonly property var confirmationGate: ({active:false})
                 readonly property string confirmText: page.selectedApp ? "이 앱 " + page.clearTargets.length + "개 지우기"
                                                                      : page.clearTargets.length + "개 모두 지우기"
                 function resetConfirmation() {
                     armed = false;
                     confirmedTargets = [];
-                    disarm.stop();
+                    confirmedScope = null;
+                    if (disarm) disarm.stop();
                 }
                 theme: page.theme
                 Layout.fillWidth: true
@@ -681,19 +735,29 @@ Item {
                 text: page.selectedApp ? confirmText + (armed ? " · 한 번 더" : "")
                                        : armed ? confirmText : "모두 지우기"
                 label: armed ? confirmText + ", 한 번 더 누르면 지웁니다" : text
-                onVisibleChanged: if (!visible) { armed = false; confirmedTargets = []; }
+                onVisibleChanged: if (!visible) resetConfirmation()
                 onClicked: {
-                    const current = page.clearTargets;
-                    if (page.searchOpen || page.unreadOnly || !current.length) { resetConfirmation(); return; }
-                    if (!armed || !Policy.sameClearTargets(confirmedTargets, current)) {
-                        confirmedTargets = current;
-                        armed = true;
-                        disarm.restart();
-                        return;
-                    }
-                    const targets = confirmedTargets;
-                    resetConfirmation();
-                    page.clearSelection(targets);
+                    if (confirmationGate.active) return;
+                    confirmationGate.active=true;
+                    try {
+                        const scope=page.clearScope, current=page.clearTargets;
+                        if (!page.clearScopeCurrent(scope) || !current.length) { resetConfirmation(); return; }
+                        if (!armed || confirmedScope!==scope || !Policy.sameClearTargets(confirmedTargets,current)) {
+                            confirmedScope=scope;
+                            confirmedTargets=current;
+                            armed=true;
+                            if (!armed || confirmedScope!==scope || !page.clearScopeCurrent(scope)
+                                    || !Policy.sameClearTargets(confirmedTargets,page.clearTargets)) {
+                                resetConfirmation();
+                                return;
+                            }
+                            disarm.restart();
+                            return;
+                        }
+                        const targets=confirmedTargets;
+                        resetConfirmation();
+                        page.clearSelection(targets,scope);
+                    } finally { confirmationGate.active=false; }
                 }
                 Timer { id: disarm; interval: 4000; onTriggered: clearButton.resetConfirmation() }
             }
