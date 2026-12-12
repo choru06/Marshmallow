@@ -167,6 +167,8 @@ impl Backend {
 macro_rules! scene {
     ($state:expr, $fullscreen:expr, $cursor:expr) => {{
         let assist = $state.snap_assist_scene();
+        // Only the output the Overview opened on draws it.
+        let shows_overview = $state.shows_overview(&$state.output);
         // Ordinary drag-snap still needs the white outline preview: the
         // frosted drop zone (drop_preview) is inset 6px from the target, so
         // without this the exact snap border is invisible. 156f371 dropped
@@ -216,8 +218,8 @@ macro_rules! scene {
             ],
             assist_cards: assist.map_or_else(Vec::new, |(_, _, cards)| cards.to_vec()),
             thumbnail_paint: &$state.assist_thumbnail_paint,
-            overview: $state.overview.as_ref().map(|view| (view, &$state.overview_paint)),
-            overview_exit: $state.overview_exit.as_ref().map(|exit| (exit, &$state.overview_paint)),
+            overview: $state.overview.as_ref().filter(|_| shows_overview).map(|view| (view, &$state.overview_paint)),
+            overview_exit: $state.overview_exit.as_ref().filter(|_| shows_overview).map(|exit| (exit, &$state.overview_paint)),
             strip_preview: $state.strip_reorder_preview().map(|preview| (preview, &$state.strip_ghost_paint, &$state.strip_marker_paint)),
             wallpaper: Some(&$state.wallpaper_paint),
             focus_ring: Some((&$state.focus_ring_paint, &$state.config.appearance, $state.focused_window())),
@@ -384,6 +386,9 @@ impl State {
         for extra in &self.extra_outputs {
             let mut scene = scene!(self, None, None);
             scene.output = &extra.output;
+            let shows_overview = self.shows_overview(&extra.output);
+            scene.overview = self.overview.as_ref().filter(|_| shows_overview).map(|view| (view, &self.overview_paint));
+            scene.overview_exit = self.overview_exit.as_ref().filter(|_| shows_overview).map(|exit| (exit, &self.overview_paint));
             scene.lock = self.lock.is_locked().then_some(extra.lock_surface.as_ref());
             render::send_occluded_frames(&scene, time);
         }
@@ -1066,6 +1071,7 @@ impl State {
         let close_frames = self.close_animation_frames();
         let focused_window = self.focused_window();
         let fullscreen = self.extra_outputs.get(index).and_then(|extra| self.fullscreen_window_on(&extra.output));
+        let shows_overview = self.extra_outputs.get(index).is_some_and(|extra| self.shows_overview(&extra.output));
         // While the primary display is out of the layout, the output that
         // took its role shows the window switcher and on-screen messages.
         let hosts_overlays = self.space.output_geometry(&self.output).is_none()
@@ -1099,8 +1105,8 @@ impl State {
             previews: [None, None], switcher, osd, drop_preview: None, zoom: None,
             assist_cards: Vec::new(),
             thumbnail_paint: &self.assist_thumbnail_paint,
-            overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
-            overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
+            overview: self.overview.as_ref().filter(|_| shows_overview).map(|view| (view, &self.overview_paint)),
+            overview_exit: self.overview_exit.as_ref().filter(|_| shows_overview).map(|exit| (exit, &self.overview_paint)),
             wallpaper: Some(&self.wallpaper_paint),
             focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
         };
@@ -1164,6 +1170,7 @@ impl State {
         let close_frames = self.close_animation_frames();
         let focused_window = self.focused_window();
         let fullscreen = self.extra_outputs.get(index).and_then(|extra| self.fullscreen_window_on(&extra.output));
+        let shows_overview = self.extra_outputs.get(index).is_some_and(|extra| self.shows_overview(&extra.output));
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         let scene = Scene {
             ssd_titlebars: Some(&self.ssd_titlebars),
@@ -1177,8 +1184,8 @@ impl State {
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor,
             cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()), dnd_icon: None, previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom: None,
             assist_cards: Vec::new(), thumbnail_paint: &self.assist_thumbnail_paint,
-            overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
-            overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
+            overview: self.overview.as_ref().filter(|_| shows_overview).map(|view| (view, &self.overview_paint)),
+            overview_exit: self.overview_exit.as_ref().filter(|_| shows_overview).map(|exit| (exit, &self.overview_paint)),
             wallpaper: Some(&self.wallpaper_paint),
             focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
         };
@@ -1241,6 +1248,8 @@ impl State {
         let focused_window = self.focused_window();
         let fullscreen = self.extra_outputs.get(output_index - 1)
             .and_then(|extra| self.fullscreen_window_on(&extra.output));
+        let shows_overview = self.extra_outputs.get(output_index - 1)
+            .is_some_and(|extra| self.shows_overview(&extra.output));
         let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
             return Err("unknown screencopy output index".into());
         };
@@ -1266,8 +1275,8 @@ impl State {
             previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom: None,
             assist_cards: Vec::new(),
             thumbnail_paint: &self.assist_thumbnail_paint,
-            overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
-            overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
+            overview: self.overview.as_ref().filter(|_| shows_overview).map(|view| (view, &self.overview_paint)),
+            overview_exit: self.overview_exit.as_ref().filter(|_| shows_overview).map(|exit| (exit, &self.overview_paint)),
             wallpaper: Some(&self.wallpaper_paint),
             focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
         };

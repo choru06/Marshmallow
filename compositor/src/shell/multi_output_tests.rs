@@ -777,3 +777,146 @@ mod layer_output {
         assert_eq!(server.state.usable_area().size.h, 450);
     }
 }
+
+/// Open the Overview with the pointer at `pointer` and return the output it chose.
+fn open_overview_at(server: &mut TestServer, pointer: (f64, f64)) -> smithay::output::Output {
+    server.pointer_motion(pointer.into());
+    server.state.toggle_overview();
+    assert!(server.state.overview.is_some(), "overview opens with the pointer at {pointer:?}");
+    server.state.overview_output.clone().expect("overview output")
+}
+
+#[test]
+fn overview_opens_on_the_secondary_output_under_the_pointer() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let left = server.window(&mut client, 200, 150);
+    let right = server.window(&mut client, 200, 150);
+    place(&mut server, &left, 100, 100);
+    place(&mut server, &right, 900, 100);
+    let extra = extra_output(&server);
+    let area = server.state.space.output_geometry(&extra).unwrap();
+
+    assert_eq!(open_overview_at(&mut server, (1000.0, 300.0)), extra);
+    assert!(server.state.shows_overview(&extra));
+    assert!(!server.state.shows_overview(&server.state.output));
+    assert_eq!(server.state.overview_area(), area);
+
+    // Cards and hit-testing use the secondary output's geometry.
+    let layout = server.state.overview.as_ref().unwrap().layout(area).unwrap();
+    assert_eq!(layout.cards.len(), 2);
+    for (_, card) in &layout.cards {
+        assert_eq!(area.intersection(*card), Some(*card), "card {card:?} lies on {area:?}");
+    }
+    let (index, card) = layout.cards[0];
+    let chosen = server.state.overview.as_ref().unwrap().entry(index).unwrap().window.clone();
+    let point = card.loc.to_f64() + Point::<f64, Logical>::from((20.0, 20.0));
+    assert_eq!(server.state.overview_hit(point), crate::overview::Hit::Window(index));
+    let same_spot_on_primary = point - Point::<f64, Logical>::from((f64::from(area.loc.x), 0.0));
+    assert_eq!(server.state.overview_hit(same_spot_on_primary), crate::overview::Hit::Dismiss);
+
+    // Directional keyboard navigation follows the same card rows.
+    let selected = server.state.overview.as_ref().unwrap().selected;
+    let right = layout.cards.iter().find(|(_, other)| other.loc.x > layout.cards[selected].1.loc.x)
+        .map(|(index, _)| *index).expect("a card to the right");
+    server.state.navigate_overview(crate::overview::Direction::Right);
+    assert_eq!(server.state.overview.as_ref().unwrap().selected, right);
+    server.state.navigate_overview(crate::overview::Direction::Left);
+    assert_eq!(server.state.overview.as_ref().unwrap().selected, selected);
+
+    // A click on the card activates its window and closes the Overview.
+    server.state.on_pointer_motion(point, 2);
+    server.state.on_pointer_button(0x110, smithay::backend::input::ButtonState::Pressed, 3);
+    server.state.on_pointer_button(0x110, smithay::backend::input::ButtonState::Released, 4);
+    assert!(server.state.overview.is_none());
+    assert_eq!(server.state.focused_window().as_ref(), Some(&chosen));
+}
+
+#[test]
+fn overview_exit_transition_stays_on_the_output_it_opened_on() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 200, 150);
+    place(&mut server, &window, 900, 100);
+    let extra = extra_output(&server);
+    open_overview_at(&mut server, (1000.0, 300.0));
+    // Moving the pointer to the primary output does not move the Overview.
+    server.pointer_motion((100.0, 100.0).into());
+    server.state.validate_overview();
+    assert!(server.state.shows_overview(&extra));
+    server.state.cancel_overview_or_search();
+    assert!(server.state.overview.is_none());
+    assert!(server.state.overview_exit.is_some());
+    server.state.validate_overview();
+    assert!(server.state.overview_exit.is_some(), "the exit matches its own output");
+    assert!(server.state.shows_overview(&extra));
+}
+
+#[test]
+fn overview_on_the_secondary_output_leaves_the_primary_desktop_unchanged() {
+    let mut server = two_outputs();
+    server.state.config.overview_animations = false;
+    server.state.config.window_animation_ms = 0;
+    let mut client = server.connect();
+    let window = server.window(&mut client, 200, 150);
+    place(&mut server, &window, 100, 100);
+    server.pointer_motion((1000.0, 300.0).into());
+    server.screenshot_pixels();
+    let desktop = server.screenshot_pixels();
+
+    open_overview_at(&mut server, (1000.0, 300.0));
+    assert!(server.screenshot_pixels() == desktop, "the primary output keeps its desktop");
+    server.state.close_overview();
+
+    // Control: opened on the primary output, the gallery replaces it there.
+    assert_eq!(open_overview_at(&mut server, (400.0, 300.0)), server.state.output);
+    assert!(server.screenshot_pixels() != desktop, "the primary output shows the gallery");
+}
+
+#[test]
+fn overview_closes_when_its_output_leaves_the_layout() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 200, 150);
+    place(&mut server, &window, 900, 100);
+    let extra = extra_output(&server);
+    open_overview_at(&mut server, (1000.0, 300.0));
+    server.state.space.unmap_output(&extra);
+    server.state.validate_overview();
+    assert!(server.state.overview.is_none());
+
+    // The ordinary removal path closes it as well.
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 200, 150);
+    place(&mut server, &window, 900, 100);
+    let extra = extra_output(&server);
+    open_overview_at(&mut server, (1000.0, 300.0));
+    server.state.handle_output_removed(&extra);
+    assert!(server.state.overview.is_none());
+    assert!(server.state.overview_exit.is_none());
+}
+
+#[test]
+fn overview_uses_the_primary_output_when_the_pointer_is_there_or_nowhere() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let _window = server.window(&mut client, 200, 150);
+    let primary = server.state.output.clone();
+    assert_eq!(open_overview_at(&mut server, (400.0, 300.0)), primary);
+    assert_eq!(server.state.overview_area(), server.state.output_geometry());
+    server.state.close_overview();
+    // Outside every output the Overview falls back to the primary role.
+    assert_eq!(open_overview_at(&mut server, (5000.0, 5000.0)), primary);
+    server.state.close_overview();
+
+    let mut single = TestServer::new();
+    let mut client = single.connect();
+    let _window = single.window(&mut client, 200, 150);
+    let output = single.state.output.clone();
+    assert_eq!(open_overview_at(&mut single, (400.0, 300.0)), output);
+    assert_eq!(single.state.overview_area(), single.state.output_geometry());
+    let layout = single.state.overview.as_ref().unwrap().layout(single.state.output_geometry()).unwrap();
+    let point = layout.cards[0].1.loc.to_f64() + Point::<f64, Logical>::from((20.0, 20.0));
+    assert_eq!(single.state.overview_hit(point), crate::overview::Hit::Window(layout.cards[0].0));
+}
