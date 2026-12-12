@@ -181,18 +181,26 @@ fn panel_relight_after_the_last_external_unplug_recovers_visible_minimized_and_h
     server.state.add_extra_outputs(vec![third]);
     server.state.return_to_output(&other);
     place(&mut server, &visible, 1500, 100);
-    assert!(server.state.switch_workspace(1));
-    assert_eq!(location(&server, &hidden), (300, 240).into());
+    server.state.reconcile_window_screens();
+    // The panel shows its own first workspace again, with the window that
+    // came home. The hidden external window waits for its display.
     assert_eq!(location(&server, &panel_window), (45, 35).into());
+    assert!(server.state.space.element_location(&hidden.window).is_none());
 
     let external = extras[0].output.clone();
     server.state.add_extra_outputs(extras);
     server.state.return_to_output(&external);
-    assert_eq!(location(&server, &hidden), (1020, 180).into());
+    server.state.reconcile_window_screens();
     assert_eq!(location(&server, &panel_window), (45, 35).into());
-    assert!(server.state.switch_workspace(2));
     assert_eq!(location(&server, &visible), (1500, 100).into());
+    // The external display still shows workspace 2, where the restored
+    // window went back; its first workspace keeps the hidden window.
     assert_eq!(location(&server, &minimized), (1020, 180).into());
+    assert!(server.state.space.element_location(&hidden.window).is_none());
+    let screen = server.state.screen_of_output(&external);
+    assert!(server.state.switch_workspace_on(screen, 1));
+    assert_eq!(location(&server, &hidden), (1020, 180).into());
+    assert_eq!(location(&server, &visible), (1500, 100).into());
 }
 
 #[test]
