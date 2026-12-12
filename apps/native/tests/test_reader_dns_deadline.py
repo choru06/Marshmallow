@@ -61,3 +61,87 @@ class ReaderDnsDeadlineTests(unittest.TestCase):
                 with self.assertRaises(error):
                     network.fetch_feed(URL)
                 transport.assert_not_called()
+
+    def test_unreaped_resolver_does_not_block_or_admit_another(self):
+        from unittest.mock import MagicMock
+        child = MagicMock()
+        child.__enter__.return_value = child
+        child.poll.return_value = None
+        child.communicate.side_effect = TimeoutError('feed-time-limit')
+
+        def wait(timeout=None):
+            self.assertIsNotNone(timeout, 'unbounded resolver wait')
+            self.assertLessEqual(timeout, 0.5)
+            raise subprocess.TimeoutExpired('resolver', timeout)
+
+        child.wait.side_effect = wait
+        with patch.object(network, '_UNREAPED_RESOLVERS', set(), create=True):
+            with patch.object(network.subprocess, 'Popen', return_value=child) as spawn:
+                with self.assertRaisesRegex(TimeoutError, 'feed-dns-cleanup-timeout'):
+                    network.resolve('8.8.8.8')
+                child.kill.assert_called_once_with()
+                child.wait.assert_called_once()
+                child.stdout.close.assert_called_once_with()
+                with self.assertRaisesRegex(TimeoutError, 'feed-dns-cleanup-timeout'):
+                    network.resolve('8.8.8.8')
+                spawn.assert_called_once()
+                child.wait.assert_called_once()
+            child.poll.return_value = -9
+            self.assertEqual(network.resolve('8.8.8.8'), (PUBLIC,))
+            self.assertFalse(network._UNREAPED_RESOLVERS)
+
+    def test_concurrent_lookup_never_spawns_another_child(self):
+        from threading import Event, Thread
+        entered = Event()
+        release = Event()
+        children = []
+        failures = []
+        original = subprocess.Popen
+
+        def track(*args, **kwargs):
+            child = original(*args, **kwargs)
+            children.append(child)
+            if len(children) == 1:
+                entered.set()
+                if not release.wait(5):
+                    child.kill()
+                    child.wait(timeout=1)
+                    child.stdout.close()
+                    raise AssertionError('test did not release resolver')
+            return child
+
+        def first():
+            try:
+                network.resolve('8.8.8.8')
+            except BaseException as error:
+                failures.append(error)
+
+        with patch.object(network, '_RESOLVER_CODE', 'import time; time.sleep(10)'), \
+                patch.object(network.subprocess, 'Popen', side_effect=track):
+            worker = Thread(target=first)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + 0.1
+                with self.assertRaisesRegex(TimeoutError, 'feed-dns-busy'):
+                    network.resolve('8.8.8.8', deadline)
+                self.assertEqual(len(children), 1)
+            finally:
+                for child in children:
+                    if child.poll() is None:
+                        child.kill()
+                release.set()
+                worker.join(5)
+                for child in children:
+                    child.wait(timeout=1)
+                    child.stdout.close()
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(failures), 1)
+        self.assertIsInstance(failures[0], OSError)
+        self.assertEqual(network.resolve('8.8.8.8'), (PUBLIC,))
+
+    def test_failed_spawn_releases_admission(self):
+        with patch.object(network.subprocess, 'Popen', side_effect=OSError('spawn failed')):
+            with self.assertRaisesRegex(OSError, 'spawn failed'):
+                network.resolve('8.8.8.8')
+        self.assertEqual(network.resolve('8.8.8.8'), (PUBLIC,))
