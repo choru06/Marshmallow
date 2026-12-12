@@ -1,5 +1,7 @@
 """The native theme reader must not apply ambiguous or nonfinite snapshots."""
 from contextlib import contextmanager
+import errno
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from apps.native.core import SHELL_SETTINGS_LIMIT, _read_shell_settings, shell_preferences
+from apps.native.core import SHELL_SETTINGS_LIMIT, _read_shader_file, _read_shell_settings, shell_preferences
 
 
 class SettingsIntegrityTests(unittest.TestCase):
@@ -96,3 +98,70 @@ class SettingsIntegrityTests(unittest.TestCase):
             self.assertIsNone(shell_preferences(self.path, strict=True))
         self.assertEqual(self.path.read_bytes(), b'{} ')
         self.assertIsNotNone(shell_preferences(self.path, strict=True))
+
+
+class NativeReadOwnershipTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / 'input'
+        self.raw = b'{"flavour":"Mint"}'
+        self.path.write_bytes(self.raw)
+
+    def readers(self):
+        return (_read_shell_settings,
+                lambda path: _read_shader_file(path, 256)[0],
+                lambda path: _read_shader_file(path, 256, digest=True)[0])
+
+    def test_stream_creation_failure_closes_both_descriptors(self):
+        for reader in self.readers():
+            with self.subTest(reader=reader):
+                before = set(os.listdir('/proc/self/fd'))
+                leaked = []
+
+                def fail(fd, *args, **kwargs):
+                    leaked.append(fd)
+                    raise OSError(errno.ENOMEM, 'fixture stream allocation failure')
+
+                try:
+                    with patch('apps.native.core.os.fdopen', side_effect=fail):
+                        for _ in range(10):
+                            with self.assertRaises(OSError):
+                                reader(self.path)
+                    self.assertEqual(set(os.listdir('/proc/self/fd')), before)
+                finally:
+                    # Keep a failing regression test from leaking into later tests.
+                    for fd in set(leaked):
+                        try:
+                            os.close(fd)
+                        except OSError as error:
+                            if error.errno != errno.EBADF:
+                                raise
+                self.assertEqual(self.path.read_bytes(), self.raw)
+
+    def test_read_failure_after_stream_creation_closes_both_descriptors(self):
+        original = os.fdopen
+        for reader in self.readers():
+            with self.subTest(reader=reader):
+                before = set(os.listdir('/proc/self/fd'))
+
+                @contextmanager
+                def failing_read(fd, *args, **kwargs):
+                    with original(fd, *args, **kwargs) as stream:
+                        with patch.object(stream, 'read', side_effect=OSError(errno.EIO, 'fixture')):
+                            yield stream
+
+                with patch('apps.native.core.os.fdopen', side_effect=failing_read):
+                    with self.assertRaises(OSError):
+                        reader(self.path)
+                self.assertEqual(set(os.listdir('/proc/self/fd')), before)
+
+    def test_success_and_regular_symlink_preserve_bytes_digest_and_fd_count(self):
+        link = self.path.with_name('link')
+        link.symlink_to(self.path)
+        before = set(os.listdir('/proc/self/fd'))
+        for path in (self.path, link):
+            self.assertEqual(_read_shell_settings(path), self.raw)
+            self.assertEqual(_read_shader_file(path, 256)[0], self.raw)
+            self.assertEqual(_read_shader_file(path, 256, digest=True)[0], hashlib.sha256(self.raw).hexdigest())
+        self.assertEqual(set(os.listdir('/proc/self/fd')), before)
