@@ -73,10 +73,15 @@ class Proposal:
     expires: float
 
 
+def approval_clock():
+    # Linux elapsed time includes suspend; approval must expire while asleep.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 class Runtime:
     """One trusted host session. Model calls never invoke commit or undo."""
 
-    def __init__(self, providers=None, clock=time.monotonic):
+    def __init__(self, providers=None, clock=approval_clock):
         self._providers = {"mock": MockProvider()} if providers is None else dict(providers)
         self._clock = clock
         self._theme = dict(DEFAULT)
@@ -163,6 +168,10 @@ class Runtime:
         if p is None:
             raise Rejected("proposal-unavailable")
         patch = validate_patch(p.patch, self._theme)
+        # Validation may span suspend or the last part of the lease. Retire
+        # this proposal without touching revision, undo or other proposals.
+        if self._clock() >= p.expires:
+            raise Rejected("proposal-unavailable")
         self._undo.append(dict(self._theme))
         self._undo = self._undo[-MAX_UNDO:]
         self._theme.update(patch)
