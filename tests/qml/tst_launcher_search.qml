@@ -699,6 +699,56 @@ Item {
             compare(opened,"file:///home/user/B/Assets");
             compare(model.page,"");
         }
+        function test_scoped_search_reserves_before_generation_notification() {
+            const root = "/home/user/Assets";
+            colors.favoriteFolders = [root];
+            chooseScope("scoped-files");
+            search.text = "model";
+            let attempted = false, nested = null;
+            const reenter = () => {
+                if (attempted) return;
+                attempted = true;
+                nested = launcher.startScopedSearch(launcher.scopedGeneration, launcher.scopedQuery);
+            };
+            launcher.scopedGenerationChanged.connect(reenter);
+            try {
+                verify(launcher.actions[0].run());
+                verify(attempted);
+                compare(nested, false);
+                verify(launcher.scopedBusy);
+            } finally {
+                launcher.scopedGenerationChanged.disconnect(reenter);
+            }
+            const row = {root:root,path:root+"/model.blend",kind:"file"};
+            finishScoped({ok:true,value:{rows:[row],limited:false,skipped:0,failedRoots:0}});
+            tryVerify(() => !launcher.scopedBusy);
+            compare(launcher.scopedRows.length, 1);
+        }
+        function test_scoped_rows_notification_cannot_publish_old_summary() {
+            const root = "/home/user/Assets";
+            colors.favoriteFolders = [root];
+            chooseScope("scoped-files");
+            search.text = "model";
+            verify(launcher.actions[0].run());
+            let changed = false;
+            const reenter = () => {
+                if (changed || !launcher.scopedRows.length) return;
+                changed = true;
+                search.text = "other";
+            };
+            launcher.scopedRowsChanged.connect(reenter);
+            try {
+                const row = {root:root,path:root+"/model.blend",kind:"file"};
+                finishScoped({ok:true,value:{rows:[row],limited:false,skipped:0,failedRoots:0}});
+                tryVerify(() => !launcher.scopedBusy);
+                verify(changed);
+                compare(launcher.scopedQuery, "other");
+                compare(launcher.scopedRows.length, 0);
+                compare(launcher.scopedMessage, "");
+            } finally {
+                launcher.scopedRowsChanged.disconnect(reenter);
+            }
+        }
         function test_scoped_search_discards_stale_actions_and_replies() {
             const root="/home/user/Assets";
             colors.favoriteFolders=[root];
