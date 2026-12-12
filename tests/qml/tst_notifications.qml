@@ -13,6 +13,7 @@ Item {
     property int actionCalls: 0
     property int dismissCalls: 0
     property int clearAllCalls: 0
+    KoreanWrapFixture { id: koreanWrap }
 
     QtObject {
         id: notificationTheme
@@ -470,6 +471,16 @@ Item {
             compare(notificationCenter.mutedApps,["메일"]);
         }
         function test_history_actions_share_space_only_when_both_labels_fit() {
+            tryVerify(() => koreanWrap.ready, 5000, "Use actual Korean glyph metrics on minimal CI images");
+            const originalFamily = notificationTheme.fontFamily;
+            notificationTheme.fontFamily = koreanWrap.family;
+            try {
+                checkActionLayout();
+            } finally {
+                notificationTheme.fontFamily = originalFamily;
+            }
+        }
+        function checkActionLayout() {
             notificationCenter.list = [root.note(1), root.note(2)];
             notificationCenter.arrivalOrder = ({1:2, 2:1});
             notificationCenter.readOrder = ({});
