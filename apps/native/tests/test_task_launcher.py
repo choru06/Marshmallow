@@ -246,3 +246,109 @@ class LauncherTests(unittest.TestCase):
         finally:
             os.close(fd)
         self.assertFalse(self.path.exists())
+
+
+class StageBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.data = Path(temp.name) / 'data'
+        self.folder = self.data / 'applications'
+        self.path = self.folder / launcher.DESKTOP_ID
+        self.entry = b'[Desktop Entry]\nExec=/usr/bin/true\n'
+        self.legacy = b'[Desktop Entry]\nExec=/usr/bin/false\n'
+        self.edited = b'[Desktop Entry]\nExec=/usr/bin/other\n'
+
+    def _edit_during_sync(self, prefix, *, fail=False):
+        sync = os.fsync
+
+        def edit(fd):
+            sync(fd)
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                stage, = self.folder.glob(prefix + '*')
+                stage.write_bytes(self.edited)
+                if fail:
+                    raise OSError('sync failed')
+
+        return patch.object(launcher.os, 'fsync', side_effect=edit)
+
+    def test_register_does_not_publish_edited_inode(self):
+        with self._edit_during_sync('.mallow-task-'):
+            try:
+                result = launcher.manage_entry(self.data, self.entry, 'register')
+            except (ValueError, OSError):
+                result = 'conflict'
+        self.assertEqual(result, 'conflict')
+        self.assertFalse(self.path.exists())
+        stage, = self.folder.glob('.mallow-task-*')
+        self.assertEqual(stage.read_bytes(), self.edited)
+
+    def test_failed_register_sync_preserves_edited_inode(self):
+        with self._edit_during_sync('.mallow-task-', fail=True):
+            with self.assertRaises(OSError):
+                launcher.manage_entry(self.data, self.entry, 'register')
+        self.assertFalse(self.path.exists())
+        stage, = self.folder.glob('.mallow-task-*')
+        self.assertEqual(stage.read_bytes(), self.edited)
+
+    def test_upgrade_does_not_publish_edited_inode(self):
+        self.assertEqual(launcher.manage_entry(self.data, self.legacy, 'register'), 'registered')
+        with self._edit_during_sync('.mallow-upgrade-'):
+            try:
+                result = launcher.manage_entry(self.data, self.entry, 'register', legacy=(self.legacy,))
+            except (ValueError, OSError):
+                result = 'conflict'
+        self.assertEqual(result, 'conflict')
+        self.assertEqual(self.path.read_bytes(), self.legacy)
+        stage, = self.folder.glob('.mallow-upgrade-*')
+        self.assertEqual(stage.read_bytes(), self.edited)
+
+    def test_failed_upgrade_sync_preserves_edited_inode(self):
+        self.assertEqual(launcher.manage_entry(self.data, self.legacy, 'register'), 'registered')
+        with self._edit_during_sync('.mallow-upgrade-', fail=True):
+            with self.assertRaises(OSError):
+                launcher.manage_entry(self.data, self.entry, 'register', legacy=(self.legacy,))
+        self.assertEqual(self.path.read_bytes(), self.legacy)
+        stage, = self.folder.glob('.mallow-upgrade-*')
+        self.assertEqual(stage.read_bytes(), self.edited)
+
+    def test_normal_register_upgrade_remove(self):
+        self.assertEqual(launcher.manage_entry(self.data, self.legacy, 'register'), 'registered')
+        self.assertEqual(launcher.manage_entry(self.data, self.entry, 'register', legacy=(self.legacy,)), 'registered')
+        self.assertEqual(self.path.read_bytes(), self.entry)
+        self.assertEqual(list(self.folder.iterdir()), [self.path])
+        self.assertEqual(launcher.manage_entry(self.data, self.entry, 'remove'), 'absent')
+
+    def test_clean_sync_failure_removes_owned_stage(self):
+        sync = os.fsync
+
+        def fail(fd):
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError('sync failed')
+            sync(fd)
+
+        with patch.object(launcher.os, 'fsync', side_effect=fail):
+            with self.assertRaisesRegex(OSError, 'sync failed'):
+                launcher.manage_entry(self.data, self.entry, 'register')
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_same_size_edit_with_restored_mtime_is_detected(self):
+        sync = os.fsync
+        edited = self.entry.replace(b'true', b'noop')
+        self.assertEqual(len(edited), len(self.entry))
+
+        def edit(fd):
+            sync(fd)
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                stage, = self.folder.glob('.mallow-task-*')
+                before = stage.stat()
+                stage.write_bytes(edited)
+                os.utime(stage, ns=(before.st_atime_ns, before.st_mtime_ns))
+                self.assertEqual(stage.stat().st_mtime_ns, before.st_mtime_ns)
+
+        with patch.object(launcher.os, 'fsync', side_effect=edit):
+            with self.assertRaises(ValueError):
+                launcher.manage_entry(self.data, self.entry, 'register')
+        self.assertFalse(self.path.exists())
+        stage, = self.folder.glob('.mallow-task-*')
+        self.assertEqual(stage.read_bytes(), edited)

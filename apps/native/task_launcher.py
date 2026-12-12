@@ -117,7 +117,7 @@ def _inspect(directory, expected, desktop_id):
 
 @contextmanager
 def _staging_stream(directory, temporary):
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+    fd = os.open(temporary, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                  0o600, dir_fd=directory)
     try:
         owned = _inode(os.fstat(fd))
@@ -140,6 +140,16 @@ def _staging_stream(directory, temporary):
         os.close(fd)
 
 
+def _stage_matches(directory, temporary, stream, expected, signature):
+    # A same-size edit with restored mtime can share the original ctime tick.
+    # Read the pinned inode, then recheck both the descriptor and its name.
+    fd = stream.fileno()
+    if os.pread(fd, len(expected) + 1, 0) != expected or _signature(os.fstat(fd)) != signature:
+        return False
+    staged = _entry_stamp(directory, temporary)
+    return staged is not None and _signature(staged) == signature
+
+
 def _register(folder, directory, expected, desktop_id):
     temporary = '.mallow-task-' + uuid.uuid4().hex
     with _staging_stream(directory, temporary) as stream:
@@ -153,9 +163,7 @@ def _register(folder, directory, expected, desktop_id):
             written = _signature(os.fstat(stream.fileno()))
             os.fsync(stream.fileno())
             _check_directory(folder, directory)
-            staged = _entry_stamp(directory, temporary)
-            if (staged is None or _signature(staged) != written
-                    or _signature(os.fstat(stream.fileno())) != written):
+            if not _stage_matches(directory, temporary, stream, expected, written):
                 raise ValueError('launcher staging file changed')
             try:
                 # Publish the pinned, synced inode rather than resolving the
@@ -171,12 +179,15 @@ def _register(folder, directory, expected, desktop_id):
             staged = _entry_stamp(directory, temporary)
             if staged is not None and _inode(staged) == owned:
                 signature = _signature(staged)
-                # A successful link changes link count and ctime, but not the
-                # content metadata. Before publication require the full stamp.
-                unchanged = written is None or signature == written
+                # Publication adds exactly one link and changes ctime.
+                # Before publication require the full stamp.
+                unchanged = signature == written
                 if published:
-                    unchanged = signature[:4] == written[:4] and signature[5:7] == written[5:7]
-                if unchanged:
+                    unchanged = (signature[:4] == written[:4]
+                                 and signature[4] == written[4] + 1
+                                 and signature[5:7] == written[5:7])
+                if written is None or (unchanged and _stage_matches(
+                        directory, temporary, stream, expected, signature)):
                     os.unlink(temporary, dir_fd=directory)
                     # Persist the publication and removal of the staging name.
                     os.fsync(directory)
@@ -222,9 +233,7 @@ def _upgrade(folder, directory, expected, desktop_id, previous, signature):
             _check_directory(folder, directory)
             if _inspect(directory, previous, desktop_id) != ('registered', signature):
                 return 'conflict'
-            staged = _entry_stamp(directory, temporary)
-            if (staged is None or _signature(staged) != written
-                    or _signature(os.fstat(stream.fileno())) != written):
+            if not _stage_matches(directory, temporary, stream, expected, written):
                 return 'conflict'
 
             # An exchange retains the displaced entry even if an outside writer
@@ -258,10 +267,11 @@ def _upgrade(folder, directory, expected, desktop_id, previous, signature):
                 # Remove only our own stage. An edited replacement is preserved
                 # even if the editor kept the original inode.
                 signature = _signature(staged)
-                unchanged = written is None or signature == written
+                unchanged = signature == written
                 if exchanged:
                     unchanged = signature[:-1] == written[:-1]
-                if unchanged:
+                if written is None or (unchanged and _stage_matches(
+                        directory, temporary, stream, expected, signature)):
                     os.unlink(temporary, dir_fd=directory)
                     staged = None
             os.fsync(directory)
