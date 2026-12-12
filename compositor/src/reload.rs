@@ -179,6 +179,8 @@ impl State {
         if self.config.appearance.wallpaper.is_some() || config.appearance.wallpaper.is_some() {
             self.needs_redraw = true;
         }
+        // A changed trust policy ends every keyboard-monitor registration.
+        self.a11y.set_trust(config.accessibility.keyboard_monitor.clone());
         self.config = config;
         if cursor_changed {
             self.constraint_cursor_paint.clear_cache();

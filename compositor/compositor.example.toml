@@ -34,6 +34,7 @@ autostart = [
 # Super+Alt+= / Super+Alt+- / Super+Alt+0: zoom the screen in/out (25% steps, 100%..400%) or reset.
 #   The view follows the pointer, the lock screen is never magnified, and the
 #   hardware cursor plane and direct scanout stay off while zoomed.
+# Super+Alt+S: start or stop the screen reader (see [accessibility] below).
 # Super+Shift+H/J/K/L moves a floating window left/down/up/right by 32 logical px.
 # Add Ctrl for fine movement (8 logical px).
 # Super+Ctrl+1/2/3 requests 50/75/90% of usable width and height.
@@ -303,3 +304,22 @@ action = "quit"
 # [[output]]
 # name = "DP-1"
 # adaptive_sync = "fullscreen"
+
+# Screen reader (Orca) keyboard integration. On a native session the
+# compositor offers org.freedesktop.a11y.KeyboardMonitor on the session bus,
+# which Orca uses on Wayland to hear keys and claim its own shortcuts.
+# Super+Alt+S (toggle-screen-reader) starts or stops `screen_reader`.
+# keyboard_monitor decides who may use the interface:
+#   "launched" (default): only the screen reader this compositor started
+#     (and processes it starts). Orca started any other way gets no keys.
+#   "bus-name": any process owning one of allowed_bus_names (default
+#     org.gnome.Orca.KeyboardMonitor), like GNOME and KDE. Any program in your
+#     session can claim that name, so prefer "launched".
+#   "off": nobody.
+# Nothing is reported or grabbed while the session is locked, and VT
+# switching, quit and toggle-screen-reader are never grabbed.
+[accessibility]
+keyboard_monitor = "launched"
+screen_reader = ["orca"]
+screen_reader_autostart = false
+# allowed_bus_names = ["org.gnome.Orca.KeyboardMonitor"]

@@ -44,6 +44,52 @@ fn vt_switch_from_keysym(raw: u32) -> Option<u8> {
     }
 }
 
+/// Runs a key through the screen-reader keyboard monitor and queues its
+/// `KeyEvent` signals. Returns true when the focused client must not see it.
+fn screen_reader_key(
+    state: &State,
+    keycode: u32,
+    pressed: bool,
+    time: u32,
+    modifiers: &smithay::input::keyboard::ModifiersState,
+    handle: &smithay::input::keyboard::KeysymHandle<'_>,
+) -> bool {
+    use crate::a11y_keyboard::{KeyContext, KeyInput};
+    use smithay::input::keyboard::xkb;
+    let decision = {
+        let mut monitor = state.a11y.monitor();
+        if !monitor.is_active() {
+            return false;
+        }
+        let keysym = handle.modified_sym().raw();
+        let raw_syms = handle.raw_syms();
+        // Emergency keys stay with the compositor whatever a reader grabs.
+        let exempt = vt_switch_from_keysym(keysym).is_some() || {
+            let mut syms = raw_syms.clone();
+            syms.extend(handle.raw_latin_sym_or_raw_current_sym());
+            find_binding(&state.config.bindings, Modifiers::from(modifiers), &syms).is_some_and(|binding| {
+                matches!(binding.action, Action::Quit | Action::ReleasePointer | Action::ToggleScreenReader)
+            })
+        };
+        let mods = &modifiers.serialized;
+        let key = KeyInput {
+            keycode,
+            keysym,
+            raw_keysyms: raw_syms.iter().map(|sym| sym.raw()).collect(),
+            unichar: xkb::keysym_to_utf32(handle.modified_sym()),
+            modifiers: mods.depressed | mods.latched | mods.locked,
+            pressed,
+            time,
+        };
+        let repeat_delay = state.config.keyboard.repeat_delay.and_then(|delay| u32::try_from(delay).ok()).unwrap_or(200);
+        monitor.process(&key, KeyContext { locked: state.lock.is_locked(), exempt, repeat_delay })
+    };
+    if let Some(bus) = &state.a11y_bus {
+        bus.send(decision.deliveries);
+    }
+    decision.block
+}
+
 fn is_super_keysym(raw: u32) -> bool {
     raw == 0xffeb || raw == 0xffec
 }
@@ -194,6 +240,9 @@ mod switcher_tests;
 #[cfg(test)]
 #[path = "input/ux_tests.rs"]
 mod ux_tests;
+#[cfg(test)]
+#[path = "input/screen_reader_tests.rs"]
+mod screen_reader_tests;
 
 /// A discarded contact cannot leak a late release into the next client.
 /// A fresh down event with the same identifier begins a new transaction.
@@ -747,6 +796,14 @@ impl State {
         let mut super_tap_spawn: Option<Vec<String>> = None;
         let mut switcher_command: Option<crate::switcher::SwitcherKey> = None;
         let action = keyboard.input(self, keycode, key_state, serial, time, |state, modifiers, handle| {
+            // The screen reader sees keys first (it is told about bindings
+            // too) and owns the ones it grabbed, releases included.
+            if screen_reader_key(state, keycode.raw(), key_state == KeyState::Pressed, time, modifiers, &handle) {
+                if key_state == KeyState::Pressed {
+                    state.super_tap_armed = None;
+                }
+                return FilterResult::Intercept(None);
+            }
             if key_state == KeyState::Released {
                 if state.super_tap_armed == Some(keycode) {
                     state.super_tap_armed = None;
@@ -1126,6 +1183,7 @@ impl State {
             Action::ZoomIn => self.step_zoom(1),
             Action::ZoomOut => self.step_zoom(-1),
             Action::ZoomReset => self.reset_zoom(),
+            Action::ToggleScreenReader => self.toggle_screen_reader(),
             Action::OverviewStep { reverse, page } => self.step_overview(reverse, page),
             Action::OverviewConfirm => self.confirm_overview(),
             Action::OverviewWorkspace(workspace) => self.browse_overview(workspace),

@@ -4,6 +4,8 @@
 
 #![deny(unsafe_code)]
 
+mod a11y_dbus;
+mod a11y_keyboard;
 mod activation;
 mod backend;
 mod cli;
@@ -42,6 +44,7 @@ mod recording_control;
 mod recording_lease;
 mod reload;
 mod shell;
+mod screen_reader;
 mod snapshot;
 mod backdrop_blur;
 mod spawn;
@@ -334,6 +337,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     #[cfg(feature = "native-session")]
+    let native_session_running = native_events.is_some();
+    #[cfg(not(feature = "native-session"))]
+    let native_session_running = false;
+    #[cfg(feature = "native-session")]
     if let Some((session, notifier, input, monitor, device_id, resume, adopt_new)) = native_events {
         state.vt_switcher = Some(native_session::vt_switcher(&session));
         let hotplug = native_session::Hotplug::shared(adopt_new);
@@ -404,6 +411,17 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
 
     state.start_ipc();
 
+    let a11y_override = std::env::var("MARSHMALLOW_A11Y_BUS").ok();
+    if screen_reader::bus_wanted(native_session_running, a11y_override.as_deref()) {
+        match a11y_dbus::A11yBus::start(state.a11y.clone(), None) {
+            Ok(bus) => state.a11y_bus = Some(bus),
+            Err(err) => warn!(%err, "cannot start the screen-reader keyboard monitor"),
+        }
+    }
+    if options.autostart && state.config.accessibility.screen_reader_autostart {
+        state.start_screen_reader();
+    }
+
     let safe_mode = spawn::session_safe_mode(std::env::var_os(spawn::SESSION_SAFE_MODE_ENV).as_deref());
     let configured = state.config.autostart.len();
     if options.autostart && configured > 0 {
@@ -459,6 +477,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(mut xw) = state.xwayland.take() {
         xw.shutdown();
     }
+    state.screen_reader.stop(&state.a11y);
     info!("compositor stopped");
     Ok(())
 }
