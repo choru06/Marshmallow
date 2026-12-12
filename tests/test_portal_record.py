@@ -67,7 +67,7 @@ class RecordingTests(unittest.TestCase):
         with patch.object(record.subprocess, 'Popen', return_value=proc) as popen, \
                 patch.object(record, 'verify_video') as verify, \
                 patch.object(record.os, 'fstat', return_value=Mock(st_size=100)):
-            record.encode_video('gst', 'probe', 42, 5, 7, lambda: True, lambda: True)
+            record.encode_video('gst', 'probe', 42, 5, 7, Mock(side_effect=[False, True]), lambda: True)
             popen.assert_called_once()
             self.assertEqual(popen.call_args.kwargs['pass_fds'], (5, 7))
             proc.send_signal.assert_called_once_with(record.signal.SIGINT)
@@ -84,7 +84,7 @@ class RecordingTests(unittest.TestCase):
         proc.poll.side_effect = [None, None, -15]
         with patch.object(record.subprocess, 'Popen', return_value=proc), \
                 patch.object(record, 'verify_video') as verify, self.assertRaises(ValueError):
-            record.encode_video('gst', 'probe', 42, 5, 7, lambda: False, lambda: False)
+            record.encode_video('gst', 'probe', 42, 5, 7, lambda: False, Mock(side_effect=[True, False]))
         proc.terminate.assert_called_once()
         verify.assert_not_called()
 
@@ -177,7 +177,7 @@ class RecordingTests(unittest.TestCase):
                 patch.object(record, 'verify_video'), \
                 patch.object(record.time, 'sleep'), \
                 patch.object(record.os, 'fstat', side_effect=[Mock(st_size=0), Mock(st_size=100)]):
-            record.encode_video('gst', 'probe', 42, 5, 7, Mock(side_effect=[False, True]),
+            record.encode_video('gst', 'probe', 42, 5, 7, Mock(side_effect=[False, False, True]),
                                 lambda: True, progress=progress)
         self.assertEqual([c.args[0] for c in progress.call_args_list], ['recording', 'stopping'])
 
@@ -195,7 +195,7 @@ class RecordingTests(unittest.TestCase):
                         patch.object(record, 'verify_video') as verify, \
                         patch.object(record.time, 'clock_gettime', side_effect=clock), \
                         patch.object(record.os, 'fstat', return_value=Mock(st_size=size)):
-                    record.encode_video('gst', 'probe', 42, 5, 7, lambda: stopped,
+                    record.encode_video('gst', 'probe', 42, 5, 7, Mock(side_effect=[False, stopped]),
                                         lambda: True, progress=progress)
                 self.assertEqual([c.args[0] for c in progress.call_args_list], ['recording', 'stopping'])
                 self.assertEqual(progress.call_args.kwargs, {'reason': expected})
@@ -387,6 +387,79 @@ class RecordingPublicationTests(unittest.TestCase):
         results = list(retired.glob('*.webm'))
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0].read_bytes(), self.VIDEO)
+
+
+class RecordingAdmissionTests(unittest.TestCase):
+    def test_prelaunch_revocation_or_stop_never_starts_encoder(self):
+        # Use a real shell lifetime pipe. Retire the request during pipeline
+        # preparation, before the process launch has been authorized.
+        for revoke in (False, True):
+            with self.subTest(revoke=revoke), tempfile.TemporaryFile() as output:
+                read, write = os.pipe()
+                stopped = False
+                children = []
+                original_pipeline, original_spawn = record.pipeline, subprocess.Popen
+
+                def prepare(*args):
+                    nonlocal write, stopped
+                    argv = original_pipeline(*args)
+                    if revoke:
+                        os.close(write)
+                        write = None
+                    else:
+                        stopped = True
+                    return argv
+
+                def spawn(*args, **kwargs):
+                    child = original_spawn([sys.executable, '-c', 'import time; time.sleep(30)'], **kwargs)
+                    children.append(child)
+                    return child
+
+                try:
+                    with patch.object(record, 'pipeline', side_effect=prepare), \
+                            patch.object(record.subprocess, 'Popen', side_effect=spawn) as popen:
+                        expected = ValueError if revoke else PortalCancelled
+                        with self.assertRaises(expected):
+                            record.encode_video('gst', 'probe', 42, read, output.fileno(),
+                                                lambda: stopped, lambda: record.shell_alive(read))
+                        popen.assert_not_called()
+                finally:
+                    os.close(read)
+                    if write is not None:
+                        os.close(write)
+                    for child in children:
+                        if child.poll() is None:
+                            child.kill()
+                        child.wait(timeout=3)
+
+    def test_name_preparation_failure_does_not_leak_directory(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / 'Recordings'
+            folder.mkdir()
+            before = len(os.listdir('/proc/self/fd'))
+            original_open = os.open
+            opened = []
+
+            def observe(path, *args, **kwargs):
+                fd = original_open(path, *args, **kwargs)
+                if path == folder:
+                    opened.append(fd)
+                return fd
+
+            try:
+                with patch.object(record.os, 'open', side_effect=observe), \
+                        patch.object(record.secrets, 'token_hex', side_effect=OSError('entropy fixture')):
+                    for _ in range(10):
+                        with self.assertRaises(OSError):
+                            record.save_video(folder, lambda fd: self.fail('unexpected encoder'))
+                self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+                self.assertEqual(list(folder.iterdir()), [])
+            finally:
+                for fd in set(opened):
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
 
 
 if __name__ == '__main__':
