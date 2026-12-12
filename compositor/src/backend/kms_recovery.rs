@@ -165,4 +165,46 @@ mod tests {
         assert_eq!(connector_action(true, ConnectorStatus::ModeMissing), ConnectorAction::Refit);
         assert_eq!(connector_action(false, ConnectorStatus::ModeMissing), ConnectorAction::Refit);
     }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn disabled_primary_defers_a_hotplug_refit_until_enabled() {
+        use crate::{backend::KmsTarget, test_support::TestServer};
+        let mut server = TestServer::new();
+        let state = &mut server.state;
+        let extra = crate::backend::headless::virtual_outputs(&state.output, &[((640, 480), 60_000)]).unwrap();
+        state.add_extra_outputs(extra);
+        let primary = state.output.clone();
+        state.take_output_out_of_layout(&primary);
+        state.primary_off.requested = true;
+        state.primary_dirty = false;
+
+        state.refit_output_mode(&KmsTarget::Primary);
+        assert!(!state.primary_dirty, "mode loss must not start a refit on a disabled primary");
+        assert!(state.space.output_geometry(&primary).is_none());
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn disabled_extra_keeps_its_connector_after_hotplug_mode_loss() {
+        use crate::{
+            backend::{headless, KmsTarget}, drm_probe::plan::{plan_hotplug, OwnedConnector},
+            test_support::TestServer,
+        };
+        let mut server = TestServer::new();
+        let state = &mut server.state;
+        let extra = headless::virtual_outputs(&state.output, &[((640, 480), 60_000)]).unwrap();
+        state.add_extra_outputs(extra);
+        let output = state.extra_outputs[0].output.clone();
+        state.take_output_out_of_layout(&output);
+        state.extra_outputs[0].dirty = false;
+
+        let name = output.name();
+        let ready = state.refit_output_mode(&KmsTarget::Extra(name.clone()));
+        let owned = [OwnedConnector { name: name.clone(), primary: false, ready, crtc: Some(2) }];
+        let plan = plan_hotplug(&owned, Some(&[name]), true, &Default::default());
+        assert!(!state.extra_outputs[0].dirty, "mode loss must not start a refit on a disabled extra");
+        assert!(plan.retire.is_empty() && plan.adopt.is_empty(), "{plan:?}");
+        assert!(state.space.output_geometry(&output).is_none());
+    }
 }

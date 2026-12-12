@@ -310,30 +310,20 @@ fn reconcile_hotplug(state: &mut State, hotplug: &mut Hotplug) {
     for extra in &mut state.extra_outputs {
         if extra.backend.is_suspended() { continue; }
         let status = extra.backend.reprobe_native_connector();
+        // A failed mode probe cannot establish that a disabled display was
+        // unplugged. Use connector enumeration for that output below.
+        if status.is_err() && state.space.output_geometry(&extra.output).is_none() { continue; }
         if let Ok(ConnectorStatus::ModeMissing) = status {
             refit.push(extra.output.name());
         }
         ready.insert(extra.output.name(), matches!(status, Ok(ConnectorStatus::Ready)));
     }
     for name in refit {
-        let lit = state.refit_output_mode(&KmsTarget::Extra(name.clone()));
-        ready.insert(name, lit);
+        let keep = state.refit_output_mode(&KmsTarget::Extra(name.clone()));
+        ready.insert(name, keep);
         if matches!(&state.backend, Backend::Headless(backend) if backend.failed()) { return; }
     }
     let Backend::Headless(primary) = &state.backend else { return };
-    let mut owned = Vec::new();
-    if let Some(name) = primary.connector_name() {
-        owned.push(OwnedConnector { name: name.to_owned(), primary: true, ready: true, crtc: primary.crtc_id() });
-    }
-    for extra in &state.extra_outputs {
-        let name = extra.backend.connector_name().map_or_else(|| extra.output.name(), str::to_owned);
-        owned.push(OwnedConnector {
-            name,
-            primary: false,
-            ready: extra.backend.is_suspended() || ready.get(&extra.output.name()).copied().unwrap_or(false),
-            crtc: extra.backend.crtc_id(),
-        });
-    }
     let connected = match primary.connected_connector_names() {
         Ok(names) => Some(names),
         Err(err) => {
@@ -341,6 +331,21 @@ fn reconcile_hotplug(state: &mut State, hotplug: &mut Hotplug) {
             None
         }
     };
+    let mut owned = Vec::new();
+    if let Some(name) = primary.connector_name() {
+        owned.push(OwnedConnector { name: name.to_owned(), primary: true, ready: true, crtc: primary.crtc_id() });
+    }
+    for extra in &state.extra_outputs {
+        let name = extra.backend.connector_name().map_or_else(|| extra.output.name(), str::to_owned);
+        let ready = extra.backend.is_suspended() || ready.get(&extra.output.name()).copied()
+            .unwrap_or_else(|| connected.as_ref().map_or(true, |names| names.contains(&name)));
+        owned.push(OwnedConnector {
+            name,
+            primary: false,
+            ready,
+            crtc: extra.backend.crtc_id(),
+        });
+    }
     if let Some(connected) = &connected {
         forget_unplugged(&mut hotplug.rejected, connected);
     }
@@ -515,6 +520,21 @@ mod tests {
     use smithay::{backend::input::{ButtonState, KeyState}, input::keyboard::Keycode};
     use wayland_client::{protocol::{wl_keyboard, wl_pointer}, WEnum};
     use crate::test_support::TestServer;
+
+    #[test]
+    fn disabled_extra_survives_an_inconclusive_hotplug_probe() {
+        let mut server = TestServer::new();
+        let state = &mut server.state;
+        let extra = crate::backend::headless::virtual_outputs(&state.output, &[((640, 480), 60_000)]).unwrap();
+        state.add_extra_outputs(extra);
+        let output = state.extra_outputs[0].output.clone();
+        state.take_output_out_of_layout(&output);
+
+        // Neither the per-output probe nor device enumeration has DRM in this fixture.
+        super::reconcile_hotplug(state, &mut super::Hotplug::shared(true).borrow_mut());
+        assert!(state.extra_outputs.iter().any(|extra| extra.output == output));
+        assert!(state.space.output_geometry(&output).is_none());
+    }
 
     #[test]
     fn unplug_retires_tap_before_balancing_client_key_release() {

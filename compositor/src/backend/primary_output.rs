@@ -56,9 +56,7 @@ impl State {
             if backend.is_suspended() { return Err("the session is paused".into()); }
             let output = self.output.clone();
             if enabled {
-                if backend.parked() {
-                    backend.unpark_kms(&output)?;
-                }
+                self.enable_parked_output(&output)?;
                 self.primary_off.requested = false;
                 self.primary_dirty = true;
                 self.return_output_to_layout(&output);

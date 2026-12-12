@@ -605,104 +605,115 @@ impl State {
     /// leaving it dark: the mode from the user's `[[output]]` entry when the
     /// display has that size, otherwise the same size at the nearest refresh
     /// rate, otherwise the display's preferred mode. The wl_output, its
-    /// position and its windows stay. A secondary output that was turned off
-    /// through output management stays off with the new mode. A display that
-    /// offers no usable mode is turned off; one that loses its scanout goes
-    /// through the usual KMS fault handling. Returns whether the output is lit.
+    /// position and its windows stay. Returns whether hotplug should keep
+    /// the connected output, including one deliberately left off.
     #[cfg(feature = "native-session")]
     pub(crate) fn refit_output_mode(&mut self, target: &KmsTarget) -> bool {
-        use crate::drm_probe::plan::ModeWish;
         let output = match target {
+            KmsTarget::Primary if self.primary_off.requested => return true,
             KmsTarget::Primary => self.output.clone(),
             KmsTarget::Extra(name) => match self.extra_outputs.iter().find(|extra| extra.output.name() == *name) {
+                Some(extra) if self.space.output_geometry(&extra.output).is_none() => return true,
                 Some(extra) => extra.output.clone(),
                 None => return false,
             },
         };
+        let before = output.current_mode();
+        if self.refit_scanout(target, &output).is_err() { return false; }
+        if *target == KmsTarget::Primary {
+            self.primary_display_returned();
+        }
+        self.reapply_gamma_after_resume();
+        if output.current_mode() != before {
+            self.output_layout_changed();
+        }
+        self.needs_redraw = true;
+        true
+    }
+
+    #[cfg(feature = "native-session")]
+    fn refit_scanout(&mut self, target: &KmsTarget, output: &smithay::output::Output) -> Result<(), String> {
+        use crate::drm_probe::plan::ModeWish;
         let configured = crate::output_config::match_output_config(&self.config.outputs, &output.name())
             .and_then(|config| config.mode)
             .map(|mode| ModeWish { size: (mode.width, mode.height), refresh: mode.refresh_mhz });
-        let before = output.current_mode();
         let result = match target {
             KmsTarget::Primary => {
-                let Backend::Headless(backend) = &mut self.backend else { return false };
-                if backend.is_suspended() { return false; }
-                let result = backend.refit_native_mode(&output, configured);
+                let Backend::Headless(backend) = &mut self.backend else { return Err("missing native backend".into()) };
+                if backend.is_suspended() { return Err("the session is paused".into()); }
+                let result = backend.refit_native_mode(output, configured);
                 self.primary_dirty = true;
                 result
             }
             KmsTarget::Extra(name) => {
-                let Some(extra) = self.extra_outputs.iter_mut().find(|extra| extra.output.name() == *name) else { return false };
-                if extra.backend.is_suspended() { return false; }
+                let extra = self.extra_outputs.iter_mut().find(|extra| extra.output.name() == *name).ok_or("unknown output")?;
+                if extra.backend.is_suspended() { return Err("the session is paused".into()); }
                 let result = extra.backend.refit_native_mode(&extra.output, configured);
                 extra.dirty = true;
                 result
             }
         };
-        let lit = match result {
+        match result {
             Ok(Some(refit)) => {
                 info!(output = %output.name(), previous = ?refit.previous, chosen = ?refit.chosen, reason = ?refit.reason,
                     "display no longer offers the mode it was lit with; using the closest mode it offers now");
-                true
+                Ok(())
             }
             Ok(None) => {
                 warn!(output = %output.name(), "display is connected but offers no usable mode; output stays off");
                 match target {
                     KmsTarget::Primary => self.park_primary(),
                     KmsTarget::Extra(_) => {
-                        if let Some(extra) = self.extra_outputs.iter_mut().find(|extra| extra.output == output) {
+                        if let Some(extra) = self.extra_outputs.iter_mut().find(|extra| &extra.output == output) {
                             if !extra.backend.parked() { extra.backend.park_kms(); }
                         }
                     }
                 }
-                return false;
+                Err("display offers no usable mode".into())
             }
             Err((true, err)) => {
                 warn!(output = %output.name(), %err, "display lost its scanout while changing to another mode");
                 match target {
                     KmsTarget::Primary => self.kms_fault(KmsTarget::Primary, &err),
                     KmsTarget::Extra(_) => {
-                        if let Some(index) = self.extra_outputs.iter().position(|extra| extra.output == output) {
+                        if let Some(index) = self.extra_outputs.iter().position(|extra| &extra.output == output) {
                             self.retire_extra_output(index);
                         }
                     }
                 }
-                return false;
+                Err(err)
             }
             Err((false, err)) => {
                 // Lit again, but not with the chosen mode: the switch fell
                 // back to a mode the display still accepts.
                 let lit = match target {
                     KmsTarget::Primary => matches!(&self.backend, Backend::Headless(backend) if !backend.parked()),
-                    KmsTarget::Extra(_) => self.extra_outputs.iter().any(|extra| extra.output == output && !extra.backend.parked()),
+                    KmsTarget::Extra(_) => self.extra_outputs.iter().any(|extra| &extra.output == output && !extra.backend.parked()),
                 };
                 warn!(output = %output.name(), %err, lit, mode = ?output.current_mode(), "the closest mode was rejected");
-                lit
+                if lit { Ok(()) } else { Err(err) }
             }
-        };
-        if lit {
-            if let KmsTarget::Primary = target {
-                if self.primary_off.requested {
-                    self.park_primary();
-                    return false;
-                }
-                self.primary_display_returned();
-            }
-            if let KmsTarget::Extra(_) = target {
-                // Turned off through output management: keep it off.
-                if !self.space.outputs().any(|mapped| *mapped == output) {
-                    if let Some(extra) = self.extra_outputs.iter_mut().find(|extra| extra.output == output) {
-                        extra.backend.park_kms();
-                    }
-                }
-            }
-            self.reapply_gamma_after_resume();
-            if output.current_mode() != before {
-                self.output_layout_changed();
-            }
-            self.needs_redraw = true;
         }
-        lit
+    }
+
+    /// A user or lid-policy enable uses the modes offered at the moment of
+    /// the request, even if no hotplug event arrived while the output was off.
+    #[cfg(feature = "native-session")]
+    fn enable_parked_output(&mut self, output: &smithay::output::Output) -> Result<(), String> {
+        use crate::drm_probe::plan::ConnectorStatus;
+        let (target, backend) = if output == &self.output {
+            let Backend::Headless(backend) = &mut self.backend else { return Err("missing native backend".into()) };
+            (KmsTarget::Primary, backend)
+        } else {
+            let extra = self.extra_outputs.iter_mut().find(|extra| &extra.output == output).ok_or("unknown output")?;
+            (KmsTarget::Extra(output.name()), &mut extra.backend)
+        };
+        if !backend.parked() { return Ok(()); }
+        match backend.reprobe_native_connector()? {
+            ConnectorStatus::Ready => backend.unpark_kms(output),
+            ConnectorStatus::ModeMissing => self.refit_scanout(&target, output),
+            ConnectorStatus::Disconnected => Err("display is disconnected".into()),
+        }
     }
 
     /// Light up a display on the primary's GPU and add it to the right of
@@ -887,17 +898,15 @@ impl State {
         }
         #[cfg(feature = "native-session")]
         {
-            let extra = &mut self.extra_outputs[index];
-            if extra.backend.is_suspended() { return Err("the session is paused".into()); }
+            if self.extra_outputs[index].backend.is_suspended() { return Err("the session is paused".into()); }
             if enabled {
-                if extra.backend.parked() {
-                    extra.backend.unpark_kms(&extra.output)?;
-                }
-                extra.dirty = true;
+                self.enable_parked_output(output)?;
+                self.extra_outputs[index].dirty = true;
                 self.return_output_to_layout(output);
+                self.reapply_gamma_after_resume();
                 info!(output = %output.name(), "display turned on");
             } else {
-                extra.backend.park_kms();
+                self.extra_outputs[index].backend.park_kms();
                 self.take_output_out_of_layout(output);
                 info!(output = %output.name(), "display turned off");
                 self.finish_multi_lock();
