@@ -64,3 +64,71 @@ class ReaderQtHandoffTests(unittest.TestCase):
                 self.assertEqual(host.readerPage('', 'all', '', False, False, 0)['total'], 2)
             finally:
                 dispose_native_host(host)
+
+    def test_refresh_keeps_filtered_page_and_focused_article(self):
+        from apps.native.host import create_engine
+        from PySide6.QtQuickControls2 import QQuickStyle
+        QQuickStyle.setStyle('Basic')
+        app = QGuiApplication.instance() or QGuiApplication([])
+        feed_url = 'https://example.org/feed'
+        raw = ('<rss><channel><title>Fixture</title>' + ''.join(
+            f'<item><guid>{i}</guid><title>Article {i}</title></item>' for i in range(125)
+        ) + '</channel></rss>').encode()
+        calls = []
+
+        def fixture(url):
+            calls.append(url)
+            return parse_feed(raw, url)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            host = make_host('reader', reader_path=Path(tmp) / 'private/reader.sqlite3',
+                             reader_fetcher=fixture, reduced_motion=True)
+            engine = None
+            try:
+                engine, url = create_engine('reader', host)
+                engine.load(url)
+                self.assertTrue(engine.rootObjects())
+                window = engine.rootObjects()[0]
+                window.resize(1060, 760)
+                window.show()
+
+                def settle():
+                    for _ in range(200):
+                        if not host.readerBusy:
+                            break
+                        QTest.qWait(20)
+                    self.assertFalse(host.readerBusy, host.readerStatus)
+                    QTest.qWait(200)
+
+                self.assertTrue(host.subscribeReader(feed_url))
+                settle()
+                feed = host.readerFeeds[0]['id']
+                self.assertEqual(window.property('feed'), feed)
+                pending = [window.contentItem()]
+                search = None
+                while pending:
+                    item = pending.pop()
+                    if item.objectName() == 'readerSearch':
+                        search = item
+                        break
+                    pending.extend(item.childItems())
+                self.assertIsNotNone(search)
+                search.setProperty('text', 'Article')
+                window.setProperty('mode', 'unread')
+                QTest.qWait(200)
+                self.assertTrue(window.refresh(0, 100))
+                page = host.readerPage(feed, 'unread', 'Article', False, False, 100)
+                self.assertTrue(page['ok'])
+                article = page['rows'][0]['id']
+                window.select(article)
+                window.setProperty('focusReading', True)
+                self.assertTrue(host.refreshReader(feed))
+                settle()
+                self.assertEqual(calls, [feed_url, feed_url])
+                self.assertEqual(search.property('text'), 'Article')
+                self.assertEqual(window.property('mode'), 'unread')
+                self.assertEqual(window.property('pageOffset'), 100)
+                self.assertEqual(window.property('selectedId'), article)
+                self.assertTrue(window.property('focusReading'))
+            finally:
+                dispose_native_host(host, engine)
