@@ -22,6 +22,7 @@ Item {
         property color stroke: "#d4b4bd"
         property bool isDark: false
         property bool highContrast: false
+        property string pressResponse: "classic"
         property string graphicsQuality: "balanced"
         property bool motionEnabled: false
         property bool fades: false
@@ -32,6 +33,7 @@ Item {
         property real motionStrength: 1
         property real travel: 0
         property int radius: 16
+        property var surfaceRadii: ({})
         property string fontFamily: "sans"
         property var typeScale: ({caption: 13, control: 15, body: 16})
         property var recentApps: []
@@ -72,6 +74,7 @@ Item {
         id: launcherComponent
         Shell.Launcher { anchors.fill: parent; anchors.margins: 16; stateModel: scene }
     }
+    Component { id: koreanFixture; KoreanWrapFixture {} }
 
     TestCase {
         name: "LauncherTouch"
@@ -91,6 +94,7 @@ Item {
             testTheme.pinnedApps = [];
             testTheme.favoriteFolders = [];
             testTheme.highContrast = false;
+            testTheme.pressResponse = "classic";
             testTheme.graphicsQuality = "balanced";
             scene.standaloneMonitor = false;
             scene.exactAppIds = false;
@@ -181,6 +185,84 @@ Item {
             finishScoped({ok:true,value:reply});
             compare(opened, reply.uri);
             compare(scene.page, "");
+        }
+        function test_browse_skips_unused_search_and_pin_artwork() {
+            compare(findChild(launcher, "launcherEmptyMascot"), null);
+            compare(findChild(launcher, "launcherRecentRetry"), null);
+            compare(findChild(launcher, "launcherScopedRetry"), null);
+            const mark = part("appPinnedMark-0");
+            compare(findChild(mark, "shellGlyphImage"), null);
+            testTheme.pinnedApps = ["test.app0"];
+            tryVerify(() => mark.visible && !!findChild(mark, "shellGlyphImage"));
+            part("appSearch").text = "zzqqxx";
+            tryVerify(() => part("launcherEmptyMascot").presentationActive);
+        }
+        function test_settings_rows_never_construct_file_controls() {
+            launcher.setSearchScope("settings", "");
+            verify(launcher.actions.length > 20);
+            verify(part("quickAction-0").visible);
+            compare(findChild(launcher, "launcherScopedActions-0"), null);
+            compare(findChild(launcher, "launcherScoped_copy_0"), null);
+            compare(findChild(launcher, "launcherScopedPreviewImage-0"), null);
+        }
+        function test_plain_faces_keep_first_contact_focus_and_custom_motion() {
+            testTheme.motionEnabled = true;
+            testTheme.travel = 12;
+            testTheme.pressResponse = "tilt";
+            testTheme.motionOverrides = {pressRipple: 1};
+            const tile = part("appTile-4");
+            const grid = part("appGrid");
+            const face = tile.background;
+            const pull = findChild(face, "pressPointerPull");
+            verify(!!pull);
+            compare(findChild(face, "pressTactileRim"), null, "transparent tiles never paint an opaque rim");
+            const finger = touchEvent(tile);
+            finger.press(0, tile, 22, 65).commit();
+            try {
+                compare(grid.interactionLocks, 1);
+                verify(Math.abs(pull.contactPosition.x * tile.width - 22) < 1);
+                verify(face.rippleRunning);
+                tryVerify(() => face.responseRotation < 0);
+                testTheme.reducedMotion = true;
+                compare(face.responseRotation, 0);
+                compare(face.rippleRunning, false);
+            } finally {
+                finger.release(0, tile, -32, 65).commit();
+            }
+            tryCompare(grid, "interactionLocks", 0);
+            const options = part("appOptions-4");
+            options.forceActiveFocus(Qt.TabFocusReason);
+            testTheme.highContrast = true;
+            compare(options.background.border.width, 2);
+            const ring = findChild(options.background, "pressFocusRing");
+            verify(ring.visible);
+            compare(ring.border.width, 3);
+            compare(ring.radius, options.background.radius + 3);
+        }
+        function test_tile_and_menu_curves_follow_the_theme() {
+            const tile = part("appTile-0");
+            const options = part("appOptions-0");
+            const menu = part("appContextMenu");
+            try {
+                testTheme.radius = 18;
+                compare(tile.background.radius, 18);
+                compare(options.background.radius, options.height / 2);
+                testTheme.recentApps = ["test.app0"];
+                waitForRendering(launcher);
+                compare(part("recentApp-0").background.radius, 18 - 8);
+                mouseClick(options);
+                tryCompare(menu, "opened", true);
+                compare(menu.background.radius, 18);
+                compare(part("openAppAction").background.radius, 18 - menu.padding);
+                menu.close();
+                tryCompare(menu, "visible", false);
+                testTheme.surfaceRadii = {control: 10};
+                compare(part("category-1").curve, 10);
+                compare(options.background.radius, 24);
+            } finally {
+                testTheme.radius = 16;
+                testTheme.surfaceRadii = {};
+            }
         }
         function test_catalog_is_shared_and_invalidates_when_applications_change() {
             const before = launcher.searchIndex;
@@ -810,7 +892,11 @@ Item {
         }
         function test_large_korean_labels_fit_below_icons_in_both_sections() {
             const previous = testTheme.typeScale;
+            const previousFamily = testTheme.fontFamily;
+            const korean = createTemporaryObject(koreanFixture, root);
+            tryCompare(korean, "ready", true);
             try {
+                testTheme.fontFamily = korean.family;
                 root.width = 360;
                 testTheme.typeScale = {caption: 17, control: 20, body: 21};
                 const apps = catalog();
@@ -831,6 +917,7 @@ Item {
                 }
                 compare(launcher.appLauncher.launches, 0);
             } finally {
+                testTheme.fontFamily = previousFamily;
                 testTheme.typeScale = previous;
             }
         }

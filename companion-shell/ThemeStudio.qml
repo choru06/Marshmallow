@@ -37,7 +37,7 @@ ColumnLayout {
         ? ThemeDraft.review(recipeDraft,recipeSource) : []
     readonly property bool composing: recipeDraft !== null
     readonly property var detailOptions: composing ? recipeOptions : options
-    readonly property var editingPreview: composing && draftPreviewLoader.item ? draftPreviewLoader.item : livePreview
+    readonly property var editingPreview: composing && draftBoard.item ? draftBoard.item.preview : livePreview
     // Private edits do not propagate into gallery matching or draft planning.
     readonly property string recipeSourceKey: JSON.stringify(ThemeCatalog.previewContext(options))
     readonly property var recipeSource: JSON.parse(recipeSourceKey)
@@ -130,8 +130,11 @@ ColumnLayout {
     property bool colorComparisonOpen: false
     readonly property string colorMode: ["palette", "accent", "custom"].includes(detailOptions.colorMode) ? detailOptions.colorMode
         : detailOptions.customColorsEnabled ? "custom" : detailOptions.accentMode === "custom" ? "accent" : "palette"
-    readonly property string draftAccent: AppearanceColors.normalizeHex(accentField.text)
-    readonly property string draftTint: AppearanceColors.normalizeHex(tintField.text)
+    readonly property var accentField: mixer.item ? mixer.item.accentInput : null
+    readonly property var tintField: mixer.item ? mixer.item.tintInput : null
+    readonly property var pressField: mixer.item ? mixer.item.pressInput : null
+    readonly property string draftAccent: AppearanceColors.normalizeHex(accentField ? accentField.text : detailOptions.customAccent)
+    readonly property string draftTint: AppearanceColors.normalizeHex(tintField ? tintField.text : detailOptions.customTint)
     readonly property bool validColorDraft: !!draftAccent && (colorMode === "accent" || !!draftTint)
     readonly property var draftColorOptions: {
         const edited = draftAccent && (draftAccent !== AppearanceColors.normalizeHex(detailOptions.customAccent)
@@ -245,8 +248,7 @@ ColumnLayout {
         .concat(options.decoration && options.decoration !== "none" ? [catalogueName(theme.decorationCatalog, options.decoration)] : [])
         .concat((options.effectLayers || []).map(layer => catalogueName(theme.effectCatalog, layer)))
         .join(" · ")
-    // Cards follow the chosen roundness; `limit` keeps small chips from turning into pills.
-    function corner(limit) { return Math.max(4, Math.min(theme.radius, limit)); }
+    readonly property real controlRadius: ThemeCatalog.controlRadius(theme)
     // Keep unsaved input while moving between fields and the apply button.
     // External recipes/imports and failed writes synchronize the fields again.
     function syncColorFields(force) {
@@ -278,7 +280,7 @@ ColumnLayout {
     function chooseAccent(value) {
         const color = AppearanceColors.normalizeHex(value);
         if (!color) return false;
-        accentField.text = color.toUpperCase();
+        if (accentField) accentField.text = color.toUpperCase();
         return editAppearance({colorMode: colorMode === "custom" ? "custom" : "accent", customAccent: color});
     }
     function focusCurrentFilter() {
@@ -357,7 +359,7 @@ ColumnLayout {
         font.family: studio.theme.fontFamily
         font.pixelSize: 15
         background: Rectangle {
-            radius: studio.corner(14)
+            radius: studio.controlRadius
             color: studio.theme.card
             border.width: parent.activeFocus ? 2 : 1
             border.color: parent.activeFocus ? studio.theme.berry : studio.theme.stroke
@@ -404,14 +406,14 @@ ColumnLayout {
                 onClicked: {
                     if (swatches.press) studio.editOption("customPressColor", modelData.color);
                     else if (swatches.tint) {
-                        tintField.text = modelData.color;
+                        studio.tintField.text = modelData.color;
                         studio.editAppearance({colorMode: "custom", customTint: modelData.color});
                     } else studio.chooseAccent(modelData.color);
                 }
                 ToolTip.visible: hovered || visualFocus
                 ToolTip.text: modelData.name
                 background: Rectangle {
-                    radius: 10
+                    radius: studio.controlRadius
                     color: accentSwatch.down ? studio.theme.pressed : accentSwatch.hovered ? studio.theme.hover : studio.theme.card
                     border.width: accentSwatch.visualFocus || accentSwatch.selected ? 2 : 1
                     border.color: accentSwatch.visualFocus || accentSwatch.selected ? studio.theme.berry : studio.theme.stroke
@@ -540,7 +542,6 @@ ColumnLayout {
                         id: undoButton
                         objectName: "undoTheme"
                         theme: studio.theme
-                        curve: 10
                         baseHeight: 48
                         Layout.fillWidth: true
                         Layout.preferredWidth: heroActions.columns === 2 ? heroActions.undoWidth : 1
@@ -556,7 +557,6 @@ ColumnLayout {
                         id: saveButton
                         objectName: "saveThemeCombination"
                         theme: studio.theme
-                        curve: 10
                         baseHeight: 48
                         Layout.fillWidth: true
                         Layout.preferredWidth: heroActions.columns === 2 ? heroActions.saveWidth : 1
@@ -703,7 +703,6 @@ ColumnLayout {
     TouchButton {
         objectName: "themeReadabilityToggle"
         theme: studio.theme
-        curve: 10
         baseHeight: 48
         Layout.fillWidth: true
         text: studio.readabilityOpen ? "가독성 점검 닫기" : "가독성 점검"
@@ -737,23 +736,29 @@ ColumnLayout {
         id: draftStart
         objectName: "themeDraftStart"
         theme: studio.theme
-        curve: 10
         baseHeight: 48
         Layout.fillWidth: true
         visible: studio.recipeDraft === null
         text: "조합판 열기"
         label: "설정을 저장하지 않고 여러 요소 미리 조합하기"
         onClicked: {
-            if (studio.beginRecipeDraft()) draftDiscard.forceActiveFocus(Qt.OtherFocusReason);
+            if (studio.beginRecipeDraft() && draftBoard.item)
+                draftBoard.item.discard.forceActiveFocus(Qt.OtherFocusReason);
         }
     }
-    Rectangle {
-        objectName: "themeDraftBoard"
-        visible: studio.recipeDraft !== null
-        enabled: visible
+    Loader {
+        id: draftBoard
+        active: studio.composing
+        visible: active
         Layout.fillWidth: true
+        sourceComponent: DraftBoard {}
+    }
+    component DraftBoard: Rectangle {
+        objectName: "themeDraftBoard"
+        readonly property alias preview: draftPreview
+        readonly property alias discard: draftDiscard
         implicitHeight: draftContent.implicitHeight + 24
-        radius: studio.corner(20)
+        radius: studio.theme.radius
         color: studio.theme.card
         border.width: 1
         border.color: studio.theme.stroke
@@ -770,18 +775,16 @@ ColumnLayout {
                     : studio.recipeDraftPlan.count ? "변경 " + studio.recipeDraftPlan.count + "개 · 아직 저장되지 않음"
                     : "카드를 선택하여 재료를 모아 보세요."
             }
-            Loader {
+            ThemePreview {
+                id: draftPreview
+                objectName: "themeDraftPreview"
                 Layout.fillWidth: true
                 Layout.preferredHeight: 172
-                id: draftPreviewLoader
-                active: studio.composing
-                sourceComponent: ThemePreview {
-                    objectName: "themeDraftPreview"
-                    theme: studio.theme
-                    values: studio.draftMotionKey ? JSON.parse(studio.draftMotionKey) : studio.recipeOptions
-                    motionSpecimen: studio.pairingOpen && studio.visible
-                    specimenDessert: studio.specimenDessert
-                }
+                theme: studio.theme
+                backdropRadius: Math.max(0, studio.theme.radius - draftContent.anchors.margins)
+                values: studio.draftMotionKey ? JSON.parse(studio.draftMotionKey) : studio.recipeOptions
+                motionSpecimen: studio.pairingOpen && studio.visible
+                specimenDessert: studio.specimenDessert
             }
             Caption { text: "적용 전까지 저장하지 않습니다." }
             TouchButton {
@@ -934,7 +937,6 @@ ColumnLayout {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     baseHeight: 48
-                    curve: studio.corner(14)
                     text: (selected ? "✓ " : "") + modelData.name
                     label: modelData.name + " 가져오기"
                     accent: selected
@@ -964,7 +966,6 @@ ColumnLayout {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     baseHeight: 48
-                    curve: studio.corner(14)
                     text: (selected ? "✓ " : "") + modelData.name
                     label: modelData.name + " 가져오기"
                     accent: selected
@@ -985,7 +986,7 @@ ColumnLayout {
             columnSpacing: 6
             rowSpacing: 6
             Repeater {
-                model: ThemeCatalog.recipeMaterialTargets
+                model: studio.recipeScope === "material" || studio.opticalScope ? ThemeCatalog.recipeMaterialTargets : []
                 TouchButton {
                     required property var modelData
                     readonly property bool selected: studio.recipeTarget === modelData.id
@@ -994,7 +995,6 @@ ColumnLayout {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     baseHeight: 48
-                    curve: studio.corner(14)
                     text: (selected ? "✓ " : "") + modelData.name
                     label: modelData.name + " " + studio.currentScope.name + " 가져오기"
                     accent: selected
@@ -1078,7 +1078,7 @@ ColumnLayout {
                     Accessible.checked: selected
                     onClicked: studio.recipeFilter = modelData.id
                     background: Rectangle {
-                        radius: studio.corner(16)
+                        radius: studio.controlRadius
                         color: category.down ? studio.theme.pressed
                             : category.selected ? studio.theme.tint : category.hovered ? studio.theme.hover : studio.theme.card
                         border.width: category.visualFocus ? 2 : 1
@@ -1109,18 +1109,38 @@ ColumnLayout {
                 : studio.recipeFilter === "favorites" ? "카드의 ♡로 즐겨찾기" : "이 분류에 테마가 없습니다."
         }
         GridLayout {
+            id: gallery
             Layout.fillWidth: true
             // Preserve readable title and favourite hit target instead of
             // compressing four specimens into a medium-width panel.
             columns: width >= 880 ? 4 : width >= 640 ? 3 : width >= 400 ? 2 : 1
             columnSpacing: 12
             rowSpacing: 12
+            // Share one position binding across cards. Include the intermediate
+            // layouts so opening a disclosure also moves the visible interval.
+            readonly property Flickable viewport: {
+                for (let item = parent; item; item = item.parent)
+                    if (item instanceof Flickable) return item;
+                return null;
+            }
+            readonly property real viewportTop: {
+                if (!viewport) return 0;
+                let top = viewport.contentY;
+                for (let item = gallery; item && item !== viewport.contentItem; item = item.parent)
+                    top -= item.y;
+                return top;
+            }
             Repeater {
                 model: studio.displayedRecipes
                 ThemeRecipeCard {
                     required property var modelData
                     theme: studio.theme
                     recipe: modelData
+                    // Keep the real buttons and footer in the focus chain.
+                    // The fixed-height preview needs no layout placeholder.
+                    renderSpecimen: visible && (!gallery.viewport ||
+                        (gallery.y > 0 && y + height > gallery.viewportTop - 48
+                         && y < gallery.viewportTop + gallery.viewport.height + 48))
                     scope: studio.recipeScope
                     targetRole: studio.recipeTarget
                     previewBase: studio.recipePreviewBase
@@ -1174,10 +1194,19 @@ ColumnLayout {
         }
     }
 
-    GridLayout {
+    Loader {
+        id: mixer
+        active: studio.mixVisited
         visible: studio.mode === "mix"
         enabled: studio.draftApplying === null
         Layout.fillWidth: true
+        sourceComponent: Mixer {}
+        onLoaded: studio.syncColorFields(true)
+    }
+    component Mixer: GridLayout {
+        readonly property alias accentInput: accentField
+        readonly property alias tintInput: tintField
+        readonly property alias pressInput: pressField
         columns: width >= 620 ? 2 : 1
         columnSpacing: 24
         rowSpacing: 24
@@ -1207,7 +1236,7 @@ ColumnLayout {
                         Accessible.checked: chosen
                         onClicked: studio.editOption("flavour", modelData)
                         background: Rectangle {
-                            radius: studio.corner(18)
+                            radius: Math.min(width / 2, height / 2, studio.theme.radius)
                             color: swatch.down ? studio.theme.pressed : swatch.sample.card
                             border.width: swatch.chosen || swatch.visualFocus ? 2 : 1
                             border.color: swatch.chosen || swatch.visualFocus ? swatch.sample.berry : studio.theme.stroke
@@ -1237,6 +1266,7 @@ ColumnLayout {
             TabBar {
                 id: colorModes
                 objectName: "themeColorMode"
+                readonly property real trackRadius: Math.min(height / 2, studio.theme.radius)
                 Layout.fillWidth: true
                 Accessible.name: "테마 색 바꾸기"
                 // [value, shown label, spoken name]
@@ -1250,7 +1280,7 @@ ColumnLayout {
                     studio.chooseColorMode(options[next][0]);
                     itemAt(next).forceActiveFocus(Qt.TabFocusReason);
                 }
-                background: Rectangle { radius: 20; color: studio.theme.card }
+                background: Rectangle { radius: colorModes.trackRadius; color: studio.theme.card }
                 Repeater {
                     model: colorModes.options
                     TabButton {
@@ -1266,7 +1296,7 @@ ColumnLayout {
                         Keys.onLeftPressed: colorModes.selectTab(colorModes.currentIndex + (mirrored ? 1 : -1))
                         Keys.onRightPressed: colorModes.selectTab(colorModes.currentIndex + (mirrored ? -1 : 1))
                         background: Rectangle {
-                            radius: 16
+                            radius: Math.max(0, colorModes.trackRadius - colorModes.padding)
                             color: tab.checked ? studio.theme.tint : tab.hovered ? studio.theme.hover : "transparent"
                             border.width: tab.visualFocus ? 2 : 0
                             border.color: studio.theme.berry
@@ -1317,7 +1347,6 @@ ColumnLayout {
                     objectName: "themeHexToggle"
                     theme: studio.theme
                     width: Math.min(implicitWidth, colorActions.width)
-                    curve: 10
                     baseHeight: 48
                     text: studio.hexOpen ? "입력 닫기" : "직접 입력"
                     label: studio.hexOpen ? "직접 입력 닫기" : "직접 입력"
@@ -1332,17 +1361,11 @@ ColumnLayout {
                     // Results get a full line; the idle action stays beside the other tools.
                     width: message || suggestions.length ? colorActions.width
                         : Math.min(implicitWidth, colorActions.width)
-                    Binding {
-                        target: photoPicker.children.find(child => child.objectName === "imagePalettePick") || null
-                        property: "curve"
-                        value: 10
-                    }
                 }
                 TouchButton {
                     objectName: "themeColorPreviewToggle"
                     theme: studio.theme
                     width: Math.min(implicitWidth, colorActions.width)
-                    curve: 10
                     baseHeight: 48
                     text: studio.colorComparisonOpen ? "비교 닫기" : "밝게·어둡게 비교"
                     label: studio.colorComparisonOpen ? "밝게·어둡게 비교 닫기" : "밝게·어둡게 비교"
@@ -1407,7 +1430,7 @@ ColumnLayout {
                     Rectangle {
                         Layout.preferredWidth: 28
                         Layout.preferredHeight: 28
-                        radius: 10
+                        radius: Math.min(height / 2, studio.controlRadius)
                         color: studio.draftAccent || studio.theme.card
                         border.width: 1
                         border.color: studio.theme.stroke
@@ -1415,7 +1438,7 @@ ColumnLayout {
                     Rectangle {
                         Layout.preferredWidth: 28
                         Layout.preferredHeight: 28
-                        radius: 10
+                        radius: Math.min(height / 2, studio.controlRadius)
                         color: studio.colorMode === "accent" ? studio.editingPreview.sampleTheme.tint : studio.draftTint || studio.theme.card
                         border.width: 1
                         border.color: studio.theme.stroke
@@ -1438,48 +1461,52 @@ ColumnLayout {
                 }
             }
             RevealPanel {
+                id: comparison
                 objectName: "themeColorComparisonReveal"
                 theme: studio.theme
                 expanded: studio.colorComparisonOpen
-                GridLayout {
+                Loader {
                     Layout.fillWidth: true
-                    objectName: "themeColorComparisonGrid"
-                    columns: studio.theme.darkPalettes && width >= Math.max(360,
-                        lightSample.minimumReadWidth + darkSample.minimumReadWidth + columnSpacing) ? 2 : 1
-                    columnSpacing: 10
-                    rowSpacing: 10
-                    AccentPreview {
-                        id: lightSample
-                        objectName: "themeLightColorPreview"
-                        Layout.minimumWidth: 0
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Layout.preferredWidth: 1
-                        theme: studio.theme
-                        samplePalette: studio.theme.lightPalettes[studio.detailOptions.flavour]
-                        themeOptions: studio.draftColorOptions
-                        title: "밝은 화면"
-                        dark: false
-                        seed: studio.draftAccent || studio.detailOptions.customAccent
-                        custom: studio.draftColorOptions.colorMode !== "palette"
-                        cornerRadius: studio.detailOptions.surfaceRoundness
-                    }
-                    AccentPreview {
-                        id: darkSample
-                        objectName: "themeDarkColorPreview"
-                        Layout.minimumWidth: 0
-                        visible: studio.theme.darkPalettes !== null
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Layout.preferredWidth: 1
-                        theme: studio.theme
-                        samplePalette: (studio.theme.darkPalettes || studio.theme.lightPalettes)[studio.detailOptions.flavour]
-                        themeOptions: studio.draftColorOptions
-                        title: "어두운 화면"
-                        dark: !!studio.theme.darkPalettes
-                        seed: studio.draftAccent || studio.detailOptions.customAccent
-                        custom: studio.draftColorOptions.colorMode !== "palette"
-                        cornerRadius: studio.detailOptions.surfaceRoundness
+                    active: comparison.transition.retained
+                    sourceComponent: GridLayout {
+                        objectName: "themeColorComparisonGrid"
+                        columns: studio.theme.darkPalettes && width >= Math.max(360,
+                            lightSample.minimumReadWidth + darkSample.minimumReadWidth + columnSpacing) ? 2 : 1
+                        columnSpacing: 10
+                        rowSpacing: 10
+                        AccentPreview {
+                            id: lightSample
+                            objectName: "themeLightColorPreview"
+                            Layout.minimumWidth: 0
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.preferredWidth: 1
+                            theme: studio.theme
+                            samplePalette: studio.theme.lightPalettes[studio.detailOptions.flavour]
+                            themeOptions: studio.draftColorOptions
+                            title: "밝은 화면"
+                            dark: false
+                            seed: studio.draftAccent || studio.detailOptions.customAccent
+                            custom: studio.draftColorOptions.colorMode !== "palette"
+                            cornerRadius: studio.detailOptions.surfaceRoundness
+                        }
+                        AccentPreview {
+                            id: darkSample
+                            objectName: "themeDarkColorPreview"
+                            Layout.minimumWidth: 0
+                            visible: studio.theme.darkPalettes !== null
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.preferredWidth: 1
+                            theme: studio.theme
+                            samplePalette: (studio.theme.darkPalettes || studio.theme.lightPalettes)[studio.detailOptions.flavour]
+                            themeOptions: studio.draftColorOptions
+                            title: "어두운 화면"
+                            dark: !!studio.theme.darkPalettes
+                            seed: studio.draftAccent || studio.detailOptions.customAccent
+                            custom: studio.draftColorOptions.colorMode !== "palette"
+                            cornerRadius: studio.detailOptions.surfaceRoundness
+                        }
                     }
                 }
             }
@@ -1494,7 +1521,7 @@ ColumnLayout {
                 columnSpacing: 8
                 rowSpacing: 8
                 Repeater {
-                    model: studio.mixVisited ? studio.theme.materialCatalog : []
+                    model: studio.theme.materialCatalog
                     Button {
                         id: materialButton
                         required property var modelData
@@ -1512,7 +1539,7 @@ ColumnLayout {
                         Accessible.checked: chosen
                         onClicked: studio.editOption("material", modelData.id)
                         background: Rectangle {
-                            radius: 12
+                            radius: Math.min(width / 2, height / 2, studio.theme.radius)
                             color: materialButton.down ? studio.theme.pressed : studio.theme.card
                             border.width: materialButton.chosen || materialButton.visualFocus ? 2 : 1
                             border.color: materialButton.chosen || materialButton.visualFocus ? studio.theme.berry : studio.theme.stroke
@@ -1524,7 +1551,7 @@ ColumnLayout {
                                 readonly property var sample: studio.editingPreview.sampleTheme
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 48
-                                radius: 8
+                                radius: Math.max(0, Math.min(height / 2, materialButton.background.radius - materialButton.padding))
                                 gradient: Gradient {
                                     orientation: Gradient.Horizontal
                                     GradientStop { position: 0; color: Qt.tint(materialStage.sample.paper, Qt.rgba(materialStage.sample.tint.r, materialStage.sample.tint.g, materialStage.sample.tint.b, 0.72)) }
@@ -1542,7 +1569,7 @@ ColumnLayout {
                                     decorationOverride: "none"
                                     effectLayersOverride: []
                                     color: studio.editingPreview.colorForMaterial(materialButton.modelData.id)
-                                    radius: 8
+                                    radius: Math.max(0, materialStage.radius - anchors.margins)
                                     // A corner reflection and content, rather than a floating dash.
                                     Rectangle {
                                         x: 8
@@ -1617,7 +1644,7 @@ ColumnLayout {
                 columnSpacing: 8
                 rowSpacing: 8
                 Repeater {
-                    model: studio.mixVisited ? studio.theme.decorationCatalog : []
+                    model: studio.theme.decorationCatalog
                     Button {
                         id: decorationButton
                         required property var modelData
@@ -1635,7 +1662,7 @@ ColumnLayout {
                         Accessible.checked: chosen
                         onClicked: studio.editOption("decoration", modelData.id)
                         background: Rectangle {
-                            radius: studio.corner(18)
+                            radius: Math.min(width / 2, height / 2, studio.theme.radius)
                             color: decorationButton.down ? studio.theme.pressed : studio.theme.card
                             border.width: decorationButton.chosen || decorationButton.visualFocus ? 2 : 1
                             border.color: decorationButton.chosen || decorationButton.visualFocus ? studio.theme.berry : studio.theme.stroke
@@ -1659,7 +1686,7 @@ ColumnLayout {
                                     decorationStrengthOverride: 100
                                     effectLayersOverride: []
                                     color: studio.editingPreview.colorForMaterial("milk")
-                                    radius: studio.corner(16)
+                                    radius: Math.max(0, decorationButton.background.radius - decorationButton.padding)
                                 }
                             }
                             Text {
@@ -1693,17 +1720,13 @@ ColumnLayout {
             }
         }
 
-        Loader {
-            active: studio.mixVisited
+        ThemeEffectsSettings {
             Layout.fillWidth: true
-            Layout.preferredWidth: 1
             Layout.alignment: Qt.AlignTop
-            sourceComponent: ThemeEffectsSettings {
-                theme: studio.theme
-                previewTheme: studio.editingPreview.sampleTheme
-                options: studio.detailOptions
-                editOption: studio.editOption
-            }
+            theme: studio.theme
+            previewTheme: studio.editingPreview.sampleTheme
+            options: studio.detailOptions
+            editOption: studio.editOption
         }
 
         Section {
@@ -1756,17 +1779,13 @@ ColumnLayout {
                 }
             }
         }
-        Loader {
-            active: studio.mixVisited
+        ThemeRoleSettings {
             Layout.fillWidth: true
-            Layout.preferredWidth: 1
             Layout.alignment: Qt.AlignTop
-            sourceComponent: ThemeRoleSettings {
-                theme: studio.theme
-                options: studio.detailOptions
-                editOption: studio.editOption
-                editRole: studio.editRole
-            }
+            theme: studio.theme
+            options: studio.detailOptions
+            editOption: studio.editOption
+            editRole: studio.editRole
         }
     }
 }

@@ -20,8 +20,7 @@ Button {
     // Concentric control radius: crisp 8..12px inside 14..20px cards. A caller
     // may set `curve` directly or ask for a full capsule with `circular`.
     property bool circular: false
-    property int curve: circular ? Math.round(height / 2)
-        : Catalog.roleRadius(theme,"control",Math.min(12, Math.max(8, Math.round((theme.surfaceRoundness ?? theme.radius ?? 16) - 4))))
+    property int curve: circular ? Math.round(height / 2) : Catalog.controlRadius(theme)
     // Calm frosted pastel face so a normal button never disappears into its card.
     readonly property color frostedFill: {
         const c = theme.card;
@@ -49,7 +48,7 @@ Button {
     readonly property bool contrastMode: theme.highContrast === true
     readonly property bool contrastUnavailable: contrastMode && !enabled
     readonly property real availabilityTarget: enabled || contrastMode ? 1 : 0.48
-    readonly property bool availabilityFade: visible && animateAvailability && dimMotion.enabled && !contrastMode
+    readonly property bool availabilityFade: visible && animateAvailability && buttonSurface.motion.enabled && !contrastMode
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     property real availabilityAmount: availabilityTarget
     property bool availabilityReady: false
@@ -71,14 +70,8 @@ Button {
     NumberAnimation {
         id: availabilityMotion
         target: control; property: "availabilityAmount"
-        duration: dimMotion.duration("fade")
+        duration: buttonSurface.motion.duration("fade")
         easing.type: Easing.OutCubic
-    }
-    MotionStyle {
-        id: dimMotion
-        theme: control.theme
-        channel: "controls"
-        onSignatureChanged: control.syncAvailability(true)
     }
     z: (pressed || down || buttonSurface.pullActive) ? 20 : 0
 
@@ -93,6 +86,7 @@ Button {
     background: PressSurface {
         id: buttonSurface
         theme: control.theme
+        onMotionSignatureChanged: control.syncAvailability(true)
         pressed: control.enabled && (control.pressed || control.down)
         hovered: control.enabled && control.hovered
         selected: control.accent
@@ -115,14 +109,18 @@ Button {
             anchors.centerIn: parent
             width: Math.min(parent.width, implicitWidth)
             spacing: 8
-            ShellGlyph {
-                theme: control.theme
-                tone: buttonSurface.foreground
-                monochrome: !!Fluent.urlFor(control.symbol) || control.symbol === "notifications"
-                visible: control.symbol !== ""
-                source: visible ? (Fluent.urlFor(control.symbol) || Quickshell.iconPath(control.symbol, "application-x-executable")) : ""
+            Loader {
+                active: control.symbol !== ""
+                visible: active
                 Layout.preferredWidth: control.iconSize
                 Layout.preferredHeight: control.iconSize
+                sourceComponent: ShellGlyph {
+                    readonly property var bundledSource: Fluent.urlFor(control.symbol)
+                    theme: control.theme
+                    tone: buttonSurface.foreground
+                    monochrome: !!bundledSource || control.symbol === "notifications"
+                    source: bundledSource || Quickshell.iconPath(control.symbol, "application-x-executable")
+                }
             }
             Text {
                 visible: control.text !== ""

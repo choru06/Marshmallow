@@ -11,8 +11,11 @@ QtObject {
 
     // Config shares recipes across consumers; preview and third-party themes
     // retain the original resolver. Durations still respect each theme.
-    readonly property var resolved: theme && typeof theme.resolveMotionProfile === "function"
-        ? theme.resolveMotionProfile(channel) : Motion.resolve(theme, channel)
+    readonly property var playback: theme && typeof theme.resolveMotionPlayback === "function"
+        ? theme.resolveMotionPlayback(channel)
+        : Motion.playback(theme, theme && typeof theme.resolveMotionProfile === "function"
+            ? theme.resolveMotionProfile(channel) : Motion.resolve(theme, channel))
+    readonly property var resolved: playback.profile
     readonly property bool enabled: resolved.enabled
     readonly property bool spatial: resolved.spatial
     readonly property bool ambient: resolved.ambient
@@ -36,33 +39,8 @@ QtObject {
     readonly property string entryStyle: resolved.entryStyle
     readonly property string exitStyle: resolved.exitStyle
 
-    readonly property var times: {
-        const result = {};
-        for (const role of Motion.roles)
-            result[role] = scaledDuration(role);
-        return result;
-    }
-    // Include resolved durations so legacy themes with a custom duration()
-    // function also invalidate a running consumer when their speed changes.
-    readonly property string signature: JSON.stringify([resolved, times])
-
-    function scaledDuration(role) {
-        if (!resolved.enabled || (role === "ambient" && !resolved.ambient)
-                || (role === "fade" && !resolved.fade)) return 0;
-        const geometryAtRest = role === "enter" ? resolved.entryX === 0 && resolved.entryY === 0 && resolved.entryScale === 1
-                : role === "exit" ? resolved.exitX === 0 && resolved.exitY === 0 && resolved.exitScale === 1 : false;
-        const fadeOnly = !resolved.spatial || geometryAtRest;
-        if (fadeOnly && !resolved.fade) return 0;
-        let milliseconds = fadeOnly ? resolved.durations.fade
-                : resolved.durations[role] || resolved.durations.settle;
-        // Config.duration applies the existing speed/animationScale contract.
-        // Test themes and third-party themes can retain their own time mapping.
-        milliseconds = theme && typeof theme.duration === "function"
-                ? theme.duration(milliseconds) : milliseconds / resolved.speed;
-        const maximum = resolved.reduced ? 120 : fadeOnly || role === "fade" ? 400
-                : role === "ambient" ? 6000 : role === "press" ? 500 : 1600;
-        return Math.round(Motion.bounded(milliseconds, 0, 0, maximum));
-    }
+    readonly property var times: playback.times
+    readonly property string signature: playback.signature
 
     function duration(role) {
         return times[role] === undefined ? times.settle : times[role];

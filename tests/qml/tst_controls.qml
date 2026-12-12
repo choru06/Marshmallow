@@ -2,6 +2,7 @@
 import QtQuick
 import QtTest
 import Quickshell
+import Quickshell.Services.Mpris
 import "../../companion-shell" as Shell
 import "../../companion-shell/standalone" as Standalone
 
@@ -619,6 +620,54 @@ Item {
             open[1](fresh, true);
             compare(findChild(fresh, open[0]), built);
         }
+        function test_first_disclosure_constructs_motion_on_demand_and_can_reverse() {
+            config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12}));
+            scene.standaloneMode = true;
+            scene.device = {wifi: {enabled: true}, wifiList: [{name: "Home", active: true}]};
+            const fresh = createTemporaryObject(freshControlsFactory, root);
+            verify(!!fresh, "Component exists");
+            const drawer = findChild(fresh, "radioDrawer");
+            verify(!!drawer, "Object exists");
+            compare(findChild(drawer, "controlsDisclosureBody"), null);
+            compare(drawer.savedWifiRows.length, 0);
+            fresh.toggleRadioDrawer("wifi");
+            const body = findChild(drawer, "controlsDisclosureBody");
+            verify(!!body, "Object exists");
+            compare(drawer.savedWifiRows.length, 1);
+            verify(body.enabled);
+            tryVerify(() => drawer.reveal > 0 && drawer.reveal < 1);
+            fresh.toggleRadioDrawer("wifi");
+            verify(!body.enabled);
+            fresh.toggleRadioDrawer("wifi");
+            compare(findChild(drawer, "controlsDisclosureBody"), body);
+            tryCompare(drawer, "reveal", 1);
+        }
+        function test_idle_timer_and_empty_history_build_only_when_needed() {
+            scene.standaloneMode = true;
+            const recording = createTemporaryObject(recordingComponent, root, {nativeMode: true});
+            verify(!!recording, "Component exists");
+            scene.recordingTool = recording;
+            const fresh = createTemporaryObject(freshControlsFactory, root);
+            verify(!!fresh, "Component exists");
+            verify(findChild(fresh, "timerStartToggle").visible);
+            verify(findChild(fresh, "screenRecordingToggle").visible);
+            compare(findChild(fresh, "timerPause"), null);
+            compare(findChild(fresh, "recordingHistoryChoice"), null);
+            verify(countdown.start(3));
+            const pause = findChild(fresh, "timerPause");
+            verify(!!pause, "Object exists");
+            verify(fresh.focusControl("timerCurrent"));
+            verify(pause.activeFocus);
+            countdown.cancel();
+            verify(!pause.visible);
+            verify(countdown.start(2));
+            compare(findChild(fresh, "timerPause"), pause);
+            recording.recentRecordings = [{path: "/tmp/Recordings/marshmallow-native-20261207-123456-" + "a".repeat(32) + ".mp4", savedAt: Date.now()}];
+            verify(findChild(fresh, "recordingHistoryChoice").visible);
+            recording.recentRecordings = [];
+            tryVerify(() => findChild(fresh, "recordingHistoryChoice") === null);
+            scene.recordingTool = null;
+        }
         function test_focus_route_builds_and_opens_a_closed_disclosure() {
             scene.standaloneMode = true;
             const fresh = createTemporaryObject(freshControlsFactory, root);
@@ -628,6 +677,9 @@ Item {
             verify(fresh.focusControl("externalStorageRefresh"));
             verify(fresh.infoExpanded);
             verify(findChild(fresh, "externalStorageRefresh").activeFocus);
+            compare(findChild(fresh, "quickHighContrast"), null);
+            compare(findChild(fresh, "focusStart"), null);
+            compare(findChild(fresh, "networkInfoCard"), null);
             verify(!fresh.focusControl("noSuchControl"));
         }
         function test_closed_device_lists_defer_first_construction() {
@@ -1004,16 +1056,21 @@ Item {
             compare(countdown.total, 420);
         }
         function test_flow_keeps_buttons_inside_narrow_sheet() {
+            // Open the lazy options just as a user does. This test must also
+            // work when no earlier case has ever started a countdown.
+            verify(controls.focusControl("focusStart"));
             for (const state of ["idle", "running", "finished"]) {
                 if (state === "running") countdown.startFocus(5);
                 else if (state === "finished") countdown.tick(countdown.endsAt);
-                wait(20);
-                for (const name of ["focusStart", "breakStart", "timerPause", "timerCancel"]) {
+                const actions = state === "idle" ? ["focusStart", "breakStart"]
+                    : state === "running" ? ["timerPause", "timerCancel"] : ["timerCancel", "breakNext"];
+                for (const name of actions) {
+                    tryVerify(() => findChild(controls, name)?.visible === true, 2000, name + " is visible");
                     const item = button(name);
-                    if (!item.visible) continue;
-                    const point = item.mapToItem(controls, 0, 0);
-                    verify(point.x >= 0 && point.x + item.width <= controls.width + 1,
-                           name + " fits the 300px sheet");
+                    tryVerify(() => {
+                        const point = item.mapToItem(controls, 0, 0);
+                        return point.x >= 0 && point.x + item.width <= controls.width + 1;
+                    }, 2000, name + " fits the 300px sheet");
                 }
             }
         }
@@ -1090,6 +1147,30 @@ Item {
             config.desktopWidget = false;
             activate("openTasks");
             compare(scene.page, "tasks");
+        }
+        function test_standalone_media_constructs_only_when_player_is_present() {
+            scene.standaloneMode = true;
+            const fresh = createTemporaryObject(freshControlsFactory, root);
+            verify(!!fresh, "Component exists");
+            const loader = findChild(fresh, "controlMediaLoader");
+            verify(!!loader, "Object exists");
+            compare(loader.item, null);
+            try {
+                for (const playing of [false, true]) {
+                    Mpris.players.values = [{dbusName: "org.mpris.MediaPlayer2.test", identity: "Test",
+                        isPlaying: playing, playbackState: playing ? MprisPlaybackState.Playing : MprisPlaybackState.Paused,
+                        canTogglePlaying: true, canGoNext: false, canGoPrevious: false, positionSupported: false}];
+                    verify(!!loader.item && loader.visible);
+                    compare(loader.item.media, sharedMedia);
+                    compare(loader.item.player.dbusName, "org.mpris.MediaPlayer2.test");
+                    Mpris.players.values = [];
+                    compare(loader.item, null);
+                }
+            } finally {
+                Mpris.players.values = [];
+            }
+            compare(loader.item, null);
+            verify(!loader.visible);
         }
         function test_media_card_receives_the_screens_selected_player_state() {
             const loader = findChild(controls, "controlMediaLoader");
@@ -2525,6 +2606,30 @@ Item {
             tryCompare(scene, "actions", [{action:"session",value:"logout"}]);
             verify(!controls.logoutConfirmation);
         }
+        function test_closed_confirmation_and_unavailable_idle_controls_wait_for_use() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "logout", "suspend"];
+            const fresh = createTemporaryObject(freshControlsFactory, root);
+            verify(!!fresh, "Component exists");
+            compare(findChild(fresh, "cancelStandaloneLogout"), null);
+            compare(findChild(fresh, "keepAwake-15"), null);
+            scene.idleInhibit = idleLease;
+            verify(fresh.focusControl("keepAwakeCurrent"));
+            verify(findChild(fresh, "keepAwake-15").activeFocus);
+            const logout = findChild(fresh, "session_logout");
+            verify(!!logout, "Object exists");
+            fresh.openSessionConfirmation("logout", true, logout);
+            const cancel = findChild(fresh, "cancelStandaloneLogout");
+            verify(!!cancel, "Object exists");
+            verify(cancel.activeFocus);
+            keyClick(Qt.Key_Space);
+            tryCompare(logout, "activeFocus", true);
+            verify(!cancel.enabled);
+            fresh.openSessionConfirmation("suspend", true, findChild(fresh, "session_suspend"));
+            compare(findChild(fresh, "cancelStandaloneSuspend"), cancel);
+            verify(cancel.activeFocus);
+            compare(scene.actions.length, 0);
+        }
         function test_session_confirmations_take_keyboard_focus() {
             scene.standaloneMode = true;
             scene.sessionActions = ["logout", "suspend"];
@@ -2745,14 +2850,14 @@ Item {
             controls.width = 240;
             controls.height = 320;
             const request = findChild(controls, "storageRequest");
-            const refresh = findChild(controls, "homeStorageRefresh");
-            const capacity = findChild(controls, "homeStorageCapacity");
-            const message = findChild(controls, "homeStorageMessage");
             verify(findChild(controls, "deviceInfoToggle").visible);
-            verify(!refresh.visible);
+            verify(!findChild(controls, "homeStorageRefresh")?.visible);
             verify(!request.running);
             activate("deviceInfoToggle");
-            verify(refresh.visible);
+            tryVerify(() => findChild(controls, "homeStorageRefresh")?.visible === true);
+            const refresh = button("homeStorageRefresh");
+            const capacity = findChild(controls, "homeStorageCapacity");
+            const message = findChild(controls, "homeStorageMessage");
             verify(!request.running, "opening the section does not probe");
             activate("homeStorageRefresh");
             verify(request.running);
@@ -2875,10 +2980,11 @@ Item {
             controls.width = 260;
             controls.height = 380;
             const request = findChild(controls,"storageBreakdownRequest");
-            const button = findChild(controls,"homeStorageBreakdownRefresh");
             verify(!request.running);
             activate("deviceInfoToggle");
             verify(!request.running);
+            const button = findChild(controls,"homeStorageBreakdownRefresh");
+            verify(button !== null && button.visible);
             verify(button.width >= 48 && button.height >= 48);
             activate("homeStorageBreakdownRefresh");
             compare(findChild(request,"bridgeWorker").command.slice(-1),["storage-breakdown"]);
@@ -2928,12 +3034,12 @@ Item {
             controls.width = 240;
             controls.height = 320;
             const request = findChild(controls,"externalStorageRequest");
-            const refresh = findChild(controls,"externalStorageRefresh");
             verify(findChild(controls,"deviceInfoToggle").visible);
-            verify(!refresh.visible);
+            verify(!findChild(controls,"externalStorageRefresh")?.visible);
             verify(!request.running);
             activate("deviceInfoToggle");
-            verify(refresh.visible);
+            tryVerify(() => findChild(controls,"externalStorageRefresh")?.visible === true);
+            const refresh = button("externalStorageRefresh");
             verify(!request.running);
             activate("externalStorageRefresh");
             compare(findChild(request,"bridgeWorker").command.slice(-1),["external-storage"]);
@@ -3939,6 +4045,8 @@ Item {
             return grid.children.filter(item => item.visible && item.objectName !== "" && item.symbol !== undefined);
         }
         function test_three_short_tiers_with_six_primary_tiles_and_distinct_icons() {
+            // Check hidden controls as well as visible ones, even in isolation.
+            controls.buildDisclosures();
             scene.notify = {count: 0};
             scene.pairingVerified = true;
             scene.device = {wifi: {enabled: true, name: "우리 집"}, sound: {value: 40, muted: false}};
@@ -4464,6 +4572,25 @@ Item {
                 const calendar = findChild(controls, "controlCalendar").parent;
                 compare(calendar.radius, Math.min(roundness, calendar.height / 2), "calendar at " + roundness);
             }
+        }
+        function test_control_and_panel_radii_follow_independent_overrides() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "logout"];
+            scene.device = {wifi: {enabled: true}, sound: {value: 42, muted: false}};
+            config.applyOptions(config.normalized({animationsEnabled: false, surfaceRoundness: 8}));
+            compare(button("deviceInfoToggle").curve, 8);
+            compare(button("editShortcuts").curve, 8);
+            compare(button("wifiSettings").curve, 12);
+            compare(button("muteToggle").background.radius, 8);
+            config.applyOptions(config.normalized({animationsEnabled: false, surfaceRoundness: 24,
+                surfaceRadii: {panel: 19, control: 10, dock: -1, widget: -1}}));
+            verify(waitForPolish(controls.Window.window));
+            compare(button("editShortcuts").curve, 10);
+            compare(button("wifiToggle").background.radius, 10);
+            compare(findChild(controls, "sessionFooter").radius, 19);
+            compare(findChild(controls, "sessionConfirmBar").radius, 19);
+            compare(findChild(controls, "timerCard").radius, 19);
+            compare(button("session_lock").curve, 24);
         }
         function test_toggle_focus_ring_survives_motion_changes_and_keyboard_activation() {
             config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12,

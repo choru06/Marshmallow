@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Templates as T
 import QtQuick.Layouts
 import Quickshell
 import "app-icons" as Artwork
@@ -11,6 +12,8 @@ import "SemanticKeys.js" as SemanticKeys
 import "LauncherShelf.js" as Shelf
 import "DockEntries.js" as DockIdentity
 import "launcher-catalog" as Catalog
+import "ThemeCatalog.js" as ThemeCatalog
+import "motion.js" as Motion
 import "FavoriteFolderLogic.js" as Folders
 import "ScopedFileSearch.js" as Scoped
 import "RecentFileView.js" as FileView
@@ -22,6 +25,7 @@ ColumnLayout {
     id: library
     required property var stateModel
     readonly property var theme: stateModel.theme
+    readonly property real controlCurve: ThemeCatalog.controlRadius(theme)
     property bool motionReady: false
     readonly property bool enteringSpatial: launcherMotion.spatial
         && (launcherMotion.entryX !== 0 || launcherMotion.entryY !== 0 || launcherMotion.entryScale !== 1)
@@ -147,6 +151,7 @@ ColumnLayout {
     readonly property bool favoritesAvailable: typeof stateModel.openFavoriteFolder === "function"
     readonly property var searchContext: {
         if (searchScope !== "") return {scope: searchScope, query: searchScope === "folder" ? search.text : search.text.trim()};
+        if (!search.text.length) return {scope: "", query: ""};
         // Typed prefixes and commands from other shell surfaces remain valid.
         const candidates = [
             ["settings", Logic.settingQuery(search.text)],
@@ -1064,7 +1069,7 @@ ColumnLayout {
         else if (showingRecents) recentScroll.focusAt(0);
         else if (grid.count > 0) focusEntry(0);
         else if (settingRows.length > 0) focusSettingRow(0);
-        else if (noResults) clearSearchButton.forceActiveFocus(Qt.TabFocusReason);
+        else if (noResults && emptyResults.item) emptyResults.item.focusFirstAction();
     }
     function focusSettingRow(index) {
         cancelGridFocus();
@@ -1276,6 +1281,125 @@ ColumnLayout {
         color: library.theme.berry
         Accessible.ignored: true
     }
+    // These faces are always clear at rest. Their material is the serving
+    // plate, so they never need a canvas, shadow or opaque control rims.
+    // Keep PointerPull on the fixed hit target even before the first press.
+    component TileFace: Rectangle {
+        id: face
+        required property T.Button control
+        property bool selected: false
+        property real curve: library.theme.radius
+        readonly property bool held: control.down || pull.tracking
+        readonly property bool painting: visible && enabled && Window.visibility !== Window.Hidden
+            && Window.visibility !== Window.Minimized
+        readonly property alias motion: pull.controlMotion
+        readonly property alias motionSignature: pull.motionSignature
+        readonly property bool spatial: painting && motion.spatial
+        readonly property color foreground: selected && !held && !control.visualFocus ? library.theme.berry : library.theme.ink
+        readonly property color fill: held || control.visualFocus ? library.theme.pressed
+            : selected ? library.theme.tint : control.hovered ? library.theme.hover : "transparent"
+        radius: Math.max(0, Math.min(curve, width / 2, height / 2))
+        color: fill
+        antialiasing: true
+        border.width: library.theme.highContrast ? 2 : 0
+        border.color: library.theme.stroke || library.theme.berry
+        PointerPull {
+            id: pull
+            objectName: "pressPointerPull"
+            control: face.control
+            theme: library.theme
+            pressed: face.control.down
+        }
+        property bool snapping: false
+        function settle() {
+            if (!pull || !ripple) return;
+            ripple.stop();
+            snapping = true;
+            pressure = Qt.binding(() => face.spatial && face.held ? 1 : 0);
+            hover = Qt.binding(() => face.spatial && face.control.hovered && !face.held ? 1 : 0);
+            color = Qt.binding(() => face.fill);
+            snapping = false;
+        }
+        onMotionSignatureChanged: settle()
+        onPaintingChanged: if (!painting) settle()
+        property real pressure: spatial && held ? 1 : 0
+        property real hover: spatial && control.hovered && !held ? 1 : 0
+        Behavior on color {
+            enabled: face.painting && face.motion.enabled && !face.snapping
+            ColorAnimation { duration: face.held ? face.motion.times.press : face.motion.times.fade }
+        }
+        Behavior on pressure {
+            enabled: face.spatial && !face.snapping
+            NumberAnimation {
+                duration: face.held ? face.motion.times.press : face.motion.times.release
+                easing.bezierCurve: face.motion.bezierCurve(face.held ? "press" : "release")
+            }
+        }
+        Behavior on hover {
+            enabled: face.spatial && !face.snapping
+            NumberAnimation {
+                duration: face.control.hovered ? face.motion.times.press : face.motion.times.release
+                easing.bezierCurve: face.motion.bezierCurve(face.control.hovered ? "press" : "release")
+            }
+        }
+        readonly property var pose: spatial && !pull.suppressed && (pressure !== 0 || hover !== 0)
+            ? Motion.pressResponsePose(library.theme.pressResponse, motion.stretch, pressure, hover) : null
+        readonly property real responseRotation: pose ? pose.rotation : 0
+        readonly property real depth: pose ? pressure * motion.pressDepth + pose.lift : 0
+        readonly property real limit: depth || pull.activeMotion
+            ? 6 / Math.max(6, Math.hypot(pull.offset.x, depth + pull.offset.y)) : 1
+        readonly property real contentOffsetX: spatial ? pull.offset.x * limit : 0
+        readonly property real contentOffset: spatial ? (depth + pull.offset.y) * limit : 0
+        transform: [
+            Translate { x: face.contentOffsetX; y: face.contentOffset },
+            Scale {
+                origin.x: face.width / 2; origin.y: face.height / 2
+                xScale: face.pose ? face.pose.scaleX : 1
+                yScale: face.pose ? face.pose.scaleY : 1
+            },
+            Rotation { origin.x: face.width / 2; origin.y: face.height / 2; angle: face.responseRotation }
+        ]
+        readonly property bool rippleAllowed: spatial && !pull.suppressed && motion.resolved.pressRipple > 0
+            && !library.theme.highContrast && !library.theme.reduceTransparency
+            && (library.theme.effectiveGraphicsQuality || library.theme.graphicsQuality) !== "simple"
+        readonly property bool rippleRunning: ripple.running
+        property real phase: 1
+        onHeldChanged: if (held && rippleAllowed) ripple.restart()
+        onRippleAllowedChanged: if (!rippleAllowed && ripple) ripple.stop()
+        NumberAnimation {
+            id: ripple
+            target: face; property: "phase"; from: 0; to: 1
+            duration: Math.max(1, face.motion.times.release)
+        }
+        Loader {
+            active: face.rippleRunning
+            sourceComponent: Rectangle {
+                objectName: "pressRippleRing"
+                readonly property var envelope: Motion.rippleEnvelope(face.width, face.height, face.radius,
+                    pull.contactPosition.x, pull.contactPosition.y)
+                readonly property var wave: Motion.rippleFromEnvelope(envelope, face.phase, face.motion.resolved.pressRipple)
+                x: wave.x - radius
+                y: wave.y - radius
+                width: 2 * wave.radius
+                height: width
+                radius: width / 2
+                color: "transparent"
+                border.width: Math.min(2, radius)
+                border.color: library.theme.pressRippleColor || face.foreground
+                opacity: wave.opacity
+            }
+        }
+        Rectangle {
+            objectName: "pressFocusRing"
+            visible: face.control.visualFocus
+            anchors.fill: parent
+            anchors.margins: -3
+            radius: face.radius + 3
+            color: "transparent"
+            border.width: library.theme.highContrast ? 3 : 2
+            border.color: library.theme.berry
+        }
+    }
     component EnterRing: Rectangle {
         objectName: "enterRing"
         anchors.fill: parent
@@ -1296,7 +1420,7 @@ ColumnLayout {
         Layout.preferredHeight: 14
         Accessible.ignored: true
     }
-    component ResultRow: Button {
+    component ResultRow: T.Button {
         id: act
         required property var modelData
         required property int index
@@ -1318,7 +1442,7 @@ ColumnLayout {
             hovered: act.hovered
             selected: act.enterTarget
             keyboardFocus: act.visualFocus
-            curve: 20
+            curve: library.controlCurve
             EnterRing { visible: act.enterTarget }
         }
         contentItem: RowLayout {
@@ -1390,7 +1514,7 @@ ColumnLayout {
         font.variableAxes: library.theme.fontAxes(Font.Normal)
         font.pixelSize: library.theme.typeScale.control
         background: Rectangle {
-            radius: 12
+            radius: Math.max(0, appMenu.background.radius - appMenu.padding)
             color: actionItem.down || actionItem.highlighted ? library.theme.pressed : "transparent"
         }
         contentItem: Text {
@@ -1424,11 +1548,11 @@ ColumnLayout {
         function rest() { menuPose.settle(); }
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         background: Rectangle {
-            radius: 20
+            radius: library.theme.radius
             color: library.theme.paper
             border.width: 1
             border.color: library.theme.stroke
-            SurfaceShadow { anchors.fill: parent; z: -1; dark: library.theme.isDark; cornerRadius: 20 }
+            SurfaceShadow { anchors.fill: parent; z: -1; dark: library.theme.isDark; cornerRadius: parent.radius }
         }
         // Hold the native popup through the shared finite exit. The
         // controller settles immediately on a recipe/accessibility change.
@@ -1711,7 +1835,6 @@ ColumnLayout {
                     Accessible.checkable: true
                     Accessible.checked: accent
                     plain: true
-                    curve: height / 2
                     onActiveFocusChanged: if (activeFocus) filterStrip.reveal(this)
                     Keys.onUpPressed: search.forceActiveFocus(Qt.TabFocusReason)
                     Keys.onDownPressed: library.focusResult(0)
@@ -1751,7 +1874,7 @@ ColumnLayout {
             hovered: sum.hovered
             selected: library.showEnterTarget && library.enterTarget === "answer"
             keyboardFocus: sum.visualFocus
-            curve: 24
+            curve: library.controlCurve
             EnterRing { visible: sumFace.selected }
         }
         contentItem: RowLayout {
@@ -1822,13 +1945,16 @@ ColumnLayout {
         font.pixelSize: library.theme.typeScale.caption
         Accessible.role: Accessible.StaticText
     }
-    TouchButton {
-        objectName: "launcherRecentRetry"
-        theme: library.theme
+    Loader {
         Layout.fillWidth: true
-        visible: library.recentSearching && library.recentFailed && !library.recentSearchBusy
-        text: "다시 검색"
-        onClicked: library.resetRecentSearch()
+        active: library.recentSearching && library.recentFailed && !library.recentSearchBusy
+        visible: active
+        sourceComponent: TouchButton {
+            objectName: "launcherRecentRetry"
+            theme: library.theme
+            text: "다시 검색"
+            onClicked: library.resetRecentSearch()
+        }
     }
     ToolLabel {
         objectName: "launcherScopedStatus"
@@ -1841,13 +1967,16 @@ ColumnLayout {
             : "등록한 폴더 안에서만 검색합니다. 검색어 입력 후 Enter를 누르세요. 파일은 포함 폴더로 엽니다. 작업 버튼으로 경로 복사나 미리보기를 선택하세요.")
         Accessible.role: Accessible.StaticText
     }
-    TouchButton {
-        objectName: "launcherScopedRetry"
-        theme: library.theme
+    Loader {
         Layout.fillWidth: true
-        visible: library.scopedSearching && library.scopedRows.length > 0 && !library.scopedBusy
-        text: "다시 검색"
-        onClicked: library.startScopedSearch(library.scopedGeneration, library.scopedQuery)
+        active: library.scopedSearching && library.scopedRows.length > 0 && !library.scopedBusy
+        visible: active
+        sourceComponent: TouchButton {
+            objectName: "launcherScopedRetry"
+            theme: library.theme
+            text: "다시 검색"
+            onClicked: library.startScopedSearch(library.scopedGeneration, library.scopedQuery)
+        }
     }
     // Browsing settings, file places or recent files can list more rows than fit.
     Flickable {
@@ -1884,7 +2013,7 @@ ColumnLayout {
                     required property int index
                     property alias primary: actionRow
                     readonly property var scopedRow: modelData.scopedRow ?? null
-                    readonly property bool expanded: Scoped.sameTarget(library.scopedActionRow, scopedRow)
+                    readonly property bool expanded: !!scopedRow && Scoped.sameTarget(library.scopedActionRow, scopedRow)
                     Layout.fillWidth: true
                     spacing: 4
                     function revealControl(control) {
@@ -1909,15 +2038,19 @@ ColumnLayout {
                             Keys.onUpPressed: library.focusResult(library.resultRows().indexOf(actionRow) - 1)
                             Keys.onDownPressed: library.focusResult(library.resultRows().indexOf(actionRow) + 1)
                             Keys.onRightPressed: event => {
-                                if (quickToggle.visible) quickToggle.forceActiveFocus(Qt.TabFocusReason);
+                                if (quickToggle.item) quickToggle.item.forceActiveFocus(Qt.TabFocusReason);
                                 else event.accepted = false;
                             }
                             onActiveFocusChanged: if (activeFocus) actionItem.revealControl(actionRow)
                         }
-                        TouchButton {
+                        Loader {
                             id: quickToggle
+                            active: !!actionItem.scopedRow
+                            visible: active
+                            Layout.minimumWidth: Design.touchTarget
+                            Layout.minimumHeight: Design.touchTarget
+                            sourceComponent: TouchButton {
                             objectName: "launcherScopedActions-" + actionItem.index
-                            visible: !!actionItem.scopedRow
                             theme: library.theme
                             text: actionItem.expanded ? "닫기" : "작업"
                             label: actionItem.scopedRow ? actionItem.modelData.label + " " + text : text
@@ -1934,13 +2067,16 @@ ColumnLayout {
                                 if (actionItem.expanded) library.closeScopedActions();
                                 else event.accepted = false;
                             }
-                            onActiveFocusChanged: if (activeFocus) actionItem.revealControl(quickToggle)
+                            onActiveFocusChanged: if (activeFocus) actionItem.revealControl(this)
+                            }
                         }
                     }
-                    ColumnLayout {
-                        id: quickPanel
+                    Loader {
                         Layout.fillWidth: true
-                        visible: actionItem.expanded
+                        active: actionItem.expanded
+                        visible: active
+                        sourceComponent: ColumnLayout {
+                        id: quickPanel
                         spacing: 4
                         readonly property var preview: actionItem.expanded ? library.scopedPreview : null
                         ToolLabel {
@@ -1975,8 +2111,8 @@ ColumnLayout {
                                         library.runScopedQuick(modelData.kind,chosen.row,chosen.epoch);
                                     }
                                     Keys.onEscapePressed: {
+                                        if (quickToggle.item) quickToggle.item.forceActiveFocus(Qt.TabFocusReason);
                                         library.closeScopedActions();
-                                        quickToggle.forceActiveFocus(Qt.TabFocusReason);
                                     }
                                     onActiveFocusChanged: if (activeFocus) actionItem.revealControl(quickAction)
                                 }
@@ -2026,6 +2162,7 @@ ColumnLayout {
                             text: "미리보기를 표시하지 못했습니다. 포함 폴더에서 확인하세요."
                             Accessible.role: Accessible.AlertMessage
                         }
+                        }
                     }
                 }
             }
@@ -2041,7 +2178,8 @@ ColumnLayout {
         glassEdge: library.showingRecents
         preserveContentColor: !library.showingRecents
         color: library.showingRecents ? library.theme.card : "transparent"
-        radius: Design.spacing[4]
+        id: recentTray
+        radius: library.theme.radius
         ColumnLayout {
             id: recentContent
             anchors.left: parent.left
@@ -2123,7 +2261,7 @@ ColumnLayout {
                     Repeater {
                         id: recentButtons
                         model: library.recents
-                        Button {
+                        T.Button {
                             id: recent
                             required property var modelData
                             required property int index
@@ -2155,14 +2293,10 @@ ColumnLayout {
                                 recentScroll.lastFocused = index;
                                 recentScroll.reveal(recent);
                             }
-                            background: PressSurface {
+                            background: TileFace {
                                 id: recentFace
-                                theme: library.theme
-                                pressed: recent.down
-                                hovered: recent.hovered
-                                keyboardFocus: recent.visualFocus
-                                baseColor: "transparent"
-                                curve: 12
+                                control: recent
+                                curve: Math.max(0, recentTray.radius - recentScroll.gutter - Design.spacing[0])
                             }
                             contentItem: Item {
                                 transform: Translate { x: recentFace.contentOffsetX; y: recentFace.contentOffset }
@@ -2308,6 +2442,8 @@ ColumnLayout {
             cellWidth: Math.floor(width / columns)
             readonly property int remainder: Math.round(width - columns * cellWidth)
             cellHeight: Math.max(136, 100 + library.nameHeight)
+            // Keep one extra row ready for a flick regardless of Qt's platform default.
+            cacheBuffer: cellHeight
             function pageIndex(index, direction) {
                 const column = index % columns;
                 const rows = Math.max(1, Math.floor(height / cellHeight));
@@ -2375,7 +2511,7 @@ ColumnLayout {
                         }
                     }
                 }
-                Button {
+                T.Button {
                     id: tile
                     objectName: "appTile-" + cell.index
                     readonly property bool enterTarget: library.showEnterTarget && library.enterTarget === "app" && cell.index === 0
@@ -2438,15 +2574,10 @@ ColumnLayout {
                         acceptedButtons: Qt.RightButton
                         onTapped: library.openAppMenu(cell.modelData, tile, false)
                     }
-                    background: PressSurface {
+                    background: TileFace {
                         id: tileSurface
-                        theme: library.theme
-                        pressed: tile.down
-                        hovered: tile.hovered
+                        control: tile
                         selected: tile.enterTarget
-                        keyboardFocus: tile.visualFocus
-                        baseColor: "transparent"
-                        curve: 20
                         EnterRing { visible: tile.enterTarget }
                     }
                     contentItem: Item {
@@ -2498,13 +2629,16 @@ ColumnLayout {
                             height: 22
                             radius: 11
                             color: library.theme.berry
-                            ShellGlyph {
+                            Loader {
                                 anchors.centerIn: parent
                                 width: 14
                                 height: 14
-                                theme: library.theme
-                                tone: library.theme.paper
-                                source: Qt.resolvedUrl("icons/pin.svg")
+                                active: visible
+                                sourceComponent: ShellGlyph {
+                                    theme: library.theme
+                                    tone: library.theme.paper
+                                    source: Qt.resolvedUrl("icons/pin.svg")
+                                }
                             }
                         }
                         Image {
@@ -2544,7 +2678,7 @@ ColumnLayout {
                             color: tileSurface.foreground
                         }
                     }
-                    Button {
+                    T.Button {
                         id: options
                         objectName: "appOptions-" + cell.index
                         anchors.right: parent.right
@@ -2556,12 +2690,8 @@ ColumnLayout {
                         Accessible.name: (cell.modelData ? cell.modelData.name : "앱") + " 메뉴"
                         onPressed: library.settleAppearances()
                         onClicked: library.openAppMenu(cell.modelData, options, options.visualFocus)
-                        background: PressSurface {
-                            theme: library.theme
-                            pressed: options.down
-                            hovered: options.hovered
-                            keyboardFocus: options.visualFocus
-                            baseColor: "transparent"
+                        background: TileFace {
+                            control: options
                             curve: 24
                         }
                         contentItem: Text {
@@ -2577,11 +2707,20 @@ ColumnLayout {
                 }
             }
         }
-        Flickable {
-            id: emptyScroll
+        Loader {
+            id: emptyResults
             anchors.fill: parent
             visible: library.noResults
             z: 2
+            // Keep the same recovery controls across edits once a miss occurs.
+            active: false
+            onVisibleChanged: if (visible) active = true
+            sourceComponent: EmptyResults {}
+        }
+    }
+    component EmptyResults: Flickable {
+            id: emptyScroll
+            function focusFirstAction() { clearSearchButton.forceActiveFocus(Qt.TabFocusReason); }
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
@@ -2675,7 +2814,6 @@ ColumnLayout {
                     }
                 }
             }
-        }
     }
     ColumnLayout {
         objectName: "settingSuggestions"

@@ -66,6 +66,9 @@ Item {
         }
         function test_mix_samples_load_once_on_first_visit() {
             compare(studio.mode, "recipes");
+            compare(findChild(studio, "customAccentField"), null);
+            compare(findChild(studio, "themeColorMode"), null);
+            compare(findChild(studio, "shadowStrengthSlider"), null);
             compare(findChild(studio, "materialSample_milk"), null);
             compare(findChild(studio, "decorationSample"), null);
             compare(findChild(studio, "effect_prism"), null);
@@ -76,11 +79,70 @@ Item {
             verify(!!milk && !!decoration);
             verify(!!findChild(studio, "effect_prism"));
             verify(!!findChild(studio, "surfaceMaterial_panel"));
+            compare(findChild(studio, "roleOpticsRole"), null);
+            compare(findChild(studio, "themeLightColorPreview"), null);
+            const field = control("customAccentField");
+            compare(field.text, config.customAccent);
+            field.text = "#123abc";
             studio.mode = "recipes";
             studio.mode = "mix";
+            compare(control("customAccentField").text, "#123abc");
             compare(findChild(studio, "materialSample_milk"), milk);
             compare(findChild(studio, "decorationSample"), decoration);
             compare(store.writeCount, 0);
+        }
+        function test_gallery_builds_materials_at_the_viewport_without_reflow() {
+            const viewport = workspace.viewport;
+            viewport.height = 320;
+            const last = control("themeRecipe_cocoa-marshmallow");
+            const preview = control("recipeSpecimen_cocoa-marshmallow");
+            tryVerify(() => last.mapToItem(viewport, 0, 0).y > viewport.height);
+            verify(!!findChild(control("liveThemePreview"), "previewPanel"));
+            compare(findChild(preview, "previewPanel"), null);
+            const height = workspace.appearance.implicitHeight;
+            last.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => last.mapToItem(viewport, 0, last.height).y <= viewport.height + 1);
+            verify(!!findChild(preview, "previewPanel"));
+            verify(!!findChild(preview, "previewDock"));
+            compare(workspace.appearance.implicitHeight, height);
+            viewport.scrollToTop();
+            tryCompare(viewport.flickable, "contentY", viewport.flickable.originY);
+            tryVerify(() => !findChild(preview, "previewPanel"));
+            viewport.flickable.contentY = last.mapToItem(viewport.flickable.contentItem, 0, 0).y - 40;
+            verify(!!findChild(preview, "previewPanel"));
+            compare(workspace.appearance.implicitHeight, height);
+            compare(store.writeCount, 0);
+        }
+        function test_optional_sections_start_empty_and_follow_selection() {
+            compare(findChild(workspace.appearance, "settingsRecovery").item, null);
+            compare(findChild(studio, "themeDraftBoard"), null);
+            compare(findChild(studio, "recipeMaterialTarget_dock"), null);
+            activate("recipeScope_material");
+            verify(control("recipeMaterialTarget_dock").visible);
+            activate("themeDraftStart");
+            tryCompare(control("themeDraftDiscard"), "activeFocus", true);
+            activate("themeDraftDiscard");
+            tryCompare(control("themeDraftStart"), "activeFocus", true);
+            compare(store.writeCount, 0);
+        }
+        function test_controls_and_inset_tiles_follow_custom_roundness() {
+            config.applyOptions(config.normalized({surfaceRoundness: 22,
+                surfaceRadii: {control: 9}, animationsEnabled: false}));
+            compare(control("themeDraftStart").curve, 9);
+            compare(control("recipeScope_material").curve, 9);
+            compare(control("recipeFilter_all").background.radius, 9);
+            compare(control("themeRecipe_custard-pudding").background.radius, 22);
+            const tabs = control("customizationSections");
+            compare(tabs.background.radius, 22);
+            compare(tabs.itemAt(0).background.radius, 18);
+            studio.mode = "mix";
+            compare(control("themeColorMode").itemAt(0).background.radius, 18);
+            tryCompare(control("material_milk").background, "radius", 22);
+            compare(control("materialSample_milk").radius, 10);
+            compare(control("effect_prism").background.radius, 22);
+            compare(control("effect_prism").sampleRadius, 14);
+            compare(control("toggleRoleOptics").curve, 9);
+            compare(control("surfaceMaterial_panel").background.radius, 9);
         }
         function cleanup() {
             // The separately captured specimens reference workspace's Config.

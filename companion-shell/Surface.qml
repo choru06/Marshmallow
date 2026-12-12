@@ -160,7 +160,7 @@ FocusScope {
     readonly property int inset: width < 560 ? 8 : 12
     readonly property int pad: full ? (width < 580 ? 16 : 40) : width < 560 ? 16 : 20
     readonly property rect panelBounds: Qt.rect(panel.x, panel.y, panel.width, panel.height)
-    // A sheet holds 16–20px cards at a 20px inset, so its own corner is larger.
+    // Keep the sheet concentric with its cards across compact and wide insets.
     readonly property real panelRadius: panel.radius
     readonly property int shadowPadding: panelShadow.item ? panelShadow.item.padding : 0
     // The window sheet's second step names what it does.
@@ -785,7 +785,7 @@ FocusScope {
                 : Math.round((view.width - layoutWidth) / 2))
         readonly property real targetY: view.full ? 0 : view.fromTop ? view.inset : view.height - layoutHeight - view.inset
         readonly property real targetRadius: view.full ? 0 : Math.min(Catalog.roleRadius(view.theme,"panel",
-            view.theme.surfaceRoundness !== undefined ? view.theme.surfaceRoundness : 16) + 12, layoutWidth / 2, layoutHeight / 2)
+            view.theme.surfaceRoundness ?? view.theme.radius ?? 16) + view.pad, layoutWidth / 2, layoutHeight / 2)
         readonly property var chipPose: Motion.sharedElementPose(view.sharedSourceRect,
             Qt.rect(targetX, targetY, layoutWidth, layoutHeight), view.sharedSourceRadius, targetRadius, view.chipProgress, 1)
         x: (view.chipMorph ? chipPose.x : targetX + view.motionOffsetX) + view.paintedDragX

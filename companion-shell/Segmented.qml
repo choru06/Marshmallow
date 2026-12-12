@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "design.js" as Design
+import "ThemeCatalog.js" as Catalog
 import "SegmentGeometry.js" as Geometry
 import "SemanticKeys.js" as SemanticKeys
 
@@ -79,8 +80,11 @@ Rectangle {
     implicitWidth: Math.max(1, options.length) * Design.touchTarget
     Layout.minimumHeight: Design.touchTarget
     Layout.minimumWidth: implicitWidth
-    // Concentric: 12px track, 9px thumb (3px visual gap), never a sausage pill.
-    radius: Math.min(12, height / 2)
+    // One curve for every slot. SegmentGeometry also uses the 4px inset.
+    radius: Math.max(0, Math.min(Catalog.controlRadius(theme), width / 2, height / 2))
+    readonly property real slotRadius: Math.min(radius, slot / 2)
+    readonly property real faceRadius: Math.max(0, slotRadius - 4)
+    readonly property real focusRadius: Math.max(0, slotRadius - 1)
     color: theme.card
     border.width: 1
     border.color: Qt.rgba(theme.ink.r, theme.ink.g, theme.ink.b, theme.isDark ? 0.14 : 0.08)
@@ -221,7 +225,7 @@ Rectangle {
         y: 4
         width: Math.max(0, track.slot - 8)
         height: Math.max(0, track.height - 8)
-        radius: Math.min(9, height / 2)
+        radius: track.faceRadius
         // Raised frosted-glass thumb: a lighter pastel in light themes.
         color: track.theme.isDark ? track.theme.tint
             : Qt.rgba(track.theme.tint.r + (1 - track.theme.tint.r) * 0.35,
@@ -292,7 +296,7 @@ Rectangle {
                 readonly property bool strongPress: on && (pressed || down || pull.tracking) && !!track.theme.pressedStrong
                 function snapColor() { face.color = Qt.binding(() => face.targetColor); }
                 PointerPull { id: pull; objectName: "segmentPointerPull"; control: option; theme: track.theme; pressed: option.pressed || option.down }
-                width: track.width / Math.max(1, track.options.length)
+                width: track.slot
                 height: track.height
                 // The group is one tab stop. Arrow keys move both focus and choice.
                 focusPolicy: on || activeFocus || (track.chosenIndex < 0 && index === 0) ? Qt.StrongFocus : Qt.ClickFocus
@@ -334,13 +338,13 @@ Rectangle {
                 }
                 Keys.onReleased: event => SemanticKeys.buttonRelease(event)
                 background: Item {
+                    transform: Translate { id: contactOffset; x: pull.offset.x; y: pull.offset.y }
                     Rectangle {
                         id: face
                         objectName: "segmentFace"
                         anchors.fill: parent
                         anchors.margins: 4
-                        transform: Translate { x: pull.offset.x; y: pull.offset.y }
-                        radius: Math.min(9, height / 2)
+                        radius: track.faceRadius
                         border.width: track.theme.highContrast ? 2 : 0
                         border.color: track.theme.stroke || track.theme.berry
                         // Idle faces are a clear hover tone, so fades never pass through black.
@@ -357,7 +361,7 @@ Rectangle {
                     // Contract-only marker: the filled thumb already shows the
                     // selection, so the old underscore bar is never painted. The
                     // item keeps its name and visibility for accessibility tests.
-                    Rectangle {
+                    Item {
                         objectName: "segmentSelectionMark_" + option.index
                         visible: option.on && option.width >= 32
                             && !!option.contentItem && option.height - option.contentItem.implicitHeight >= 16
@@ -366,10 +370,7 @@ Rectangle {
                         anchors.bottomMargin: 7
                         width: 12
                         height: 3
-                        radius: 1.5
                         opacity: 0
-                        transform: Translate { x: pull.offset.x; y: pull.offset.y }
-                        color: option.strongPress ? track.theme.paper : track.theme.berry
                         Accessible.ignored: true
                     }
                     Rectangle {
@@ -377,15 +378,14 @@ Rectangle {
                         visible: option.visualFocus
                         anchors.fill: parent
                         anchors.margins: 1
-                        transform: Translate { x: pull.offset.x; y: pull.offset.y }
-                        radius: Math.min(10, height / 2)
+                        radius: track.focusRadius
                         color: "transparent"
                         border.width: track.theme.highContrast ? 3 : 2
                         border.color: track.theme.berry
                     }
                 }
                 contentItem: Text {
-                    transform: Translate { x: pull.offset.x; y: pull.offset.y }
+                    transform: contactOffset
                     text: option.modelData[1]
                     textFormat: Text.PlainText
                     horizontalAlignment: Text.AlignHCenter

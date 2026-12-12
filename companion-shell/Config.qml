@@ -194,16 +194,23 @@ Scope {
     readonly property var motionLauncherProfile: Motion.resolve(config, "launcher")
     readonly property var motionNotificationsProfile: Motion.resolve(config, "notifications")
     readonly property var motionAmbientProfile: Motion.resolve(config, "ambient")
-    function resolveMotionProfile(channel) {
+    readonly property var controlsPlayback: Motion.playback(config, motionControlsProfile)
+    readonly property var dockPlayback: Motion.playback(config, motionDockProfile)
+    readonly property var sheetPlayback: Motion.playback(config, motionSheetProfile)
+    readonly property var launcherPlayback: Motion.playback(config, motionLauncherProfile)
+    readonly property var notificationsPlayback: Motion.playback(config, motionNotificationsProfile)
+    readonly property var ambientPlayback: Motion.playback(config, motionAmbientProfile)
+    function resolveMotionPlayback(channel) {
         switch (Motion.normalizeChannel(channel)) {
-        case "dock": return motionDockProfile;
-        case "sheet": return motionSheetProfile;
-        case "launcher": return motionLauncherProfile;
-        case "notifications": return motionNotificationsProfile;
-        case "ambient": return motionAmbientProfile;
-        default: return motionControlsProfile;
+        case "dock": return dockPlayback;
+        case "sheet": return sheetPlayback;
+        case "launcher": return launcherPlayback;
+        case "notifications": return notificationsPlayback;
+        case "ambient": return ambientPlayback;
+        default: return controlsPlayback;
         }
     }
+    function resolveMotionProfile(channel) { return resolveMotionPlayback(channel).profile; }
     // Includes the brief store reload after a failed write; optionsSaving
     // below keeps its original meaning of "a snapshot awaits the disk".
     readonly property bool savingSettings: pendingOptions !== null || queuedOptions !== null || recoveringStore

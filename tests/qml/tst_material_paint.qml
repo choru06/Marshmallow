@@ -71,6 +71,24 @@ Item {
             finishPaints.clear();
             return surface;
         }
+        function test_only_opted_in_surfaces_create_the_glass_edges() {
+            const face = createTemporaryObject(plainComponent, root);
+            verify(!!face);
+            compare(findChild(face, "surfaceHairline"), null);
+            compare(findChild(face, "surfaceSpecularRim"), null);
+            face.glassEdge = true;
+            const edge = findChild(face, "surfaceHairline");
+            const rim = findChild(face, "surfaceSpecularRim");
+            verify(!!edge && edge.visible && !!rim && rim.visible);
+            compare(edge.radius, face.radius);
+            face.radius = 10;
+            compare(edge.radius, 10);
+            config.highContrast = true;
+            compare(edge.border.width, 2);
+            verify(!rim.visible);
+            face.glassEdge = false;
+            tryVerify(() => !findChild(face, "surfaceHairline"));
+        }
         function test_role_optical_channels_are_live_and_do_not_change_other_roles() {
             const panel = createTemporaryObject(plainComponent, root, {surfaceRole:"panel",materialOverride:"pudding",x:40,y:30});
             const dock = createTemporaryObject(plainComponent, root, {surfaceRole:"dock",materialOverride:"pudding",x:40,y:160});

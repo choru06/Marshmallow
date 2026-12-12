@@ -3,6 +3,7 @@ import QtQuick.Controls
 import "icons/Fluent.js" as Fluent
 import "gesture.js" as Gesture
 import "LevelGeometry.js" as Geometry
+import "ThemeCatalog.js" as Catalog
 
 // A wide draggable level, used for volume and brightness.
 Slider {
@@ -427,14 +428,17 @@ Slider {
     }
 
     background: Rectangle {
-        radius: height / 2
+        // A separate header belongs inside the focus outline, outside the capsule.
+        radius: bar.stackedLabel
+            ? Math.max(0, Math.min(Catalog.controlRadius(bar.theme), width / 2, height / 2))
+            : Math.max(0, Math.min(width, height) / 2)
         color: bar.stackedLabel ? "transparent" : bar.theme.card
         Rectangle {
             visible: bar.stackedLabel
             anchors.bottom: parent.bottom
             width: parent.width
             height: parent.height - bar.headerHeight
-            radius: height / 2
+            radius: Math.max(0, Math.min(width, height) / 2)
             color: bar.theme.card
         }
         Rectangle {
@@ -571,7 +575,7 @@ Slider {
         Rectangle {
             anchors.fill: parent
             anchors.margins: 2
-            radius: height / 2
+            radius: Math.max(0, parent.radius - 2)
             color: "transparent"
             border.width: bar.visualFocus ? 2 : 0
             border.color: bar.theme.berry

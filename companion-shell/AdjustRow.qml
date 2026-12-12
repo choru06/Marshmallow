@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "ThemeCatalog.js" as Catalog
 
 // A named amount inside a Group, set with a thin slider instead of plus and minus buttons.
 Item {
@@ -297,8 +298,9 @@ Item {
             PointerPull { control: slider; theme: row.theme; pressed: slider.pressed; follows: false }
             background: Item {
                 Rectangle {
+                    objectName: row.keyName + "FocusRing"
                     anchors.fill: parent
-                    radius: 12
+                    radius: Math.max(0, Math.min(Catalog.controlRadius(row.theme), width / 2, height / 2))
                     color: "transparent"
                     border.width: slider.visualFocus ? 2 : 0
                     border.color: row.theme.berry

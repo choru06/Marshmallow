@@ -507,6 +507,28 @@ function normalizeChannel(channel) {
     return channels.indexOf(channel) >= 0 ? channel : "controls";
 }
 
+// The profile, scaled clock and invalidation key are one immutable snapshot.
+// Build it once per Config channel. A preview may supply its own duration().
+function playback(theme, profile) {
+    const times = {};
+    for (const role of roles) {
+        const atRest = role === "enter" ? profile.entryX === 0 && profile.entryY === 0 && profile.entryScale === 1
+            : role === "exit" ? profile.exitX === 0 && profile.exitY === 0 && profile.exitScale === 1 : false;
+        const fadeOnly = !profile.spatial || atRest;
+        if (!profile.enabled || (role === "ambient" && !profile.ambient)
+                || ((role === "fade" || fadeOnly) && !profile.fade)) {
+            times[role] = 0;
+            continue;
+        }
+        const raw = fadeOnly ? profile.durations.fade : profile.durations[role] || profile.durations.settle;
+        const scaled = theme && typeof theme.duration === "function" ? theme.duration(raw) : raw / profile.speed;
+        const maximum = profile.reduced ? 120 : fadeOnly || role === "fade" ? 400
+            : role === "ambient" ? 6000 : role === "press" ? 500 : 1600;
+        times[role] = Math.round(bounded(scaled, 0, 0, maximum));
+    }
+    return {profile, times, signature: JSON.stringify([profile, times])};
+}
+
 // Finite, analytic underdamped response, represented as cubic Hermite
 // segments in Qt's BezierSpline format. No frame timer or numerical integrator.
 // The last fifth smoothly removes the residual so both position and velocity

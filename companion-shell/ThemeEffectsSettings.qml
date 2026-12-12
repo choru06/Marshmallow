@@ -55,7 +55,7 @@ ColumnLayout {
                 required property var modelData
                 readonly property bool selected: settings.layers.indexOf(modelData.id) >= 0
                 readonly property bool iridescent: modelData.id === "prism" || modelData.id === "aurora"
-                readonly property real sampleRadius: 8
+                readonly property real sampleRadius: Math.min(24, Math.max(0, background.radius - padding))
                 objectName: "effect_" + modelData.id
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
@@ -74,7 +74,7 @@ ColumnLayout {
                 ToolTip.delay: 700
                 ToolTip.text: modelData.note
                 background: Rectangle {
-                    radius: 12
+                    radius: Math.min(width / 2, height / 2, settings.theme.radius)
                     color: effect.down ? settings.theme.pressed : effect.hovered ? settings.theme.hover : settings.theme.card
                     border.width: effect.selected || effect.visualFocus ? 2 : 1
                     border.color: effect.selected || effect.visualFocus ? settings.theme.berry : settings.theme.stroke
