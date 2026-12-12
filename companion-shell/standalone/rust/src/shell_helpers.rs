@@ -72,7 +72,9 @@ fn collect_exit(child: &mut Child, deadline: Duration, mut clock: impl FnMut() -
 pub(super) fn run_tool(mut command: Command, limit: Duration, max: usize) -> Option<(i32, Vec<u8>)> {
     if limit.is_zero() { return None; }
     let deadline = boottime() + limit;
-    let mut child = command.env("LC_ALL", "C").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    // The C locale, unless the caller set LC_ALL itself (for example C.UTF-8).
+    if command.get_envs().all(|(key, _)| key != "LC_ALL") { command.env("LC_ALL", "C"); }
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let result = collect(&mut child, deadline, max).ok().flatten();
     if result.is_none() {
         let _ = child.kill();
@@ -776,6 +778,7 @@ fn app_overrides(lab: &str, emit: fn(&Value) -> io::Result<()>) -> io::Result<u8
 fn dispatch(args: &[String]) -> Option<Reply<Value>> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     Some(match args[..] {
+        ["apps-store-status" | "flatpak-apps" | "flatpak-permissions", ..] => return super::flatpak::dispatch(&args),
         ["storage"] => storage::home_storage(home()),
         ["storage-breakdown"] => storage::breakdown(home(), storage::MAX_ENTRIES, storage::SCAN_LIMIT),
         ["open-storage-group", kind, name, token] => storage::open_group(home(), kind, name, token),
