@@ -37,8 +37,16 @@ sudo pacman -S --needed python quickshell pyside6 seatd libinput libxkbcommon pi
 
 ```sh
 sudo pacman -S --needed brightnessctl playerctl fcitx5 fcitx5-hangul fcitx5-qt fcitx5-gtk
+sudo pacman -S --needed swaylock swayidle
 sudo pacman -S --needed xwayland-satellite xdg-desktop-portal-wlr xdg-desktop-portal-gtk grim slurp
 ```
+
+일반 로그인은 기본 잠금에 `swaylock`을 사용하고, `swayidle`이 있으면 절전 전과 복귀 후에
+잠금 상태를 확인합니다. 별도의 절전 잠금 서비스가 이미 있다면 로그인 환경에서
+`MARSHMALLOW_SLEEP_GUARD=0`으로 중복 감시를 끌 수 있습니다. 자리 비움 자동 잠금은
+처음에는 꺼져 있으므로 제어 센터에서 시간을 선택하세요. 터치로 암호를 입력하려면
+마시멜로 잠금 화면을 선택한 뒤 잠금이 확인되면 **화면 자판**을 누르세요.
+자체 잠금 화면은 Quickshell의 세션 잠금·PAM 지원이 필요합니다.
 
 ### 다른 배포판
 
@@ -76,6 +84,8 @@ python3 -B laptop.py nested
 - `smoke`는 일회용 홈과 별도 D-Bus에서 가상 모니터 두 대와 실제 셸·데몬·계산기를 실행합니다.
   이 명령에는 PySide6와 dbus-daemon이 필요합니다.
 - `install`은 아래 사용자 전용 폴더에 두 실행 파일, 셸, 앱, 복구 도구를 한 번에 설치합니다.
+  내장 앱은 사용자 앱 메뉴에 등록하며 같은 이름의 기존 항목과 기본 앱 지정은 유지합니다.
+  `check`가 알린 앱별 의존성을 설치해야 해당 앱을 실행할 수 있습니다.
   `~/.config/marshmallow/compositor.toml`과 포털 설정은 없을 때만 만듭니다.
   기존 설정이 있다면 아래 단축키와 다를 수 있습니다.
 - `nested`는 기존 데스크톱 안에 창으로 열며 컴포지터의 자동 시작 목록은 실행하지 않습니다.
