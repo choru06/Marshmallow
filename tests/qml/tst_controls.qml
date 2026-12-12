@@ -3119,7 +3119,7 @@ Item {
             verify(controls.infoExpanded);
             verify(!controls.startupAppsExpanded);
             const dormant = findChild(controls, "startupAppsRequest");
-            verify(!dormant || !dormant.running, "settings focus never loads or changes the list");
+            verify(dormant === null || !dormant.running, "settings focus never loads or changes the list");
             activate("startupAppsToggle");
             const {card, request, worker} = loadedDisclosure("startupAppsCard", "startupAppsRequest");
             tryVerify(() => request.running);
@@ -3161,7 +3161,7 @@ Item {
             verify(controls.focusControl("defaultAppsToggle"));
             verify(!controls.defaultAppsExpanded);
             const dormant = findChild(controls, "defaultAppsRequest");
-            verify(!dormant || !dormant.running, "search focus does not read or change the setting");
+            verify(dormant === null || !dormant.running, "search focus does not read or change the setting");
             activate("defaultAppsToggle");
             const {card, request, worker} = loadedDisclosure("defaultAppsCard", "defaultAppsRequest");
             tryVerify(() => request.running);
@@ -3204,7 +3204,7 @@ Item {
             verify(controls.focusControl("magnifierToggle"));
             verify(!controls.magnifierExpanded);
             const dormant = findChild(controls, "magnifierRequest");
-            verify(!dormant || !dormant.running);
+            verify(dormant === null || !dormant.running);
             activate("magnifierToggle");
             const {card, request, worker} = loadedDisclosure("magnifierCard", "magnifierRequest");
             tryVerify(() => request.running);
@@ -3287,12 +3287,10 @@ Item {
         }
         function test_system_time_localized_search_preserves_exact_zone_and_explicit_apply() {
             scene.standaloneMode = true;
-            const request = findChild(controls,"systemTimeRequest");
-            const card = findChild(controls,"systemTimeCard");
-            const worker = findChild(request,"bridgeWorker");
             const state = {zone:"UTC",canNtp:true,ntp:true,synchronized:true,
                 zones:["UTC","Asia/Seoul","America/New_York","Asia/Tokyo"]};
             activate("systemTimeToggle");
+            const {card, request, worker} = loadedDisclosure("systemTimeCard", "systemTimeRequest");
             tryVerify(() => request.running);
             finishRequest(request,state);
             const field = findChild(controls,"systemTimeZoneSearch");
@@ -3332,15 +3330,15 @@ Item {
             controls.systemTimeExpanded = false;
         }
         function test_system_time_only_writes_on_explicit_apply_and_checks_observed_state() {
-            const request = findChild(controls, "systemTimeRequest");
-            const card = findChild(controls, "systemTimeCard");
-            const worker = findChild(request, "bridgeWorker");
             const state = {zone:"UTC",canNtp:true,ntp:true,synchronized:false,zones:["UTC","Asia/Seoul"]};
             verify(!controls.focusControl("systemTimeToggle"));
             scene.standaloneMode = true;
             verify(controls.focusControl("systemTimeToggle"));
-            verify(!request.running);
+            verify(!controls.systemTimeExpanded);
+            const dormant = findChild(controls, "systemTimeRequest");
+            verify(dormant === null || !dormant.running);
             activate("systemTimeToggle");
+            const {card, request, worker} = loadedDisclosure("systemTimeCard", "systemTimeRequest");
             tryVerify(() => request.running);
             compare(worker.command.slice(-1), ["time-settings"]);
             finishRequest(request, state);
