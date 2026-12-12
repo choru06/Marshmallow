@@ -118,3 +118,36 @@ jobs:
       - run: rustup toolchain install 1.80.1 --profile minimal
       - run: cargo +1.80.1 build --locked --manifest-path compositor/Cargo.toml
       - run: cargo +1.80.1 build --locked --features native-session --manifest-path compositor/Cargo.toml
+
+  # Real KMS, VT and hotplug for the native session. Hosted runners can load
+  # VKMS, but its only render-node partner (vgem) is not an EGL device Mesa
+  # can use, so the test boots the runner's own kernel in QEMU instead: the
+  # guest gets virtio-gpu with fbcon holding an active CRTC, a virgl render
+  # node, seatd and real VT switching. See compositor/VKMS-TEST.ko.md.
+  native-session-vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Install system libraries and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
+            libegl-mesa0 libgl1-mesa-dri libseat-dev libinput-dev libudev-dev libgbm-dev \
+            seatd kbd jq busybox-static virtme-ng qemu-system-x86 qemu-system-modules-opengl
+      - name: Allow KVM, the runner kernel and a host render node for QEMU
+        run: |
+          sudo chmod a+rw /dev/kvm
+          sudo chmod a+r "/boot/vmlinuz-$(uname -r)"
+          sudo modprobe vgem
+          sudo chmod a+rw /dev/dri/renderD*
+      - name: Build the native-session test binary
+        run: >-
+          cargo test --locked --features native-session --manifest-path compositor/Cargo.toml
+          --test multi_output --no-run --message-format=json
+          | jq -r 'select(.reason == "compiler-artifact" and .target.name == "multi_output" and .executable != null) | .executable'
+          > "$RUNNER_TEMP/native-test-binary"
+      - name: Verify start-up over an active CRTC, VT round trips, lock across VT switches and unplug/replug
+        timeout-minutes: 15
+        run: bash compositor/tests/native-session-vm.sh host "$(cat "$RUNNER_TEMP/native-test-binary")" "$RUNNER_TEMP/native-session-vm"

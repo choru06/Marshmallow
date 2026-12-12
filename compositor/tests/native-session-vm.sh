@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Runs the native-session regression test on a real KMS device inside a
+# QEMU guest (virtio-vga-gl, so the guest gets a KMS node with fbcon on it
+# and a matching virgl render node).
+#
+#   native-session-vm.sh host TEST_BINARY OUT_DIR   boot the guest (virtme-ng) and run the test
+#   native-session-vm.sh guest TEST_BINARY OUT_DIR  inside the guest: seatd, device discovery, test
+#   native-session-vm.sh vt-away|vt-back|unplug|replug   control helper the test calls
+#
+# The host needs /dev/kvm, a readable /boot/vmlinuz-$(uname -r), virtme-ng,
+# QEMU with the OpenGL display modules and a render node for egl-headless.
+set -euo pipefail
+
+script=$(readlink -f "$0")
+test_name=native_session_survives_vt_switches_lock_and_hotplug
+
+# The CRTC is active and every framebuffer on a plane was made by someone
+# other than the compositor (fbcon's is made at boot).
+console_owns_crtc() {
+    local owners
+    grep -A2 '^crtc\[' "$MM_VM_STATE" | grep -q 'active=1' || return 1
+    owners=$(grep 'allocated by' "$MM_VM_STATE") || return 1
+    ! grep -q marshmallow <<< "$owners"
+}
+
+control() {
+    local status="/sys/class/drm/${MM_VM_CARD}-${MM_VM_CONNECTOR}/status"
+    case "$1" in
+        # fbcon puts its own framebuffer back on the CRTC on the other VT, so
+        # the return has to take the CRTC over again. Check that it did.
+        vt-away)
+            timeout 10 chvt "$((MM_VM_HOME_VT + 1))"
+            local tries=0
+            until console_owns_crtc; do
+                (( tries++ < 40 )) || { echo "the console did not take the CRTC back" >&2; grep -A12 '^plane\[' "$MM_VM_STATE" >&2; return 1; }
+                sleep 0.05
+            done
+            ;;
+        vt-back) timeout 10 chvt "$MM_VM_HOME_VT" ;;
+        # Forcing the sysfs status re-probes the connector but sends no
+        # uevent, so emit the change event a real hotplug would.
+        unplug) echo off > "$status"; echo change > "/sys/class/drm/${MM_VM_CARD}/uevent" ;;
+        replug) echo detect > "$status"; echo change > "/sys/class/drm/${MM_VM_CARD}/uevent" ;;
+        *) echo "unknown control action: $1" >&2; return 2 ;;
+    esac
+    echo "native-session-vm: $1 -> vt=$(cat /sys/class/tty/tty0/active) connector=$(cat "$status") modes=$(tr '\n' ' ' < "${status%/status}/modes")" >&2
+}
+
+guest() {
+    local binary=$1 out=$2
+    exec > "$out/guest.log" 2>&1
+    set -x
+    modprobe virtio_gpu || true
+    udevadm settle --timeout=30 || true
+
+    local card="" path
+    for path in /sys/class/drm/card[0-9]*; do
+        [[ $path == *-* ]] && continue
+        if readlink -f "$path/device/driver" | grep -q virtio; then card=${path##*/}; break; fi
+    done
+    [[ -n $card ]] || { echo "no virtio-gpu KMS device"; return 1; }
+    local connector=""
+    for path in /sys/class/drm/"$card"-*; do
+        if [[ $(cat "$path/status") == connected ]]; then connector=${path##*/"$card"-}; break; fi
+    done
+    [[ -n $connector ]] || { echo "no connected connector on $card"; return 1; }
+    # virtio-gpu builds its first mode list from driver fallbacks (1280x800 at
+    # 75 Hz) and switches to the EDID modes (1280x800 at 60 Hz) only after the
+    # connector was seen disconnected once. Cycle it before the compositor
+    # starts, so that the replug in the test returns the same mode list. No
+    # uevent is sent, so fbcon keeps its CRTC active.
+    echo off > "/sys/class/drm/$card-$connector/status"
+    echo detect > "/sys/class/drm/$card-$connector/status"
+    head -3 "/sys/class/drm/$card-$connector/modes"
+    local render
+    render=$(basename "$(ls -d /sys/class/drm/"$card"/device/drm/renderD* | head -1)")
+
+    # The start-up path under test takes the CRTC over from fbcon, so make
+    # sure the console really left it active.
+    mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug
+    local state=""
+    for path in /sys/kernel/debug/dri/*; do
+        if grep -q virtio_gpu "$path/name" 2>/dev/null; then state=$path/state; break; fi
+    done
+    [[ -n $state ]] || { echo "no DRM debugfs state for $card"; return 1; }
+    grep -A2 '^crtc\[' "$state" | tee "$out/crtc-before.txt"
+    grep -q 'active=1' "$out/crtc-before.txt" || { echo "the console left no active CRTC on $card"; return 1; }
+
+    seatd -l info > "$out/seatd.log" 2>&1 &
+    local waited=0
+    until [[ -S /run/seatd.sock ]]; do
+        (( waited++ < 50 )) || { echo "seatd did not start"; return 1; }
+        sleep 0.1
+    done
+
+    export MM_VM_CARD=$card MM_VM_CONNECTOR=$connector MM_VM_STATE=$state
+    MM_VM_HOME_VT=$(sed 's/^tty//' /sys/class/tty/tty0/active)
+    export MM_VM_HOME_VT
+    export MARSHMALLOW_TEST_NATIVE_DEVICE=/dev/dri/$card
+    export MARSHMALLOW_TEST_NATIVE_CONNECTOR=$connector
+    export MARSHMALLOW_TEST_RENDER_NODE=/dev/dri/$render
+    export MARSHMALLOW_TEST_NATIVE_CONTROL=$script
+    export LIBSEAT_BACKEND=seatd
+    XDG_CACHE_HOME=$(mktemp -d)
+    export XDG_CACHE_HOME
+    local rc=0
+    timeout 600 "$binary" "$test_name" --ignored --exact --nocapture --test-threads=1 || rc=$?
+    echo "$rc" > "$out/result"
+}
+
+host() {
+    local binary out kernel
+    binary=$(readlink -f "$1")
+    mkdir -p "$2"
+    out=$(readlink -f "$2")
+    kernel=/boot/vmlinuz-$(uname -r)
+    rm -f "$out/result"
+    timeout 720 vng --run "$kernel" --user root --rwdir "$out" --memory 2G --cpus 2 \
+        --qemu-opts="-device virtio-vga-gl -display egl-headless" \
+        --exec "$script guest $binary $out" || true
+    cat "$out/guest.log" || true
+    echo "----- seatd log"
+    cat "$out/seatd.log" || true
+    [[ -f $out/result ]] || { echo "the guest did not record a test result"; return 1; }
+    local rc
+    rc=$(cat "$out/result")
+    echo "native-session test exit status: $rc"
+    [[ $rc == 0 ]]
+}
+
+case "${1:-}" in
+    host) host "$2" "$3" ;;
+    guest) guest "$2" "$3" ;;
+    vt-away|vt-back|unplug|replug) control "$1" ;;
+    *) echo "usage: $0 host|guest TEST_BINARY OUT_DIR | vt-away|vt-back|unplug|replug" >&2; exit 2 ;;
+esac

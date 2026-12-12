@@ -81,7 +81,7 @@ cargo test --locked --manifest-path compositor/Cargo.toml
 | 워크플로우 | 주요 검사 대상 |
 | --- | --- |
 | `.github/workflows/check.yml` | 포털 D-Bus/픽커/캡처, 디자인 토큰 생성물, 보안·표면·시작 도구, 즐겨찾는 폴더 |
-| `.github/workflows/compositor.yml` | 전용 컴포지터(`compositor/`) 0단계 단위·headless 테스트 및 Rust MSRV 1.80.1 빌드 |
+| `.github/workflows/compositor.yml` | 전용 컴포지터(`compositor/`) 0단계 단위·headless 테스트, Rust MSRV 1.80.1 빌드, QEMU 게스트(virtio-gpu)의 네이티브 세션 KMS·VT·핫플러그 시험 |
 | `.github/workflows/everyday-tools.yml` | 독립 설치, 도구·날짜 계산(JS), 캡처·업데이트·doctor, 도구·날짜·캡처 Qt/QML UI |
 | `.github/workflows/mallow-ai-foundation.yml` | `mallow_agent` 프로토콜·OpenAI 어댑터·CU0·미리보기 패널 UI |
 | `.github/workflows/mallow-compat.yml` | `apps/compat` 앱 호환성 플래너·CLI(`doctor`, `budget`, `catalog list`)·단위 테스트 |
