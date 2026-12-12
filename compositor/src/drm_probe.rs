@@ -2,6 +2,7 @@
 //! Read cached DRM topology and print an advisory connector/CRTC plan.
 
 mod atomic;
+pub(crate) mod client_scanout;
 pub(crate) mod cursor_plane;
 pub(crate) mod plan;
 pub(crate) mod scanout;
@@ -1148,6 +1149,10 @@ pub struct VkmsOutput {
     cursor: HwCursor,
     /// Primary-plane `(fourcc, modifier)` pairs for the direct-scanout planner.
     plane_formats: Vec<(u32, u64)>,
+    /// Client buffer on screen through direct scanout, if any.
+    client_front: Option<client_scanout::ClientFrame>,
+    /// Client buffer of the queued flip, if that flip shows one.
+    client_pending: Option<client_scanout::ClientFrame>,
     // Must outlive the GBM buffer objects, including on error unwinding.
     #[cfg(feature = "native-session")]
     gbm_allocator: Option<GbmAllocator<File>>,
@@ -1212,7 +1217,7 @@ impl VkmsOutput {
                     device: ProbeDevice(device.0.try_clone()?), plan, connector_name, offered_modes,
                     buffers: [None, None], front: 0, disable: None,
                     last_flip: None, extended_sequence: 0, monotonic, pending: None,
-                    poisoned: false, parked: false, lease: None, vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(),
+                    poisoned: false, parked: false, lease: None, vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(), client_front: None, client_pending: None,
                     #[cfg(feature = "native-session")]
                     seat_device: seat_device.clone(),
                     #[cfg(feature = "native-session")]
@@ -1335,7 +1340,7 @@ impl VkmsOutput {
         let mut output = Self {
             device, plan, connector_name, offered_modes, buffers: [None, None], front: 0, disable: None,
             last_flip: None, extended_sequence: 0, monotonic, pending: None, poisoned: false, parked: false, lease,
-            vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(),
+            vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(), client_front: None, client_pending: None,
             #[cfg(feature = "native-session")]
             seat_device,
             #[cfg(feature = "native-session")]
@@ -1556,10 +1561,19 @@ impl VkmsOutput {
         if !self.session_active() || (self.poisoned && self.disable.is_none()) { return; }
         let result = disable_request(&self.device, self.plan.connector, self.plan.crtc, self.plan.plane)
             .and_then(|request| self.device.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request));
+        if result.is_ok() {
+            self.release_client_frames();
+        }
         if let Err(err) = result {
             // Leaving a disconnected CRTC on is harmless; keep the session.
             tracing::warn!(%err, "turning off the disconnected output failed");
         }
+    }
+
+    /// Give client buffers back once the plane no longer reads them.
+    fn release_client_frames(&mut self) {
+        let frames = [self.client_front.take(), self.client_pending.take()];
+        client_scanout::release(&self.device, frames);
     }
 
     pub fn is_parked(&self) -> bool {
@@ -1591,6 +1605,8 @@ impl VkmsOutput {
         }
         self.commit_mode_with(AtomicCommitFlags::ALLOW_MODESET | AtomicCommitFlags::NONBLOCK, self.front)?;
         self.pending = None;
+        // The modeset put our own front buffer back on the plane.
+        self.release_client_frames();
         self.poisoned = false;
         self.parked = false;
         // Vblank counters may restart after a modeset; see `restart_sequence`.
@@ -1969,7 +1985,10 @@ impl VkmsOutput {
             Some(_) => { self.poisoned = true; return Err(io::Error::other("stale KMS completion")); }
             None => restart_sequence(self.extended_sequence, sequence),
         };
-        let fb = self.buffers[pending.buffer].as_ref().ok_or_else(|| invalid("missing queued framebuffer"))?.fb;
+        let fb = match &self.client_pending {
+            Some(frame) => frame.fb(),
+            None => self.buffers[pending.buffer].as_ref().ok_or_else(|| invalid("missing queued framebuffer"))?.fb,
+        };
         if self.device.get_plane(self.plan.plane)?.framebuffer() != Some(fb) {
             self.poisoned = true;
             return Err(io::Error::other("unexpected KMS framebuffer after flip"));
@@ -1978,6 +1997,12 @@ impl VkmsOutput {
         self.last_flip = Some((sequence, timestamp));
         self.extended_sequence = extended;
         self.front = pending.buffer;
+        // Whatever the plane showed before is off screen now: a client
+        // buffer replaced by the next one or by a composited frame.
+        let shown = self.client_pending.take();
+        if let Some(previous) = std::mem::replace(&mut self.client_front, shown) {
+            previous.destroy(&self.device);
+        }
         tracing::debug!(crtc = ?self.plan.crtc, sequence, ?timestamp, "KMS scene presented");
         Ok(Some(FlipCompletion { sequence: extended, monotonic_time: self.monotonic.then_some(timestamp) }))
     }
@@ -2002,6 +2027,7 @@ impl Drop for VkmsOutput {
                 return;
             }
         }
+        self.release_client_frames();
         for slot in &mut self.buffers {
             if let Some(buffer) = slot.take() {
                 buffer.destroy(&self.device);

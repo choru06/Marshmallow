@@ -243,7 +243,7 @@ Smithay 0.7의 `xwayland` 기능(`XWayland` 실행, `X11Wm`)과 anvil `shell/x11
 - **터치·펜 화면 매핑:** 터치스크린·펜·절대 좌표 포인터를 장치마다 알맞은 출력에 놓습니다. 자세한 순서는 아래 [터치·펜 입력의 출력 매핑](#터치펜-입력의-출력-매핑)을 참고하세요.
 - **VRR:** 출력별 `adaptive_sync`(`off`·`on`·`fullscreen`), `wlr-output-management`와 IPC에 반영.
 - **하드웨어 커서 plane:** 가능한 출력에서 커서를 plane에 올리고, 확대·포인터 제한·변환·`MARSHMALLOW_SOFTWARE_CURSOR`일 때는 소프트웨어 커서로 돌아갑니다.
-- **직접 스캔아웃 계획기:** 잠금·오버뷰·HUD·애니메이션·확대 중이거나 전체화면 창 조건이 맞지 않으면 합성 사유를 돌려주는 판정 로직. 현재는 **판정 결과를 IPC 텔레메트리로만 노출**하며 KMS 클라이언트 버퍼 직접 커밋은 연결하지 않았습니다(합성이 유일한 표시 경로).
+- **직접 스캔아웃:** 네이티브 KMS 주 출력(GBM 스캔아웃 버퍼를 쓸 때)에서 전체화면 창 하나가 화면을 정확히 덮는 불투명 DMA-BUF를 보내면, 그 버퍼를 합성하지 않고 primary plane에 바로 올립니다. 잠금·오버뷰·HUD·애니메이션·확대·Overlay 레이어·소프트웨어 커서가 있거나, 창에 하위 표면·팝업·대화상자·서버 측 장식·자르거나 늘리는 viewport가 있거나, 버퍼 크기·변환·배율·plane 형식이 맞지 않으면 평소처럼 합성합니다. Top 레이어(상단 바 등)는 전체화면 창 아래에 그려지므로 막지 않습니다. 클라이언트 버퍼를 KMS 프레임버퍼로 가져오고 TEST_ONLY 커밋으로 확인한 뒤에만 page flip을 걸며, 가져오기나 TEST_ONLY가 실패한 형식(fourcc·modifier)은 그 출력에서 다시 시도하지 않고 합성합니다. 화면에 올린 버퍼는 다른 프레임이 그 자리를 대신할 때까지 참조를 쥐고 있어서(`wl_buffer.release`도 그때 보냄) 앱이 화면이 읽는 중인 버퍼를 다시 쓰지 않습니다. 이 프레임의 presentation 피드백은 `zero_copy`로 알립니다. IPC `outputs`의 `direct_scanout`은 마지막 프레임이 이 경로로 표시됐는지를 알려 줍니다. 추가 출력(두 번째 화면부터)과 dmabuf 피드백의 스캔아웃 tranche는 아직 없습니다.
 - **Explicit sync:** 아래 [explicit sync](#explicit-sync-linux-drm-syncobj-v1) 절 참고.
 - **IPC:** 사용자 런타임 디렉터리의 JSON 요청/응답 소켓(`status`·`outputs`·`windows`·`workspaces`·`reload`·`action`)과 줄 단위 JSON(NDJSON) `subscribe` 스트림.
 - **프레임 시간 계측:** IPC `stats`가 출력별 렌더 시간, 표시 지연, 표시된 프레임 사이 간격의 p50·p95·p99·최댓값과 놓친 vblank 수를 돌려주고 `stats reset`이 새 측정 구간을 시작합니다. 출력마다 최근 8192개 표본만 고정 크기로 보관합니다. 사용법과 한계는 [COMPOSITOR-EVALUATION.ko.md](COMPOSITOR-EVALUATION.ko.md#전용-컴포지터-프레임-시간)에 있습니다.
@@ -287,7 +287,7 @@ NVIDIA 독점 드라이버처럼 dmabuf에 implicit fence를 달지 않는 드�
   dmabuf가 아닌 버퍼는 Smithay가 프로토콜 오류로 거절합니다.
 - **한계:** release point는 CPU에서 신호하며 GPU의 마지막 읽기 완료 fence와 묶지 않습니다(Smithay 0.7과
   현재 Smithay main도 같음). 앱이 버퍼를 다시 쓰는 시점은 다음 버퍼가 커밋된 뒤이므로 보통 문제가 없지만,
-  실기기에서 확인하지 않았습니다. 향후 직접 스캔아웃은 KMS가 버퍼를 놓을 때까지 `Buffer` 참조를 쥐면
+  실기기에서 확인하지 않았습니다. 직접 스캔아웃은 KMS가 버퍼를 놓을 때까지 `Buffer` 참조를 쥐고 있어서
   같은 release 경로를 씁니다.
 
 ## 검증 현황과 한계
@@ -303,7 +303,7 @@ AGENTS.md의 원칙대로 실행한 검사와 확인하지 못한 범위를 구�
 **확인하지 못한 것(실제 베어메탈 GPU·DRM·입력 장치 필요)**
 
 - 실제 GPU/KMS에서의 출력 모드 설정, 다중 모니터, 핫플러그, VT 전환·절전 복귀, libseat/libinput 실제 장치 동작.
-- VRR(`adaptive_sync`)의 실제 패널 동작, 하드웨어 커서 plane의 실제 표시, 직접 스캔아웃(앞서 적은 대로 판정만 있고 실제 커밋 경로 없음).
+- VRR(`adaptive_sync`)의 실제 패널 동작, 하드웨어 커서 plane의 실제 표시, 직접 스캔아웃의 실제 GPU 동작(클라이언트 DMA-BUF 가져오기, TEST_ONLY 판정, 전환 시 화면 깨짐 여부를 실기기와 VKMS 어느 쪽에서도 시험하지 않았고 CI는 컴파일과 판정 단위 테스트만 함).
 - 감마 램프(Night Light)의 실제 CRTC 적용, 실물 터치패드 3·4손가락 제스처·태블릿·멀티터치 감도.
 - explicit sync(`linux-drm-syncobj-v1`)의 실제 GPU 동작: 광고 판정, acquire 대기, release 신호를 NVIDIA 독점 드라이버·Mesa(AMD·Intel)·Vulkan 앱에서 확인하지 않았습니다. CI에는 DRM 장치가 없어 판정 로직과 "장치가 없으면 광고하지 않음"만 시험합니다.
 - 실제 GPU에서의 프레임 시간·전력·블러 성능, 분수 배율 실기기 렌더 품질, XWayland 앱 호환성(외부 `xwayland-satellite`와의 실제 연동).
