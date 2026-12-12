@@ -1465,7 +1465,7 @@ fn nested_overview_search_and_workspace_move() {
     queue.roundtrip(&mut client).expect("ignored modified overview chords");
     assert!(client.keyboard_focus.is_none());
     assert!(client.membership_rows.values().all(|&workspace| workspace == 1));
-    assert_eq!(client.workspace_committed, ["marshmallow:HEADLESS-1:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
 
     // Move the search result while browsing across workspaces. Verify the
     // compositor's actual protocol membership, not just its pure model.
@@ -1488,7 +1488,7 @@ fn nested_overview_search_and_workspace_move() {
     xdo(&["mousedown", "5"]);
     thread::sleep(Duration::from_millis(100));
     queue.roundtrip(&mut client).expect("wheel browses workspaces");
-    assert_eq!(client.workspace_committed, ["marshmallow:HEADLESS-1:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
     assert!(client.keyboard_focus.is_none());
     client.keyboard_enters.clear();
     xdo(&["key", "Return"]);
@@ -1521,7 +1521,7 @@ fn nested_overview_search_and_workspace_move() {
     xdo(&["type", "--delay", "25", "blender"]);
     xdo(&["key", "Return"]);
     wait_until(&mut queue, &mut client, "clear query and select window", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
-    assert_eq!(client.workspace_committed, ["marshmallow:HEADLESS-1:2"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:2"]);
 
     // Ordinary input resumes after closing; no text typed in the modal
     // reached the client. Modifier events alone may have been forwarded.
@@ -1560,7 +1560,7 @@ fn nested_overview_search_and_workspace_move() {
     // Actual mouse drag on the nested output. With the private 1280x800
     // scale-1 window, the sole card is centered and workspace 1 occupies
     // the first tab/minimap. A move must not switch the active workspace (2).
-    assert_eq!(client.workspace_committed, ["marshmallow:HEADLESS-1:2"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:2"]);
     xdo(&["key", "Super_L+Tab"]);
     wait_until(&mut queue, &mut client, "overview before drag", |c| c.keyboard_focus.is_none());
     xdo(&["mousemove", "--window", id, "640", "450"]);
@@ -1573,17 +1573,17 @@ fn nested_overview_search_and_workspace_move() {
     wait_until(&mut queue, &mut client, "drag changes membership", |c|
         c.membership_rows.len() == 2 && c.membership_rows.values().all(|&workspace| workspace == 1));
     assert!(client.keyboard_focus.is_none(), "move must not follow the window to workspace 1");
-    assert_eq!(client.workspace_committed, ["marshmallow:HEADLESS-1:2"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:2"]);
     xdo(&["key", "Super_L+Tab"]);
     xdo(&["mousemove", "--window", id, "96", "107"]);
     xdo(&["click", "1"]);
     thread::sleep(Duration::from_millis(100));
     queue.roundtrip(&mut client).expect("browse workspace minimap");
-    assert_eq!(client.workspace_committed, ["marshmallow:HEADLESS-1:2"], "browsing is not switching");
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:2"], "browsing is not switching");
     assert!(client.keyboard_focus.is_none());
     xdo(&["key", "Return"]);
     wait_until(&mut queue, &mut client, "return to workspace 1", |c|
-        c.workspace_committed == ["marshmallow:HEADLESS-1:1"] && c.keyboard_focus.as_ref() == Some(&first.surface));
+        c.workspace_committed == ["marshmallow:winit:1"] && c.keyboard_focus.as_ref() == Some(&first.surface));
 
     // Scroll a single-page card grid to change selection, not activate.
     xdo(&["key", "Super_L+Tab"]);
@@ -1623,7 +1623,7 @@ fn nested_overview_search_and_workspace_move() {
     assert!(client.keyboard_focus.is_none());
     xdo(&["key", "Escape"]);
     wait_until(&mut queue, &mut client, "minimize focuses other window", |c| c.keyboard_focus.as_ref() == Some(&second.surface));
-    assert_eq!(client.workspace_committed, ["marshmallow:HEADLESS-1:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
 
     xdo(&["key", "Super_L+Tab"]);
     wait_until(&mut queue, &mut client, "restore overview", |c| c.keyboard_focus.is_none());
@@ -1645,7 +1645,7 @@ fn nested_overview_search_and_workspace_move() {
     thread::sleep(Duration::from_millis(100));
     queue.roundtrip(&mut client).expect("rapid transition re-entry");
     assert!(client.keyboard_focus.is_none());
-    assert_eq!(client.workspace_committed, ["marshmallow:HEADLESS-1:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
     xdo(&["key", "Escape"]);
     wait_until(&mut queue, &mut client, "rapid transition exit", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
 
@@ -1672,7 +1672,7 @@ fn nested_overview_search_and_workspace_move() {
     xdo(&["key", "ctrl+q"]);
     wait_until(&mut queue, &mut client, "confirmed graceful close", |c| !c.close_requests.is_empty());
     assert_eq!(client.close_requests, vec![first.toplevel.clone()]);
-    assert_eq!(client.workspace_committed, ["marshmallow:HEADLESS-1:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
 
     // An actual session-lock request during Overview must cancel the modal.
     // This test client deliberately does not destroy the earlier xdg
@@ -1700,7 +1700,7 @@ fn nested_overview_search_and_workspace_move() {
     assert_eq!(client.close_requests.len(), 1);
     lock.unlock_and_destroy();
     wait_until(&mut queue, &mut client, "native focus after locked overview", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
-    assert_eq!(client.workspace_committed, ["marshmallow:HEADLESS-1:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
 }
 
 /// A separate real-client scenario for pagination. Each test gets a
@@ -1748,7 +1748,7 @@ fn nested_overview_multiple_pages() {
     thread::sleep(Duration::from_millis(100));
     queue.roundtrip(&mut client).expect("direct second page");
     assert!(client.keyboard_focus.is_none());
-    assert_eq!(client.workspace_committed, ["marshmallow:HEADLESS-1:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
     xdo(&["key", "Return"]);
     wait_until(&mut queue, &mut client, "page two first window", |c| c.keyboard_focus.as_ref() == Some(&windows[1].surface));
     assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&windows[1].surface));
@@ -1773,7 +1773,7 @@ fn nested_overview_multiple_pages() {
     xdo(&["key", "Right", "Right", "Right", "Return"]);
     wait_until(&mut queue, &mut client, "direction across page", |c| c.keyboard_focus.as_ref() == Some(&windows[3].surface));
     assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&windows[3].surface));
-    assert_eq!(client.workspace_committed, ["marshmallow:HEADLESS-1:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
     assert!(client.membership_rows.values().all(|&workspace| workspace == 1));
     assert!(client.close_requests.is_empty());
 }
@@ -1849,7 +1849,7 @@ fn nested_overview_window_lifecycle() {
     xdo(&["key", "Return"]);
     wait_until(&mut queue, &mut client, "remaining matching result", |c| c.keyboard_focus.as_ref() == Some(&second.surface));
     assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&second.surface));
-    assert_eq!(client.workspace_committed, ["marshmallow:HEADLESS-1:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
     assert!(client.close_requests.is_empty());
 
     // A title update can remove a selected result without destroying
@@ -1872,7 +1872,7 @@ fn nested_overview_window_lifecycle() {
     xdo(&["key", "Return"]);
     wait_until(&mut queue, &mut client, "new metadata match", |c| c.keyboard_focus.as_ref() == Some(&fallback.surface));
     assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&fallback.surface));
-    assert_eq!(client.workspace_committed, ["marshmallow:HEADLESS-1:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
 
     // Last mapped window disappearing must close the modal rather than
     // trap the user in a permanently empty snapshot.
