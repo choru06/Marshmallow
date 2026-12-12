@@ -2052,7 +2052,7 @@ impl State {
     pub fn update_focus(&mut self) {
         self.refresh_popup_grab();
         let mut layers: Vec<LayerCandidate<WlSurface>> = Vec::new();
-        for output in self.outputs() {
+        for output in self.outputs().filter(|output| self.is_mapped_output(output)) {
             layers.extend(layer_map_for_output(output).layers().map(|layer| LayerCandidate {
                 id: layer.wl_surface().clone(),
                 level: layer_level(layer.layer()),

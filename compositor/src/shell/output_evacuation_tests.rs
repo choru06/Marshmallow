@@ -192,19 +192,25 @@ mod layer_surfaces {
         output::Output,
         reexports::wayland_server::protocol::wl_surface::WlSurface,
     };
-    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+    use wayland_client::{protocol::wl_output::WlOutput, Proxy};
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
 
     use super::{extra_output, primary_leaves, primary_returns, two_outputs};
     use crate::test_support::{TestClient, TestServer};
 
-    /// Map a layer surface that names no output.
-    fn map_layer(server: &mut TestServer, shell: &mut TestClient) -> WlSurface {
+    fn map_layer(
+        server: &mut TestServer, shell: &mut TestClient, output: Option<&WlOutput>,
+        interactivity: KeyboardInteractivity,
+    ) -> WlSurface {
         let qh = shell.queue.handle();
         let root = shell.data.compositor.as_ref().unwrap().create_surface(&qh, ());
         let layer = shell.data.layer_shell.as_ref().unwrap().get_layer_surface(
-            &root, None, Layer::Top, "panel".into(), &qh, (),
+            &root, output, Layer::Top, "panel".into(), &qh, (),
         );
         layer.set_size(100, 30);
+        layer.set_keyboard_interactivity(interactivity);
         root.commit();
         server.roundtrip(shell);
         let (_, serial, width, height) = shell.data.layer_configures.last().unwrap();
@@ -236,7 +242,7 @@ mod layer_surfaces {
         let extra = extra_output(&server);
         server.pointer_motion((100.0, 100.0).into());
         let mut shell = server.connect();
-        let surface = map_layer(&mut server, &mut shell);
+        let surface = map_layer(&mut server, &mut shell, None, KeyboardInteractivity::None);
         assert_eq!(outputs_showing(&server, &surface), vec![primary.clone()]);
 
         primary_leaves(&mut server);
@@ -244,5 +250,33 @@ mod layer_surfaces {
 
         primary_returns(&mut server);
         assert_eq!(outputs_showing(&server, &surface), vec![primary]);
+    }
+
+    #[test]
+    fn exclusive_layer_loses_and_regains_keyboard_focus_with_its_output() {
+        let mut server = two_outputs();
+        let mut app = server.connect();
+        let window = server.window(&mut app, 200, 150);
+        super::place(&mut server, &window, 1000, 100);
+        server.pointer_motion((1100.0, 175.0).into());
+
+        let mut shell = server.connect();
+        let primary = shell.data.outputs.iter().find(|proxy| {
+            let resource = shell.server_client.object_from_protocol_id(
+                &server.state.display_handle, proxy.id().protocol_id(),
+            ).expect("server output");
+            Output::from_resource(&resource).as_ref() == Some(&server.state.output)
+        }).expect("primary wl_output").clone();
+        let layer = map_layer(&mut server, &mut shell, Some(&primary), KeyboardInteractivity::Exclusive);
+        let keyboard = server.state.seat.get_keyboard().expect("seat keyboard");
+        assert_eq!(keyboard.current_focus().as_ref(), Some(&layer));
+
+        server.state.primary_display_lost();
+        assert_eq!(keyboard.current_focus().as_ref(), Some(&window.server_surface),
+            "the window on the remaining output must receive keyboard input");
+
+        server.state.primary_display_returned();
+        assert_eq!(keyboard.current_focus().as_ref(), Some(&layer),
+            "the exclusive layer must regain focus without another surface commit");
     }
 }

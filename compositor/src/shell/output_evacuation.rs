@@ -282,6 +282,7 @@ impl State {
             self.needs_redraw = true;
         }
         self.return_layer_surfaces(output);
+        self.update_focus();
         info!(output = %name, windows = moved, "moved windows back to their output");
     }
 
