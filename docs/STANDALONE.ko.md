@@ -324,6 +324,18 @@ Wi-Fi가 연결되어도 NetworkManager의 기존 호스트 전체 연결성 관
 
 독립 세션의 제어 센터 → 저장된 Wi-Fi에서 현재 연결된 네트워크의 **연결 해제**를 누르면 선택한 연결만 해제합니다. Wi-Fi 스위치나 저장된 프로필(암호 포함)은 변경하지 않습니다. 다른 저장 네트워크로 연결하거나 같은 항목을 눌러 다시 연결할 수 있습니다. NetworkManager가 다른 연결을 자동으로 선택할 수 있습니다. 활성 프로필을 정확히 구분할 수 없으면 버튼을 표시하지 않으며, 요청 전후 프로필 UUID와 현재 활성 연결 경로를 확인합니다. 같은 프로필이 새로 연결된 경우 이전 요청을 거절하며, 해제 후 다시 연결되어 있다면 완료로 표시하지 않습니다. 활성 경로는 NetworkManager 실행 중에만 유효하므로 서비스 재시작과 실기기 경합은 별도 검증 대상입니다. 실행 중인 기기 작업 뒤에 연결 해제를 예약하거나 실패 시 자동 재시도하지 않습니다.
 
+### 프린터·스캐너 상태 (데몬)
+
+데몬의 `--helper`가 배포판의 CUPS·SANE 명령줄 도구로 프린터와 스캐너를 읽습니다. CUPS에는 대기열용 안정 D-Bus API가 없어 `lpstat`·`lpq`·`cancel`·`lp`를 고정 인자, 셸 없이, `LC_ALL=C`와 시간 제한(5초, 스캐너 20초)으로 실행합니다. 셸 화면 연결은 후속이며 `BridgeRequestLogic.js`의 데몬 명령 허용 목록에 추가해야 합니다.
+
+- `printers`: CUPS 응답 여부를 먼저 확인한 뒤 대기열 이름·설명·위치, 상태(`idle`·`printing`·`stopped`), 작업 수락 여부, 기본 프린터, 상태 사유 코드(`paper-out`·`paper-low`·`paper-jam`·`toner-low`·`toner-empty`·`door-open`·`offline`·`connecting`·`paused`·`driver-missing`·`other`), 대기열별 미완료 작업 수와 **현재 사용자 본인의** 작업(번호·상태·크기·제목)을 돌려줍니다. 제목은 `lpq`가 있을 때만 알 수 있고 39바이트에서 잘릴 수 있으며(`titleCut`), 로그에 남기지 않습니다. 제조사·모델은 별도 조회 비용 때문에 CUPS 설명(`description`)으로 대신합니다.
+- `printer-cancel-job ID`: `lpstat`으로 작업 소유자가 로그인 계정인지 확인한 뒤에만 `cancel`을 실행하고, 작업이 대기열에서 사라졌는지 다시 확인합니다. 다른 사용자의 작업은 CUPS 관리자 그룹이어도 거절합니다.
+- `printer-test-page NAME`: 작업을 받는 대기열에만 CUPS 기본 시험 페이지(`/usr/share/cups/data/testprint`)를 `lp`로 보냅니다. 제한 시간을 넘기면 이미 접수되었을 수 있으므로 재시도하지 않고 확인 불가로 답합니다.
+- `printer-tools` / `printer-tool-open ID`: 기기 추가는 관리자 인증을 다루는 배포판 도구에 맡깁니다. system-config-printer, GNOME·KDE 프린터 설정, Simple Scan·Skanpage·Skanlite·gscan2pdf·XSane과, 이 컴퓨터의 631 포트가 응답할 때만 CUPS 웹 화면(`http://localhost:631/`)을 감지하고 정해진 인자로만 엽니다.
+- `scanners`: `scanimage`가 있으면 탭으로 구분한 고정 형식(`-f`)으로 장치 이름·제조사·모델·종류를 최대 32개 돌려줍니다. 스캔 자체는 하지 않습니다.
+
+오류 코드는 `cups-missing`(도구 없음), `cups-service-missing`(스케줄러 미실행), `cups-timeout`, `cups-unreadable`, `printer-permission-denied`, `printer-job-missing`, `printer-cancel-failed`·`printer-cancel-unconfirmed`, `printer-test-page-*`, `printer-tool-*`, `sane-missing`, `scanners-timeout`·`scanners-unreadable`입니다. 출력 해석은 `printers_tests.rs`의 C 로캘 출력 예시로 검사합니다. 실제 CUPS·SANE 장치, 원격 CUPS 서버(`CUPS_SERVER`), 배포판별 출력 차이와 실제 인쇄는 별도 확인 대상입니다.
+
 ### 네이티브 작업 관리자 배포
 
 독립 설치 번들은 네이티브 앱 코드·QML·디자인 토큰을 포함합니다. 배포판 시스템 Python(/usr/bin/python3)의 PySide6 Qt Quick/Controls2 런타임은 별도 준비해야 합니다. `python3 touch_session.py install --standalone --task-manager --apply`로 관리 런처를 선택적으로 설치하고, 기존 update/remove/recover로 관리합니다. 기존 독립 설치는 update 후 해당 install 옵션을 추가하세요. 수동 등록 및 수정된 런처는 보존되며 Plasma 번들은 변경하지 않습니다. 실행 중인 네이티브 앱은 종료 후 설치 변경을 적용하세요. 자세한 의존성과 제한: [네이티브 앱 README](../apps/native/README.ko.md).

@@ -134,7 +134,7 @@
 | 48 | P1 | 블루투스 | 조건부 · [BlueZ 페어링](../companion-shell/standalone/rust/src/bt_pairing.rs)과 기기 관리. 직접 PIN 입력과 다중 어댑터 제약 | 키보드·헤드셋을 등록하고 재연결·삭제. 인증 취소와 시간 초과 후 재시도 가능 |
 | 49 | P0 | 소리·마이크·앱별 음량 | 조건부 · [PipeWire 장치 제어](../companion-shell/AudioDeviceState.qml)와 [시험 UI](../companion-shell/AudioDevicePanel.qml) 존재 | 통화 중 헤드셋 전환·마이크 음소거·장치 분리 후 실제 입출력과 표시 일치 |
 | 50 | P1 | 미디어 키·재생 제어 | 조건부 · [MPRIS](../companion-shell/MediaState.qml)와 [초기 키 설정](../laptop.py)에 의존 | 플레이어 두 개에서 선택한 앱만 제어. 설치 후 추가한 도구의 키도 재설정 가능 |
-| 51 | P1 | 프린터·스캐너 | 공백 · [인쇄·스캔 계획 OS-31](MODERN-OS-FOUNDATION.ko.md). 자체 기기 추가·대기열 관리 미확인 | 배포판의 CUPS·스캐너 서비스로 기기 추가, 시험 인쇄, 취소, 스캔 저장까지 완료 |
+| 51 | P1 | 프린터·스캐너 | 부분 · 데몬에서 [프린터·작업 상태·취소, 배포판 도구 감지](../companion-shell/standalone/rust/src/printers.rs). 셸 화면과 실제 인쇄 시험은 후속 · [계획 OS-31](MODERN-OS-FOUNDATION.ko.md) | 배포판의 CUPS·스캐너 서비스로 기기 추가, 시험 인쇄, 취소, 스캔 저장까지 완료 |
 
 ### 앱·파일·저장 장치
 
