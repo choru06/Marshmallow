@@ -68,7 +68,7 @@ impl<T: Clone + PartialEq> Stack<T> {
     pub fn visible_transient_tree<'a>(&'a self, root: &T) -> Vec<&'a T> {
         let mut tree = Vec::new();
         for entry in &self.entries {
-            if entry.workspace == self.active_workspace
+            if self.on_active(entry)
                 && !entry.minimized
                 && (&entry.item == root
                     || entry
@@ -190,7 +190,7 @@ impl<T: Clone + PartialEq> Stack<T> {
             .iter()
             .enumerate()
             .filter_map(|(index, entry)| {
-                (entry.workspace == self.active_workspace
+                (self.on_active(entry)
                     && !entry.minimized
                     && matches(&entry.item))
                 .then_some(index)
