@@ -225,20 +225,36 @@ class Store:
     @contextmanager
     def locked(self):
         private_dir(self.root, durable=True)
-        lock = self.root / "state.lock"
-        fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise LabError("storage-path", "실험실 잠금 파일을 사용할 수 없습니다. 기존 파일은 유지했습니다.")
-            # Another helper may be saving. Do not wait until the shell's
-            # transport timeout and turn a known refusal into an unknown outcome.
+            # A renamed state.lock must not allow a second current helper
+            # to acquire an independent lock in the same storage directory.
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise LabError("storage-busy", "다른 실험실 작업이 설정을 저장 중입니다. 잠시 뒤 다시 시도해 주세요.") from error
-            yield
+            if not os.path.samestat(os.fstat(directory), self.root.lstat()):
+                raise LabError("storage-path", "실험실 저장 폴더가 변경되었습니다.")
+            # Retain the legacy file lock for older running helpers. Open it
+            # relative to the pinned directory, never a newly resolved path.
+            fd = os.open("state.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                         0o600, dir_fd=directory)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise LabError("storage-path", "실험실 잠금 파일을 사용할 수 없습니다. 기존 파일은 유지했습니다.")
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise LabError("storage-busy", "다른 실험실 작업이 설정을 저장 중입니다. 잠시 뒤 다시 시도해 주세요.") from error
+                if (not os.path.samestat(os.fstat(directory), self.root.lstat())
+                        or not os.path.samestat(os.fstat(fd), os.stat("state.lock", dir_fd=directory, follow_symlinks=False))):
+                    raise LabError("storage-path", "실험실 잠금 파일 또는 저장 폴더가 변경되었습니다.")
+                yield
+            finally:
+                os.close(fd)
         finally:
-            os.close(fd)
+            os.close(directory)
+
 
     def read(self):
         checked_path(self.path)
