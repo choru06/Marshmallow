@@ -2356,6 +2356,32 @@ fn ipc_msg_queries_live_state_and_runs_actions() {
     let outputs = run_msg(&["outputs"]);
     assert!(outputs.contains("\"width\":640") && outputs.contains("\"height\":480"), "outputs={outputs}");
 
+    // Frame timing: the window's first frame is counted, and a reset starts a new window.
+    let number_after = |json: &str, key: &str| -> u64 {
+        let start = json.find(key).unwrap_or_else(|| panic!("{key} missing: {json}")) + key.len();
+        json[start..].chars().take_while(char::is_ascii_digit).collect::<String>().parse()
+            .unwrap_or_else(|_| panic!("{key} is not a number: {json}"))
+    };
+    // Let the measurement window grow well past one request's round trip.
+    thread::sleep(Duration::from_millis(300));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let stats = loop {
+        let stats = run_msg(&["stats"]);
+        assert!(stats.contains("\"ok\":true") && stats.contains("\"outputs\":[{\"name\":"), "stats={stats}");
+        if number_after(&stats, "\"frames\":") > 0 || Instant::now() > deadline {
+            break stats;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert!(number_after(&stats, "\"frames\":") > 0, "no rendered frame counted: {stats}");
+    assert!(stats.contains("\"hardware_timestamps\":false"), "headless has no vblank times: {stats}");
+    assert!(stats.contains("\"render_ms\":{\"count\":"), "stats={stats}");
+    let before = number_after(&stats, "\"window_ms\":");
+    let reset = run_msg(&["stats", "reset"]);
+    assert!(reset.contains("\"ok\":true"), "reset={reset}");
+    let after = number_after(&run_msg(&["stats"]), "\"window_ms\":");
+    assert!(after < before, "reset must start a new window: before={before} after={after}");
+
     let windows = run_msg(&["windows"]);
     assert!(windows.contains("\"app_id\":\"org.marshmallow.ipc\""), "windows={windows}");
     assert!(windows.contains("\"title\":\"IPC Test Window\""), "windows={windows}");

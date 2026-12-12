@@ -32,6 +32,7 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
+    frame_stats::{FrameMark, Presented},
     render::{self, Scene},
     state::{LockState, State},
 };
@@ -66,6 +67,8 @@ impl ScreencopyCapture {
 struct PendingPresentation {
     feedback: OutputPresentationFeedback,
     lock_epoch: Option<u64>,
+    /// Render timing of this frame, completed by its page-flip event.
+    mark: Option<FrameMark>,
 }
 
 impl Drop for PendingPresentation {
@@ -88,6 +91,11 @@ fn confirms_lock(submitted: Option<u64>, current: u64) -> bool {
 /// Invalid or absent modes must not cause division by zero at flip completion.
 fn output_refresh(output: &smithay::output::Output) -> Refresh {
     refresh_for_rate(output.current_mode().map(|mode| mode.refresh))
+}
+
+/// The output's refresh period, for counting missed vblanks.
+fn output_period(output: &smithay::output::Output) -> Option<Duration> {
+    output.current_mode().and_then(|mode| frame_clock::FrameClock::interval_for(mode.refresh))
 }
 
 fn refresh_for_rate(rate: Option<i32>) -> Refresh {
@@ -254,6 +262,7 @@ impl State {
         // A visible hardware cursor replaces the software element entirely.
         let hw_cursor = self.drive_hw_cursor(0);
         let mut verdict = false;
+        let render_started = Duration::from(self.clock.now());
         let result = {
             let mut scene = scene!(
                 self,
@@ -275,6 +284,15 @@ impl State {
         if let Backend::Headless(backend) = &mut self.backend { backend.direct_scanout = verdict; }
         let time = Duration::from(self.clock.now());
         let frame_rendered = matches!(&result, Ok(Some(_)));
+        let primary_name = self.output.name();
+        let mark = match &result {
+            Ok(Some(_)) => Some(self.frame_stats.rendered(&primary_name, render_started, time)),
+            Ok(None) => None,
+            Err(_) => {
+                self.frame_stats.render_failed(&primary_name);
+                None
+            }
+        };
         if let Err(err) = &result {
             warn!(%err, "rendering failed");
             if matches!(&self.backend, Backend::Headless(backend) if backend.is_kms()) {
@@ -313,13 +331,18 @@ impl State {
                 let refresh = self.presentation_refresh();
                 if let Backend::Headless(backend) = &mut self.backend {
                     if backend.is_kms() {
-                        backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch });
+                        backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch, mark });
                     } else {
                         feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
                     }
                 } else {
                     feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
                 }
+            }
+        }
+        if let Some(mark) = mark {
+            if !matches!(&self.backend, Backend::Headless(backend) if backend.is_kms()) {
+                self.frame_stats.presented(&primary_name, mark, Presented::Submitted);
             }
         }
 
@@ -903,6 +926,10 @@ impl State {
                 pending.feedback.presented::<_, Monotonic>(
                     time, self.presentation_refresh(), completion.sequence, wp_presentation_feedback::Kind::Vsync,
                 );
+                if let Some(mark) = pending.mark {
+                    let (name, period) = (self.output.name(), output_period(&self.output));
+                    self.frame_stats.presented(&name, mark, Presented::Vblank { at: time, period });
+                }
                 if let Backend::Headless(backend) = &mut self.backend { backend.recovery.record_success(); }
                 self.confirm_lock(pending.lock_epoch);
                 if self.primary_dirty || self.needs_redraw {
@@ -947,6 +974,14 @@ impl State {
                         output_refresh(&extra.output)
                     };
                     pending.feedback.presented::<_, Monotonic>(time, refresh, completion.sequence, wp_presentation_feedback::Kind::Vsync);
+                    if let Some(mark) = pending.mark {
+                        let output = if primary { Some(&self.output) } else {
+                            self.extra_outputs.iter().find(|extra| extra.backend.matches_crtc(&event)).map(|extra| &extra.output)
+                        };
+                        if let Some((name, period)) = output.map(|output| (output.name(), output_period(output))) {
+                            self.frame_stats.presented(&name, mark, Presented::Vblank { at: time, period });
+                        }
+                    }
                     if primary {
                         if let Backend::Headless(backend) = &mut self.backend { backend.recovery.record_success(); }
                         self.confirm_lock(pending.lock_epoch);
@@ -1032,15 +1067,18 @@ impl State {
         if extra.backend.is_native() {
             extra.backend.direct_scanout = output_features::direct_scanout_verdict(&scene, extra.backend.plane_formats()).is_some();
         }
+        let output_name = extra.output.name();
         match extra.backend.render(&scene, pending && extra.lock_epoch != Some(epoch)) {
             Ok(Some(states)) => {
+                let mark = self.frame_stats.rendered(&output_name, time, Duration::from(self.clock.now()));
                 render::update_primary_outputs(&scene, &states);
                 let mut feedback = render::take_presentation_feedback(&scene, &states);
                 if extra.backend.is_kms() {
-                    extra.backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch: pending.then_some(epoch) });
+                    extra.backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch: pending.then_some(epoch), mark: Some(mark) });
                 } else {
                     let refresh = output_refresh(&extra.output);
                     feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
+                    self.frame_stats.presented(&output_name, mark, Presented::Submitted);
                     if pending { extra.lock_epoch = Some(epoch); }
                 }
             }
@@ -1048,6 +1086,7 @@ impl State {
                 if pending && extra.lock_epoch != Some(epoch) { extra.dirty = true; }
             }
             Err(err) => {
+                self.frame_stats.render_failed(&output_name);
                 if extra.backend.is_kms() {
                     let name = extra.output.name();
                     self.kms_fault(KmsTarget::Extra(name), &err);

@@ -44,6 +44,7 @@ QML UX와 시스템 서비스는 공통 유지한다. 컴포지터 고유 동작
 | Hyprland | IPC adapter | 미검증 | 멀티모니터/태블릿, 잠금 |
 | Niri | IPC adapter | 미검증 | 플로팅/분할 UX, 태블릿 |
 | Labwc | foreign-toplevel adapter | 미검증 | seat 정책, 플로팅/분할, portal |
+| 마시멜로 전용 컴포지터(`marshmallow`) | 자체 구현 | 미검증 | 다중 화면 창 관리, 터치 매핑, 실기기 프레임 시간 |
 
 ## 실제 기기 측정 도구
 
@@ -59,6 +60,36 @@ compositor, Quickshell, Rust daemon, 기타 같은 조건의 필수 helper PID�
 권한 부족 시 null을 표시하고 불완전한 합계는 계산하지 않는다. PID 재사용/프로세스 종료 시
 비교 가능한 샘플로 간주하지 않는다. 동일 장비의 배터리/프레임 지연/하드웨어 기능은 별도 측정한다.
 
+## 전용 컴포지터 프레임 시간
+
+마시멜로 전용 컴포지터는 출력별 프레임 시간을 직접 잽니다. 같은 세션에서 다음처럼 확인합니다.
+
+    marshmallow-compositor msg stats reset
+    marshmallow-compositor msg stats
+
+`stats`는 출력마다 세 가지 값의 p50·p95·p99·최댓값(밀리초)을 돌려줍니다.
+
+| 값 | 뜻 |
+|---|---|
+| `render_ms` | 렌더 호출을 시작해 합성과 제출을 마칠 때까지의 CPU 쪽 시간 |
+| `present_latency_ms` | 렌더 시작부터 화면에 표시될 때까지. KMS에서는 page flip 완료 시각, 중첩(winit)·headless에서는 제출 시각 |
+| `frame_interval_ms` | 표시된 두 프레임 사이 간격. 250ms보다 긴 간격은 그릴 것이 없던 시간으로 보고 `idle_gaps`로만 셉니다 |
+
+`missed_vblanks`는 KMS에서 page flip이 제출 뒤 첫 vblank를 놓친 횟수입니다(주기의 1/4을 허용 오차로 둡니다). `hardware_timestamps`가 `false`이면 표시 시각이 하드웨어 vblank가 아니라 제출 시각이므로 놓친 vblank를 셀 수 없습니다. `render_errors`는 렌더가 실패한 횟수입니다. 출력마다 최근 8192개 표본(60Hz에서 약 136초, 144Hz에서 약 57초)만 보관하고, `total`은 리셋 뒤 전체 개수입니다. 리셋 전에 제출된 프레임은 새 구간에 넣지 않습니다.
+
+CPU/PSS 측정과 같은 구간의 프레임 시간을 함께 받으려면 `--compositor-stats`를 붙입니다. 시작할 때 `stats reset`, 끝날 때 `stats`를 보내며, 소켓은 `XDG_RUNTIME_DIR`과 `WAYLAND_DISPLAY`로 찾고 `--compositor-socket`으로 바꿀 수 있습니다.
+
+    python3 -B source/benchmark_compositors.py --label marshmallow-scroll \\
+        --pid compositor=1234 --pid shell=1235 --pid daemon=1236 --duration 60 --compositor-stats
+
+결과의 `compositorFrames.frameP95Ms`와 `frameP99Ms`는 첫 번째(주) 출력의 `frame_interval_ms`이며, 간격 표본이 30개 미만이면 `null`입니다. 측정 중 다른 프로그램이 `stats reset`을 보내 구간이 짧아지면 결과를 버리고 실패로 끝납니다.
+
+해석할 때 주의할 점입니다.
+
+- 프레임 간격은 화면이 계속 바뀌는 작업(스크롤, 애니메이션, 동영상)에서만 의미가 있습니다. 멈춘 화면에서는 표본이 거의 생기지 않습니다.
+- 다른 후보 컴포지터는 이 값을 내보내지 않으므로, 같은 작업에서 클라이언트 쪽 presentation-time 측정 등 같은 정의의 값을 따로 구해야 비교할 수 있습니다. 정의가 다른 수치를 한 표에 섞지 않습니다.
+- 중첩·headless 세션의 값은 호스트와 소프트웨어 렌더러의 영향을 받으므로 실기기 판정 근거로 쓰지 않습니다.
+
 최소화/복원: KWin, Labwc는 native protocol, Wayfire는 wm-actions 플러그인 기반. Hyprland/Niri는 현재 미지원으로 평가한다(특수 작업공간 이동은 동일한 의미가 아니다).
 
 잠금 테스트 후보: KWin 기존 ScreenSaver API / 기타 swaylock (ext-session-lock-v1). 반드시 인증 실패, 다중 출력, 절전 복귀 및 실제 잠금 여부를 검증한다. 미확인 또는 미지원 환경은 통과로 기록하지 않는다.
@@ -73,6 +104,8 @@ compositor, Quickshell, Rust daemon, 기타 같은 조건의 필수 helper PID�
 
     python3 -B source/evaluate_compositors.py --template > evidence.json
     python3 -B source/evaluate_compositors.py --evaluate evidence.json
+
+템플릿은 schema 2이며 다섯 과도기 후보에 전용 컴포지터(`marshmallow`)를 더한 여섯 후보를 모두 요구합니다. 전용 컴포지터를 빼면 오류로 끝나고, 증빙이 비어 있으면 `incomplete`로 남아 `selectionReady`가 되지 않습니다. 이전에 만든 schema 1 기록은 다섯 후보만으로 그대로 집계됩니다.
 
 동일 장비/환경/작업/셸 revision을 context에 기록한다. baseline은 기존 Plasma를 포함한다. 각 후보의 버전, 6개 필수 조건과 결과 증빙, 6개 평가 점수(0~5) 및 근거를 입력한다. samples에는 서로 다른 측정 ID와 idleCpuPercent, pssKiB, frameP95Ms, frameP99Ms, switchP95Ms, powerWatts를 넣는다. 미측정값은 null이다. 각 지표가 3회 이상 수집됐을 때만 중앙값을 계산한다. 모든 필수 조건에 증빙이 있고 baseline과 후보가 반복 측정을 충족해야만 점수가 계산된다. 근거가 있는 필수 조건 실패만 후보 제외로 인정한다. selectionReady는 선택 자료가 모두 준비됐다는 뜻이며 자동으로 기본 컴포지터를 변경하지 않는다. 동점과 실사용 결함을 최종 검토한다.
 

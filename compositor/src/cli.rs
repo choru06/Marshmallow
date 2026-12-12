@@ -61,7 +61,7 @@ usage: marshmallow-compositor [options]
                              cross-workspace window search (protocol v4; 0 = all)
   --group-control catalog QUERY all|apps|groups|workspaces PAGE
                              live desktop catalog (protocol v5)
-  msg [--socket NAME] status|outputs|windows|workspaces|reload|subscribe|action NAME
+  msg [--socket NAME] status|outputs|windows|workspaces|reload|subscribe|stats|stats reset|action NAME
                              query or control a running compositor over its IPC socket
   -h, --help                 show this help
   -V, --version              show the version
