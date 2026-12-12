@@ -54,10 +54,11 @@ impl State {
     }
 
     /// Area of one output left after its layer-shell exclusive zones, in
-    /// global coordinates. For the primary output this is `usable_area()`.
+    /// global coordinates. A disabled output still has a mode but no desktop area.
     pub(crate) fn output_usable_area(&self, output: &Output) -> Rectangle<i32, Logical> {
+        let Some(geometry) = self.space.output_geometry(output) else { return Rectangle::default() };
         let mut zone = layer_map_for_output(output).non_exclusive_zone();
-        zone.loc += self.output_rect(output).loc;
+        zone.loc += geometry.loc;
         zone
     }
 
@@ -179,7 +180,7 @@ impl State {
     /// opens on, so its first configure and its placement agree.
     pub(crate) fn remember_new_window_output(&self, window: &Window) -> Output {
         let output = self.new_window_output(window);
-        with_extra(window, |extra| extra.placement_output = Some(output.clone()));
+        self.remember_window_output(window, &output);
         output
     }
 
@@ -187,6 +188,9 @@ impl State {
     /// that asked for fullscreen on a given output before its first map.
     pub(crate) fn remember_window_output(&self, window: &Window, output: &Output) {
         with_extra(window, |extra| extra.placement_output = Some(output.clone()));
+        if let Some(toplevel) = window.toplevel() {
+            crate::handlers::set_tree_scale(toplevel.wl_surface(), output.current_scale().fractional_scale());
+        }
     }
 
     /// The output chosen for a window that is about to be shown. Uses the

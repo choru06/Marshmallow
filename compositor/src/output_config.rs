@@ -6,11 +6,17 @@ use smithay::{
     desktop::layer_map_for_output,
     output::{Mode, Scale},
     utils::Transform,
-    wayland::{compositor::with_states, fractional_scale::with_fractional_scale},
+    wayland::fractional_scale::with_fractional_scale,
 };
 
 /// Maximum number of persistent output entries, including the wildcard.
 pub const MAX_OUTPUT_CONFIGS: usize = 32;
+
+/// Keep relative window, pointer and restore offsets representable when
+/// clients move monitors from one side of the desktop to the other.
+pub(crate) fn valid_position([x, y]: [i32; 2]) -> bool {
+    (-65536..=65536).contains(&x) && (-65536..=65536).contains(&y)
+}
 
 /// Physical mode dimensions and an optional refresh rate in millihertz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,10 +143,7 @@ pub fn parse_output_configs(raw: Vec<RawOutputConfig>) -> Result<Vec<OutputConfi
         {
             return Err(error("scale must be a finite number in 0.25..=4.0"));
         }
-        if entry
-            .position
-            .is_some_and(|position| position.iter().any(|axis| !(-65536..=65536).contains(axis)))
-        {
+        if entry.position.is_some_and(|position| !valid_position(position)) {
             return Err(error("position coordinates must be in -65536..=65536"));
         }
         let transform = entry
@@ -173,14 +176,27 @@ pub fn parse_output_configs(raw: Vec<RawOutputConfig>) -> Result<Vec<OutputConfi
     Ok(configs)
 }
 
-/// Choose an exact, case-sensitive name before falling back to `*`.
-pub fn match_output_config<'a>(
-    configs: &'a [OutputConfig],
-    name: &str,
+impl crate::state::State {
+    /// The native primary can have a stable published name (NATIVE-1)
+    /// while additional outputs are published under their connector names.
+    pub(crate) fn output_preference(&self, name: &str) -> Option<&OutputConfig> {
+        #[cfg(feature = "native-session")]
+        let connector = self.output_backend(&self.output)
+            .and_then(|backend| backend.connector_name())
+            .filter(|_| self.output.name() == name);
+        #[cfg(not(feature = "native-session"))]
+        let connector = None;
+        match_display_preference(&self.config.outputs, name, connector)
+    }
+}
+
+fn match_display_preference<'a>(
+    configs: &'a [OutputConfig], name: &str, connector: Option<&str>,
 ) -> Option<&'a OutputConfig> {
     configs
         .iter()
         .find(|config| config.name == name)
+        .or_else(|| connector.and_then(|physical| configs.iter().find(|config| config.name == physical)))
         .or_else(|| configs.iter().find(|config| config.name == "*"))
 }
 
@@ -219,7 +235,16 @@ fn configured_mode(
 /// Apply matching preferences at startup or after publishing a reloaded config.
 /// Returns whether any output changed; locked sessions defer all changes.
 pub fn apply_output_configs(state: &mut crate::state::State) -> bool {
-    if state.lock.is_locked() || state.config.outputs.is_empty() {
+    state.pending_output_configs = state.outputs().map(|output| output.name()).collect();
+    apply_deferred_output_configs(state)
+}
+
+pub(crate) fn apply_deferred_output_configs(state: &mut crate::state::State) -> bool {
+    if state.lock.is_locked() || state.pending_output_configs.is_empty() {
+        return false;
+    }
+    let pending = std::mem::take(&mut state.pending_output_configs);
+    if state.config.outputs.is_empty() {
         return false;
     }
     // Detach the small preference set before mutating the space and state.
@@ -232,11 +257,15 @@ pub fn apply_output_configs(state: &mut crate::state::State) -> bool {
                 .enumerate()
                 .map(|(index, extra)| (Some(index), &extra.output)),
         )
+        .filter(|(_, output)| pending.contains(&output.name()))
         .filter_map(|(index, output)| {
-            match_output_config(&state.config.outputs, &output.name())
+            state.output_preference(&output.name())
                 .map(|config| (index, output.clone(), config.clone()))
         })
         .collect();
+    let pointer = state.prepare_output_moves(configured.iter().filter_map(|(_, output, config)| {
+        Some((output, config.position?))
+    }));
     let mut changed = false;
     for (index, output, config) in configured {
         let current = output.current_mode();
@@ -287,6 +316,10 @@ pub fn apply_output_configs(state: &mut crate::state::State) -> bool {
         if mode.is_none() && transform.is_none() && scale.is_none() && position.is_none() {
             continue;
         }
+        let mapped = state.space.output_geometry(&output).is_some();
+        if mode.is_some() || transform.is_some() || scale.is_some() {
+            state.cancel_window_grabs_for_output(&output);
+        }
         output.change_current_state(mode, transform, scale, position);
         // Reset damage history against the actual newly accepted geometry.
         // A previous partial-damage region must never address an old target.
@@ -298,20 +331,23 @@ pub fn apply_output_configs(state: &mut crate::state::State) -> bool {
             }
             Some(index) => state.extra_outputs[index].backend.reset_damage(&output),
         }
-        state.space.map_output(&output, output.current_location());
+        if mapped {
+            state.space.map_output(&output, output.current_location());
+        }
         changed = true;
     }
     if !changed {
         return false;
     }
-    state.output_layout_changed();
+    state.finish_output_layout(pointer);
+    true
+}
+
+/// Send provisional scales immediately. Rendering can refine the choice
+/// once scanout feedback arrives for the new layout.
+pub(crate) fn update_surface_scales(state: &mut crate::state::State) {
     state.space.refresh();
-    // with_surfaces holds each surface's compositor-state lock. Collect the
-    // handles first so with_states never attempts to lock it recursively.
-    let mut surface_scales = Vec::new();
     for window in state.space.elements() {
-        // Match output-management's policy until the renderer refines primary
-        // scanout: a window spanning outputs uses their highest scale.
         let scale = state
             .space
             .outputs_for_element(window)
@@ -320,31 +356,31 @@ pub fn apply_output_configs(state: &mut crate::state::State) -> bool {
             .fold(None::<f64>, |max, scale| {
                 Some(max.map_or(scale, |max| max.max(scale)))
             })
-            .unwrap_or_else(|| state.output.current_scale().fractional_scale());
-        window.with_surfaces(|surface, _| {
-            surface_scales.push((surface.clone(), scale));
+            .unwrap_or_else(|| state.layout_primary().current_scale().fractional_scale());
+        window.with_surfaces(|_, data| {
+            with_fractional_scale(data, |fractional| fractional.set_preferred_scale(scale));
         });
     }
     for output in state.space.outputs() {
         let scale = output.current_scale().fractional_scale();
         for layer in layer_map_for_output(output).layers() {
-            layer.with_surfaces(|surface, _| {
-                surface_scales.push((surface.clone(), scale));
+            layer.with_surfaces(|_, data| {
+                with_fractional_scale(data, |fractional| fractional.set_preferred_scale(scale));
             });
         }
     }
-    for (surface, scale) in surface_scales {
-        with_states(&surface, |states| {
-            with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
+    for window in &state.unmapped {
+        let scale = state.placement_output_for(window).current_scale().fractional_scale();
+        window.with_surfaces(|_, data| {
+            with_fractional_scale(data, |fractional| fractional.set_preferred_scale(scale));
         });
     }
-    state.needs_redraw = true;
-    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smithay::wayland::compositor::with_states;
 
     fn raw(name: &str) -> RawOutputConfig {
         RawOutputConfig {
@@ -595,15 +631,25 @@ mod tests {
             vec![config("*"), config("DP-1")],
             vec![config("DP-1"), config("*")],
         ] {
-            assert_eq!(match_output_config(&configs, "DP-1").unwrap().name, "DP-1");
-            assert_eq!(match_output_config(&configs, "eDP-1").unwrap().name, "*");
+            assert_eq!(match_display_preference(&configs, "DP-1", None).unwrap().name, "DP-1");
+            assert_eq!(match_display_preference(&configs, "eDP-1", None).unwrap().name, "*");
         }
     }
 
     #[test]
+    fn primary_alias_then_connector_then_wildcard_select_one_complete_preference() {
+        let configs = [config("*"), config("eDP-1"), config("NATIVE-1")];
+        let choose = |len| match_display_preference(&configs[..len], "NATIVE-1", Some("eDP-1")).unwrap().name.as_str();
+        assert_eq!(choose(3), "NATIVE-1");
+        assert_eq!(choose(2), "eDP-1");
+        assert_eq!(choose(1), "*");
+        assert!(match_display_preference(&configs[1..2], "NATIVE-1", None).is_none());
+    }
+
+    #[test]
     fn unmatched_output_has_no_config() {
-        assert!(match_output_config(&[], "DP-1").is_none());
-        assert!(match_output_config(&[config("DP-1")], "dp-1").is_none());
+        assert!(match_display_preference(&[], "DP-1", None).is_none());
+        assert!(match_display_preference(&[config("DP-1")], "dp-1", None).is_none());
     }
 
     #[test]
@@ -719,6 +765,112 @@ mod tests {
     }
 
     #[test]
+    fn an_output_preference_change_does_not_remap_a_disabled_monitor() {
+        let mut server = crate::test_support::TestServer::new();
+        let state = &mut server.state;
+        let extras = crate::backend::headless::virtual_outputs(&state.output, &[((640, 480), 60_000)]).unwrap();
+        state.add_extra_outputs(extras);
+        let output = state.extra_outputs[0].output.clone();
+        state.take_output_out_of_layout(&output);
+        state.config.outputs = vec![OutputConfig {
+            scale: Some(2.0),
+            position: Some((-320, 0)),
+            ..config(&output.name())
+        }];
+        assert!(apply_output_configs(state));
+        assert!(state.space.output_geometry(&output).is_none());
+        state.return_output_to_layout(&output);
+        let restored = state.output_rect(&output);
+        assert_eq!(restored.loc, (-320, 0).into());
+        assert_eq!(restored.size, (320, 240).into());
+    }
+
+    #[test]
+    fn connecting_another_monitor_respects_live_layout_overrides() {
+        let mut server = crate::test_support::TestServer::new();
+        let state = &mut server.state;
+        state.config.outputs = vec![OutputConfig { scale: Some(1.5), ..config("*") }];
+        assert!(apply_output_configs(state));
+        state.output.change_current_state(None, None, Some(Scale::Integer(2)), None);
+        let extras = crate::backend::headless::virtual_outputs(&state.output, &[((640, 480), 60_000)]).unwrap();
+        state.add_extra_outputs(extras);
+        assert_eq!(state.output.current_scale().fractional_scale(), 2.0);
+        assert_eq!(state.extra_outputs[0].output.current_scale().fractional_scale(), 1.5);
+    }
+
+    #[test]
+    fn connecting_while_locked_applies_only_new_monitor_preferences_on_unlock() {
+        use smithay::wayland::session_lock::SessionLockHandler;
+        let mut server = crate::test_support::TestServer::new();
+        let state = &mut server.state;
+        state.config.outputs = vec![OutputConfig { scale: Some(2.0), ..config("*") }];
+        state.lock = crate::state::LockState::Locked;
+        let extras = crate::backend::headless::virtual_outputs(&state.output, &[((640, 480), 60_000)]).unwrap();
+        state.add_extra_outputs(extras);
+        let output = state.extra_outputs[0].output.clone();
+        assert_eq!(output.current_scale().fractional_scale(), 1.0);
+        state.unlock();
+        assert_eq!(output.current_scale().fractional_scale(), 2.0);
+        assert_eq!(state.output.current_scale().fractional_scale(), 1.0);
+        output.change_current_state(None, None, Some(Scale::Integer(1)), None);
+        state.lock = crate::state::LockState::Locked;
+        state.unlock();
+        assert_eq!(output.current_scale().fractional_scale(), 1.0);
+    }
+
+    #[test]
+    fn swapping_monitors_preserves_window_ownership_pointer_and_restore_geometry() {
+        let mut server = crate::test_support::TestServer::new();
+        let extras = crate::backend::headless::virtual_outputs(&server.state.output, &[((800, 600), 60_000)]).unwrap();
+        server.state.add_extra_outputs(extras);
+        let mut client = server.connect();
+        let panel = server.window(&mut client, 160, 120);
+        let external = server.window(&mut client, 160, 120);
+        let state = &mut server.state;
+        state.space.map_element(panel.window.clone(), (50, 65), false);
+        state.space.map_element(external.window.clone(), (900, 80), false);
+        state.set_maximized(&external.window, true);
+        server.pointer_motion((100.25, 110.5).into());
+        let state = &mut server.state;
+        state.config.outputs = vec![
+            OutputConfig { position: Some((800, 0)), ..config(&state.output.name()) },
+            OutputConfig { position: Some((0, 0)), ..config(&state.extra_outputs[0].output.name()) },
+        ];
+        assert!(apply_output_configs(state));
+        assert_eq!(state.space.element_location(&panel.window), Some((850, 65).into()));
+        assert_eq!(state.space.element_location(&external.window), Some((0, 0).into()));
+        assert_eq!(state.seat.get_pointer().unwrap().current_location(), (900.25, 110.5).into());
+        state.set_maximized(&external.window, false);
+        assert_eq!(state.space.element_location(&external.window), Some((100, 80).into()));
+    }
+
+    #[test]
+    fn moving_an_output_keeps_hidden_and_minimized_windows_on_that_display() {
+        let mut server = crate::test_support::TestServer::new();
+        let extras = crate::backend::headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+        server.state.add_extra_outputs(extras);
+        let mut client = server.connect();
+        let hidden = server.window(&mut client, 160, 120);
+        server.state.space.map_element(hidden.window.clone(), (880, 40), false);
+        assert!(server.state.switch_workspace(2));
+        let minimized = server.window(&mut client, 160, 120);
+        let state = &mut server.state;
+        state.space.map_element(minimized.window.clone(), (900, 130), false);
+        state.minimize(&minimized.window);
+        state.config.outputs = vec![OutputConfig {
+            position: Some((-640, -90)),
+            ..config(&state.extra_outputs[0].output.name())
+        }];
+        assert!(apply_output_configs(state));
+        assert!(state.space.element_location(&hidden.window).is_none());
+        assert!(state.space.element_location(&minimized.window).is_none());
+        state.restore(&minimized.window);
+        assert_eq!(state.space.element_location(&minimized.window), Some((-540, 40).into()));
+        assert!(state.switch_workspace(1));
+        assert_eq!(state.space.element_location(&hidden.window), Some((-560, -50).into()));
+    }
+
+    #[test]
     fn applying_configs_updates_both_outputs_and_is_idempotent() {
         let mut server = crate::test_support::TestServer::new();
         let extras = crate::backend::headless::virtual_outputs(
@@ -825,6 +977,44 @@ mod tests {
         assert!(!server.state.needs_redraw);
         server.state.lock = crate::state::LockState::Unlocked;
         assert!(apply_output_configs(&mut server.state));
+    }
+
+    #[test]
+    fn pending_window_uses_its_chosen_monitor_scale_across_reload_and_removal() {
+        let mut server = crate::test_support::TestServer::new();
+        let extras = crate::backend::headless::virtual_outputs(&server.state.output, &[((800, 600), 60_000)]).unwrap();
+        let external = extras[0].output.clone();
+        external.change_current_state(None, None, Some(Scale::Integer(2)), None);
+        server.state.add_extra_outputs(extras);
+        server.pointer_motion((900.0, 100.0).into());
+        let mut client = server.connect();
+        let qh = client.queue.handle();
+        let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let _scale = client.watch_scale(&surface);
+        server.roundtrip(&mut client);
+        assert_eq!(client.last_scale(&surface), Some(120));
+        let xdg = client.data.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+        let _role = xdg.get_toplevel(&qh, ());
+        surface.commit();
+        server.roundtrip(&mut client);
+        assert_eq!(client.last_scale(&surface), Some(240));
+        let root = server.surface(&client, &surface);
+        let preference = || with_states(&root, |states| {
+            with_fractional_scale(states, |fractional| fractional.preferred_scale())
+        });
+        server.pointer_motion((80.0, 80.0).into());
+        assert_eq!(server.state.fractional_scale_for_surface(&root), 2.0);
+        server.state.config.outputs = vec![OutputConfig {
+            scale: Some(1.5), ..config(&external.name())
+        }];
+        assert!(apply_output_configs(&mut server.state));
+        assert_eq!(preference(), Some(1.5));
+        server.roundtrip(&mut client);
+        assert_eq!(client.last_scale(&surface), Some(180));
+        server.state.retire_extra_output(0);
+        assert_eq!(preference(), Some(1.0));
+        server.roundtrip(&mut client);
+        assert_eq!(client.last_scale(&surface), Some(120));
     }
 
     #[test]

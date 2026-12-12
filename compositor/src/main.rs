@@ -329,6 +329,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     if multi_outputs.is_empty() {
         multi_outputs = backend::headless::virtual_outputs(&state.output, &options.extra_outputs)?;
     }
+    // Apply the primary and additional output preferences together at startup.
+    state.pending_output_configs.insert(state.output.name());
     state.add_extra_outputs(multi_outputs);
 
     match winit_events {

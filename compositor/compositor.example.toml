@@ -293,7 +293,9 @@ action = "quit"
 # name = "ELAN9008:00 04F3:2C82"
 # map_to_output = "eDP-1"
 
-# Per-output preferences (exact connector name first, then name = "*").
+# The first matching rule wins by priority: published name, the native
+# primary's connector name (e.g. eDP-1 for NATIVE-1), then name = "*".
+# Rules aren't merged. Position coordinates are in -65536..=65536.
 # adaptive_sync: "off" (default), "on" (always variable refresh) or
 # "fullscreen" (only while a fullscreen window is on top and the session is
 # unlocked). It has an effect only on native KMS outputs whose connector

@@ -138,6 +138,8 @@ pub struct State {
     pub extra_outputs: Vec<crate::backend::headless::VirtualOutput>,
     /// wl_output globals of secondary outputs, kept so hotplug can retire them.
     pub(crate) output_globals: std::collections::HashMap<String, smithay::reexports::wayland_server::backend::GlobalId>,
+    /// Output preferences still to apply, including displays added while locked.
+    pub(crate) pending_output_configs: std::collections::HashSet<String>,
     /// Runtime adaptive-sync choices (wlr-output-management) keyed by output name.
     pub adaptive_sync_overrides: std::collections::HashMap<String, crate::output_config::AdaptiveSyncMode>,
     /// Outputs whose VRR toggle failed; never retried.
@@ -211,6 +213,11 @@ pub struct State {
     pub lock: LockState,
     pub lock_epoch: u64,
     pub lock_surface: Option<LockSurface>,
+    /// A lock role may be destroyed before its wl_surface.
+    pub(crate) lock_roles: std::collections::HashMap<
+        smithay::reexports::wayland_server::backend::ObjectId,
+        smithay::reexports::wayland_server::Weak<WlSurface>,
+    >,
     /// The lock object that holds the session. Only it may unlock or map
     /// lock surfaces; another lock is accepted only once its client is gone.
     pub(crate) lock_owner: Option<
@@ -524,6 +531,7 @@ impl State {
             output,
             extra_outputs: Vec::new(),
             output_globals: Default::default(),
+            pending_output_configs: Default::default(),
             adaptive_sync_overrides: Default::default(),
             vrr_failed: Default::default(),
             hw_cursor_images: Default::default(),
@@ -576,6 +584,7 @@ impl State {
             lock: LockState::Unlocked,
             lock_epoch: 0,
             lock_surface: None,
+            lock_roles: Default::default(),
             lock_owner: None,
             ignore_lock_surface: false,
             seat,
@@ -692,15 +701,17 @@ impl State {
         std::iter::once(&self.output).chain(self.extra_outputs.iter().map(|extra| &extra.output))
     }
 
-    /// Publish additional outputs after initialization and before dispatching clients.
+    /// Hotplug must not reset live settings on displays that were already present.
     pub fn add_extra_outputs(&mut self, outputs: Vec<crate::backend::headless::VirtualOutput>) {
         for extra in &outputs {
             let global = extra.output.create_global::<Self>(&self.display_handle);
             self.output_globals.insert(extra.output.name(), global);
+            self.pending_output_configs.insert(extra.output.name());
             self.space.map_output(&extra.output, extra.output.current_location());
         }
         self.extra_outputs.extend(outputs);
-        crate::output_config::apply_output_configs(self);
+        crate::output_config::apply_deferred_output_configs(self);
+        self.revalidate_direct_input();
         crate::handlers::screencopy::prune_outputs(self);
         self.needs_redraw = true;
     }
@@ -709,6 +720,7 @@ impl State {
     /// stranded windows back onto the remaining outputs.
     pub(crate) fn handle_output_removed(&mut self, output: &Output) {
         let name = output.name();
+        self.pending_output_configs.remove(&name);
         self.frame_stats.remove(&name);
         self.output_power.output_removed(&name);
         self.gamma_control.output_removed(&name);

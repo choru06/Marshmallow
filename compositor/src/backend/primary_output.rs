@@ -87,7 +87,11 @@ impl State {
     #[cfg_attr(not(feature = "native-session"), allow(dead_code))]
     pub(crate) fn primary_display_lost(&mut self) {
         let output = self.output.clone();
-        if self.space.output_geometry(&output).is_none() || !self.other_output_in_layout(&output) {
+        if self.space.output_geometry(&output).is_none() { return; }
+        if !self.other_output_in_layout(&output) {
+            // Keep the desktop's coordinates while the only connector is
+            // parked, but don't let a held drag survive the blackout.
+            self.cancel_window_grabs_for_output(&output);
             return;
         }
         self.take_output_out_of_layout(&output);
@@ -100,7 +104,13 @@ impl State {
     #[cfg_attr(not(feature = "native-session"), allow(dead_code))]
     pub(crate) fn primary_display_returned(&mut self) {
         let output = self.output.clone();
-        if self.space.output_geometry(&output).is_some() { return; }
+        if self.space.output_geometry(&output).is_some() {
+            if self.lock.is_locked() {
+                self.update_focus();
+                self.refresh_workspace_pointer();
+            }
+            return;
+        }
         self.return_output_to_layout(&output);
         self.output_layout_changed();
         crate::handlers::output_management::sync_outputs(self);

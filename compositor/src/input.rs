@@ -616,9 +616,7 @@ impl State {
                 if !location.x.is_finite() || !location.y.is_finite() {
                     // A real down with unusable coordinates is still a contact.
                     // Never let it disappear from a single-finger transaction.
-                    self.physical_touches.drain();
-                    self.overview_scroll.reset();
-                    self.cancel_physical_touch();
+                    self.drain_physical_touch();
                     return;
                 }
                 self.assist_touch.forget_orphan(slot);
@@ -659,7 +657,14 @@ impl State {
                 self.on_touch_motion(slot, location, event.time_msec());
             }
             InputEvent::TouchUp { event } => {
-                let Some(slot) = self.physical_touches.up(&event.device().id(), event.slot()) else { return; };
+                // Up has no coordinates. Check the mapping before forgetting
+                // the last slot or committing a compositor-owned tap.
+                self.revalidate_touch_mappings();
+                let device = event.device().id();
+                let Some(slot) = self.physical_touches.up(&device, event.slot()) else { return; };
+                if !self.physical_touches.has_device(&device) {
+                    self.direct_input.touch_mappings.remove(&device);
+                }
                 if self.assist_touch.forget_orphan(slot) { return; }
                 if consume_discarded(&mut self.discarded_overview_touches, slot, false) { return; }
                 if self.overview_touches.contains(&slot) {
@@ -686,25 +691,42 @@ impl State {
         }
     }
 
-    /// Place a touch sample on its device's output. When that output changed
-    /// under a held contact (unplugged, turned off or remapped), cancel the
-    /// gesture instead of continuing it somewhere else; `None` means it ended.
+    /// A layout or device change can invalidate a stationary finger or pen
+    /// without any further motion, even if the output later comes back.
+    pub(crate) fn revalidate_direct_input(&mut self) {
+        self.revalidate_touch_mappings();
+        self.validate_tablet_input();
+    }
+
+    fn revalidate_touch_mappings(&mut self) {
+        if self.direct_input.touch_mappings.iter().any(|(device, start)| *start != self.direct_mapping(device)) {
+            self.drain_physical_touch();
+        }
+    }
+
     fn physical_touch_location<B: InputBackend, E: AbsolutePositionEvent<B>>(
         &mut self, event: &E, host: Option<Point<f64, Logical>>, device: &str, fresh: bool,
     ) -> Option<Point<f64, Logical>> {
-        if host.is_some() { return host; }
-        let sample = self.direct_sample::<B, _>(event);
-        if self.direct_contact_moved(device, &sample.output, fresh) {
-            debug!(device, output = %sample.output, "touch output changed under a held contact");
-            self.physical_touches.drain();
-            self.overview_scroll.reset();
-            self.cancel_physical_touch();
+        let mapping = self.direct_mapping(device);
+        if !mapping.available() || (!fresh && self.direct_input.touch_mappings.get(device) != Some(&mapping)) {
+            debug!(device, "touch mapping changed or unavailable");
+            self.drain_physical_touch();
             return None;
         }
-        Some(sample.location)
+        // Winit has already placed host samples in logical coordinates.
+        let location = host.unwrap_or_else(|| mapping.location::<B, _>(event));
+        if fresh { self.direct_input.touch_mappings.insert(device.to_owned(), mapping); }
+        Some(location)
+    }
+
+    fn drain_physical_touch(&mut self) {
+        self.physical_touches.drain();
+        self.overview_scroll.reset();
+        self.cancel_physical_touch();
     }
 
     fn cancel_physical_touch(&mut self) {
+        self.direct_input.touch_mappings.clear();
         self.overview_touches.clear();
         self.discarded_overview_touches.clear();
         self.cancel_overview_press();
@@ -737,6 +759,7 @@ impl State {
         self.cancel_client_gesture(time);
         self.reset_tablet_devices(time);
         self.physical_touches.reset();
+        self.direct_input.touch_mappings.clear();
         self.overview_scroll.reset();
         self.super_tap_armed = None;
         self.abort_viewport_swipe();

@@ -33,6 +33,28 @@ use crate::state::{ClientState, State};
 impl State {
     pub(crate) fn cancel_lost_lock_input(&mut self) {
         self.cancel_session_input();
+        // The seat was explicitly cleared. Restore its focus even if the
+        // surviving lock surface is still the cached WM target.
+        self.focus = None;
+    }
+
+    pub(super) fn retire_lock_surface(&mut self, root: &WlSurface) -> bool {
+        if self.lock_surface.as_ref().is_some_and(|lock| lock.wl_surface() == root) {
+            self.lock_surface = None;
+            self.primary_dirty = true;
+        } else if let Some(extra) = self.extra_outputs.iter_mut()
+            .find(|extra| extra.lock_surface.as_ref().is_some_and(|lock| lock.wl_surface() == root))
+        {
+            extra.lock_surface = None;
+            extra.dirty = true;
+        } else {
+            return false;
+        }
+        self.cancel_lost_lock_input();
+        self.update_focus();
+        self.refresh_workspace_pointer();
+        self.needs_redraw = true;
+        true
     }
 }
 
@@ -186,6 +208,10 @@ impl CompositorHandler for State {
         self.handle_xdg_commit(surface);
         self.handle_layer_commit(surface);
         self.handle_resize_commit(surface);
+        if self.lock.is_locked() && self.lock_surfaces_by_output().any(|(_, root)| root == surface) {
+            self.update_focus();
+            self.refresh_workspace_pointer();
+        }
         self.needs_redraw = true;
     }
 
@@ -202,24 +228,7 @@ impl CompositorHandler for State {
         }
         // Compare stored roots directly: a wl_surface can already be dead when
         // this callback runs, and lock_wl_surface filters dead resources.
-        let primary_lock = self.lock_surface.as_ref()
-            .is_some_and(|lock| lock.wl_surface() == surface);
-        let extra_lock = self.extra_outputs.iter()
-            .position(|extra| extra.lock_surface.as_ref().is_some_and(|lock| lock.wl_surface() == surface));
-        if primary_lock || extra_lock.is_some() {
-            // Surface loss leaves the session locked with a black fallback.
-            if primary_lock {
-                self.lock_surface = None;
-            }
-            if let Some(index) = extra_lock {
-                self.extra_outputs[index].lock_surface = None;
-                self.extra_outputs[index].dirty = true;
-            }
-            self.cancel_session_input();
-            self.update_focus();
-            self.refresh_workspace_pointer();
-            self.needs_redraw = true;
-        } else {
+        if !self.retire_lock_surface(surface) {
             self.cancel_touch_on_surface_destruction(surface);
             let lock_roots = self.lock_surface.as_ref().into_iter()
                 .chain(self.extra_outputs.iter().filter_map(|extra| extra.lock_surface.as_ref()));

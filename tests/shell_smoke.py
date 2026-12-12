@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Open every shell page in a private virtual KWin session and check that its sheet is built.
+"""Check shell pages in a private virtual KWin session or two headless Marshmallow outputs.
 
 A page whose contents stall never finishes loading. That has happened once, so this
 check opens each page the way a user would and asks the shell whether the sheet exists.
 Nothing here touches the caller's session, settings or devices."""
 import argparse
+import json
 import math
 import os
-import json
 from motion_report import one_report, island_geometry_pass, island_finish_cache_pass
 from pathlib import Path
 import shutil
@@ -44,6 +44,9 @@ def main(argv=None):
     # A skip must never look like coverage: CI asks for the runtime explicitly.
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-runtime", action="store_true")
+    parser.add_argument("--marshmallow-headless", action="store_true",
+                        help="exercise two docks and the native calculator using this Python and "
+                             "MARSHMALLOW_COMPOSITOR_BIN / MARSHMALLOW_DAEMON (default: PATH)")
     parser.add_argument("--latency-report", action="store_true",
                         help="report IPC-observed startup and first/repeated page-open latency")
     parser.add_argument("--latency-repeats", type=int, default=20,
@@ -57,6 +60,8 @@ def main(argv=None):
     parser.add_argument("--shell-root", type=Path, default=ROOT,
                         help="checkout containing companion-shell/shell.qml")
     args = parser.parse_args(argv)
+    if args.marshmallow_headless and args.latency_report:
+        parser.error("--latency-report requires virtual KWin")
     if args.latency_common and not args.latency_report:
         parser.error("--latency-common requires --latency-report")
     if args.latency_page_load and not args.latency_common:
@@ -83,13 +88,22 @@ def main(argv=None):
                   "skipped": skipped, "failures": failures, **latency}, separators=(",", ":")))
 
     executables = {}
-    for tool in ("qs", "kwin_wayland", "dbus-daemon"):
-        executables[tool] = shutil.which(tool)
-        if not executables[tool]:
+    tools = {"qs": "qs"}
+    if args.marshmallow_headless:
+        tools["compositor"] = os.environ.get("MARSHMALLOW_COMPOSITOR_BIN") or "marshmallow-compositor"
+        tools["daemon"] = os.environ.get("MARSHMALLOW_DAEMON") or "marshmallow-daemon"
+    else:
+        tools["kwin_wayland"] = "kwin_wayland"
+    tools["dbus-daemon"] = "dbus-daemon"
+    for name, tool in tools.items():
+        path = shutil.which(tool)
+        if not path:
             print(f"{'실패' if require else '건너뜀'}: {tool}을(를) 찾을 수 없습니다.")
             emit_latency(["missing runtime: " + tool], skipped=not require)
             return int(require)
+        executables[name] = os.path.abspath(path)
     if not shell.is_file():
+        print("실패: 셸을 찾을 수 없습니다.", shell)
         emit_latency(["missing shell: " + str(shell)])
         return 1
     work = Path(tempfile.mkdtemp(prefix="mm-smoke-"))
@@ -109,23 +123,126 @@ def main(argv=None):
                       '<allow receive_sender="*"/></policy></busconfig>', encoding="utf-8")
     procs = []
 
-    def start(args, log):
-        procs.append(subprocess.Popen(args, env=env, cwd=work, stdout=open(work / log, "wb"), stderr=subprocess.STDOUT))
+    def start(command, log, cwd=work):
+        with (work / log).open("wb") as output:
+            proc = subprocess.Popen(command, env=env, cwd=cwd, stdout=output, stderr=subprocess.STDOUT)
+        procs.append(proc)
+        return proc
 
     def wait(test, seconds):
         end = time.monotonic() + seconds
         while time.monotonic() < end:
+            if args.marshmallow_headless:
+                for proc in procs:
+                    if proc.poll() is not None:
+                        raise SystemExit(f"실행 중 종료 ({proc.returncode}): {' '.join(proc.args)}")
             if test():
                 return True
             time.sleep(poll_seconds)
         return False
 
-    def ipc(*args):
+    def ipc(*command):
         try:
-            return subprocess.run([executables["qs"], "ipc", "--path", str(shell), *args], env=env, cwd=work,
-                                  text=True, capture_output=True, timeout=6).stdout.strip()
+            result = subprocess.run([executables["qs"], "ipc", "--path", str(shell), *command], env=env, cwd=work,
+                                    text=True, capture_output=True, timeout=6)
+            if args.marshmallow_headless and result.returncode and command[0] != "show":
+                raise SystemExit(f"qs ipc {' '.join(command)} ({result.returncode}): {result.stderr or result.stdout}")
+            return result.stdout.strip()
         except subprocess.TimeoutExpired:
+            if args.marshmallow_headless:
+                raise
             return "timeout"
+
+    def run_marshmallow():
+        compositor = executables["compositor"]
+        env.update(LANG="C.UTF-8", MARSHMALLOW_STANDALONE="1", MARSHMALLOW_COMPOSITOR="marshmallow",
+                   MARSHMALLOW_COMPOSITOR_BIN=compositor, MARSHMALLOW_DAEMON=executables["daemon"],
+                   XDG_CURRENT_DESKTOP="marshmallow", XDG_SESSION_DESKTOP="marshmallow",
+                   DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={runtime}/no-system-bus")
+        start([compositor, "--backend", "headless", "--no-autostart", "--socket", "mm-smoke",
+               "--size", "1024x768", "--headless-output", "800x600@60000"], "compositor.log")
+        if not wait(lambda: (runtime / "mm-smoke").is_socket(), 20):
+            raise SystemExit("Marshmallow가 시작되지 않았습니다.")
+        env["WAYLAND_DISPLAY"] = "mm-smoke"
+        start([executables["qs"], "--path", str(shell)], "qs.log")
+
+        def msg(*command):
+            result = subprocess.run([compositor, "msg", *command], env=env, cwd=work, text=True,
+                                    capture_output=True, timeout=6)
+            try:
+                reply = json.loads(result.stdout)
+            except ValueError:
+                reply = None
+            if result.returncode or not isinstance(reply, dict) or reply.get("ok") is not True:
+                raise SystemExit(f"msg {' '.join(command)} ({result.returncode}): {result.stderr or result.stdout}")
+            return reply
+
+        def records(kind, *fields):
+            rows = msg(kind).get(kind)
+            if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                raise SystemExit(f"msg {kind}: {rows!r}")
+            return [tuple(row.get(key) for key in fields) for row in rows]
+
+        def expect(label, read, expected, timeout=5):
+            actual = None
+
+            def matches():
+                nonlocal actual
+                actual = read()
+                return actual == expected
+
+            if not wait(matches, timeout):
+                raise SystemExit(f"{label}: 기대 {expected!r}, 실제 {actual!r}")
+            print("통과", label, actual)
+
+        def docks():
+            return sorted(line.split()[1] for line in ipc("show").splitlines() if line.startswith("target dock-"))
+
+        outputs = [("HEADLESS-1", 1024, 768), ("HEADLESS-2", 800, 600)]
+        targets = ["dock-" + name for name, _, _ in outputs]
+        expect("Quickshell", docks, targets, 20)
+        expect("msg outputs", lambda: records("outputs", "name", "width", "height"), outputs)
+        for target, call, page in ((targets[0], "showControls", "controls"), (targets[1], "showWindows", "windows")):
+            ipc("call", target, call)
+            expect(f"{target} {call}", lambda: ipc("call", target, "pageState"), page + ":ready")
+            ipc("call", target, "closePage")
+            expect(f"{target} closePage", lambda: ipc("call", target, "pageState"), ":empty")
+
+        def windows():
+            return records("windows", "app_id", "workspace", "focused")
+
+        calculator = start([sys.executable, "-m", "apps.native", "calculator"], "calculator.log", cwd=shell.parents[1])
+        app = "org.marshmallow.calculator"
+        expect("msg windows", windows, [(app, 1, True)], 15)
+
+        def placement():
+            # Use the centre of the committed window. The shell's reserved
+            # space and client decorations can change the exact coordinates.
+            return [(x + width / 2 >= outputs[0][1], maximized, fullscreen, focused)
+                    for x, width, maximized, fullscreen, focused in
+                    records("windows", "x", "width", "maximized", "fullscreen", "focused")]
+
+        for action, second, maximized, fullscreen in (
+                ("move-to-output-next", True, False, False),
+                ("toggle-fullscreen", True, False, True),
+                ("toggle-fullscreen", True, False, False),
+                ("move-to-output-previous", False, False, False),
+                ("toggle-maximize", False, True, False),
+                ("toggle-maximize", False, False, False)):
+            msg("action", action)
+            expect(action, placement, [(second, maximized, fullscreen, True)])
+
+        msg("action", "move-to-workspace-2")
+        expect("move-to-workspace-2", windows, [(app, 2, False)])
+        msg("action", "workspace-2")
+        expect("workspace-2", windows, [(app, 2, True)])
+        msg("action", "close")
+        if calculator.wait(timeout=5) != 0:
+            raise SystemExit(f"계산기 종료 코드 {calculator.returncode}")
+        procs.remove(calculator)
+        expect("close", windows, [])
+        for target in targets:
+            expect(f"{target} pageState", lambda: ipc("call", target, "pageState"), ":empty")
 
     def busctl(*args):
         return subprocess.run(["busctl", "--user", "--auto-start=no", "call", *args], env=env, cwd=work,
@@ -138,7 +255,7 @@ def main(argv=None):
         # start() runs every loaded script; a reused script number cannot run the wrong one.
         busctl("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "start")
 
-    def show_desktop_keeps_shell():
+    def show_desktop_keeps_shell(target):
         """Meta+D hides application windows. KWin hides a layer surface as well unless its
         namespace makes it a dock or desktop, so every shell surface must stay mapped."""
         kwin_script("mm.smoke.watch", 'for (const w of workspace.stackingOrder) w.hiddenByShowDesktopChanged.connect('
@@ -161,11 +278,7 @@ def main(argv=None):
         print("통과" if ok else "실패", "바탕 화면 보기에서 셸 유지", "" if ok else f"{shown} {alive} {hidden} {types}")
         return ok
 
-    failures = []
-    try:
-        start([executables["dbus-daemon"], "--nofork", "--config-file=" + str(conf)], "bus.log")
-        if not wait(lambda: (runtime / "bus").is_socket(), 10):
-            raise SystemExit("D-Bus가 시작되지 않았습니다.")
+    def run_kwin():
         procs.append(subprocess.Popen(
             [executables["kwin_wayland"], "--virtual", "--width", "1280", "--height", "800", "--socket", "mm-smoke",
              "--no-lockscreen", "--no-kactivities"], cwd=work, stdout=open(work / "kwin.log", "wb"),
@@ -269,14 +382,30 @@ def main(argv=None):
                 failures.append("island owner geometry")
             ipc("call", target, "cancelTimer")
             time.sleep(1.5)
-            if not show_desktop_keeps_shell():
+            if not show_desktop_keeps_shell(target):
                 failures.append("show desktop")
+
+    failures = []
+    try:
+        start([executables["dbus-daemon"], "--nofork", "--config-file=" + str(conf)], "bus.log")
+        if not wait(lambda: (runtime / "bus").is_socket(), 10):
+            raise SystemExit("D-Bus가 시작되지 않았습니다.")
+        if args.marshmallow_headless:
+            run_marshmallow()
+        else:
+            run_kwin()
         log = (work / "qs.log").read_text(errors="replace")
         lines = log.splitlines()
-        errors = [line for line in lines if "ERROR" in line and "pipewire" not in line]
+        if args.marshmallow_headless:
+            # Qt applications can report QML errors without Quickshell's WARN prefix.
+            lines.extend((work / "calculator.log").read_text(errors="replace").splitlines())
+            errors = [line for line in lines if "ERROR" in line and not (
+                "quickshell.service.pipewire.loop" in line and "Failed to connect pipewire context" in line)]
+        else:
+            errors = [line for line in lines if "ERROR" in line and "pipewire" not in line]
         # A warning line is followed by its QML location; report both.
         errors += [line + " " + (lines[n + 1] if n + 1 < len(lines) else "") for n, line in enumerate(lines)
-                   if "WARN" in line and any(text in line for text in WARNINGS)]
+                   if (args.marshmallow_headless or "WARN" in line) and any(text in line for text in WARNINGS)]
         for line in errors[-10:]:
             print(line)
         failures.extend(errors[:1])
@@ -284,6 +413,9 @@ def main(argv=None):
         # Report startup/IPC failures too, instead of exiting without JSON.
         failures.append(str(exc))
         print("실패:", exc)
+        if args.marshmallow_headless:
+            for log in work.glob("*.log"):
+                print(log.name, log.read_text(errors="replace")[-2000:])
     finally:
         for proc in reversed(procs):
             proc.terminate()
@@ -292,6 +424,7 @@ def main(argv=None):
                 proc.wait(timeout=4)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                proc.wait()
         shutil.rmtree(runtime, ignore_errors=True)
         shutil.rmtree(work, ignore_errors=True)
     emit_latency(failures)

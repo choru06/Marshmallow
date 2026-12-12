@@ -2,8 +2,8 @@
 
 use std::time::{Duration, Instant};
 
-use smithay::{input::keyboard::Keycode, reexports::wayland_server::Resource};
-use wayland_client::{protocol::wl_pointer, Proxy};
+use smithay::{backend::input::KeyState, input::keyboard::Keycode, reexports::wayland_server::Resource};
+use wayland_client::{protocol::{wl_pointer, wl_surface::WlSurface}, Proxy};
 use wayland_protocols::{
     ext::session_lock::v1::client::{
         ext_session_lock_surface_v1::ExtSessionLockSurfaceV1, ext_session_lock_v1::ExtSessionLockV1,
@@ -39,19 +39,28 @@ fn lock(server: &mut TestServer, locker: &mut TestClient) -> ExtSessionLockV1 {
         .lock(&locker.queue.handle(), ());
     server.roundtrip(locker);
     server.state.render_frame();
+    for index in 0..server.state.extra_outputs.len() {
+        server.state.render_virtual(index);
+    }
     server.roundtrip(locker);
     assert!(locker.data.locked);
     lock
 }
 
-fn map_lock_surface(
+fn two_output_lock(server: &mut TestServer) -> (TestClient, ExtSessionLockV1) {
+    let outputs = crate::backend::headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+    server.state.add_extra_outputs(outputs);
+    let mut locker = server.connect();
+    let lock = lock(server, &mut locker);
+    (locker, lock)
+}
+
+fn request_lock_surface(
     server: &mut TestServer,
     locker: &mut TestClient,
     lock: &ExtSessionLockV1,
-) -> (
-    wayland_client::protocol::wl_surface::WlSurface,
-    ExtSessionLockSurfaceV1,
-) {
+    output: usize,
+) -> (WlSurface, ExtSessionLockSurfaceV1) {
     let qh = locker.queue.handle();
     let surface = locker
         .data
@@ -59,16 +68,211 @@ fn map_lock_surface(
         .as_ref()
         .unwrap()
         .create_surface(&qh, ());
-    let role = lock.get_lock_surface(&surface, locker.data.output.as_ref().unwrap(), &qh, ());
+    let role = lock.get_lock_surface(&surface, &locker.data.outputs[output], &qh, ());
     server.roundtrip(locker);
-    let (_, serial, width, height) = *locker.data.lock_configures.last().unwrap();
+    (surface, role)
+}
+
+fn commit_lock_surface(
+    server: &mut TestServer,
+    locker: &mut TestClient,
+    surface: &WlSurface,
+    role: &ExtSessionLockSurfaceV1,
+) {
+    let (_, serial, width, height) = *locker.data.lock_configures.iter().rev()
+        .find(|(configured, ..)| configured == role).expect("lock surface configure");
     role.ack_configure(serial);
     let buffer = server.buffer(locker, width as i32, height as i32);
     surface.attach(Some(&buffer), 0, 0);
     surface.commit();
     server.roundtrip(locker);
+}
+
+fn map_lock_surface(
+    server: &mut TestServer,
+    locker: &mut TestClient,
+    lock: &ExtSessionLockV1,
+) -> (WlSurface, ExtSessionLockSurfaceV1) {
+    let (surface, role) = request_lock_surface(server, locker, lock, 0);
+    commit_lock_surface(server, locker, &surface, &role);
     assert_eq!(locker.data.keyboard_focus.as_ref(), Some(&surface));
     (surface, role)
+}
+
+fn assert_lock_focus(server: &TestServer, locker: &TestClient, expected: Option<&WlSurface>) {
+    assert!(server.state.lock.is_locked());
+    let keyboard = server.state.seat.get_keyboard().unwrap();
+    assert_eq!(keyboard.current_focus(), expected.map(|surface| server.surface(locker, surface)));
+    assert_eq!(locker.data.keyboard_focus.as_ref(), expected);
+}
+
+fn type_key(server: &mut TestServer, locker: &mut TestClient) {
+    server.state.on_key(Keycode::new(38), KeyState::Pressed, 4);
+    server.state.on_key(Keycode::new(38), KeyState::Released, 5);
+    server.roundtrip(locker);
+}
+
+#[test]
+fn lock_surface_scale_uses_its_output_before_first_buffer_and_after_resize() {
+    use smithay::output::Scale;
+    let mut server = TestServer::new();
+    let (mut locker, lock) = two_output_lock(&mut server);
+    let second = server.state.extra_outputs[0].output.clone();
+    second.change_current_state(None, None, Some(Scale::Fractional(1.25)), None);
+    let (root, _role) = request_lock_surface(&mut server, &mut locker, &lock, 1);
+    let _scale = locker.watch_scale(&root);
+    server.roundtrip(&mut locker);
+    assert_eq!(locker.last_scale(&root), Some(150));
+    second.change_current_state(None, None, Some(Scale::Integer(2)), None);
+    server.state.output_layout_changed();
+    server.roundtrip(&mut locker);
+    assert_eq!(locker.last_scale(&root), Some(240));
+    assert_eq!(locker.data.lock_configures.last().unwrap().2, 320);
+    assert_lock_focus(&server, &locker, None);
+}
+
+#[test]
+fn hidden_primary_receives_no_keys_until_it_returns() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let _window = server.window(&mut app, 300, 200);
+    let (mut locker, lock) = two_output_lock(&mut server);
+    let (primary, _role) = map_lock_surface(&mut server, &mut locker, &lock);
+
+    server.state.primary_display_lost();
+    type_key(&mut server, &mut locker);
+    server.roundtrip(&mut app);
+    assert!(locker.data.keyboard_keys.is_empty(), "keys reached a hidden primary");
+    assert!(app.data.keyboard_keys.is_empty());
+    assert!(app.data.keyboard_focus.is_none());
+    assert_lock_focus(&server, &locker, None);
+
+    server.state.primary_display_returned();
+    type_key(&mut server, &mut locker);
+    assert_lock_focus(&server, &locker, Some(&primary));
+    assert_eq!(locker.data.keyboard_keys.len(), 2);
+}
+
+#[test]
+fn hidden_secondary_cannot_be_the_fallback_for_a_black_primary() {
+    let mut server = TestServer::new();
+    let (mut locker, lock) = two_output_lock(&mut server);
+    let (secondary, role) = request_lock_surface(&mut server, &mut locker, &lock, 1);
+    commit_lock_surface(&mut server, &mut locker, &secondary, &role);
+    assert_lock_focus(&server, &locker, Some(&secondary));
+
+    let output = server.state.extra_outputs[0].output.clone();
+    server.state.take_output_out_of_layout(&output);
+    server.state.output_layout_changed();
+    type_key(&mut server, &mut locker);
+    assert!(locker.data.keyboard_keys.is_empty(), "keys reached a hidden secondary");
+    assert_lock_focus(&server, &locker, None);
+
+    server.state.return_output_to_layout(&output);
+    server.state.output_layout_changed();
+    server.roundtrip(&mut locker);
+    assert_lock_focus(&server, &locker, Some(&secondary));
+}
+
+#[test]
+fn lock_on_an_already_disabled_secondary_is_ready_when_it_returns() {
+    let mut server = TestServer::new();
+    let (mut locker, lock) = two_output_lock(&mut server);
+    let output = server.state.extra_outputs[0].output.clone();
+    server.state.take_output_out_of_layout(&output);
+    server.state.output_layout_changed();
+    let (secondary, role) = request_lock_surface(&mut server, &mut locker, &lock, 1);
+    commit_lock_surface(&mut server, &mut locker, &secondary, &role);
+    assert_lock_focus(&server, &locker, None);
+    server.state.return_output_to_layout(&output);
+    server.state.output_layout_changed();
+    server.roundtrip(&mut locker);
+    assert_lock_focus(&server, &locker, Some(&secondary));
+}
+
+#[test]
+fn unmapping_the_lock_role_transfers_keys_before_wl_surface_is_destroyed() {
+    let mut server = TestServer::new();
+    let (mut locker, lock) = two_output_lock(&mut server);
+    let (primary, primary_role) = map_lock_surface(&mut server, &mut locker, &lock);
+    let (secondary, role) = request_lock_surface(&mut server, &mut locker, &lock, 1);
+    commit_lock_surface(&mut server, &mut locker, &secondary, &role);
+    assert_lock_focus(&server, &locker, Some(&primary));
+
+    primary_role.destroy();
+    server.roundtrip(&mut locker);
+    assert_lock_focus(&server, &locker, Some(&secondary));
+    type_key(&mut server, &mut locker);
+    assert_eq!(locker.data.keyboard_keys.len(), 2);
+    assert!(server.screenshot_pixels().chunks_exact(4).all(|pixel| pixel == [0, 0, 0, 255]));
+}
+
+#[test]
+fn pending_lock_surface_cannot_receive_pointer_input_before_its_first_buffer() {
+    let mut server = TestServer::new();
+    let (mut locker, lock) = two_output_lock(&mut server);
+    let (secondary, role) = request_lock_surface(&mut server, &mut locker, &lock, 1);
+    let point = (900.0, 90.0).into();
+    assert!(server.state.hit_test(point).is_none());
+    commit_lock_surface(&mut server, &mut locker, &secondary, &role);
+    assert_eq!(server.state.hit_test(point).unwrap().1, server.surface(&locker, &secondary));
+    role.destroy();
+    server.roundtrip(&mut locker);
+    assert!(server.state.hit_test(point).is_none());
+}
+
+#[test]
+fn lock_waits_for_a_visible_buffer_and_keeps_focus_when_the_hidden_surface_dies() {
+    let mut server = TestServer::new();
+    let (mut locker, lock) = two_output_lock(&mut server);
+    let (primary, primary_role) = map_lock_surface(&mut server, &mut locker, &lock);
+    let (secondary, role) = request_lock_surface(&mut server, &mut locker, &lock, 1);
+    server.state.primary_display_lost();
+    type_key(&mut server, &mut locker);
+    assert!(locker.data.keyboard_keys.is_empty(), "the secondary has not committed a buffer");
+    assert_lock_focus(&server, &locker, None);
+
+    commit_lock_surface(&mut server, &mut locker, &secondary, &role);
+    assert_lock_focus(&server, &locker, Some(&secondary));
+    primary_role.destroy();
+    primary.destroy();
+    server.roundtrip(&mut locker);
+    assert_lock_focus(&server, &locker, Some(&secondary));
+    type_key(&mut server, &mut locker);
+    assert_eq!(locker.data.keyboard_keys.len(), 2);
+}
+
+#[test]
+fn lock_transfers_to_the_remaining_output_and_drops_focus_on_last_unplug() {
+    let mut server = TestServer::new();
+    let (mut locker, lock) = two_output_lock(&mut server);
+    let (primary, _role) = map_lock_surface(&mut server, &mut locker, &lock);
+    let (secondary, role) = request_lock_surface(&mut server, &mut locker, &lock, 1);
+    commit_lock_surface(&mut server, &mut locker, &secondary, &role);
+    assert_lock_focus(&server, &locker, Some(&primary));
+
+    server.state.primary_display_lost();
+    server.roundtrip(&mut locker);
+    assert_lock_focus(&server, &locker, Some(&secondary));
+    server.state.retire_extra_output(0);
+    type_key(&mut server, &mut locker);
+    assert!(locker.data.keyboard_keys.is_empty(), "keys reached an unplugged output");
+    assert_lock_focus(&server, &locker, None);
+}
+
+#[test]
+fn disabled_primary_lock_configure_uses_its_own_rotated_logical_size() {
+    let mut server = TestServer::new();
+    let (mut locker, lock) = two_output_lock(&mut server);
+    server.state.primary_display_lost();
+    server.state.output.change_current_state(
+        None, Some(smithay::utils::Transform::_90), Some(smithay::output::Scale::Integer(2)), None,
+    );
+    let (_primary, role) = request_lock_surface(&mut server, &mut locker, &lock, 0);
+    let (configured, _, width, height) = locker.data.lock_configures.last().unwrap();
+    assert_eq!(configured, &role);
+    assert_eq!((*width, *height), (300, 400));
+    assert_lock_focus(&server, &locker, None);
 }
 
 fn request_popup(

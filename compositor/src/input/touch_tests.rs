@@ -1229,6 +1229,83 @@ fn held_touch_is_cancelled_when_its_output_goes_away_and_the_next_contact_uses_t
         wl_touch::Event::Down { surface, .. } if surface == &primary.surface)));
 }
 
+#[test]
+fn output_change_before_touch_up_cancels_even_without_motion_or_layout_notification() {
+    let mut server = TestServer::new();
+    second_output(&mut server);
+    let mut client = server.connect();
+    let window = server.window(&mut client, 800, 600);
+    server.state.space.map_element(window.window.clone(), (0, 0), true);
+    completed_contacts(&mut server, &mut client, &window.surface);
+
+    // The first event after losing the display can be a coordinate-less Up.
+    server.state.space.unmap_output(&server.state.output);
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 21) });
+    send(&mut server, InputEvent::TouchUp { event: sample(1, 0.0, 0.0, 22) });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert_last_samples_then_cancel(&client);
+    assert!(!client.data.touch_events.iter().any(|e| matches!(e, wl_touch::Event::Up { .. })));
+}
+
+#[test]
+fn output_change_cancels_stationary_touch_once_and_drains_until_every_lift() {
+    use smithay::{output::{Mode, Scale}, utils::Transform};
+    for change in ["rotation", "scale", "mode", "origin"] {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 800, 600);
+        completed_contacts(&mut server, &mut client, &window.surface);
+        let output = server.state.output.clone();
+        // Rotation and fractional scale can change without changing rounded bounds.
+        match change {
+            "rotation" => output.change_current_state(None, Some(Transform::_180), None, None),
+            "scale" => output.change_current_state(None, None, Some(Scale::Fractional(1.0001)), None),
+            "mode" => output.change_current_state(Some(Mode { size: (1024, 768).into(), refresh: 60_000 }), None, None, None),
+            _ => server.state.space.map_output(&output, (10, 20)),
+        }
+        server.state.output_layout_changed();
+        server.state.output_layout_changed();
+        server.roundtrip(&mut client);
+        assert_last_samples_then_cancel(&client);
+        client.data.touch_events.clear();
+
+        send(&mut server, InputEvent::TouchMotion { event: sample(1, 230.0, 45.0, 21) });
+        send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 22) });
+        send(&mut server, InputEvent::TouchDown { event: sample(0, 400.0, 300.0, 23) });
+        for slot in [1, 0] {
+            send(&mut server, InputEvent::TouchUp { event: sample(slot, 0.0, 0.0, 24) });
+        }
+        frame(&mut server);
+        server.roundtrip(&mut client);
+        assert!(client.data.touch_events.is_empty(), "{change}: {:?}", client.data.touch_events);
+        send(&mut server, InputEvent::TouchDown { event: sample(0, 400.0, 300.0, 25) });
+        frame(&mut server);
+        server.roundtrip(&mut client);
+        assert!(client.data.touch_events.iter().any(|event| matches!(event,
+            wl_touch::Event::Down { surface, .. } if surface == &window.surface)), "{change}");
+    }
+}
+
+#[test]
+fn output_change_on_unrelated_display_preserves_touch_until_release() {
+    let mut server = TestServer::new();
+    let other = second_output(&mut server);
+    let mut client = server.connect();
+    let window = server.window(&mut client, 800, 600);
+    server.state.space.map_element(window.window.clone(), (0, 0), true);
+    completed_contacts(&mut server, &mut client, &window.surface);
+    other.change_current_state(None, Some(smithay::utils::Transform::_180), None, None);
+    server.state.output_layout_changed();
+    for slot in [0, 1] {
+        send(&mut server, InputEvent::TouchUp { event: sample(slot, 0.0, 0.0, 21) });
+    }
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.touch_events.iter().filter(|e| matches!(e, wl_touch::Event::Up { .. })).count(), 2);
+    assert!(!client.data.touch_events.iter().any(|e| matches!(e, wl_touch::Event::Cancel)));
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct TouchDevice(&'static str);
 

@@ -10,16 +10,16 @@
 //!
 //! The preference is kept by output name and resolved for every sample, so a
 //! device falls back while its output is unplugged or turned off and returns
-//! to it when the output comes back. A physical contact that started on one
-//! output is cancelled rather than continued on another.
+//! to it when the output comes back. Held contacts keep the mapping in effect
+//! at contact start, including changes that preserve the logical output size.
 
 use std::collections::HashMap;
 
 use serde::Deserialize;
 use smithay::{
     backend::input::{AbsolutePositionEvent, Device, DeviceCapability, InputBackend},
-    output::Output,
-    utils::{Logical, Point, Rectangle},
+    output::{Mode, Output},
+    utils::{Logical, Point, Rectangle, Transform},
 };
 
 use crate::state::State;
@@ -199,20 +199,33 @@ pub fn resolve_output(device: Option<&DirectDevice>, rule: Option<&InputDeviceRu
     find(outputs, |output| output.primary).or_else(|| find(outputs, |_| true))
 }
 
-/// Connected devices and the output each one's current contact started on.
+/// Connected devices and the mapping of each active physical touch sequence.
 #[derive(Debug, Default)]
 pub(crate) struct DirectInputDevices {
     devices: HashMap<String, DirectDevice>,
-    contact_output: HashMap<String, String>,
+    pub(crate) touch_mappings: HashMap<String, DirectMapping>,
 }
 
-/// A direct input sample placed on its output.
-#[derive(Debug, Clone)]
-pub(crate) struct DirectSample {
-    pub location: Point<f64, Logical>,
-    /// Logical geometry of the output the sample landed on.
+/// Output identity distinguishes a replacement with the same connector name.
+/// The Output itself is mutable, so snapshot the coordinate system separately.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DirectMapping {
+    output: Output,
+    mode: Option<Mode>,
+    scale: (i32, f64),
+    transform: Transform,
     pub bounds: Rectangle<i32, Logical>,
-    pub output: String,
+}
+
+impl DirectMapping {
+    pub(crate) fn available(&self) -> bool {
+        self.bounds.size.w > 0 && self.bounds.size.h > 0
+    }
+
+    pub(crate) fn location<B: InputBackend, E: AbsolutePositionEvent<B>>(&self, event: &E) -> Point<f64, Logical> {
+        let size = self.transform.invert().transform_size(self.bounds.size);
+        self.transform.transform_point_in(event.position_transformed(size), &size.to_f64()) + self.bounds.loc.to_f64()
+    }
 }
 
 impl State {
@@ -227,13 +240,13 @@ impl State {
         self.insert_input_device(id, info);
     }
 
-    /// Record a device; a re-added device starts with no held contact.
+    /// A device may already have delivered events before registration.
     pub(crate) fn insert_input_device(&mut self, id: String, info: DirectDevice) {
         let direct = info.touch || info.tablet;
         let (name, integration) = (info.name.clone(), info.integration);
-        self.direct_input.contact_output.remove(&id);
         self.direct_input.devices.insert(id.clone(), info);
         if direct {
+            self.revalidate_direct_input();
             tracing::info!(device = %id, %name, ?integration, output = %self.direct_input_output(&id).name(),
                 "direct input device mapped");
         }
@@ -241,7 +254,7 @@ impl State {
 
     pub(crate) fn forget_input_device(&mut self, id: &str) {
         self.direct_input.devices.remove(id);
-        self.direct_input.contact_output.remove(id);
+        self.direct_input.touch_mappings.remove(id);
     }
 
     /// The output a device's absolute coordinates belong to right now.
@@ -256,7 +269,8 @@ impl State {
             connector: self.output_backend(output).and_then(|backend| backend.connector_name()),
             #[cfg(not(feature = "native-session"))]
             connector: None,
-            enabled: self.space.output_geometry(output).is_some(),
+            enabled: self.space.output_geometry(output).is_some()
+                && !self.output_backend(output).is_some_and(|backend| backend.parked()),
             primary: output == &primary,
         }).collect();
         resolve_output(device, rule, &candidates)
@@ -264,25 +278,20 @@ impl State {
             .unwrap_or(primary)
     }
 
-    /// Place a native absolute sample on its output's logical geometry,
-    /// including transform, scale and origin. Nested Winit maps host samples itself.
-    pub(crate) fn direct_sample<B: InputBackend, E: AbsolutePositionEvent<B>>(&self, event: &E) -> DirectSample {
-        let output = self.direct_input_output(&event.device().id());
-        let bounds = self.space.output_geometry(&output).unwrap_or_default();
-        let transform = output.current_transform();
-        let size = transform.invert().transform_size(bounds.size);
-        let location = transform.transform_point_in(event.position_transformed(size), &size.to_f64()) + bounds.loc.to_f64();
-        DirectSample { location, bounds, output: output.name() }
-    }
-
-    /// Remember where a device's contact started, or report that the output
-    /// under it changed since. A device with no held contact starts fresh.
-    pub(crate) fn direct_contact_moved(&mut self, device_id: &str, output: &str, fresh: bool) -> bool {
-        if fresh {
-            self.direct_input.contact_output.insert(device_id.to_owned(), output.to_owned());
-            return false;
+    pub(crate) fn direct_mapping(&self, device_id: &str) -> DirectMapping {
+        let output = self.direct_input_output(device_id);
+        // The last unplugged primary can stay in the layout while parked.
+        let bounds = self.space.output_geometry(&output)
+            .filter(|_| !self.output_backend(&output).is_some_and(|backend| backend.parked()))
+            .unwrap_or_default();
+        let scale = output.current_scale();
+        DirectMapping {
+            mode: output.current_mode(),
+            scale: (scale.integer_scale(), scale.fractional_scale()),
+            transform: output.current_transform(),
+            bounds,
+            output,
         }
-        self.direct_input.contact_output.get(device_id).is_some_and(|started| started != output)
     }
 }
 

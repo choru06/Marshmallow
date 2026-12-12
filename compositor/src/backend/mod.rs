@@ -594,6 +594,13 @@ impl State {
         if backend.parked() { return; }
         backend.park_kms();
         self.primary_display_lost();
+        // The only display stays in the layout while its connector is dark.
+        if self.lock.is_locked() {
+            self.update_focus();
+            self.refresh_workspace_pointer();
+        }
+        self.revalidate_direct_input();
+        crate::handlers::screencopy::prune_outputs(self);
         if matches!(self.lock, LockState::Pending(_)) {
             let epoch = Some(self.lock_epoch);
             self.confirm_lock(epoch);
@@ -619,6 +626,7 @@ impl State {
             },
         };
         let before = output.current_mode();
+        self.cancel_window_grabs_for_output(&output);
         if self.refit_scanout(target, &output).is_err() { return false; }
         if *target == KmsTarget::Primary {
             self.primary_display_returned();
@@ -634,7 +642,7 @@ impl State {
     #[cfg(feature = "native-session")]
     fn refit_scanout(&mut self, target: &KmsTarget, output: &smithay::output::Output) -> Result<(), String> {
         use crate::drm_probe::plan::ModeWish;
-        let configured = crate::output_config::match_output_config(&self.config.outputs, &output.name())
+        let configured = self.output_preference(&output.name())
             .and_then(|config| config.mode)
             .map(|mode| ModeWish { size: (mode.width, mode.height), refresh: mode.refresh_mhz });
         let result = match target {

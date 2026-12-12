@@ -79,6 +79,27 @@ fn removing_an_output_notifies_protocols_and_rescues_its_windows() {
 }
 
 #[test]
+fn a_window_only_inhibits_idle_while_visible_on_a_powered_display() {
+    use smithay::wayland::idle_inhibit::IdleInhibitHandler;
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 200, 150);
+    let name = extra_output(&server).name();
+    place(&mut server, &window, 920, 100);
+    server.state.inhibit(window.server_surface.clone());
+    assert!(server.state.idle_notifier_state.is_inhibited());
+    server.state.output_power.set_mode(&name, PowerMode::Off);
+    server.state.refresh_idle_inhibition();
+    assert!(!server.state.idle_notifier_state.is_inhibited());
+    place(&mut server, &window, 700, 100);
+    server.state.refresh_idle_inhibition();
+    assert!(server.state.idle_notifier_state.is_inhibited(), "partly visible on primary");
+    place(&mut server, &window, 1800, 100);
+    server.state.refresh_idle_inhibition();
+    assert!(!server.state.idle_notifier_state.is_inhibited());
+}
+
+#[test]
 fn focus_output_cycles_pointer_and_focus_between_outputs() {
     let mut server = two_outputs();
     let mut client = server.connect();
@@ -425,29 +446,73 @@ fn dragging_onto_another_output_edge_snaps_on_that_output() {
 }
 
 mod layer_output {
-    use smithay::{desktop::{layer_map_for_output, WindowSurfaceType}, output::Output};
-    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+    use smithay::{
+        desktop::{layer_map_for_output, WindowSurfaceType},
+        output::Output,
+        reexports::wayland_server::protocol::wl_surface::WlSurface as ServerSurface,
+    };
+    use wayland_client::{protocol::{wl_output::WlOutput, wl_surface::WlSurface}, Proxy};
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer,
+        zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
+    };
 
-    use super::two_outputs;
-    use crate::test_support::TestServer;
+    use super::{extra_output, headless, two_outputs};
+    use crate::test_support::{TestClient, TestServer};
 
-    fn map_layer_without_output(server: &mut TestServer) -> Vec<Output> {
-        let mut shell = server.connect();
+    fn output_proxy(server: &TestServer, shell: &TestClient, output: &Output) -> WlOutput {
+        shell.data.outputs.iter().find(|proxy| {
+            let resource = shell.server_client.object_from_protocol_id(
+                &server.state.display_handle, proxy.id().protocol_id(),
+            ).unwrap();
+            Output::from_resource(&resource).as_ref() == Some(output)
+        }).expect("bound output").clone()
+    }
+
+    fn replug_extra(server: &mut TestServer) -> Output {
+        let extras = headless::virtual_outputs(&server.state.output, &[((720, 500), 60_000)]).unwrap();
+        let output = extras[0].output.clone();
+        server.state.add_extra_outputs(extras);
+        server.state.return_to_output(&output);
+        server.state.output_layout_changed();
+        output
+    }
+
+    fn panel(
+        server: &mut TestServer, shell: &mut TestClient, output: Option<&WlOutput>,
+        interactivity: KeyboardInteractivity,
+    ) -> (WlSurface, ZwlrLayerSurfaceV1) {
         let qh = shell.queue.handle();
         let root = shell.data.compositor.as_ref().unwrap().create_surface(&qh, ());
         let layer = shell.data.layer_shell.as_ref().unwrap().get_layer_surface(
-            &root, None, Layer::Top, "no-output".into(), &qh, (),
+            &root, output, Layer::Top, "panel".into(), &qh, (),
         );
-        layer.set_size(100, 30);
+        layer.set_size(0, 30);
+        layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
+        layer.set_exclusive_zone(30);
+        layer.set_keyboard_interactivity(interactivity);
         root.commit();
-        server.roundtrip(&mut shell);
-        let (_, serial, width, height) = shell.data.layer_configures.last().unwrap();
+        server.roundtrip(shell);
+        (root, layer)
+    }
+
+    fn map_panel(
+        server: &mut TestServer, shell: &mut TestClient, root: &WlSurface, layer: &ZwlrLayerSurfaceV1,
+    ) -> ServerSurface {
+        let (_, serial, width, height) = shell.data.layer_configures.iter().rev()
+            .find(|(role, ..)| role == layer).expect("panel configure");
         layer.ack_configure(*serial);
-        let buffer = server.buffer(&shell, *width as i32, *height as i32);
+        let buffer = server.buffer(shell, *width as i32, *height as i32);
         root.attach(Some(&buffer), 0, 0);
         root.commit();
-        server.roundtrip(&mut shell);
-        let server_root = server.surface(&shell, &root);
+        server.roundtrip(shell);
+        server.surface(shell, root)
+    }
+
+    fn map_layer_without_output(server: &mut TestServer) -> Vec<Output> {
+        let mut shell = server.connect();
+        let (root, layer) = panel(server, &mut shell, None, KeyboardInteractivity::None);
+        let server_root = map_panel(server, &mut shell, &root, &layer);
         let mut outputs = vec![server.state.output.clone()];
         outputs.extend(server.state.extra_outputs.iter().map(|extra| extra.output.clone()));
         outputs
@@ -458,6 +523,55 @@ mod layer_output {
                     .is_some()
             })
             .collect()
+    }
+
+    #[test]
+    fn secondary_panel_inhibits_idle_only_while_its_output_is_active() {
+        use smithay::wayland::idle_inhibit::IdleInhibitHandler;
+        let mut server = two_outputs();
+        let extra = extra_output(&server);
+        let mut shell = server.connect();
+        let proxy = output_proxy(&server, &shell, &extra);
+        let (root, layer) = panel(&mut server, &mut shell, Some(&proxy), KeyboardInteractivity::None);
+        let surface = map_panel(&mut server, &mut shell, &root, &layer);
+        server.state.inhibit(surface.clone());
+        assert!(server.state.idle_notifier_state.is_inhibited());
+        server.state.retire_extra_output(0);
+        server.state.refresh_idle_inhibition();
+        assert!(!server.state.idle_notifier_state.is_inhibited());
+        replug_extra(&mut server);
+        server.state.refresh_idle_inhibition();
+        assert!(server.state.idle_notifier_state.is_inhibited());
+        server.state.uninhibit(surface);
+        assert!(!server.state.idle_notifier_state.is_inhibited());
+    }
+
+    #[test]
+    fn pending_panel_scale_tracks_its_output_even_before_the_first_buffer() {
+        use smithay::output::Scale;
+        let mut server = two_outputs();
+        let extra = extra_output(&server);
+        extra.change_current_state(None, None, Some(Scale::Fractional(1.25)), None);
+        let mut shell = server.connect();
+        let qh = shell.queue.handle();
+        let root = shell.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let _scale = shell.watch_scale(&root);
+        let proxy = output_proxy(&server, &shell, &extra);
+        let layer = shell.data.layer_shell.as_ref().unwrap().get_layer_surface(
+            &root, Some(&proxy), Layer::Top, "panel".into(), &qh, (),
+        );
+        layer.set_size(0, 30);
+        layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
+        root.commit();
+        server.roundtrip(&mut shell);
+        assert_eq!(shell.last_scale(&root), Some(150));
+        assert_eq!(shell.data.layer_configures.last().unwrap().2, 512);
+        extra.change_current_state(None, None, Some(Scale::Integer(2)), None);
+        server.state.output_layout_changed();
+        server.roundtrip(&mut shell);
+        assert_eq!(shell.last_scale(&root), Some(240));
+        assert_eq!(shell.data.layer_configures.last().unwrap().2, 320);
+        map_panel(&mut server, &mut shell, &root, &layer);
     }
 
     #[test]
@@ -487,5 +601,179 @@ mod layer_output {
         server.pointer_motion((-500.0, -500.0).into());
         assert_eq!(server.state.focused_window().as_ref(), Some(&window.window));
         assert_eq!(map_layer_without_output(&mut server), vec![extra]);
+    }
+
+    #[test]
+    fn disabled_panel_releases_its_zone_and_does_not_reclaim_on_demand_focus() {
+        let mut server = two_outputs();
+        let extra = extra_output(&server);
+        let mut app = server.connect();
+        let window = server.window(&mut app, 200, 150);
+        let mut shell = server.connect();
+        let proxy = output_proxy(&server, &shell, &extra);
+        let (root, layer) = panel(&mut server, &mut shell, Some(&proxy), KeyboardInteractivity::OnDemand);
+        let surface = map_panel(&mut server, &mut shell, &root, &layer);
+        let hit = server.state.hit_test((900.0, 10.0).into()).unwrap().0;
+        server.state.focus_on_press(&hit);
+        let keyboard = server.state.seat.get_keyboard().unwrap();
+        assert_eq!(keyboard.current_focus(), Some(surface.clone()));
+        assert_eq!(server.state.output_usable_area(&extra).size.h, 450);
+
+        server.state.take_output_out_of_layout(&extra);
+        server.state.output_layout_changed();
+        assert_eq!(keyboard.current_focus(), Some(window.server_surface.clone()));
+        assert_eq!(layer_map_for_output(&extra).layers().count(), 0);
+        assert_eq!(server.state.output_usable_area(&extra), Default::default());
+        assert_eq!(server.state.usable_area().size.h, 600);
+        layer.set_exclusive_zone(45);
+        root.commit();
+        server.roundtrip(&mut shell);
+        assert_eq!(layer_map_for_output(&extra).layers().count(), 0);
+
+        server.state.return_output_to_layout(&extra);
+        server.state.output_layout_changed();
+        assert_eq!(server.state.output_usable_area(&extra).size.h, 435);
+        assert_eq!(keyboard.current_focus(), Some(window.server_surface));
+        assert!(server.state.surface_geometry(&surface).is_some());
+    }
+
+    #[test]
+    fn a_buffer_detached_while_disabled_is_not_restored_with_the_output() {
+        let mut server = two_outputs();
+        let extra = extra_output(&server);
+        let mut shell = server.connect();
+        let proxy = output_proxy(&server, &shell, &extra);
+        server.state.take_output_out_of_layout(&extra);
+        server.state.output_layout_changed();
+        let (root, layer) = panel(&mut server, &mut shell, Some(&proxy), KeyboardInteractivity::Exclusive);
+        let surface = map_panel(&mut server, &mut shell, &root, &layer);
+        assert_eq!(layer_map_for_output(&extra).layers().count(), 0);
+        assert_eq!(shell.data.keyboard_focus, None);
+        root.attach(None, 0, 0);
+        root.commit();
+        server.roundtrip(&mut shell);
+        server.state.return_output_to_layout(&extra);
+        server.state.output_layout_changed();
+        server.roundtrip(&mut shell);
+        assert_eq!(server.state.surface_geometry(&surface), None);
+        assert_eq!(server.state.output_usable_area(&extra).size.h, 480);
+        assert_eq!(shell.data.keyboard_focus, None);
+    }
+
+    #[test]
+    fn exclusive_panels_keep_buffer_mapping_order_across_disable_and_restore() {
+        let mut server = two_outputs();
+        let extra = extra_output(&server);
+        let mut shell = server.connect();
+        let proxy = output_proxy(&server, &shell, &extra);
+        let (first, a) = panel(&mut server, &mut shell, Some(&proxy), KeyboardInteractivity::Exclusive);
+        let (second, b) = panel(&mut server, &mut shell, Some(&proxy), KeyboardInteractivity::Exclusive);
+        map_panel(&mut server, &mut shell, &second, &b);
+        map_panel(&mut server, &mut shell, &first, &a);
+        assert_eq!(shell.data.keyboard_focus.as_ref(), Some(&first));
+        server.state.take_output_out_of_layout(&extra);
+        server.state.output_layout_changed();
+        server.state.return_output_to_layout(&extra);
+        server.state.output_layout_changed();
+        server.roundtrip(&mut shell);
+        assert_eq!(shell.data.keyboard_focus, Some(first));
+        assert_eq!(server.state.output_usable_area(&extra).size.h, 420);
+    }
+
+    #[test]
+    fn named_panel_follows_the_same_connector_to_a_new_output_object() {
+        let mut server = two_outputs();
+        let extra = extra_output(&server);
+        let mut shell = server.connect();
+        let proxy = output_proxy(&server, &shell, &extra);
+        let (root, layer) = panel(&mut server, &mut shell, Some(&proxy), KeyboardInteractivity::Exclusive);
+        let surface = map_panel(&mut server, &mut shell, &root, &layer);
+        server.state.retire_extra_output(0);
+        server.roundtrip(&mut shell);
+        assert_eq!(shell.data.keyboard_focus, None);
+        assert_eq!(server.state.usable_area().size.h, 600);
+
+        let replacement = replug_extra(&mut server);
+        assert_ne!(extra, replacement);
+        assert_eq!(extra.name(), replacement.name());
+        server.roundtrip(&mut shell);
+        assert_eq!(server.state.output_usable_area(&replacement).size.h, 470);
+        assert_eq!(server.state.surface_geometry(&surface).unwrap().loc.x, 800);
+        assert_eq!(shell.data.keyboard_focus, Some(root));
+        assert_eq!(shell.data.layer_configures.last().unwrap().2, 720);
+        assert_eq!(layer_map_for_output(&extra).layers().count(), 0);
+    }
+
+    #[test]
+    fn a_retired_output_resource_cannot_redirect_an_exclusive_panel_to_the_primary() {
+        let mut server = two_outputs();
+        let mut shell = server.connect();
+        let proxy = output_proxy(&server, &shell, &extra_output(&server));
+        server.state.retire_extra_output(0);
+        panel(&mut server, &mut shell, Some(&proxy), KeyboardInteractivity::Exclusive);
+        assert!(shell.data.layer_configures.is_empty());
+        assert_eq!(server.state.usable_area().size.h, 600);
+        assert_eq!(shell.data.keyboard_focus, None);
+    }
+
+    #[test]
+    fn last_output_loss_suspends_keyboard_and_restores_unnamed_panel_on_relight() {
+        let mut server = two_outputs();
+        server.state.primary_display_lost();
+        let extra = extra_output(&server);
+        let mut shell = server.connect();
+        let (root, layer) = panel(&mut server, &mut shell, None, KeyboardInteractivity::Exclusive);
+        let surface = map_panel(&mut server, &mut shell, &root, &layer);
+        assert_eq!(shell.data.keyboard_focus.as_ref(), Some(&root));
+
+        server.state.retire_extra_output(0);
+        assert!(server.state.seat.get_keyboard().unwrap().current_focus().is_none());
+        server.roundtrip(&mut shell);
+        assert_eq!(shell.data.keyboard_focus, None);
+        assert_eq!(layer_map_for_output(&extra).layers().count(), 0);
+        assert_eq!(server.state.usable_area(), Default::default());
+        server.state.primary_display_returned();
+        server.roundtrip(&mut shell);
+        assert_eq!(shell.data.keyboard_focus, Some(root));
+        assert_eq!(server.state.usable_area().size.h, 570);
+        let replacement = replug_extra(&mut server);
+        assert_eq!(server.state.output_usable_area(&replacement).size.h, 470);
+        assert_eq!(server.state.usable_area().size.h, 600);
+        assert_eq!(server.state.surface_geometry(&surface).unwrap().loc.x, 800);
+    }
+
+    #[test]
+    fn unnamed_panel_created_while_dark_uses_first_available_display() {
+        let mut server = two_outputs();
+        let mut shell = server.connect();
+        server.state.primary_display_lost();
+        server.state.retire_extra_output(0);
+        assert_eq!(server.state.space.outputs().count(), 0);
+        let (root, layer) = panel(&mut server, &mut shell, None, KeyboardInteractivity::Exclusive);
+        let surface = map_panel(&mut server, &mut shell, &root, &layer);
+        assert_eq!(shell.data.keyboard_focus, None);
+
+        let replacement = replug_extra(&mut server);
+        server.roundtrip(&mut shell);
+        assert_eq!(shell.data.keyboard_focus, Some(root));
+        assert_eq!(server.state.output_usable_area(&replacement).size.h, 470);
+        server.state.primary_display_returned();
+        assert_eq!(server.state.surface_geometry(&surface).unwrap().loc.x, 800);
+        assert_eq!(server.state.usable_area().size.h, 600);
+    }
+
+    #[test]
+    fn pending_unnamed_panel_is_reconfigured_before_its_first_buffer() {
+        let mut server = two_outputs();
+        let mut shell = server.connect();
+        server.pointer_motion((100.0, 100.0).into());
+        let (root, layer) = panel(&mut server, &mut shell, None, KeyboardInteractivity::None);
+        assert_eq!(shell.data.layer_configures.last().unwrap().2, 800);
+        server.state.primary_display_lost();
+        server.roundtrip(&mut shell);
+        assert_eq!(shell.data.layer_configures.last().unwrap().2, 640);
+        assert_eq!(server.state.usable_area().size.h, 480);
+        map_panel(&mut server, &mut shell, &root, &layer);
+        assert_eq!(server.state.usable_area().size.h, 450);
     }
 }

@@ -105,7 +105,10 @@ impl State {
     /// remaining outputs. The caller still runs `output_layout_changed`.
     pub(crate) fn take_output_out_of_layout(&mut self, output: &Output) {
         let Some(last) = self.space.output_geometry(output) else { return };
+        self.cancel_window_grabs_for_output(output);
         self.space.unmap_output(output);
+        self.revalidate_direct_input();
+        crate::handlers::screencopy::prune_outputs(self);
         self.evacuate_output(output, last);
     }
 
@@ -150,6 +153,8 @@ impl State {
         }
         let Some(target) = target else {
             self.deferred_evacuation = Some((output.downgrade(), last));
+            self.suspend_layer_surfaces(output);
+            self.update_focus();
             return;
         };
         if moved > 0 {

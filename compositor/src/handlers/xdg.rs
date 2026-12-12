@@ -459,6 +459,7 @@ impl State {
                 // Layer-shell parents are assigned after get_popup, so their
                 // first usable constraint rectangle exists only at commit.
                 self.unconstrain_popup(&popup);
+                super::set_tree_scale(surface, self.fractional_scale_for_surface(surface));
                 if let Err(err) = popup.send_configure() {
                     warn!(%err, "initial popup configure failed");
                 }

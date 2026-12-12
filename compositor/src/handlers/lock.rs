@@ -8,12 +8,13 @@
 //! locked, as the protocol requires, and a new lock client can take over.
 
 use smithay::{
+    backend::renderer::utils::with_renderer_surface_state,
     desktop::PopupUngrabStrategy,
     input::pointer::{CursorImageStatus, MotionEvent},
     reexports::{
         wayland_protocols::ext::session_lock::v1::server::{
             ext_session_lock_manager_v1::ExtSessionLockManagerV1,
-            ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
+            ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
             ext_session_lock_v1::{self, ExtSessionLockV1},
         },
         wayland_server::{
@@ -95,12 +96,29 @@ impl SessionLockHandler for State {
             extra.dirty = true;
         }
         self.cancel_session_input();
+        crate::output_config::apply_deferred_output_configs(self);
         self.needs_redraw = true;
         self.update_focus();
         self.refresh_workspace_pointer();
     }
 
     fn new_surface(&mut self, surface: LockSurface, wl_output: WlOutput) {
+        // Smithay 0.7 exposes the wl_surface here, but keeps its role
+        // resource private. Each get_lock_surface creates one new role.
+        // Track even refused roles so they can never retire a different one.
+        if let Some(client) = surface.wl_surface().client() {
+            let mut roles = Vec::new();
+            let _ = self.display_handle.backend_handle().with_all_objects_for(client.id(), |id| {
+                if id.interface().name == ExtSessionLockSurfaceV1::interface().name
+                    && !self.lock_roles.contains_key(&id)
+                {
+                    roles.push(id);
+                }
+            });
+            if let [role] = roles.as_slice() {
+                self.lock_roles.insert(role.clone(), surface.wl_surface().downgrade());
+            }
+        }
         if self.ignore_lock_surface {
             // Configure the surface so a client that raced the `finished`
             // event stays valid, but never show or focus it.
@@ -115,16 +133,11 @@ impl SessionLockHandler for State {
             return;
         }
         let Some(output) = smithay::output::Output::from_resource(&wl_output) else { return };
+        Self::configure_lock_output(&surface, &output);
         if output == self.output {
-            self.configure_lock_surface(&surface);
             self.lock_surface = Some(surface);
         } else {
-            let Some(size) = self.space.output_geometry(&output).map(|geometry| geometry.size) else { return };
             let Some(extra) = self.extra_outputs.iter_mut().find(|extra| extra.output == output) else { return };
-            surface.with_pending_state(|state| {
-                state.size = Some((size.w.max(1) as u32, size.h.max(1) as u32).into());
-            });
-            surface.send_configure();
             extra.lock_surface = Some(surface);
             extra.dirty = true;
         }
@@ -138,7 +151,23 @@ impl SessionLockHandler for State {
 // is wrapped below.
 delegate_global_dispatch!(State: [ExtSessionLockManagerV1: SessionLockManagerGlobalData] => SessionLockManagerState);
 delegate_dispatch!(State: [ExtSessionLockManagerV1: ()] => SessionLockManagerState);
-delegate_dispatch!(State: [ExtSessionLockSurfaceV1: ExtLockSurfaceUserData] => SessionLockManagerState);
+impl Dispatch<ExtSessionLockSurfaceV1, ExtLockSurfaceUserData> for State {
+    fn request(
+        state: &mut Self, client: &Client, role: &ExtSessionLockSurfaceV1,
+        request: ext_session_lock_surface_v1::Request, data: &ExtLockSurfaceUserData,
+        dh: &DisplayHandle, data_init: &mut DataInit<'_, Self>,
+    ) {
+        <SessionLockManagerState as Dispatch<ExtSessionLockSurfaceV1, ExtLockSurfaceUserData, State>>::request(
+            state, client, role, request, data, dh, data_init,
+        );
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, role: &ExtSessionLockSurfaceV1, _: &ExtLockSurfaceUserData) {
+        if let Some(root) = state.lock_roles.remove(&role.id()).and_then(|weak| weak.upgrade().ok()) {
+            state.retire_lock_surface(&root);
+        }
+    }
+}
 
 /// Smithay 0.7 runs `unlock` for `unlock_and_destroy` from any lock object,
 /// even after posting `invalid_unlock`, and maps lock surfaces from any lock
@@ -231,30 +260,32 @@ impl State {
         self.update_pointer_cursor();
     }
 
-    pub fn configure_lock_surface(&self, surface: &LockSurface) {
-        // The primary's lock surface covers the primary display itself, even
-        // while another output holds the primary role in the layout.
-        let size = self.space.output_geometry(&self.output)
-            .map_or_else(|| self.output_geometry().size, |geometry| geometry.size);
+    pub(crate) fn configure_lock_output(surface: &LockSurface, output: &smithay::output::Output) {
+        let size = crate::shell::last_output_rect(output).size;
+        super::set_tree_scale(surface.wl_surface(), output.current_scale().fractional_scale());
         surface.with_pending_state(|state| {
             state.size = Some((size.w.max(1) as u32, size.h.max(1) as u32).into());
         });
         surface.send_configure();
     }
 
+    pub(super) fn lock_surfaces_by_output(&self) -> impl Iterator<Item = (&smithay::output::Output, &WlSurface)> {
+        std::iter::once((&self.output, &self.lock_surface))
+            .chain(self.extra_outputs.iter().map(|extra| (&extra.output, &extra.lock_surface)))
+            .filter_map(|(output, lock)| Some((output, lock.as_ref()?.wl_surface())))
+    }
+
+    /// Only a mapped, lit monitor with an attached lock buffer can own input.
+    pub(crate) fn visible_lock_surfaces(&self) -> impl Iterator<Item = (&smithay::output::Output, &WlSurface)> {
+        self.lock_surfaces_by_output()
+            .filter(|(output, _)| self.space.output_geometry(output).is_some()
+                && !self.output_backend(output).is_some_and(|backend| backend.parked()))
+            .filter(|(_, surface)| surface.is_alive()
+                && with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false))
+    }
+
     pub fn lock_wl_surface(&self) -> Option<&WlSurface> {
-        // A dark primary display cannot show its lock surface, so keyboard
-        // focus goes to a surface on an output that is still in the layout.
-        let primary_shown = self.space.output_geometry(&self.output).is_some();
-        let extras = self.extra_outputs.iter()
-            .filter(|extra| self.space.output_geometry(&extra.output).is_some())
-            .filter_map(|extra| extra.lock_surface.as_ref());
-        self.lock_surface.as_ref().filter(|_| primary_shown).into_iter()
-            .chain(extras)
-            .chain(self.lock_surface.as_ref())
-            .chain(self.extra_outputs.iter().filter_map(|extra| extra.lock_surface.as_ref()))
-            .map(LockSurface::wl_surface)
-            .find(|surface| surface.is_alive())
+        self.visible_lock_surfaces().next().map(|(_, surface)| surface)
     }
 }
 

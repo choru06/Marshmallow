@@ -29,7 +29,7 @@ use smithay::{
     delegate_virtual_keyboard_manager, delegate_xdg_foreign, delegate_xdg_system_bell,
     delegate_xdg_toplevel_icon, delegate_xdg_toplevel_tag,
     backend::renderer::utils::RendererSurfaceStateUserData,
-    desktop::{layer_map_for_output, PopupKind, PopupManager},
+    desktop::{find_popup_root_surface, layer_map_for_output, utils::with_surfaces_surface_tree, PopupKind, PopupManager},
     input::{pointer::CursorImageStatus, Seat, SeatHandler, SeatState},
     reexports::wayland_server::{
         protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
@@ -168,6 +168,14 @@ delegate_virtual_keyboard_manager!(State);
 impl smithay::wayland::tablet_manager::TabletSeatHandler for State {}
 smithay::delegate_tablet_manager!(State);
 
+/// Toolkits can request fractional scale before assigning the surface a
+/// role. Update the client as soon as that role determines its output.
+pub(crate) fn set_tree_scale(surface: &WlSurface, scale: f64) {
+    with_surfaces_surface_tree(surface, |_, data| {
+        with_fractional_scale(data, |fractional| fractional.set_preferred_scale(scale));
+    });
+}
+
 impl FractionalScaleHandler for State {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
         let scale = self.fractional_scale_for_surface(&surface);
@@ -179,17 +187,27 @@ impl FractionalScaleHandler for State {
 
 impl State {
     /// Preferred scale of the output a surface lives on: its mapped window's
-    /// highest-scale output, or its layer surface's output. Surfaces without
-    /// a placement yet (and subsurface/popup trees without one) use the primary output.
+    /// highest-scale output, its chosen initial output, or its layer's output.
     pub(crate) fn fractional_scale_for_surface(&self, surface: &WlSurface) -> f64 {
         let mut root = surface.clone();
         while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
             root = parent;
         }
+        if let Some(parent) = self.popups.find_popup(&root)
+            .and_then(|popup| find_popup_root_surface(&popup).ok())
+        {
+            root = parent;
+        }
+        if let Some((output, _)) = self.lock_surfaces_by_output().find(|(_, lock)| *lock == &root) {
+            return output.current_scale().fractional_scale();
+        }
         // Space's output-enter cache is refreshed after dispatch. A client may
         // request fractional scale in the same dispatch that moves its window.
-        let window_scale = self.window_for_surface(&root)
-            .and_then(|window| self.space.element_bbox(&window)).and_then(|bbox| {
+        let window_scale = self.window_for_surface(&root).and_then(|window| {
+            if self.unmapped.contains(&window) {
+                return Some(self.placement_output_for(&window).current_scale().fractional_scale());
+            }
+            let bbox = self.space.element_bbox(&window)?;
             self.space
                 .outputs()
                 .filter(|output| self.space.output_geometry(output)
@@ -301,11 +319,24 @@ impl State {
                     .is_some_and(|state| state.buffer().is_some());
             }
         };
+        // A powered-down head may remain in Space. Use current geometry,
+        // since output-enter events can lag a window move by a dispatch.
+        let active: Vec<_> = self.space.outputs()
+            .filter(|output| !self.output_power.is_off(&output.name())
+                && !self.output_backend(output).is_some_and(|backend| backend.parked()))
+            .filter_map(|output| Some((output, self.space.output_geometry(output)?)))
+            .collect();
         for window in self.stack.visible_bottom_to_top() {
-            window.with_surfaces(&mut visit);
+            if self.space.element_bbox(window).is_some_and(|bounds|
+                active.iter().any(|(_, area)| area.intersection(bounds).is_some()))
+            {
+                window.with_surfaces(&mut visit);
+            }
         }
-        for layer in layer_map_for_output(&self.output).layers() {
-            layer.with_surfaces(&mut visit);
+        for (output, _) in active {
+            for layer in layer_map_for_output(output).layers() {
+                layer.with_surfaces(&mut visit);
+            }
         }
         self.idle_notifier_state.set_is_inhibited(inhibited);
     }

@@ -107,8 +107,9 @@ fn resolve(state: &State, source: &CaptureSource) -> Option<Resolved> {
         }
         CaptureSource::Toplevel(id) => {
             let window = find_window(state, id)?;
-            let output = state.space.outputs_for_element(&window).into_iter().next()
-                .unwrap_or_else(|| state.output.clone());
+            let output = state.space.outputs_for_element(&window).into_iter()
+                .find(|output| screencopy::output_index(state, output).is_some())
+                .unwrap_or_else(|| state.layout_primary());
             let index = screencopy::output_index(state, &output)?;
             let scale = output.current_scale().fractional_scale();
             Some(Resolved::Toplevel { id: id.clone(), window, index, scale })
@@ -147,6 +148,23 @@ struct Session {
     /// The frame whose capture was requested and is not complete yet.
     waiting: Option<Waiting>,
     _lease: Lease,
+}
+
+impl Session {
+    fn fail_waiting(&mut self, reason: FailureReason) {
+        if let Some(waiting) = self.waiting.take() {
+            if waiting.frame.is_alive() {
+                waiting.frame.failed(reason);
+            }
+        }
+    }
+
+    fn update_constraints(&mut self, current: Constraints) {
+        send_constraints(&self.resource, &current);
+        self.constraints = current;
+        self.seen = None;
+        self.fail_waiting(FailureReason::BufferConstraints);
+    }
 }
 
 struct Waiting {
@@ -251,12 +269,8 @@ fn session_position(state: &State, id: &ObjectId) -> Option<usize> {
 
 /// Send `stopped`, fail a waiting frame and forget the session.
 fn stop_session(state: &mut State, position: usize) {
-    let session = state.image_copy_capture.sessions.swap_remove(position);
-    if let Some(waiting) = session.waiting {
-        if waiting.frame.is_alive() {
-            waiting.frame.failed(FailureReason::Stopped);
-        }
-    }
+    let mut session = state.image_copy_capture.sessions.swap_remove(position);
+    session.fail_waiting(FailureReason::Stopped);
     if session.resource.is_alive() {
         session.resource.stopped();
     }
@@ -278,9 +292,8 @@ fn attempt(state: &mut State, position: usize) {
         }
         Attempt::Wait => session.waiting = Some(waiting),
         Attempt::Constraints(current) => {
-            send_constraints(&session.resource, &current);
-            session.constraints = current;
-            waiting.frame.failed(FailureReason::BufferConstraints);
+            session.waiting = Some(waiting);
+            session.update_constraints(current);
         }
         Attempt::Failed(reason) => waiting.frame.failed(reason),
         Attempt::Stop => {
@@ -411,9 +424,14 @@ pub fn service_waiting(state: &mut State, index: usize) {
     }
 }
 
-/// Drop every retained window target, when the session starts locking.
+/// Retire outstanding requests before locking. The session stays usable:
+/// a new request made while locked waits for fresh post-unlock content.
 pub fn invalidate(state: &mut State) {
     state.image_copy_capture.toplevel_captures.clear();
+    for session in &mut state.image_copy_capture.sessions {
+        session.seen = None;
+        session.fail_waiting(FailureReason::Unknown);
+    }
 }
 
 /// Stop window sessions whose window closed. Cheap when nobody captures a
@@ -427,16 +445,25 @@ pub fn prune_closed(state: &mut State) {
     }
 }
 
-/// Stop sessions whose output was removed or whose window closed, and drop
-/// window targets nobody captures any more.
+/// Reconcile sessions without waiting for a repaint on a retired or resized output.
 pub fn prune_outputs(state: &mut State) {
     let mut position = state.image_copy_capture.sessions.len();
     while position > 0 {
         position -= 1;
-        let gone = state.image_copy_capture.sessions.get(position)
-            .is_some_and(|session| resolve(state, &session.source).is_none());
-        if gone {
+        let session = &state.image_copy_capture.sessions[position];
+        let Some(resolved) = resolve(state, &session.source) else {
             stop_session(state, position);
+            continue;
+        };
+        if let Resolved::Output { output, .. } = &resolved {
+            if output.current_mode().map(|mode| (mode.size.w, mode.size.h)) == Some(session.constraints.size) {
+                continue;
+            }
+            if let Some(current) = constraints(state, &resolved) {
+                state.image_copy_capture.sessions[position].update_constraints(current);
+            } else {
+                stop_session(state, position);
+            }
         }
     }
     let ImageCopyCaptureState { sessions, toplevel_captures } = &mut state.image_copy_capture;
@@ -785,5 +812,267 @@ mod tests {
         assert_eq!(bytes.len(), 16);
         assert_eq!(bytes[..8], 1u64.to_ne_bytes());
         assert_eq!(bytes[8..], u64::MAX.to_ne_bytes());
+    }
+}
+
+#[cfg(test)]
+mod output_capture_tests {
+    use crate::{
+        backend::headless,
+        test_support::{TestClient, TestServer},
+    };
+    use smithay::output::Mode;
+    use wayland_client::{
+        delegate_noop,
+        protocol::{wl_buffer::WlBuffer, wl_registry::{self, WlRegistry}},
+        Connection, Dispatch, EventQueue, QueueHandle, WEnum,
+    };
+    use wayland_protocols::ext::{
+        image_capture_source::v1::client::{
+            ext_image_capture_source_v1::ExtImageCaptureSourceV1,
+            ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
+        },
+        image_copy_capture::v1::client::{
+            ext_image_copy_capture_frame_v1::{self as frame, ExtImageCopyCaptureFrameV1, FailureReason},
+            ext_image_copy_capture_manager_v1::{ExtImageCopyCaptureManagerV1, Options},
+            ext_image_copy_capture_session_v1::{self as session, ExtImageCopyCaptureSessionV1},
+        },
+    };
+    use wayland_protocols_wlr::screencopy::v1::client::{
+        zwlr_screencopy_frame_v1::{self as copy, ZwlrScreencopyFrameV1},
+        zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
+    };
+
+    #[derive(Debug, PartialEq)]
+    enum Event {
+        Size(u32, u32),
+        Done,
+        Stopped,
+        Ready,
+        Failed(FailureReason),
+        CopyOffered,
+        CopyReady,
+        CopyFailed,
+    }
+    use Event::*;
+
+    #[derive(Default)]
+    struct Observer {
+        sources: Option<ExtOutputImageCaptureSourceManagerV1>,
+        images: Option<ExtImageCopyCaptureManagerV1>,
+        copies: Option<ZwlrScreencopyManagerV1>,
+        events: Vec<Event>,
+    }
+
+    impl Dispatch<WlRegistry, ()> for Observer {
+        fn event(state: &mut Self, registry: &WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+            if let wl_registry::Event::Global { name, interface, .. } = event {
+                match interface.as_str() {
+                    "ext_output_image_capture_source_manager_v1" => state.sources = Some(registry.bind(name, 1, qh, ())),
+                    "ext_image_copy_capture_manager_v1" => state.images = Some(registry.bind(name, 1, qh, ())),
+                    "zwlr_screencopy_manager_v1" => state.copies = Some(registry.bind(name, 3, qh, ())),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    delegate_noop!(Observer: ignore ExtOutputImageCaptureSourceManagerV1);
+    delegate_noop!(Observer: ignore ExtImageCaptureSourceV1);
+    delegate_noop!(Observer: ignore ExtImageCopyCaptureManagerV1);
+    delegate_noop!(Observer: ignore ZwlrScreencopyManagerV1);
+
+    impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for Observer {
+        fn event(state: &mut Self, _: &ExtImageCopyCaptureSessionV1, event: session::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            match event {
+                session::Event::BufferSize { width, height } => state.events.push(Size(width, height)),
+                session::Event::Done => state.events.push(Done),
+                session::Event::Stopped => state.events.push(Stopped),
+                _ => {}
+            }
+        }
+    }
+
+    impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for Observer {
+        fn event(state: &mut Self, _: &ExtImageCopyCaptureFrameV1, event: frame::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            match event {
+                frame::Event::Ready => state.events.push(Ready),
+                frame::Event::Failed { reason: WEnum::Value(reason) } => state.events.push(Failed(reason)),
+                _ => {}
+            }
+        }
+    }
+
+    impl Dispatch<ZwlrScreencopyFrameV1, ()> for Observer {
+        fn event(state: &mut Self, _: &ZwlrScreencopyFrameV1, event: copy::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            match event {
+                copy::Event::BufferDone => state.events.push(CopyOffered),
+                copy::Event::Ready { .. } => state.events.push(CopyReady),
+                copy::Event::Failed => state.events.push(CopyFailed),
+                _ => {}
+            }
+        }
+    }
+
+    struct Captures {
+        server: TestServer,
+        client: TestClient,
+        queue: EventQueue<Observer>,
+        observer: Observer,
+    }
+
+    impl Captures {
+        fn new() -> Self {
+            let mut server = TestServer::new();
+            let extras = headless::virtual_outputs(&server.state.output, &[((320, 240), 60_000)]).unwrap();
+            server.state.add_extra_outputs(extras);
+            let client = server.connect();
+            let queue = client.connection.new_event_queue();
+            client.connection.display().get_registry(&queue.handle(), ());
+            let mut captures = Self { server, client, queue, observer: Observer::default() };
+            assert!(captures.events().is_empty());
+            captures
+        }
+
+        fn events(&mut self) -> Vec<Event> {
+            self.server.roundtrip(&mut self.client);
+            self.queue.dispatch_pending(&mut self.observer).unwrap();
+            std::mem::take(&mut self.observer.events)
+        }
+
+        fn session(&self) -> ExtImageCopyCaptureSessionV1 {
+            let qh = self.queue.handle();
+            let source = self.observer.sources.as_ref().unwrap().create_source(&self.client.data.outputs[1], &qh, ());
+            let session = self.observer.images.as_ref().unwrap().create_session(&source, Options::empty(), &qh, ());
+            source.destroy();
+            session
+        }
+
+        fn capture(&self, session: &ExtImageCopyCaptureSessionV1, buffer: &WlBuffer) -> ExtImageCopyCaptureFrameV1 {
+            let frame = session.create_frame(&self.queue.handle(), ());
+            frame.attach_buffer(buffer);
+            frame.capture();
+            frame
+        }
+
+        fn offer(&self) -> ZwlrScreencopyFrameV1 {
+            self.observer.copies.as_ref().unwrap().capture_output(0, &self.client.data.outputs[1], &self.queue.handle(), ())
+        }
+
+        // Prime each protocol's damage history, then leave one real SHM request
+        // waiting on each. No render loop runs in the socket-pair fixture.
+        fn waiting(&mut self) -> (ExtImageCopyCaptureSessionV1, ExtImageCopyCaptureFrameV1) {
+            let session = self.session();
+            let copy = self.offer();
+            assert_eq!(self.events(), [Size(320, 240), Done, CopyOffered]);
+            let image_buffer = self.server.buffer(&self.client, 320, 240);
+            let copy_buffer = self.server.buffer(&self.client, 320, 240);
+            let first = self.capture(&session, &image_buffer);
+            copy.copy_with_damage(&copy_buffer);
+            assert_eq!(self.events(), [Ready, CopyReady]);
+            first.destroy();
+            copy.destroy();
+            let next = self.offer();
+            assert_eq!(self.events(), [CopyOffered]);
+            let frame = self.capture(&session, &image_buffer);
+            next.copy_with_damage(&copy_buffer);
+            assert!(self.events().is_empty());
+            (session, frame)
+        }
+    }
+
+    #[test]
+    fn disabled_output_rejects_new_sessions_and_copies_even_with_a_live_wl_output() {
+        let mut c = Captures::new();
+        let output = c.server.state.extra_outputs[0].output.clone();
+        c.server.state.take_output_out_of_layout(&output);
+        let _session = c.session();
+        let _copy = c.offer();
+        assert_eq!(c.events(), [Stopped, CopyFailed]);
+    }
+
+    #[test]
+    fn old_copy_offer_cannot_revive_after_a_disable_enable_cycle() {
+        let mut c = Captures::new();
+        let old = c.offer();
+        let primary = c.observer.copies.as_ref().unwrap()
+            .capture_output(0, &c.client.data.outputs[0], &c.queue.handle(), ());
+        assert_eq!(c.events(), [CopyOffered, CopyOffered]);
+        let output = c.server.state.extra_outputs[0].output.clone();
+        c.server.state.take_output_out_of_layout(&output);
+        c.server.state.return_output_to_layout(&output);
+        c.server.state.output_layout_changed();
+        old.copy(&c.server.buffer(&c.client, 320, 240));
+        primary.copy(&c.server.buffer(&c.client, 800, 600));
+        assert_eq!(c.events(), [CopyFailed, CopyReady]);
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn disabled_output_ends_both_waits_once_and_relights_with_fresh_damage() {
+        let mut c = Captures::new();
+        let (_session, _frame) = c.waiting();
+        let output = c.server.state.extra_outputs[0].output.clone();
+        c.server.state.set_output_enabled(&output, false).unwrap();
+        assert_eq!(c.events(), [Failed(FailureReason::Stopped), Stopped, CopyFailed]);
+        c.server.state.set_output_enabled(&output, true).unwrap();
+        let copy = c.offer();
+        assert_eq!(c.events(), [CopyOffered]);
+        copy.copy_with_damage(&c.server.buffer(&c.client, 320, 240));
+        assert_eq!(c.events(), [CopyReady]);
+    }
+
+    #[test]
+    fn removal_ends_both_waits_without_another_repaint() {
+        let mut c = Captures::new();
+        let (_session, _frame) = c.waiting();
+        c.server.state.retire_extra_output(0);
+        assert_eq!(c.events(), [Failed(FailureReason::Stopped), Stopped, CopyFailed]);
+    }
+
+    #[test]
+    fn resize_renegotiates_and_rejects_stale_buffers_without_another_repaint() {
+        let mut c = Captures::new();
+        let (session, frame) = c.waiting();
+        let mode = Mode { size: (400, 300).into(), refresh: 60_000 };
+        c.server.state.extra_outputs[0].output.change_current_state(Some(mode), None, None, None);
+        c.server.state.output_layout_changed();
+        assert_eq!(c.events(), [Size(400, 300), Done, Failed(FailureReason::BufferConstraints), CopyFailed]);
+        frame.destroy();
+        c.server.state.output_layout_changed();
+        let _fresh = c.capture(&session, &c.server.buffer(&c.client, 400, 300));
+        assert_eq!(c.events(), [Ready]);
+    }
+
+    #[test]
+    fn idle_session_receives_the_new_size_before_its_first_capture() {
+        let mut c = Captures::new();
+        let session = c.session();
+        assert_eq!(c.events(), [Size(320, 240), Done]);
+        let mode = Mode { size: (400, 300).into(), refresh: 60_000 };
+        c.server.state.extra_outputs[0].output.change_current_state(Some(mode), None, None, None);
+        c.server.state.output_layout_changed();
+        assert_eq!(c.events(), [Size(400, 300), Done]);
+        let _frame = c.capture(&session, &c.server.buffer(&c.client, 400, 300));
+        assert_eq!(c.events(), [Ready]);
+    }
+
+    #[test]
+    fn lock_retires_prelock_waits_but_a_new_image_frame_can_wait_for_unlock() {
+        let mut c = Captures::new();
+        let (session, frame) = c.waiting();
+        let lock = c.client.data.lock_manager.as_ref().unwrap().lock(&c.client.queue.handle(), ());
+        assert_eq!(c.events(), [Failed(FailureReason::Unknown), CopyFailed]);
+        frame.destroy();
+        c.server.state.render_frame();
+        c.server.state.render_virtual(0);
+        let _waiting = c.capture(&session, &c.server.buffer(&c.client, 320, 240));
+        let _blocked = c.offer();
+        assert_eq!(c.events(), [CopyFailed]);
+        assert!(c.client.data.locked);
+        lock.unlock_and_destroy();
+        assert!(c.events().is_empty());
+        c.server.state.render_virtual(0);
+        assert_eq!(c.events(), [Ready]);
     }
 }

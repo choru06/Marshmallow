@@ -24,7 +24,7 @@ use crate::{
         cursor_plane::{can_use_hardware_cursor, plane_position, CursorRequest},
         scanout::{evaluate_direct_scanout, DirectScanoutCandidate, DmabufFacts, SceneFacts, WindowFacts},
     },
-    output_config::{match_output_config, AdaptiveSyncMode},
+    output_config::AdaptiveSyncMode,
     render::Scene,
     state::State,
 };
@@ -66,7 +66,7 @@ impl State {
     /// Runtime choice first, then `[[output]] adaptive_sync`, then `off`.
     pub(crate) fn adaptive_sync_mode(&self, name: &str) -> AdaptiveSyncMode {
         self.adaptive_sync_overrides.get(name).copied().unwrap_or_else(|| {
-            match_output_config(&self.config.outputs, name)
+            self.output_preference(name)
                 .and_then(|config| config.adaptive_sync)
                 .unwrap_or_default()
         })

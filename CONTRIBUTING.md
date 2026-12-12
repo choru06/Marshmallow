@@ -76,6 +76,18 @@ Qt 6 qmltestrunner가 없으면 별도 Python 가상 환경에 `PySide6-Essentia
 cargo test --locked --manifest-path compositor/Cargo.toml
 ```
 
+Quickshell(`qs`), `dbus-daemon`, PySide6가 있는 Linux에서는 독립 세션의 실제 셸과 계산기도 함께 확인할 수 있습니다. 아래 검사는 별도 홈과 세션 버스에서 두 개의 가상 출력을 만들고 각 독의 페이지, 창 이동, 전체 화면·최대화 복원, 작업 공간 전환과 종료를 확인합니다. 실기기 DRM·입력 장치 검사는 별도로 진행합니다.
+
+```sh
+cargo build --locked --manifest-path compositor/Cargo.toml
+cargo build --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --bin marshmallow-daemon
+MARSHMALLOW_COMPOSITOR_BIN="$PWD/compositor/target/debug/marshmallow-compositor" \
+MARSHMALLOW_DAEMON="$PWD/companion-shell/standalone/rust/target/debug/marshmallow-daemon" \
+python3 -B tests/shell_smoke.py --marshmallow-headless --require-runtime
+```
+
+공통 `CARGO_TARGET_DIR`을 사용한다면 두 실행 파일 경로를 그 디렉터리에 맞게 바꾸세요. 두 실행 파일이 `PATH`에 있으면 경로 지정은 생략할 수 있습니다.
+
 저장소의 GitHub Actions 워크플로우는 다음 **8개**입니다.
 
 | 워크플로우 | 주요 검사 대상 |

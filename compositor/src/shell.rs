@@ -45,6 +45,7 @@ use crate::{
 pub(crate) mod snap_assist;
 mod multi_output;
 mod output_evacuation;
+pub(crate) use output_evacuation::last_output_rect;
 mod snap_groups;
 mod transient;
 
@@ -2145,31 +2146,86 @@ impl State {
         self.update_focus();
     }
 
-    /// The output changed size.
+    /// Translate window positions in the old coordinate system. In particular,
+    /// swapping two displays must not classify windows against a half-applied layout.
+    /// The pointer is moved only after the destination has been mapped.
+    pub(crate) fn prepare_output_moves<'a>(
+        &mut self,
+        positions: impl Iterator<Item = (&'a smithay::output::Output, (i32, i32))>,
+    ) -> Option<Point<f64, Logical>> {
+        let shifts: Vec<_> = positions.filter_map(|(output, position)| {
+            let previous = self.space.output_geometry(output)?.loc;
+            let next = Point::from(position);
+            (previous != next).then(|| (output, next - previous))
+        }).collect();
+        if shifts.is_empty() { return None; }
+        for (output, _) in &shifts {
+            self.cancel_window_grabs_for_output(output);
+        }
+
+        let delta = |output: &smithay::output::Output| {
+            shifts.iter().find(|(candidate, _)| *candidate == output).map(|(_, by)| *by)
+        };
+        let pointer = self.seat.get_pointer().filter(|pointer| !pointer.is_grabbed()).and_then(|pointer| {
+            let point = pointer.current_location();
+            Some(point + delta(self.output_at(point)?)?.to_f64())
+        });
+        let windows: Vec<_> = self.stack.all().filter_map(|window| {
+            let rect = self.window_geometry_for_restore(window)?;
+            let by = delta(&self.output_for_rect(rect)?)?;
+            Some((window.clone(), by))
+        }).collect();
+        for (window, by) in windows {
+            crate::grabs::clear_resize_tracking(&window);
+            self.clear_drag_snap_for(&window);
+            if let Some(location) = self.space.element_location(&window) {
+                self.space.map_element(window.clone(), location + by, false);
+            }
+            with_extra(&window, |extra| {
+                if let Some(location) = &mut extra.minimized_at {
+                    *location += by;
+                }
+                extra.placement.shift_original(by);
+            });
+        }
+        pointer
+    }
+
     pub fn output_layout_changed(&mut self) {
+        self.finish_output_layout(None);
+    }
+
+    pub(crate) fn finish_output_layout(&mut self, pointer: Option<Point<f64, Logical>>) {
+        self.revalidate_direct_input();
+        crate::handlers::screencopy::prune_outputs(self);
         self.clear_snap_assist();
         self.close_overview();
         for output in self.outputs() {
             layer_map_for_output(output).arrange();
         }
+        self.refresh_pending_layers();
         if let Some(surface) = &self.lock_surface {
-            self.configure_lock_surface(surface);
+            Self::configure_lock_output(surface, &self.output);
         }
         for extra in &self.extra_outputs {
-            if let (Some(surface), Some(geometry)) = (&extra.lock_surface, self.space.output_geometry(&extra.output)) {
-                let size = geometry.size;
-                surface.with_pending_state(|state| {
-                    state.size = Some((size.w.max(1) as u32, size.h.max(1) as u32).into());
-                });
-                surface.send_configure();
+            if let Some(surface) = &extra.lock_surface {
+                Self::configure_lock_output(surface, &extra.output);
             }
         }
+        if self.lock.is_locked() { self.update_focus(); }
         self.usable_area = self.usable_area();
         self.extra_usable_areas = self.extra_usable_areas();
         self.refresh_toplevel_bounds();
         self.refit_windows();
         self.rescue_offscreen_windows();
-        self.refresh_workspace_pointer();
+        crate::output_config::update_surface_scales(self);
+        if let Some(location) = pointer {
+            let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+            self.hot_corner.disarm();
+            self.on_pointer_motion(location, time);
+        } else {
+            self.refresh_workspace_pointer();
+        }
         self.needs_redraw = true;
     }
 
@@ -3650,12 +3706,7 @@ impl State {
         let output = self.output_at(point)?;
         let output_loc = self.space.output_geometry(output)?.loc;
         if self.lock.is_locked() {
-            let surface = if output == &self.output {
-                self.lock_surface.as_ref()
-            } else {
-                self.extra_outputs.iter().find(|extra| &extra.output == output)?.lock_surface.as_ref()
-            }?.wl_surface();
-            if !surface.is_alive() { return None; }
+            let (_, surface) = self.visible_lock_surfaces().find(|(candidate, _)| *candidate == output)?;
             return Some(RoutedHit::Surface(Hit::Lock, surface.clone(), output_loc.to_f64()));
         }
         // Resolve animation validation before taking the output layer-map lock.

@@ -14,7 +14,10 @@
 //! no read-back; SHM frames read the target back at most once per change.
 //! The SHM `buffer` event is always sent, so SHM stays the fallback.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::HashMap,
+    sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
+};
 
 use smithay::{
     backend::allocator::{dmabuf::Dmabuf, Buffer as _, Fourcc},
@@ -25,6 +28,7 @@ use smithay::{
             zwlr_screencopy_manager_v1::{self, ZwlrScreencopyManagerV1},
         },
         wayland_server::{
+            backend::ObjectId,
             protocol::{wl_buffer::WlBuffer, wl_output::WlOutput, wl_shm},
             Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
         },
@@ -36,7 +40,7 @@ use smithay::{
 use self::conversion::{buffer_region, region_damage, rgba_to_shm_region, PixelFormat, Quota};
 pub(super) use self::conversion::{split_timestamp, validate_region, Lease, Region};
 use crate::{
-    backend::{ScreencopyCapture, ScreencopyDelivery},
+    backend::{Backend, ScreencopyCapture, ScreencopyDelivery},
     render::CapturedFrame,
     state::State,
 };
@@ -49,6 +53,9 @@ const MAX_SEEN_ENTRIES: usize = 16;
 pub struct ScreencopyState {
     quota: Quota,
     captures: Vec<(Output, bool, ScreencopyCapture)>,
+    // Offers must expire even when the client delays copy until the old
+    // geometry or the same wl_output has returned.
+    offered: HashMap<ObjectId, PendingFrame>,
     waiting: Vec<WaitingFrame>,
 }
 
@@ -106,9 +113,9 @@ enum Attempt {
     Failed,
 }
 
-/// Resource-local single-use state. Dropping a resource also returns its quota.
+/// Distinguish a late first copy of an expired offer from a duplicate copy.
 pub struct FrameData {
-    pending: Mutex<Option<PendingFrame>>,
+    used: AtomicBool,
 }
 
 /// Register protocol versions 1 through 3. Sandboxed clients cannot see it.
@@ -117,13 +124,19 @@ pub fn register(dh: &DisplayHandle) {
 }
 
 pub(super) fn output_index(state: &State, output: &Output) -> Option<usize> {
+    // Disabled heads keep their wl_output and mode. The last unplugged
+    // primary even stays in the layout, but its KMS backend is parked.
+    if !state.space.outputs().any(|mapped| mapped == output) {
+        return None;
+    }
     if output == &state.output {
-        Some(0)
+        let parked = matches!(&state.backend, Backend::Headless(backend) if backend.parked());
+        (!parked).then_some(0)
     } else {
         state
             .extra_outputs
             .iter()
-            .position(|entry| &entry.output == output)
+            .position(|entry| &entry.output == output && !entry.backend.parked())
             .map(|index| index + 1)
     }
 }
@@ -335,6 +348,7 @@ pub fn service_waiting(state: &mut State, index: usize) {
 pub fn invalidate(state: &mut State) {
     super::image_copy_capture::invalidate(state);
     state.screencopy.captures.clear();
+    state.screencopy.offered.clear();
     for frame in std::mem::take(&mut state.screencopy.waiting) {
         if frame.frame.is_alive() {
             frame.frame.failed();
@@ -345,8 +359,15 @@ pub fn invalidate(state: &mut State) {
 /// Forget targets of removed outputs and fail frames that can no longer complete.
 pub fn prune_outputs(state: &mut State) {
     super::image_copy_capture::prune_outputs(state);
-    let outputs: Vec<Output> = state.outputs().cloned().collect();
-    state.screencopy.captures.retain(|(output, _, _)| outputs.contains(output));
+    let mut captures = std::mem::take(&mut state.screencopy.captures);
+    captures.retain(|(output, _, capture)| {
+        output_index(state, output).is_some()
+            && output.current_mode().is_some_and(|mode| capture.pixels().is_some_and(|pixels| pixels.size() == mode.size))
+    });
+    state.screencopy.captures = captures;
+    let mut offered = std::mem::take(&mut state.screencopy.offered);
+    offered.retain(|_, pending| still_valid(state, pending));
+    state.screencopy.offered = offered;
     let waiting = std::mem::take(&mut state.screencopy.waiting);
     let mut keep = Vec::with_capacity(waiting.len());
     for frame in waiting {
@@ -416,15 +437,10 @@ impl Dispatch<ZwlrScreencopyManagerV1, Arc<ManagerData>> for State {
                     .formats.into_iter().map(|(code, _)| code).collect();
             }
         }
-        let dimensions = pending.as_ref().map(|pending| (pending.region, pending.dmabuf_formats.clone()));
         // Even rejected new_ids must be initialized before sending failed.
-        let frame = init.init(
-            frame,
-            FrameData {
-                pending: Mutex::new(pending),
-            },
-        );
-        if let Some((region, dmabuf_formats)) = dimensions {
+        let frame = init.init(frame, FrameData { used: AtomicBool::new(pending.is_none()) });
+        if let Some(pending) = pending {
+            let region = pending.region;
             // The protocol sends the SHM buffer event once, even in v3.
             // Keep the original first advertised format for older clients.
             frame.buffer(
@@ -434,11 +450,12 @@ impl Dispatch<ZwlrScreencopyManagerV1, Arc<ManagerData>> for State {
                 region.width as u32 * 4,
             );
             if frame.version() >= 3 {
-                for format in dmabuf_formats {
+                for &format in &pending.dmabuf_formats {
                     frame.linux_dmabuf(format as u32, region.width as u32, region.height as u32);
                 }
                 frame.buffer_done();
             }
+            state.screencopy.offered.insert(frame.id(), pending);
         } else {
             frame.failed();
         }
@@ -458,26 +475,18 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for State {
         let (buffer, with_damage) = match request {
             zwlr_screencopy_frame_v1::Request::Copy { buffer } => (buffer, false),
             zwlr_screencopy_frame_v1::Request::CopyWithDamage { buffer } => (buffer, true),
-            zwlr_screencopy_frame_v1::Request::Destroy => {
-                if let Ok(mut pending) = data.pending.lock() {
-                    pending.take();
-                }
-                return;
-            }
+            zwlr_screencopy_frame_v1::Request::Destroy => return,
             _ => return,
         };
-        let pending = match data.pending.lock() {
-            Ok(mut pending) => pending.take(),
-            Err(_) => {
-                frame.failed();
-                return;
-            }
-        };
-        let Some(pending) = pending else {
+        if data.used.swap(true, Ordering::Relaxed) {
             frame.post_error(
                 zwlr_screencopy_frame_v1::Error::AlreadyUsed,
                 "frame has already completed",
             );
+            return;
+        }
+        let Some(pending) = state.screencopy.offered.remove(&frame.id()) else {
+            frame.failed();
             return;
         };
         let dmabuf = get_dmabuf(&buffer).ok().cloned();
@@ -507,13 +516,11 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for State {
         state: &mut Self,
         _: smithay::reexports::wayland_server::backend::ClientId,
         frame: &ZwlrScreencopyFrameV1,
-        data: &FrameData,
+        _: &FrameData,
     ) {
-        // Also covers disconnects; a waiting frame returns its quota at once.
-        if let Ok(mut pending) = data.pending.lock() {
-            pending.take();
-        }
+        // Also covers disconnects, including clients that never sent copy.
         let id = frame.id();
+        state.screencopy.offered.remove(&id);
         state.screencopy.waiting.retain(|waiting| waiting.frame.id() != id);
     }
 }

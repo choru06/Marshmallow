@@ -266,6 +266,231 @@ fn a_pointer_on_the_remaining_output_stays_put() {
     assert_eq!(pointer, (1000.0, 200.0).into());
 }
 
+mod window_grabs {
+    use super::*;
+    use smithay::{
+        backend::input::ButtonState::{Pressed, Released},
+        input::pointer::CursorImageStatus,
+        reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
+    };
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+
+    const LEFT: u32 = 0x110;
+    const RIGHT: u32 = 0x111;
+
+    fn press(server: &mut TestServer, client: &mut TestClient, x: f64, y: f64) -> u32 {
+        server.state.on_pointer_motion((x, y).into(), 1);
+        server.state.on_pointer_button(LEFT, Pressed, 2);
+        server.roundtrip(client);
+        let [(serial, LEFT, _)] = client.data.pointer_buttons[..] else { panic!("expected a fresh press") };
+        client.data.pointer_buttons.clear();
+        serial
+    }
+
+    fn resizing(window: &TestWindow) -> bool {
+        window.window.toplevel().unwrap().with_pending_state(|state|
+            state.states.contains(xdg_toplevel::State::Resizing))
+    }
+
+    #[test]
+    fn losing_the_snap_edge_drains_the_drag_until_the_last_button_and_allows_a_fresh_move() {
+        let mut server = two_outputs();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 400, 150);
+        place(&mut server, &window, 400, 100);
+        let serial = press(&mut server, &mut client, 750.0, 150.0);
+        server.state.cursor_status = CursorImageStatus::Hidden;
+        window.toplevel._move(client.data.seat.as_ref().unwrap(), serial);
+        server.roundtrip(&mut client);
+        // The window stays mostly on the primary. Only the pointer and
+        // the snap preview are on the output about to disappear.
+        server.state.on_pointer_motion((805.0, 150.0).into(), 3);
+        assert_eq!(location(&server, &window), (455, 100).into());
+        assert!(server.state.snap_preview_rect().is_some());
+        server.state.retire_extra_output(0);
+        let pointer = server.state.seat.get_pointer().unwrap();
+        assert_eq!(location(&server, &window), (455, 100).into(), "warp must not drag the window");
+        assert!(server.state.drag_snap.is_none());
+        assert_eq!(server.state.compositor_cursor_override, None);
+        assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::default_named(),
+            "the empty desktop must not inherit the previous client's hidden cursor");
+        server.state.on_pointer_button(RIGHT, Pressed, 4);
+        server.state.on_pointer_button(LEFT, Released, 5);
+        assert!(pointer.is_grabbed());
+        assert!(pointer.current_focus().is_none());
+        server.state.on_pointer_motion((600.0, 150.0).into(), 6);
+        server.state.on_pointer_button(RIGHT, Released, 7);
+        server.roundtrip(&mut client);
+        assert!(!pointer.is_grabbed());
+        assert_eq!(pointer.current_focus().as_ref(), Some(&window.server_surface));
+        assert!(client.data.pointer_buttons.is_empty());
+        assert!(!server.state.is_snapped(&window.window));
+        assert_eq!(location(&server, &window), (455, 100).into());
+
+        let serial = press(&mut server, &mut client, 600.0, 150.0);
+        window.toplevel._move(client.data.seat.as_ref().unwrap(), serial);
+        server.roundtrip(&mut client);
+        server.state.on_pointer_motion((620.0, 160.0).into(), 8);
+        server.state.on_pointer_button(LEFT, Released, 9);
+        assert_eq!(location(&server, &window), (475, 110).into());
+    }
+
+    #[test]
+    fn losing_the_resize_edge_does_not_resize_a_window_on_the_surviving_output() {
+        let mut server = two_outputs();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 200, 150);
+        place(&mut server, &window, 620, 100);
+        let serial = press(&mut server, &mut client, 819.0, 150.0);
+        window.toplevel.resize(client.data.seat.as_ref().unwrap(), serial, ResizeEdge::Right);
+        server.roundtrip(&mut client);
+        server.state.on_pointer_motion((839.0, 150.0).into(), 3);
+        accept_size(&mut server, &mut client, &window, 220, 150);
+        assert!(resizing(&window));
+
+        server.state.retire_extra_output(0);
+        assert_eq!(pending_size(&window), Some((220, 150).into()));
+        assert!(!resizing(&window));
+        assert_eq!(server.state.compositor_cursor_override, None);
+        server.state.on_pointer_motion((700.0, 150.0).into(), 4);
+        server.state.on_pointer_button(LEFT, Released, 5);
+        server.roundtrip(&mut client);
+        assert_eq!(pending_size(&window), Some((220, 150).into()));
+        assert!(client.data.pointer_buttons.is_empty());
+        assert!(!server.state.seat.get_pointer().unwrap().is_grabbed());
+
+        let serial = press(&mut server, &mut client, 621.0, 150.0);
+        window.toplevel.resize(client.data.seat.as_ref().unwrap(), serial, ResizeEdge::Left);
+        server.roundtrip(&mut client);
+        server.state.on_pointer_motion((651.0, 150.0).into(), 6);
+        server.state.on_pointer_button(LEFT, Released, 7);
+        accept_size(&mut server, &mut client, &window, 190, 150);
+        assert_eq!(location(&server, &window), (650, 100).into());
+    }
+
+    #[test]
+    fn moving_the_resize_owner_cancels_an_uncommitted_size_even_when_the_pointer_stays() {
+        let mut server = two_outputs();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 400, 150);
+        place(&mut server, &window, 780, 100);
+        let serial = press(&mut server, &mut client, 781.0, 150.0);
+        window.toplevel.resize(client.data.seat.as_ref().unwrap(), serial, ResizeEdge::Left);
+        server.roundtrip(&mut client);
+        server.state.on_pointer_motion((300.0, 150.0).into(), 3);
+        assert_eq!(pending_size(&window), Some((881, 150).into()));
+        server.roundtrip(&mut client);
+        let old_configure = client.latest_configure(&window.xdg);
+        server.state.retire_extra_output(0);
+        assert_eq!(pending_size(&window), Some((400, 150).into()));
+        assert!(!resizing(&window));
+        assert_eq!(server.state.compositor_cursor_override, None);
+        let relocated = location(&server, &window);
+        server.state.on_pointer_button(LEFT, Released, 4);
+        // A client can have drawn the pre-unplug buffer before seeing the cancellation.
+        let buffer = server.buffer(&client, 881, 150);
+        window.xdg.ack_configure(old_configure);
+        window.xdg.set_window_geometry(0, 0, 881, 150);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.commit();
+        server.roundtrip(&mut client);
+        assert_eq!(location(&server, &window), relocated);
+        accept_size(&mut server, &mut client, &window, 400, 150);
+        assert_eq!(location(&server, &window), relocated);
+    }
+
+    #[test]
+    fn a_pressed_titlebar_does_not_turn_the_warp_into_a_drag() {
+        let mut server = two_outputs();
+        let mut client = server.connect();
+        let window = server.ssd_window(&mut client, 300, 200);
+        place(&mut server, &window, 300, 200);
+        server.state.on_pointer_motion((450.0, 184.0).into(), 1);
+        server.state.on_pointer_button(LEFT, Pressed, 2);
+        assert!(server.state.ssd_pending_move.is_some());
+        primary_leaves(&mut server);
+        assert!(server.state.drag_snap.is_none());
+        assert_eq!(server.state.compositor_cursor_override, None);
+        let relocated = location(&server, &window);
+        server.state.on_pointer_motion((800.0, 200.0).into(), 3);
+        server.state.on_pointer_button(LEFT, Released, 4);
+        server.roundtrip(&mut client);
+        assert_eq!(location(&server, &window), relocated);
+        assert!(client.data.pointer_buttons.is_empty());
+        assert!(!server.state.seat.get_pointer().unwrap().is_grabbed());
+    }
+
+    #[test]
+    fn unplugging_the_only_primary_cancels_a_drag_without_moving_the_desktop() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 200, 120);
+        place(&mut server, &window, 200, 180);
+        let serial = press(&mut server, &mut client, 300.0, 240.0);
+        window.toplevel._move(client.data.seat.as_ref().unwrap(), serial);
+        server.roundtrip(&mut client);
+        assert!(server.state.drag_snap.is_some());
+        server.state.primary_display_lost();
+        assert!(server.state.space.output_geometry(&server.state.output).is_some());
+        assert!(server.state.drag_snap.is_none());
+        assert_eq!(server.state.compositor_cursor_override, None);
+        server.state.primary_display_returned();
+        server.state.on_pointer_motion((550.0, 270.0).into(), 3);
+        server.state.on_pointer_button(LEFT, Released, 4);
+        server.roundtrip(&mut client);
+        assert_eq!(location(&server, &window), (200, 180).into());
+        assert!(client.data.pointer_buttons.is_empty());
+        assert!(!server.state.seat.get_pointer().unwrap().is_grabbed());
+    }
+
+    #[test]
+    fn losing_the_last_output_cancels_before_the_panel_returns() {
+        let mut server = two_outputs();
+        primary_leaves(&mut server);
+        let mut client = server.connect();
+        let window = server.window(&mut client, 200, 120);
+        place(&mut server, &window, 1020, 180);
+        let serial = press(&mut server, &mut client, 1120.0, 240.0);
+        window.toplevel._move(client.data.seat.as_ref().unwrap(), serial);
+        server.roundtrip(&mut client);
+        assert!(server.state.drag_snap.is_some());
+        server.state.retire_extra_output(0);
+        assert!(server.state.drag_snap.is_none());
+        assert_eq!(server.state.compositor_cursor_override, None);
+        primary_returns(&mut server);
+        server.state.on_pointer_button(LEFT, Released, 3);
+        assert_eq!(location(&server, &window), (300, 240).into());
+        assert!(!server.state.seat.get_pointer().unwrap().is_grabbed());
+    }
+
+    #[test]
+    fn removing_an_unrelated_output_keeps_the_current_move_and_resize_live() {
+        for resize in [false, true] {
+            let mut server = two_outputs();
+            let mut client = server.connect();
+            let window = server.window(&mut client, 200, 150);
+            place(&mut server, &window, 1000, 100);
+            let serial = press(&mut server, &mut client, 1199.0, 150.0);
+            let seat = client.data.seat.as_ref().unwrap();
+            if resize {
+                window.toplevel.resize(seat, serial, ResizeEdge::Right);
+            } else {
+                window.toplevel._move(seat, serial);
+            }
+            server.roundtrip(&mut client);
+            primary_leaves(&mut server);
+            assert!(server.state.compositor_cursor_override.is_some());
+            server.state.on_pointer_motion((1239.0, 150.0).into(), 3);
+            server.state.on_pointer_button(LEFT, Released, 4);
+            if resize {
+                assert_eq!(pending_size(&window), Some((240, 150).into()));
+            } else {
+                assert_eq!(location(&server, &window), (1040, 100).into());
+            }
+        }
+    }
+}
+
 #[test]
 fn turning_the_primary_display_off_needs_a_native_session() {
     let mut server = two_outputs();

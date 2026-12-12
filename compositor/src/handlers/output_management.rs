@@ -30,7 +30,6 @@ use smithay::{
         },
     },
     utils::Transform,
-    wayland::fractional_scale::with_fractional_scale,
 };
 
 use crate::{drm_probe::plan::OfferedMode, output_config::AdaptiveSyncMode, state::State};
@@ -704,6 +703,9 @@ fn finish_configuration(
         return;
     }
     // All validation precedes mutation. Smithay's following setters are infallible.
+    let pointer = state.prepare_output_moves(plans.iter().filter_map(|(index, plan)| {
+        plan.position.filter(|_| plan.enabled).map(|position| (&outputs[*index], position))
+    }));
     for (index, plan) in &plans {
         let output = &outputs[*index];
         if !plan.enabled {
@@ -719,9 +721,15 @@ fn finish_configuration(
                 Scale::Fractional(scale)
             }
         });
+        let transform = plan.transform.and_then(from_wl_transform);
+        if scale.is_some_and(|value| value.fractional_scale() != output.current_scale().fractional_scale())
+            || transform.is_some_and(|value| value != output.current_transform())
+        {
+            state.cancel_window_grabs_for_output(output);
+        }
         output.change_current_state(
             None,
-            plan.transform.and_then(from_wl_transform),
+            transform,
             scale,
             plan.position.map(Into::into),
         );
@@ -734,42 +742,7 @@ fn finish_configuration(
         }
     }
     state.refresh_adaptive_sync();
-    state.output_layout_changed();
-    state.space.refresh();
-    // The renderer refines this choice using primary scanout on the next frame.
-    // Update mapped windows immediately, including all subsurfaces and popups.
-    for window in state.space.elements() {
-        let scale = state
-            .space
-            .outputs_for_element(window)
-            .into_iter()
-            .map(|output| output.current_scale().fractional_scale())
-            .fold(None::<f64>, |max, scale| {
-                Some(max.map_or(scale, |max| max.max(scale)))
-            })
-            .unwrap_or_else(|| state.layout_primary().current_scale().fractional_scale());
-        window.with_surfaces(|_, data| {
-            with_fractional_scale(data, |fractional| fractional.set_preferred_scale(scale));
-        });
-    }
-    for output in state.space.outputs() {
-        let scale = output.current_scale().fractional_scale();
-        for layer in layer_map_for_output(output).layers() {
-            layer.with_surfaces(|_, data| {
-                with_fractional_scale(data, |fractional| fractional.set_preferred_scale(scale));
-            });
-        }
-    }
-    // Pending and unmapped top-levels use the primary output until first map.
-    let primary_scale = state.layout_primary().current_scale().fractional_scale();
-    for window in &state.unmapped {
-        window.with_surfaces(|_, data| {
-            with_fractional_scale(data, |fractional| {
-                fractional.set_preferred_scale(primary_scale);
-            });
-        });
-    }
-    state.needs_redraw = true;
+    state.finish_output_layout(pointer);
     broadcast(state, true);
     resource.succeeded();
 }
@@ -820,6 +793,7 @@ fn apply_hardware_steps(state: &mut State, steps: &[HardwareStep]) -> Result<(),
                 break;
             };
             if target != current {
+                state.cancel_window_grabs_for_output(&step.output);
                 if let Err(err) = state.switch_output_mode(&step.output, target) {
                     result = Err(err);
                     break;
@@ -1301,6 +1275,9 @@ mod validation {
                 return Err(PlanError::Invalid);
             }
             let (x, y) = plan.position.unwrap_or(head.position);
+            if plan.position.is_some() && !crate::output_config::valid_position([x, y]) {
+                return Err(PlanError::Invalid);
+            }
             let (width, height) = if plan.transform.unwrap_or(head.transform) % 2 == 1 {
                 (height, width)
             } else {
@@ -1459,6 +1436,14 @@ mod validation {
                     validate_plan(1, 1, &[head()], &[(0, plan)]),
                     Err(PlanError::Invalid)
                 );
+            }
+        }
+
+        #[test]
+        fn unsafe_coordinate_offsets_are_rejected_before_moving_a_display() {
+            for position in [(i32::MIN, 0), (0, i32::MIN), (0, i32::MAX - 2000)] {
+                let plan = Plan { position: Some(position), ..enabled() };
+                assert_eq!(validate_plan(1, 1, &[head()], &[(0, plan)]), Err(PlanError::Invalid));
             }
         }
 
