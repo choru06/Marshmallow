@@ -685,7 +685,7 @@ fn membership_opt_in_move_rejects_stale_source_and_preserves_window_identity() {
     manager.move_window(id.clone(),1,2);
     wait_until(&mut queue, &mut client, "move", |c| c.membership_rows.get(&id)==Some(&2));
     assert_eq!(client.membership_rows[&second_id],1);
-    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:HEADLESS-1:1"]);
     assert_eq!(client.keyboard_focus.as_ref(),Some(&second.surface));
     manager.move_window(id.clone(),1,3);
     queue.roundtrip(&mut client).expect("stale source");
@@ -729,7 +729,7 @@ fn app_workspace_rules_route_new_windows_without_stealing_focus() {
     wait_until(&mut queue, &mut client, "routed workspace", |c| c.membership_rows.len()==2);
     let routed_id = client.membership_rows.keys().find(|id| *id != &current_id).unwrap().clone();
     assert_eq!(client.membership_rows[&routed_id],3);
-    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:HEADLESS-1:1"]);
     assert_eq!(client.keyboard_focus.as_ref(),Some(&current.surface));
     assert!(!client.membership_can_move);
 
@@ -750,11 +750,11 @@ fn app_workspace_rules_route_new_windows_without_stealing_focus() {
     assert!(!client.output_enters.contains(&dialog.surface), "dialog entered before activation");
 
     let manager = Client::global(&client.workspace_manager,"ext_workspace_manager_v1");
-    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str()=="marshmallow:3").unwrap().0;
+    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str()=="marshmallow:HEADLESS-1:3").unwrap().0;
     client.workspace_handles.get(&key).unwrap().activate();
     manager.commit();
     wait_until(&mut queue, &mut client, "routed windows enter the active output", |c| {
-        c.workspace_committed == ["marshmallow:3"]
+        c.workspace_committed == ["marshmallow:HEADLESS-1:3"]
             && c.keyboard_focus.as_ref() == Some(&dialog.surface)
             && c.output_enters.contains(&routed.surface)
             && c.output_enters.contains(&dialog.surface)
@@ -768,36 +768,36 @@ fn workspace_activation_commits_atomically_and_updates_both_clients() {
     let (_observer_connection, mut observer_queue, mut observer) = compositor.connect();
     wait_until(&mut queue, &mut client, "nine workspaces", |c| c.workspace_ids.len() == 9 && c.workspace_done > 0);
     wait_until(&mut observer_queue, &mut observer, "observer initial workspaces", |c| c.workspace_done > 0);
-    assert_eq!(client.workspace_committed, vec!["marshmallow:1".to_string()]);
+    assert_eq!(client.workspace_committed, vec!["marshmallow:HEADLESS-1:1".to_string()]);
     let qh = queue.handle();
     let window = create_toplevel(&client, &qh, "workspace one");
     map_toplevel(&mut queue, &mut client, &window, (300, 200), 0xff_ff_00_00);
     wait_until(&mut queue, &mut client, "initial focus", |c| c.keyboard_focus.as_ref() == Some(&window.surface));
-    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:2").unwrap().0;
+    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:HEADLESS-1:2").unwrap().0;
     let two = client.workspace_handles.get(&key).unwrap().clone();
     let manager = Client::global(&client.workspace_manager, "ext_workspace_manager_v1");
     two.activate();
     queue.roundtrip(&mut client).expect("request before commit");
-    assert_eq!(client.workspace_committed, vec!["marshmallow:1".to_string()]);
+    assert_eq!(client.workspace_committed, vec!["marshmallow:HEADLESS-1:1".to_string()]);
     assert_eq!(client.keyboard_focus.as_ref(), Some(&window.surface));
     client.workspace_state_events.clear();
     observer.workspace_state_events.clear();
     let client_done = client.workspace_done;
     let observer_done = observer.workspace_done;
     manager.commit();
-    wait_until(&mut queue, &mut client, "workspace two", |c| c.workspace_committed == ["marshmallow:2"] && c.keyboard_focus.is_none());
-    wait_until(&mut observer_queue, &mut observer, "observer workspace two", |c| c.workspace_committed == ["marshmallow:2"]);
+    wait_until(&mut queue, &mut client, "workspace two", |c| c.workspace_committed == ["marshmallow:HEADLESS-1:2"] && c.keyboard_focus.is_none());
+    wait_until(&mut observer_queue, &mut observer, "observer workspace two", |c| c.workspace_committed == ["marshmallow:HEADLESS-1:2"]);
     for (state, done) in [(&client, client_done), (&observer, observer_done)] {
         let mut changes: Vec<_> = state.workspace_state_events.iter()
             .map(|(id, active)| (state.workspace_ids[id].as_str(), *active)).collect();
         changes.sort_unstable();
-        assert_eq!(changes, [("marshmallow:1", false), ("marshmallow:2", true)]);
+        assert_eq!(changes, [("marshmallow:HEADLESS-1:1", false), ("marshmallow:HEADLESS-1:2", true)]);
         assert_eq!(state.workspace_done, done + 1);
     }
-    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:1").unwrap().0;
+    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:HEADLESS-1:1").unwrap().0;
     client.workspace_handles.get(&key).unwrap().activate();
     manager.commit();
-    wait_until(&mut queue, &mut client, "workspace one restored", |c| c.workspace_committed == ["marshmallow:1"]
+    wait_until(&mut queue, &mut client, "workspace one restored", |c| c.workspace_committed == ["marshmallow:HEADLESS-1:1"]
         && c.keyboard_focus.as_ref() == Some(&window.surface));
 }
 
@@ -1232,22 +1232,22 @@ fn workspace_activation_survives_handle_destroy_but_not_manager_stop() {
     wait_until(&mut queue, &mut client, "initial workspaces", |c| c.workspace_ids.len() == 9 && c.workspace_done > 0);
     wait_until(&mut observer_queue, &mut observer, "observer initial workspaces", |c| c.workspace_done > 0);
     let manager = Client::global(&client.workspace_manager, "ext_workspace_manager_v1");
-    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:2").unwrap().0;
+    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:HEADLESS-1:2").unwrap().0;
     let two = client.workspace_handles.remove(&key).unwrap();
     two.activate();
     two.destroy();
     queue.roundtrip(&mut client).expect("activate and destroy before commit");
     observer_queue.roundtrip(&mut observer).expect("observe before commit");
-    assert_eq!(observer.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(observer.workspace_committed, ["marshmallow:HEADLESS-1:1"]);
     manager.commit();
     queue.roundtrip(&mut client).expect("flush commit after proxy destroy");
-    wait_until(&mut observer_queue, &mut observer, "committed despite proxy destroy", |c| c.workspace_committed == ["marshmallow:2"]);
-    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:3").unwrap().0;
+    wait_until(&mut observer_queue, &mut observer, "committed despite proxy destroy", |c| c.workspace_committed == ["marshmallow:HEADLESS-1:2"]);
+    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:HEADLESS-1:3").unwrap().0;
     client.workspace_handles[&key].activate();
     manager.stop();
     queue.roundtrip(&mut client).expect("stop discards uncommitted activation");
     observer_queue.roundtrip(&mut observer).expect("observe after stop");
-    assert_eq!(observer.workspace_committed, ["marshmallow:2"]);
+    assert_eq!(observer.workspace_committed, ["marshmallow:HEADLESS-1:2"]);
 }
 
 #[test]
@@ -1465,7 +1465,7 @@ fn nested_overview_search_and_workspace_move() {
     queue.roundtrip(&mut client).expect("ignored modified overview chords");
     assert!(client.keyboard_focus.is_none());
     assert!(client.membership_rows.values().all(|&workspace| workspace == 1));
-    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
 
     // Move the search result while browsing across workspaces. Verify the
     // compositor's actual protocol membership, not just its pure model.
@@ -1488,7 +1488,7 @@ fn nested_overview_search_and_workspace_move() {
     xdo(&["mousedown", "5"]);
     thread::sleep(Duration::from_millis(100));
     queue.roundtrip(&mut client).expect("wheel browses workspaces");
-    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
     assert!(client.keyboard_focus.is_none());
     client.keyboard_enters.clear();
     xdo(&["key", "Return"]);
@@ -1521,7 +1521,7 @@ fn nested_overview_search_and_workspace_move() {
     xdo(&["type", "--delay", "25", "blender"]);
     xdo(&["key", "Return"]);
     wait_until(&mut queue, &mut client, "clear query and select window", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
-    assert_eq!(client.workspace_committed, ["marshmallow:2"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:2"]);
 
     // Ordinary input resumes after closing; no text typed in the modal
     // reached the client. Modifier events alone may have been forwarded.
@@ -1560,7 +1560,7 @@ fn nested_overview_search_and_workspace_move() {
     // Actual mouse drag on the nested output. With the private 1280x800
     // scale-1 window, the sole card is centered and workspace 1 occupies
     // the first tab/minimap. A move must not switch the active workspace (2).
-    assert_eq!(client.workspace_committed, ["marshmallow:2"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:2"]);
     xdo(&["key", "Super_L+Tab"]);
     wait_until(&mut queue, &mut client, "overview before drag", |c| c.keyboard_focus.is_none());
     xdo(&["mousemove", "--window", id, "640", "450"]);
@@ -1573,17 +1573,17 @@ fn nested_overview_search_and_workspace_move() {
     wait_until(&mut queue, &mut client, "drag changes membership", |c|
         c.membership_rows.len() == 2 && c.membership_rows.values().all(|&workspace| workspace == 1));
     assert!(client.keyboard_focus.is_none(), "move must not follow the window to workspace 1");
-    assert_eq!(client.workspace_committed, ["marshmallow:2"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:2"]);
     xdo(&["key", "Super_L+Tab"]);
     xdo(&["mousemove", "--window", id, "96", "107"]);
     xdo(&["click", "1"]);
     thread::sleep(Duration::from_millis(100));
     queue.roundtrip(&mut client).expect("browse workspace minimap");
-    assert_eq!(client.workspace_committed, ["marshmallow:2"], "browsing is not switching");
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:2"], "browsing is not switching");
     assert!(client.keyboard_focus.is_none());
     xdo(&["key", "Return"]);
     wait_until(&mut queue, &mut client, "return to workspace 1", |c|
-        c.workspace_committed == ["marshmallow:1"] && c.keyboard_focus.as_ref() == Some(&first.surface));
+        c.workspace_committed == ["marshmallow:winit:1"] && c.keyboard_focus.as_ref() == Some(&first.surface));
 
     // Scroll a single-page card grid to change selection, not activate.
     xdo(&["key", "Super_L+Tab"]);
@@ -1623,7 +1623,7 @@ fn nested_overview_search_and_workspace_move() {
     assert!(client.keyboard_focus.is_none());
     xdo(&["key", "Escape"]);
     wait_until(&mut queue, &mut client, "minimize focuses other window", |c| c.keyboard_focus.as_ref() == Some(&second.surface));
-    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
 
     xdo(&["key", "Super_L+Tab"]);
     wait_until(&mut queue, &mut client, "restore overview", |c| c.keyboard_focus.is_none());
@@ -1645,7 +1645,7 @@ fn nested_overview_search_and_workspace_move() {
     thread::sleep(Duration::from_millis(100));
     queue.roundtrip(&mut client).expect("rapid transition re-entry");
     assert!(client.keyboard_focus.is_none());
-    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
     xdo(&["key", "Escape"]);
     wait_until(&mut queue, &mut client, "rapid transition exit", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
 
@@ -1672,7 +1672,7 @@ fn nested_overview_search_and_workspace_move() {
     xdo(&["key", "ctrl+q"]);
     wait_until(&mut queue, &mut client, "confirmed graceful close", |c| !c.close_requests.is_empty());
     assert_eq!(client.close_requests, vec![first.toplevel.clone()]);
-    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
 
     // An actual session-lock request during Overview must cancel the modal.
     // This test client deliberately does not destroy the earlier xdg
@@ -1700,7 +1700,7 @@ fn nested_overview_search_and_workspace_move() {
     assert_eq!(client.close_requests.len(), 1);
     lock.unlock_and_destroy();
     wait_until(&mut queue, &mut client, "native focus after locked overview", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
-    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
 }
 
 /// A separate real-client scenario for pagination. Each test gets a
@@ -1748,7 +1748,7 @@ fn nested_overview_multiple_pages() {
     thread::sleep(Duration::from_millis(100));
     queue.roundtrip(&mut client).expect("direct second page");
     assert!(client.keyboard_focus.is_none());
-    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
     xdo(&["key", "Return"]);
     wait_until(&mut queue, &mut client, "page two first window", |c| c.keyboard_focus.as_ref() == Some(&windows[1].surface));
     assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&windows[1].surface));
@@ -1773,7 +1773,7 @@ fn nested_overview_multiple_pages() {
     xdo(&["key", "Right", "Right", "Right", "Return"]);
     wait_until(&mut queue, &mut client, "direction across page", |c| c.keyboard_focus.as_ref() == Some(&windows[3].surface));
     assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&windows[3].surface));
-    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
     assert!(client.membership_rows.values().all(|&workspace| workspace == 1));
     assert!(client.close_requests.is_empty());
 }
@@ -1849,7 +1849,7 @@ fn nested_overview_window_lifecycle() {
     xdo(&["key", "Return"]);
     wait_until(&mut queue, &mut client, "remaining matching result", |c| c.keyboard_focus.as_ref() == Some(&second.surface));
     assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&second.surface));
-    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
     assert!(client.close_requests.is_empty());
 
     // A title update can remove a selected result without destroying
@@ -1872,7 +1872,7 @@ fn nested_overview_window_lifecycle() {
     xdo(&["key", "Return"]);
     wait_until(&mut queue, &mut client, "new metadata match", |c| c.keyboard_focus.as_ref() == Some(&fallback.surface));
     assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&fallback.surface));
-    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
 
     // Last mapped window disappearing must close the modal rather than
     // trap the user in a permanently empty snapshot.

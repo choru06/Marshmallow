@@ -565,7 +565,9 @@ function validU64(raw, allowZero) {
 function validWorkspaceRef(id, backend) {
     if (typeof id !== "string") return false;
     if (backend === "hyprland") return /^hyprland:[1-9][0-9]{0,3}$/.test(id);
-    if (backend === "ext-toplevel" || backend === "marshmallow") return /^marshmallow:[1-9]$/.test(id);
+    // Plain numbers with one display; with several each names its display.
+    if (backend === "ext-toplevel") return /^marshmallow:[1-9]$/.test(id);
+    if (backend === "marshmallow") return /^marshmallow:([A-Za-z0-9._-]{1,48}:)?[1-9]$/.test(id);
     return backend === "niri" && id.startsWith("niri:") && validU64(id.slice(5), true);
 }
 function decodeWorkspaces(v) {
@@ -573,14 +575,21 @@ function decodeWorkspaces(v) {
     if (!v.capabilities.includes("workspace-list") || !(marshmallowWorkspaces || ["hyprland","niri"].includes(v.backend))
             || !Array.isArray(v.workspaces) || v.workspaces.length > 4096) return null;
     const ids = new Set(), outputs = new Set();
+    // Marshmallow: nine numbered rows with no display, or nine per display.
+    const perDisplay = marshmallowWorkspaces && v.workspaces.length > 0
+        && v.workspaces[0] && v.workspaces[0].output !== null;
+    if (perDisplay && v.backend !== "marshmallow") return null;
+    const displayRows = new Map();
     let focused = false;
     const rows = [];
     for (const row of v.workspaces) {
         if (!row || !validWorkspaceRef(row.id,v.backend) || ids.has(row.id) || !validWorkspace(row.index)
                 || (v.backend === "hyprland" && row.id !== "hyprland:" + row.index)
                 || (v.backend === "niri" && row.index > 255)
-                || (marshmallowWorkspaces && (row.id !== "marshmallow:" + row.index
+                || (marshmallowWorkspaces && !perDisplay && (row.id !== "marshmallow:" + row.index
                     || row.name !== String(row.index) || row.output !== null || row.active !== row.focused))
+                || (perDisplay && (typeof row.output !== "string" || row.id !== "marshmallow:" + row.output + ":" + row.index
+                    || row.name !== String(row.index) || (row.focused && !row.active)))
                 || typeof row.name !== "string" || row.name.length > 256
                 || !(row.output === null || (typeof row.output === "string" && row.output.length > 0))
                 || typeof row.active !== "boolean" || typeof row.focused !== "boolean"
@@ -589,9 +598,17 @@ function decodeWorkspaces(v) {
         ids.add(row.id);
         if (row.active && row.output !== null) outputs.add(row.output);
         if (row.focused) focused = true;
+        if (perDisplay) {
+            const display = displayRows.get(row.output) || {count:0, active:0};
+            display.count += 1;
+            display.active += row.active ? 1 : 0;
+            displayRows.set(row.output, display);
+        }
         rows.push({id:row.id,index:row.index,name:row.name,output:row.output,active:row.active,focused:row.focused});
     }
-    if (marshmallowWorkspaces && (rows.length !== 9 || !focused)) return null;
+    if (marshmallowWorkspaces && !perDisplay && (rows.length !== 9 || !focused)) return null;
+    if (perDisplay && (!focused || displayRows.size > 32
+            || Array.from(displayRows.values()).some(display => display.count !== 9 || display.active !== 1))) return null;
     return rows;
 }
 function activeWorkspaceLabel(rows, output) {
@@ -622,7 +639,7 @@ function workspaceDestinationRows(row,workspaces,caps) {
     const result=[];
     for (const ws of workspaces) {
         const id=ws.id;
-        if (id!==row.workspaceRef && counts.get(id)===1)
+        if (id!==row.workspaceRef && counts.get(id)===1 && sameMarshmallowDisplay(workspaces,row.workspaceRef,id))
             result.push({id:id,label:(ws.name || String(ws.index)) + (ws.output ? " · " + ws.output : "")});
     }
     return result;
@@ -647,7 +664,15 @@ function canFocusWorkspace(rows,id,caps) {
 function canMoveToWorkspace(row,rows,id,caps) {
     return !!row && caps.includes("window-move-workspace-ref") && typeof row.workspaceRef === "string" && row.workspaceRef !== id
         && rows.filter(workspace=>workspace.id===row.workspaceRef).length === 1
-        && rows.filter(workspace=>workspace.id===id).length === 1;
+        && rows.filter(workspace=>workspace.id===id).length === 1
+        && sameMarshmallowDisplay(rows,row.workspaceRef,id);
+}
+// Marshmallow moves a window between workspaces of the display it is on;
+// other backends may move it to another display's workspace.
+function sameMarshmallowDisplay(workspaces,from,to) {
+    if (typeof from !== "string" || !from.startsWith("marshmallow:")) return true;
+    const source = workspaces.find(ws=>ws.id===from), target = workspaces.find(ws=>ws.id===to);
+    return !!source && !!target && source.output === target.output;
 }
 function validWorkspace(value) {
     return Number.isInteger(value) && value >= 1 && value <= 9999;
