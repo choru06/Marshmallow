@@ -102,7 +102,14 @@ MallowCard {
                     const nextId = panel.article.id || ""
                     if (nextId === articleScroll.displayedArticleId) return
                     articleScroll.displayedArticleId = nextId
-                    if (articleScroll.contentItem) articleScroll.contentItem.contentY = 0
+                    const viewport = articleScroll.contentItem
+                    if (!viewport) return
+                    // A new article cannot inherit the previous article's
+                    // kinetic scroll. Same-id metadata changes retain it.
+                    viewport.cancelFlick()
+                    if (articleScroll.displayedArticleId === nextId
+                            && articleScroll.contentItem === viewport)
+                        viewport.contentY = viewport.originY
                 }
             }
         }

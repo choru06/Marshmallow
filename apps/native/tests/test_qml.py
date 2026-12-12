@@ -1254,8 +1254,15 @@ class QmlTests(unittest.TestCase):
             self.assertAlmostEqual(flick.property("contentY"), 100, delta=1)
             self.click("readerMarkRead")
             self.assertAlmostEqual(flick.property("contentY"), 100, delta=1)
-            self.click("readerNextArticle")
-            self.assertAlmostEqual(flick.property("contentY"), 0, delta=1)
+            # Programmatic flick models touch inertia without relying on the
+            # offscreen platform to synthesize a native touch device.
+            flick.flick(0, -1800)
+            QTest.qWait(30)
+            self.assertTrue(flick.property("flicking"))
+            self.window.stepArticle(1)
+            self.assertFalse(flick.property("flicking"))
+            QTest.qWait(200)
+            self.assertAlmostEqual(flick.property("contentY"), flick.property("originY"), delta=1)
             self.assertFalse(self.warnings, self.warnings)
 
     def test_reader_current_page_batch_clamps_unread_page(self):
