@@ -137,7 +137,7 @@ pub(crate) fn request(mode: Mode, host: &mut dyn Host) -> Result<Value, Failure>
 
 /// One automatic lock at a time per managed session: an exclusive, private,
 /// non-blocking flock beside the supervisor socket. Released on drop.
-pub(crate) struct Guard(#[allow(dead_code)] File);
+pub(crate) struct Guard(File);
 
 impl Guard {
     pub(crate) fn acquire(dir: &Path) -> io::Result<Self> {
@@ -155,6 +155,21 @@ impl Guard {
             return Err(io::Error::last_os_error());
         }
         Ok(Self(file))
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        // flock belongs to the open file description. A concurrent fork can
+        // temporarily retain it even with CLOEXEC; release our lock before
+        // closing our descriptor. Only a successfully acquired Guard gets here.
+        loop {
+            // SAFETY: self owns a live descriptor until Drop returns.
+            if unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) } == 0
+                || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                break;
+            }
+        }
     }
 }
 
@@ -379,7 +394,8 @@ fn authorized(qs: &Path, shell: &Path, token: &str, limit: Duration) -> bool {
     let Ok(mut child) = Command::new(qs).args(["ipc", "--path"]).arg(shell)
         .args(["call", "marshmallow", "autoLockAuthorized", token])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return false; };
-    // The reply is one short word: it fits the pipe, so wait before reading.
+    // The helper must exit successfully within the deadline. A reply larger
+    // than the pipe can make the child block; the same deadline bounds that.
     let finished = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.success(),
@@ -391,10 +407,29 @@ fn authorized(qs: &Path, shell: &Path, token: &str, limit: Duration) -> bool {
             }
         }
     };
-    if !finished { return false; }
-    let mut reply = [0u8; 64];
+    if !finished || Instant::now() >= expires { return false; }
     let Some(mut output) = child.stdout.take() else { return false; };
-    output.read(&mut reply).is_ok_and(|read| std::str::from_utf8(&reply[..read]).is_ok_and(|text| text.trim() == "authorized"))
+    // The exited helper may have left a descendant holding stdout. Do not
+    // wait for that writer, and do not accept a prefix of a longer reply.
+    let fd = output.as_raw_fd();
+    // SAFETY: fd is owned by output; F_GETFL takes no extra argument.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    // SAFETY: F_SETFL takes the integer status flags for this live descriptor.
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return false;
+    }
+    let mut reply = [0u8; 65];
+    let mut used = 0;
+    loop {
+        if Instant::now() >= expires || used == reply.len() { return false; }
+        match output.read(&mut reply[used..]) {
+            Ok(0) => return Instant::now() < expires
+                && std::str::from_utf8(&reply[..used]).is_ok_and(|text| text.trim() == "authorized"),
+            Ok(n) => used += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
 }
 
 impl Host for Live {
