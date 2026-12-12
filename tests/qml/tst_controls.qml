@@ -3098,10 +3098,18 @@ Item {
             controls.infoExpanded = false;
             compare(scene.actions.length,0);
         }
-        function test_startup_apps_explicit_add_remove_and_stale_reply() {
-            const request = findChild(controls, "startupAppsRequest");
-            const card = findChild(controls, "startupAppsCard");
+        // LazyReveal creates these objects on demand. An isolated test has
+        // no earlier cases to build the page; acquire references after open.
+        function loadedDisclosure(cardName, requestName) {
+            tryVerify(() => findChild(controls, cardName) !== null);
+            const card = findChild(controls, cardName);
+            const request = findChild(card, requestName);
+            verify(request !== null, requestName + " exists after opening");
             const worker = findChild(request, "bridgeWorker");
+            verify(worker !== null, "bridge worker exists after opening");
+            return {card: card, request: request, worker: worker};
+        }
+        function test_startup_apps_explicit_add_remove_and_stale_reply() {
             const a = {id:"a.desktop",label:"A"};
             const b = {id:"b.desktop",label:"B"};
             verify(!controls.focusControl("startupAppsToggle"));
@@ -3109,8 +3117,11 @@ Item {
             scene.startupAppsAvailable = true;
             verify(controls.focusControl("startupAppsToggle"));
             verify(controls.infoExpanded);
-            verify(!request.running, "settings focus never loads or changes the list");
+            verify(!controls.startupAppsExpanded);
+            const dormant = findChild(controls, "startupAppsRequest");
+            verify(!dormant || !dormant.running, "settings focus never loads or changes the list");
             activate("startupAppsToggle");
+            const {card, request, worker} = loadedDisclosure("startupAppsCard", "startupAppsRequest");
             tryVerify(() => request.running);
             compare(worker.command.slice(-1), ["startup-apps"]);
             finishRequest(request, {selected:[],apps:[a,b],truncated:false});
@@ -3142,17 +3153,17 @@ Item {
             controls.startupAppsExpanded = false;
         }
         function test_default_apps_requires_explicit_selection_and_confirmed_result() {
-            const request = findChild(controls, "defaultAppsRequest");
-            const card = findChild(controls, "defaultAppsCard");
-            const worker = findChild(request, "bridgeWorker");
             const a = {id:"browser.a.desktop",label:"A"};
             const b = {id:"browser.b.desktop",label:"B"};
             const mime = "x-scheme-handler/https";
             verify(!findChild(controls, "defaultAppsToggle").visible);
             scene.standaloneMode = true;
             verify(controls.focusControl("defaultAppsToggle"));
-            verify(!request.running, "search focus does not read or change the setting");
+            verify(!controls.defaultAppsExpanded);
+            const dormant = findChild(controls, "defaultAppsRequest");
+            verify(!dormant || !dormant.running, "search focus does not read or change the setting");
             activate("defaultAppsToggle");
+            const {card, request, worker} = loadedDisclosure("defaultAppsCard", "defaultAppsRequest");
             tryVerify(() => request.running);
             compare(worker.command.slice(-2), ["default-app", mime]);
             finishRequest(request, {mime:mime,current:a,apps:[a,b]});
@@ -3187,15 +3198,15 @@ Item {
             controls.defaultAppsExpanded = false;
         }
         function test_magnifier_explicit_apply_reset_and_stale_response() {
-            const card = findChild(controls,"magnifierCard");
-            const request = findChild(card,"magnifierRequest");
-            const worker = findChild(request,"bridgeWorker");
             verify(!findChild(controls,"magnifierToggle").visible);
             scene.standaloneMode = true;
             scene.magnifierAvailable = true;
             verify(controls.focusControl("magnifierToggle"));
-            verify(!request.running);
+            verify(!controls.magnifierExpanded);
+            const dormant = findChild(controls, "magnifierRequest");
+            verify(!dormant || !dormant.running);
             activate("magnifierToggle");
+            const {card, request, worker} = loadedDisclosure("magnifierCard", "magnifierRequest");
             tryVerify(() => request.running);
             compare(worker.command.slice(-1),["magnifier"]);
             finishRequest(request,{factor:1});

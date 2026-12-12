@@ -276,7 +276,7 @@ jobs:
 
   shell-components-qt610:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -341,6 +341,22 @@ jobs:
             QV4_FORCE_INTERPRETER=1 timeout --kill-after=5s 90s "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --case "$case_name" --native-backtrace
             echo "Isolated interpreter result: $?"
           fi
+
+      - name: 지연 생성 설정 카드 독립 검증 / Isolated lazy settings cards
+        if: ${{ !cancelled() }}
+        timeout-minutes: 7
+        shell: bash
+        run: |
+          python="$RUNNER_TEMP/marshmallow-qt610/bin/python"
+          test -x "$python"
+          failed=0
+          for case_name in \
+            test_startup_apps_explicit_add_remove_and_stale_reply \
+            test_default_apps_requires_explicit_selection_and_confirmed_result \
+            test_magnifier_explicit_apply_reset_and_stale_response; do
+            "$python" -B tests/shell_components.py --require-runtime --suite controls --case "ControlCenterActions::$case_name" || failed=1
+          done
+          exit "$failed"
 
   shader-pixels:
     runs-on: ubuntu-24.04
