@@ -868,6 +868,22 @@ impl State {
         self.overview_output.as_ref() == Some(output)
     }
 
+    /// Whether `output`'s frames advance the Overview's entry, reveal and
+    /// exit animations. Only the output that shows the Overview does, so the
+    /// clock moves once per frame there and that output alone keeps asking
+    /// for frames. The primary keeps the clock when no independently rendered
+    /// secondary output shows the Overview, so an animation can never stall.
+    pub(crate) fn drives_overview_animation(&self, output: &Output) -> bool {
+        let secondary = self.overview_output.as_ref().filter(|shown| {
+            matches!(self.backend, crate::backend::Backend::Headless(_))
+                && self.extra_outputs.iter().any(|extra| &extra.output == *shown)
+        });
+        match secondary {
+            Some(shown) => shown == output,
+            None => output == &self.output,
+        }
+    }
+
     pub fn toggle_overview_search(&mut self) {
         self.validate_overview();
         let area = self.overview_area();
