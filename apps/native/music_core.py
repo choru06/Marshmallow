@@ -1,6 +1,9 @@
 """Private local music library and bounded embedded-art extraction."""
 from collections import OrderedDict
 from contextlib import contextmanager
+from functools import cache as cache_key
+from itertools import groupby
+from operator import itemgetter
 from io import BytesIO
 import math
 import json
@@ -355,7 +358,28 @@ class MusicLibrary:
         if any(row[field] is None for row in rows
                for field in ('id', 'path', 'title', 'artist', 'album', 'duration')):
             raise ValueError('invalid-track')
-        result = sorted(rows, key=lambda row: tuple(search_key(row[k]) for k in ('artist', 'album', 'title', 'path')))
+        # The path is a tie-breaker only. For large libraries with long
+        # non-ASCII paths, normalize it only inside equal metadata groups.
+        sample = rows[:32] if len(rows) >= 128 else ()
+        if sample and sum(len(row['path']) >= 128 and not row['path'].isascii()
+                          for row in sample) >= 16:
+            shared_key = cache_key(search_key)
+            keyed = [((shared_key(row['artist']), shared_key(row['album']), search_key(row['title'])), row)
+                     for row in rows]
+            keyed.sort(key=itemgetter(0))
+            result = []
+            for _, group in groupby(keyed, key=itemgetter(0)):
+                items = [pair[1] for pair in group]
+                if len(items) > 1:
+                    items.sort(key=lambda row: search_key(row['path']))
+                result.extend(items)
+        else:
+            metadata = [row[k] for row in sample for k in ('artist', 'album')]
+            shared_key = (cache_key(search_key) if metadata and len(set(metadata)) <= 48
+                          and sum(not value.isascii() for value in metadata) >= 32 else search_key)
+            rows.sort(key=lambda row: (shared_key(row['artist']), shared_key(row['album']),
+                                       search_key(row['title']), search_key(row['path'])))
+            result = rows
         self._storage.check()
         return result
 
