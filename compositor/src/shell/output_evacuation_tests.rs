@@ -11,7 +11,7 @@ use smithay::{
 
 use crate::{
     backend::headless,
-    test_support::{TestServer, TestWindow},
+    test_support::{TestClient, TestServer, TestWindow},
 };
 
 fn two_outputs() -> TestServer {
@@ -36,6 +36,18 @@ fn location(server: &TestServer, window: &TestWindow) -> Point<i32, Logical> {
 
 fn pending_size(window: &TestWindow) -> Option<Size<i32, Logical>> {
     window.window.toplevel().expect("toplevel").with_pending_state(|state| state.size)
+}
+
+fn accept_size(server: &mut TestServer, client: &mut TestClient, window: &TestWindow, width: i32, height: i32) {
+    assert_eq!(pending_size(window), Some((width, height).into()));
+    server.roundtrip(client);
+    window.xdg.ack_configure(client.latest_configure(&window.xdg));
+    window.xdg.set_window_geometry(0, 0, width, height);
+    let buffer = server.buffer(client, width, height);
+    window.surface.attach(Some(&buffer), 0, 0);
+    window.surface.commit();
+    server.roundtrip(client);
+    assert_eq!(window.window.geometry().size, (width, height).into());
 }
 
 /// Take the primary output out of the layout the way an unplug or a
@@ -104,6 +116,83 @@ fn a_window_too_big_for_the_remaining_output_shrinks_and_gets_its_size_back() {
     primary_returns(&mut server);
     assert_eq!(location(&server, &window), (50, 50).into());
     assert_eq!(pending_size(&window), Some((700, 500).into()));
+}
+
+#[test]
+fn hidden_window_recovers_its_size_when_only_the_second_evacuation_shrinks_it() {
+    let mut server = TestServer::new();
+    let extras = headless::virtual_outputs(&server.state.output, &[((800, 600), 60_000), ((400, 300), 60_000)])
+        .expect("two extra outputs");
+    let middle = extras[0].output.clone();
+    let smallest = extras[1].output.clone();
+    server.state.add_extra_outputs(extras);
+    let mut client = server.connect();
+    let window = server.window(&mut client, 700, 500);
+    place(&mut server, &window, 50, 50);
+    assert!(server.state.switch_workspace(2));
+
+    primary_leaves(&mut server);
+    assert_eq!(server.state.window_output(&window.window), middle);
+    server.state.take_output_out_of_layout(&middle);
+    server.state.output_layout_changed();
+    assert_eq!(server.state.window_output(&window.window), smallest);
+    // The client takes the smaller configure while its workspace is hidden.
+    accept_size(&mut server, &mut client, &window, 400, 300);
+
+    primary_returns(&mut server);
+    accept_size(&mut server, &mut client, &window, 700, 500);
+    assert!(server.state.space.element_location(&window.window).is_none());
+    assert!(server.state.switch_workspace(1));
+    assert_eq!(location(&server, &window), (50, 50).into());
+}
+
+#[test]
+fn panel_relight_after_the_last_external_unplug_recovers_visible_minimized_and_hidden_windows() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let panel_window = server.window(&mut client, 200, 120);
+    place(&mut server, &panel_window, 45, 35);
+    primary_leaves(&mut server);
+    let hidden = server.window(&mut client, 200, 120);
+    place(&mut server, &hidden, 1020, 180);
+    assert!(server.state.switch_workspace(2));
+    let minimized = server.window(&mut client, 200, 120);
+    place(&mut server, &minimized, 1020, 180);
+    server.state.minimize(&minimized.window);
+    let visible = server.window(&mut client, 200, 120);
+    place(&mut server, &visible, 1020, 180);
+    server.pointer_motion((1120.0, 240.0).into());
+
+    server.state.retire_extra_output(0);
+    assert_eq!(server.state.space.outputs().count(), 0);
+    primary_returns(&mut server);
+    // The centre of the former external output maps to the centre of the panel.
+    assert_eq!(location(&server, &visible), (300, 240).into());
+    assert_eq!(server.state.seat.get_pointer().unwrap().current_location(), (400.0, 300.0).into());
+    assert!(server.state.space.element_location(&minimized.window).is_none());
+    assert!(server.state.space.element_location(&hidden.window).is_none());
+    server.state.restore(&minimized.window);
+    assert_eq!(location(&server, &minimized), (300, 240).into());
+
+    // The user moves one window to another active display before its home returns.
+    let mut extras = headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000); 2]).unwrap();
+    let third = extras.pop().unwrap();
+    let other = third.output.clone();
+    server.state.add_extra_outputs(vec![third]);
+    server.state.return_to_output(&other);
+    place(&mut server, &visible, 1500, 100);
+    assert!(server.state.switch_workspace(1));
+    assert_eq!(location(&server, &hidden), (300, 240).into());
+    assert_eq!(location(&server, &panel_window), (45, 35).into());
+
+    let external = extras[0].output.clone();
+    server.state.add_extra_outputs(extras);
+    server.state.return_to_output(&external);
+    assert_eq!(location(&server, &hidden), (1020, 180).into());
+    assert_eq!(location(&server, &panel_window), (45, 35).into());
+    assert!(server.state.switch_workspace(2));
+    assert_eq!(location(&server, &visible), (1500, 100).into());
+    assert_eq!(location(&server, &minimized), (1020, 180).into());
 }
 
 #[test]

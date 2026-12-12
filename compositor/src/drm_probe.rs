@@ -32,6 +32,30 @@ pub(crate) use self::plan::effective_vrr;
 use self::cursor_plane::CursorPlaneCaps;
 use self::plan::{assign_crtcs, choose_mode, refresh_millihertz, ModeCandidate};
 
+/// A device-wide scan can succeed for some connectors even if another one
+/// disappeared or could not be read. Absence then needs a positive disconnect.
+#[cfg(feature = "native-session")]
+#[derive(Default)]
+pub(crate) struct ConnectorInventory {
+    observed: std::collections::BTreeMap<String, connector::State>,
+    incomplete: bool,
+}
+
+#[cfg(feature = "native-session")]
+impl ConnectorInventory {
+    pub(crate) fn connected_names(&self) -> Vec<String> {
+        self.observed.iter().filter(|(_, state)| **state == connector::State::Connected)
+            .map(|(name, _)| name.clone()).collect()
+    }
+
+    pub(crate) fn disconnected(&self, name: &str) -> bool {
+        match self.observed.get(name) {
+            Some(state) => *state == connector::State::Disconnected,
+            None => !self.incomplete,
+        }
+    }
+}
+
 use std::{collections::{HashMap, HashSet, VecDeque}, ffi::OsStr, io::Read, os::fd::AsRawFd, time::{Duration, Instant}};
 use crate::drm_lease::LeaseSession;
 use smithay::{
@@ -1507,8 +1531,10 @@ impl VkmsOutput {
     pub(crate) fn reprobe_native_connector(&mut self) -> Result<plan::ConnectorStatus, String> {
         if !self.session_active() { return Err("native session inactive".into()); }
         let info = self.device.get_connector(self.plan.connector, true).map_err(|err| err.to_string())?;
-        if info.state() != connector::State::Connected {
-            return Ok(plan::ConnectorStatus::Disconnected);
+        match info.state() {
+            connector::State::Disconnected => return Ok(plan::ConnectorStatus::Disconnected),
+            connector::State::Unknown => return Err(format!("connection state of {} is unknown", self.connector_name())),
+            connector::State::Connected => {}
         }
         self.offered_modes = offered_modes(&info);
         Ok(if info.modes().contains(&self.plan.mode) {
@@ -1575,19 +1601,23 @@ impl VkmsOutput {
         Ok(())
     }
 
-    /// Names of all currently connected connectors on this device.
+    /// Probe each connector independently so a failed read on one port does
+    /// not hide a monitor connected on another.
     #[cfg(feature = "native-session")]
-    pub fn connected_connector_names(&self) -> Result<Vec<String>, String> {
+    pub(crate) fn connector_inventory(&self) -> Result<ConnectorInventory, String> {
         if !self.session_active() { return Err("native session inactive".into()); }
         let resources = self.device.resource_handles().map_err(|err| err.to_string())?;
-        let mut names = Vec::new();
+        let mut inventory = ConnectorInventory::default();
         for &handle in resources.connectors() {
-            let info = self.device.get_connector(handle, true).map_err(|err| err.to_string())?;
-            if info.state() == connector::State::Connected {
-                names.push(connector_name(&info));
+            match self.device.get_connector(handle, true) {
+                Ok(info) => { inventory.observed.insert(connector_name(&info), info.state()); }
+                Err(err) => {
+                    inventory.incomplete = true;
+                    tracing::warn!(?handle, %err, "could not read connector during hotplug scan");
+                }
             }
         }
-        Ok(names)
+        Ok(inventory)
     }
 
     #[cfg(feature = "native-session")]
@@ -1990,6 +2020,27 @@ fn add_property<H: ResourceHandle>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn partial_connector_inventory_preserves_unknown_ports_and_adopts_known_displays() {
+        use connector::State::{Connected, Disconnected, Unknown};
+        let mut scan = ConnectorInventory {
+            observed: [("DP-1".into(), Unknown), ("DP-2".into(), Connected), ("DP-3".into(), Disconnected)].into(),
+            incomplete: true,
+        };
+        let mut rejected = ["DP-1", "DP-3", "DP-4"].map(str::to_owned).into();
+        plan::forget_unplugged(&mut rejected, |name| scan.disconnected(name));
+        assert!(rejected.contains("DP-1") && rejected.contains("DP-4"));
+        assert!(!rejected.contains("DP-3"));
+        let attached = scan.connected_names();
+        assert_eq!(plan::plan_hotplug(&[], Some(&attached), true, &rejected).adopt, ["DP-2"]);
+
+        scan.incomplete = false;
+        plan::forget_unplugged(&mut rejected, |name| scan.disconnected(name));
+        assert!(!rejected.contains("DP-4"), "connector removed from a complete inventory");
+        assert!(rejected.contains("DP-1"), "unknown status is not a confirmed unplug");
+    }
 
     #[test]
     fn presentation_sequence_never_goes_back_after_a_recovery_modeset() {

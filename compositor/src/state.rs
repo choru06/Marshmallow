@@ -148,6 +148,9 @@ pub struct State {
     /// Why the primary output is turned off, if it is: by output
     /// management, or by a closed laptop lid.
     pub(crate) primary_off: crate::backend::PrimaryOff,
+    /// Last display to leave an empty layout. Its backend can be dropped while
+    /// windows wait for the first usable display.
+    pub(crate) deferred_evacuation: Option<(smithay::output::WeakOutput, Rectangle<i32, Logical>)>,
     pub space: Space<Window>,
     pub stack: Stack<Window>,
     /// Coalesce membership/geometry changes until event-loop refresh.
@@ -526,6 +529,7 @@ impl State {
             hw_cursor_images: Default::default(),
             primary_lock_epoch: None,
             primary_off: Default::default(),
+            deferred_evacuation: None,
             space,
             stack,
             auto_layout_dirty: false,

@@ -697,7 +697,7 @@ fn finish_configuration(
     drop(pending);
     // Relight native displays first: this is the only fallible part. On a
     // failure, undo what already changed and leave the layout untouched.
-    if let Err(err) = apply_hardware_steps(state, &steps) {
+    if let Err(err) = state.with_deferred_lid_policy(|state| apply_hardware_steps(state, &steps)) {
         tracing::warn!(%err, "output configuration could not be applied");
         broadcast(state, true);
         resource.failed();
@@ -836,6 +836,13 @@ fn apply_hardware_steps(state: &mut State, steps: &[HardwareStep]) -> Result<(),
             };
             if let Err(err) = reverted {
                 tracing::warn!(%err, "reverting an output configuration step failed");
+            }
+        }
+    } else {
+        // Only committed enable-state changes supersede a pending lid restore.
+        for change in done {
+            if let Done::Enabled(output, _) = change {
+                state.forget_lid_restore_for(&output);
             }
         }
     }
@@ -1052,6 +1059,75 @@ impl Dispatch<ZwlrOutputConfigurationHeadV1, ConfigurationHeadData> for State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "native-session")]
+    fn lid_owned_panel() -> (crate::test_support::TestServer, Output) {
+        let mut server = crate::test_support::TestServer::new();
+        let state = &mut server.state;
+        let extras = crate::backend::headless::virtual_outputs(&state.output, &[((640, 480), 60_000); 2]).unwrap();
+        state.add_extra_outputs(extras);
+        let panel = state.extra_outputs[0].output.clone();
+        state.set_output_enabled(&panel, false).unwrap();
+        state.primary_off.lid_closed = true;
+        state.primary_off.lid_output = Some(panel.name());
+        (server, panel)
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn lid_restore_yields_only_to_a_committed_panel_enable_change() {
+        let (mut server, panel) = lid_owned_panel();
+        let state = &mut server.state;
+        let step = |was_enabled, enabled| HardwareStep {
+            output: panel.clone(), was_enabled, enabled, target: None,
+        };
+        let other = HardwareStep {
+            output: state.extra_outputs[1].output.clone(), was_enabled: true, enabled: false, target: None,
+        };
+        apply_hardware_steps(state, &[other, step(false, false)]).unwrap();
+        assert_eq!(state.primary_off.lid_output, Some(panel.name()), "restating off retains lid ownership");
+
+        apply_hardware_steps(state, &[step(false, true)]).unwrap();
+        assert!(state.primary_off.lid_output.is_none(), "a committed enable supersedes lid ownership");
+        apply_hardware_steps(state, &[step(true, false)]).unwrap();
+        state.set_lid_closed(false);
+        assert!(state.space.output_geometry(&panel).is_none(), "the user's later disable must survive lid open");
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn lid_restore_survives_rollback_after_a_later_head_rejects_its_mode() {
+        let (mut server, panel) = lid_owned_panel();
+        let state = &mut server.state;
+        let enable = HardwareStep { output: panel.clone(), was_enabled: false, enabled: true, target: None };
+        // The virtual extra can be remapped, but the fixed headless primary
+        // cannot perform this native modeset. Rollback disables the extra.
+        let fail = HardwareStep {
+            output: state.output.clone(), was_enabled: true, enabled: true, target: Some((1024, 768, 60_000)),
+        };
+        assert!(apply_hardware_steps(state, &[enable, fail]).is_err());
+        assert!(state.space.output_geometry(&panel).is_none());
+        assert_eq!(state.primary_off.lid_output, Some(panel.name()));
+        state.set_lid_closed(false);
+        assert!(state.space.output_geometry(&panel).is_some(), "lid open restores the rolled-back panel");
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn lid_restore_waits_for_rollback_when_a_broken_head_is_retired() {
+        let (mut server, panel) = lid_owned_panel();
+        let state = &mut server.state;
+        state.primary_off.lid_closed = false;
+        state.with_deferred_lid_policy(|state| {
+            state.set_output_enabled(&panel, true).unwrap();
+            // A modeset on the next head loses scanout. Retirement calls
+            // apply_lid_policy synchronously, before the first enable is undone.
+            state.retire_extra_output(1);
+            state.set_output_enabled(&panel, false).unwrap();
+        });
+        assert!(state.space.output_geometry(&panel).is_some(), "retry against the rolled-back layout");
+        assert!(state.primary_off.lid_output.is_none());
+    }
 
     #[test]
     fn reprobed_inventory_replaces_boot_modes_and_preference_even_when_empty() {

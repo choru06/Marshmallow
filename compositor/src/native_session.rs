@@ -309,14 +309,13 @@ fn reconcile_hotplug(state: &mut State, hotplug: &mut Hotplug) {
     let mut refit = Vec::new();
     for extra in &mut state.extra_outputs {
         if extra.backend.is_suspended() { continue; }
-        let status = extra.backend.reprobe_native_connector();
-        // A failed mode probe cannot establish that a disabled display was
-        // unplugged. Use connector enumeration for that output below.
-        if status.is_err() && state.space.output_geometry(&extra.output).is_none() { continue; }
-        if let Ok(ConnectorStatus::ModeMissing) = status {
+        // A probe error does not prove the monitor was unplugged. Fall back
+        // to the device-wide scan for both lit and parked outputs.
+        let Ok(status) = extra.backend.reprobe_native_connector() else { continue };
+        if status == ConnectorStatus::ModeMissing {
             refit.push(extra.output.name());
         }
-        ready.insert(extra.output.name(), matches!(status, Ok(ConnectorStatus::Ready)));
+        ready.insert(extra.output.name(), status == ConnectorStatus::Ready);
     }
     for name in refit {
         let keep = state.refit_output_mode(&KmsTarget::Extra(name.clone()));
@@ -324,8 +323,8 @@ fn reconcile_hotplug(state: &mut State, hotplug: &mut Hotplug) {
         if matches!(&state.backend, Backend::Headless(backend) if backend.failed()) { return; }
     }
     let Backend::Headless(primary) = &state.backend else { return };
-    let connected = match primary.connected_connector_names() {
-        Ok(names) => Some(names),
+    let inventory = match primary.connector_inventory() {
+        Ok(inventory) => Some(inventory),
         Err(err) => {
             tracing::warn!(%err, "cannot enumerate connectors after hotplug");
             None
@@ -338,7 +337,7 @@ fn reconcile_hotplug(state: &mut State, hotplug: &mut Hotplug) {
     for extra in &state.extra_outputs {
         let name = extra.backend.connector_name().map_or_else(|| extra.output.name(), str::to_owned);
         let ready = extra.backend.is_suspended() || ready.get(&extra.output.name()).copied()
-            .unwrap_or_else(|| connected.as_ref().map_or(true, |names| names.contains(&name)));
+            .unwrap_or_else(|| !inventory.as_ref().is_some_and(|scan| scan.disconnected(&name)));
         owned.push(OwnedConnector {
             name,
             primary: false,
@@ -346,9 +345,10 @@ fn reconcile_hotplug(state: &mut State, hotplug: &mut Hotplug) {
             crtc: extra.backend.crtc_id(),
         });
     }
-    if let Some(connected) = &connected {
-        forget_unplugged(&mut hotplug.rejected, connected);
+    if let Some(inventory) = &inventory {
+        forget_unplugged(&mut hotplug.rejected, |name| inventory.disconnected(name));
     }
+    let connected = inventory.as_ref().map(|scan| scan.connected_names());
     let plan = plan_hotplug(&owned, connected.as_deref(), hotplug.adopt_new, &hotplug.rejected);
     for name in &plan.retire {
         let Some(index) = state.extra_outputs.iter().position(|extra| {
@@ -371,6 +371,9 @@ fn reconcile_hotplug(state: &mut State, hotplug: &mut Hotplug) {
         }
         if matches!(&state.backend, Backend::Headless(backend) if backend.failed()) { return; }
     }
+    // The same outputs may now be usable after a resume or a fresh mode probe.
+    // A panel restore that exhausted its retries gets a new opportunity here.
+    state.apply_lid_policy();
 }
 
 // Track ownership per physical device, not merely by aggregate seat count.
@@ -520,6 +523,25 @@ mod tests {
     use smithay::{backend::input::{ButtonState, KeyState}, input::keyboard::Keycode};
     use wayland_client::{protocol::{wl_keyboard, wl_pointer}, WEnum};
     use crate::test_support::TestServer;
+
+    #[test]
+    fn lit_extra_keeps_its_windows_and_global_after_an_inconclusive_probe() {
+        let mut server = TestServer::new();
+        let extra = crate::backend::headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+        server.state.add_extra_outputs(extra);
+        let output = server.state.extra_outputs[0].output.clone();
+        let area = server.state.space.output_geometry(&output).unwrap();
+        let mut app = server.connect();
+        let window = server.window(&mut app, 200, 150);
+        let location = area.loc + smithay::utils::Point::from((50, 70));
+        server.state.space.map_element(window.window.clone(), location, false);
+
+        super::reconcile_hotplug(&mut server.state, &mut super::Hotplug::shared(true).borrow_mut());
+        server.roundtrip(&mut app);
+        assert_eq!(server.state.space.output_geometry(&output), Some(area));
+        assert!(server.state.output_globals.contains_key(&output.name()));
+        assert_eq!(server.state.space.element_location(&window.window), Some(location));
+    }
 
     #[test]
     fn disabled_extra_survives_an_inconclusive_hotplug_probe() {

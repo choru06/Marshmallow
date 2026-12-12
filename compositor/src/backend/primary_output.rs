@@ -6,7 +6,10 @@
 //! layout, and another output takes the primary role
 //! ([`State::layout_primary`]). It can leave the layout only while another
 //! output stays in it.
-use smithay::output::Output;
+use smithay::{
+    output::Output,
+    reexports::calloop::{timer::{TimeoutAction, Timer}, RegistrationToken},
+};
 use tracing::{info, warn};
 
 use crate::state::State;
@@ -22,6 +25,10 @@ pub(crate) struct PrimaryOff {
     pub(crate) lid_closed: bool,
     /// The output the closed lid turned off, to turn on when it opens.
     pub(crate) lid_output: Option<String>,
+    restore_timer: Option<RegistrationToken>,
+    /// During an output configuration, records whether a head change asked
+    /// for a policy pass. None outside the hardware transaction.
+    deferred_check: Option<bool>,
 }
 
 /// Connector names of built-in panels, which a closed lid covers.
@@ -113,28 +120,16 @@ impl State {
     /// a closed laptop moves the desktop there, and unplugging the last one
     /// lights the panel again.
     pub(crate) fn apply_lid_policy(&mut self) {
-        let lit_by_lid = |state: &mut State, name: &str| {
-            let Some(output) = state.outputs().find(|output| output.name() == name).cloned() else { return };
-            if let Err(err) = state.set_output_enabled(&output, true) {
-                warn!(output = %name, %err, "cannot turn the built-in panel back on");
-            }
-        };
-        if !self.primary_off.lid_closed {
-            if let Some(name) = self.primary_off.lid_output.take() {
-                lit_by_lid(self, &name);
-                crate::handlers::output_management::sync_outputs(self);
-            }
+        if let Some(needed) = &mut self.primary_off.deferred_check {
+            *needed = true;
             return;
         }
+        self.cancel_lid_restore_timer();
         if let Some(name) = self.primary_off.lid_output.clone() {
-            // Nothing else is left to show the desktop: light the panel.
-            if !self.outputs().any(|output| self.space.output_geometry(output).is_some()) {
-                self.primary_off.lid_output = None;
-                lit_by_lid(self, &name);
-                crate::handlers::output_management::sync_outputs(self);
-            }
+            self.restore_lid_output(name, 0);
             return;
         }
+        if !self.primary_off.lid_closed { return; }
         let Some(panel) = self.built_in_panel() else { return };
         if self.space.output_geometry(&panel).is_none() || !self.other_output_in_layout(&panel) {
             return;
@@ -147,6 +142,57 @@ impl State {
             }
             Err(err) => warn!(output = %panel.name(), %err, "cannot turn the built-in panel off"),
         }
+    }
+
+    fn restore_lid_output(&mut self, name: String, attempt: u32) {
+        let Some(panel) = self.outputs().find(|output| output.name() == name).cloned() else { return };
+        if self.primary_off.lid_closed && self.other_output_in_layout(&panel) { return; }
+        match self.set_output_enabled(&panel, true) {
+            Ok(()) => {
+                self.forget_lid_restore_for(&panel);
+                crate::handlers::output_management::sync_outputs(self);
+            }
+            Err(err) => {
+                warn!(output = %name, %err, "cannot turn the built-in panel back on");
+                // A busy CRTC need not generate another connector or lid event.
+                // After the short KMS retry budget, a fresh probe can try again.
+                if attempt >= super::kms_recovery::MAX_ATTEMPTS { return; }
+                let next = attempt + 1;
+                let timer = Timer::from_duration(super::kms_recovery::backoff(next));
+                match self.loop_handle.insert_source(timer, move |_, _, state| {
+                    state.primary_off.restore_timer = None;
+                    if state.primary_off.lid_output.as_deref() == Some(&name) {
+                        state.restore_lid_output(name.clone(), next);
+                    }
+                    TimeoutAction::Drop
+                }) {
+                    Ok(token) => self.primary_off.restore_timer = Some(token),
+                    Err(err) => warn!(%err, "cannot schedule a lid panel restore retry"),
+                }
+            }
+        }
+    }
+
+    pub(crate) fn forget_lid_restore_for(&mut self, output: &Output) {
+        if self.primary_off.lid_output.as_ref().is_some_and(|name| *name == output.name()) {
+            self.primary_off.lid_output = None;
+            self.cancel_lid_restore_timer();
+        }
+    }
+
+    fn cancel_lid_restore_timer(&mut self) {
+        if let Some(timer) = self.primary_off.restore_timer.take() {
+            self.loop_handle.remove(timer);
+        }
+    }
+
+    pub(crate) fn with_deferred_lid_policy<T>(&mut self, configure: impl FnOnce(&mut Self) -> T) -> T {
+        self.primary_off.deferred_check = Some(false);
+        let result = configure(self);
+        if self.primary_off.deferred_check.take() == Some(true) {
+            self.apply_lid_policy();
+        }
+        result
     }
 
     /// The output on a built-in panel connector, if there is one.
@@ -172,6 +218,86 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::is_built_in_panel;
+
+    #[cfg(feature = "native-session")]
+    fn two_outputs() -> crate::test_support::TestServer {
+        let mut server = crate::test_support::TestServer::new();
+        let extra = crate::backend::headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+        server.state.add_extra_outputs(extra);
+        server
+    }
+
+    #[cfg(feature = "native-session")]
+    fn lid_disabled_primary() -> crate::test_support::TestServer {
+        let mut server = two_outputs();
+        let state = &mut server.state;
+        let panel = state.output.clone();
+        state.take_output_out_of_layout(&panel);
+        state.primary_off.requested = true;
+        state.primary_off.lid_closed = true;
+        state.primary_off.lid_output = Some(panel.name());
+        server
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn opening_the_lid_retries_a_failed_restore_without_a_second_switch_event() {
+        use std::time::{Duration, Instant};
+        let mut server = lid_disabled_primary();
+        let panel = server.state.output.clone();
+        // A headless primary cannot perform the native enable while unmapped.
+        server.state.set_lid_closed(false);
+        assert!(server.state.space.output_geometry(&panel).is_none());
+        assert_eq!(server.state.primary_off.lid_output, Some(panel.name()));
+
+        // Simulate the display recovering before the retry. The real enable
+        // now succeeds on the mapped primary and releases the off request.
+        server.state.return_output_to_layout(&panel);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while server.state.primary_off.lid_output.is_some() && Instant::now() < deadline {
+            server.pump();
+        }
+        assert!(server.state.primary_off.lid_output.is_none());
+        assert!(!server.state.primary_off.requested);
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn losing_the_last_monitor_keeps_a_failed_lid_restore_pending() {
+        let mut server = lid_disabled_primary();
+        let state = &mut server.state;
+        let panel = state.output.clone();
+        state.retire_extra_output(0);
+        assert!(state.space.outputs().next().is_none());
+        assert_eq!(state.primary_off.lid_output, Some(panel.name()));
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn lid_recovery_only_enables_the_panel_disabled_by_the_lid() {
+        let mut server = two_outputs();
+        let state = &mut server.state;
+        let panel = state.extra_outputs[0].output.clone();
+        state.set_output_enabled(&panel, false).unwrap();
+        state.primary_off.lid_closed = true;
+        state.set_lid_closed(false);
+        state.apply_lid_policy();
+        assert!(state.space.output_geometry(&panel).is_none(), "manual off must survive lid open");
+
+        // The lid-owned output may be temporarily absent from a connector
+        // probe. When it returns, reconciliation can enable the same output.
+        state.primary_off.lid_output = Some(panel.name());
+        let absent = state.extra_outputs.pop().unwrap();
+        state.apply_lid_policy();
+        assert_eq!(state.primary_off.lid_output, Some(panel.name()));
+        state.extra_outputs.push(absent);
+        let owned: Vec<_> = state.outputs().cloned().collect();
+        let hotplug = crate::native_session::Hotplug::shared(false);
+        crate::native_session::adopt_connected_displays(state, &hotplug);
+        assert_eq!(state.outputs().cloned().collect::<Vec<_>>(), owned);
+        assert!(state.space.output_geometry(&panel).is_some());
+        assert!(state.primary_off.lid_output.is_none());
+    }
 
     #[test]
     fn built_in_panels_are_recognized_by_connector_name() {

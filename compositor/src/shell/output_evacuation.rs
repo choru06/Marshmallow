@@ -29,9 +29,11 @@ pub(super) struct OutputHome {
     offset: Point<i32, Logical>,
     /// Floating size before it was shrunk to fit, if it was.
     size: Option<Size<i32, Logical>>,
-    /// Name of the output the window was moved to. It only goes home from
-    /// there, so a window the user moved on elsewhere stays.
+    /// Last output in the evacuation chain. A window moved elsewhere by the
+    /// user does not follow this chain home.
     moved_to: String,
+    /// Centre on the departing display until another display takes the window.
+    pending_center: Option<Point<i32, Logical>>,
 }
 
 /// Logical size of an output from its mode, transform and scale. Used for an
@@ -135,21 +137,34 @@ impl State {
 
     /// `output` has just left the layout; `last` is where it was. Its windows,
     /// the layer surfaces that named no output and the pointer move to the
-    /// remaining output nearest to it, keeping their relative position.
+    /// remaining output nearest to it, keeping their relative position. When
+    /// the layout is empty, finish the moves in `return_to_output`.
     pub(crate) fn evacuate_output(&mut self, output: &Output, last: Rectangle<i32, Logical>) {
-        let Some(target) = self.nearest_output_in_layout(last) else { return };
-        let target_rect = self.output_rect(&target);
+        let target = self.nearest_output_in_layout(last);
         let windows: Vec<Window> = self.stack.all().cloned().collect();
         let mut moved = 0usize;
         for window in &windows {
-            if self.evacuate_window(window, output, last, &target) {
+            if self.evacuate_window(window, output, last, target.as_ref()) {
                 moved += 1;
             }
         }
+        let Some(target) = target else {
+            self.deferred_evacuation = Some((output.downgrade(), last));
+            return;
+        };
         if moved > 0 {
             self.sync_space();
         }
         self.move_layer_surfaces(output, &target);
+        self.evacuate_pointer(last, &target);
+        self.update_focus();
+        self.refresh_workspace_pointer();
+        self.needs_redraw = true;
+        info!(from = %output.name(), to = %target.name(), windows = moved, "output left the layout; moved its contents");
+    }
+
+    fn evacuate_pointer(&mut self, last: Rectangle<i32, Logical>, target: &Output) {
+        let target_rect = self.output_rect(target);
         if let Some(pointer) = self.seat.get_pointer() {
             let location = pointer.current_location();
             let on_screen = self.output_at(location).is_some();
@@ -165,10 +180,6 @@ impl State {
                 self.on_pointer_motion(point, time);
             }
         }
-        self.update_focus();
-        self.refresh_workspace_pointer();
-        self.needs_redraw = true;
-        info!(from = %output.name(), to = %target.name(), windows = moved, "output left the layout; moved its contents");
     }
 
     /// Geometry of a window on screen, or where it was hidden or minimized.
@@ -186,7 +197,7 @@ impl State {
     }
 
     /// Move one window off `output` when that output showed most of it.
-    fn evacuate_window(&mut self, window: &Window, output: &Output, last: Rectangle<i32, Logical>, target: &Output) -> bool {
+    fn evacuate_window(&mut self, window: &Window, output: &Output, last: Rectangle<i32, Logical>, target: Option<&Output>) -> bool {
         with_extra(window, |extra| {
             if extra.placement_output.as_ref() == Some(output) {
                 extra.placement_output = None;
@@ -205,6 +216,22 @@ impl State {
             on_gone > elsewhere
         };
         if !belongs { return false; }
+        let name = output.name();
+        let center = Some(center_of(rect));
+        with_extra(window, |extra| match &mut extra.output_home {
+            // Continue the chain only while the window is on its last
+            // evacuation destination. A user move establishes a new home.
+            Some(home) if home.moved_to == name => home.pending_center = center,
+            slot => *slot = Some(OutputHome {
+                output: name.clone(), offset: rect.loc - last.loc, size: None,
+                moved_to: name, pending_center: center,
+            }),
+        });
+        target.is_some_and(|target| self.place_evacuated_window(window, rect, last, target))
+    }
+
+    fn place_evacuated_window(&mut self, window: &Window, rect: Rectangle<i32, Logical>, last: Rectangle<i32, Logical>, target: &Output) -> bool {
+        let Some(center) = with_extra(window, |extra| extra.output_home.as_mut()?.pending_center.take()) else { return false };
         let floating = self.is_floating(window);
         let area = ssd_client_rect(window, self.usable_area_of(target), false);
         let size = if floating {
@@ -212,28 +239,18 @@ impl State {
         } else {
             rect.size
         };
-        let center = map_relative(center_of(rect), last, area);
+        let center = map_relative(center, last, area);
         let origin = clamp_into(center - Point::from((size.w / 2, size.h / 2)), size, area);
         let shrunk = (size != rect.size).then_some(rect.size);
         let resize = (size != rect.size).then_some(size);
-        let target_name = target.name();
         with_extra(window, |extra| {
-            match &mut extra.output_home {
-                // Moved again before getting home: remember the latest output
-                // it was moved to, keep where its home is.
-                Some(home) => home.moved_to = target_name,
-                None => {
-                    extra.output_home = Some(OutputHome {
-                        output: output.name(),
-                        offset: rect.loc - last.loc,
-                        size: shrunk,
-                        moved_to: target_name,
-                    });
-                }
-            }
-            if extra.snap_output.as_ref() == Some(output) {
+            let Some(home) = &mut extra.output_home else { return };
+            if extra.snap_output.as_ref().is_some_and(|snap| snap.name() == home.moved_to) {
                 extra.snap_output = Some(target.clone());
             }
+            home.moved_to = target.name();
+            // A later hop may be the first one that needs to shrink the window.
+            home.size = home.size.or(shrunk);
         });
         self.place_window(window, rect, origin, resize);
         true
@@ -243,16 +260,21 @@ impl State {
     /// are still on the output they were moved to go back to where they were.
     pub(crate) fn return_to_output(&mut self, output: &Output) {
         let Some(geometry) = self.space.output_geometry(output) else { return };
+        let deferred = self.deferred_evacuation.take();
         let name = output.name();
         let windows: Vec<Window> = self.stack.all().cloned().collect();
         let mut moved = 0usize;
         for window in &windows {
-            let Some(home) = with_extra(window, |extra| {
-                extra.output_home.as_ref().filter(|home| home.output == name).cloned()
-            }) else { continue };
-            with_extra(window, |extra| extra.output_home = None);
+            let Some(home) = with_extra(window, |extra| extra.output_home.clone()) else { continue };
             let Some(rect) = self.window_rect_anywhere(window) else { continue };
-            if self.window_output(window).name() != home.moved_to { continue; }
+            if home.output != name {
+                if let Some((_, last)) = &deferred {
+                    if self.place_evacuated_window(window, rect, *last, output) { moved += 1; }
+                }
+                continue;
+            }
+            with_extra(window, |extra| extra.output_home = None);
+            if home.pending_center.is_none() && self.window_output(window).name() != home.moved_to { continue; }
             let floating = self.is_floating(window);
             let area = ssd_client_rect(window, self.usable_area_of(output), false);
             let size = match (floating, home.size) {
@@ -275,6 +297,10 @@ impl State {
             });
             self.place_window(window, rect, origin, resize);
             moved += 1;
+        }
+        if let Some((source, last)) = deferred {
+            self.evacuate_pointer(last, output);
+            if let Some(source) = source.upgrade() { self.move_layer_surfaces(&source, output); }
         }
         if moved > 0 {
             self.sync_space();

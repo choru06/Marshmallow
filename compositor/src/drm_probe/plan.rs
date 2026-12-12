@@ -373,8 +373,8 @@ pub(crate) fn unowned_connected(owned: &[OwnedConnector], connected: &[String]) 
 /// Forget failed adoptions of displays that are no longer plugged in, so
 /// plugging one in again gets a fresh attempt.
 #[cfg_attr(not(feature = "native-session"), allow(dead_code))]
-pub(crate) fn forget_unplugged(rejected: &mut std::collections::BTreeSet<String>, connected: &[String]) {
-    rejected.retain(|name| connected.contains(name));
+pub(crate) fn forget_unplugged(rejected: &mut std::collections::BTreeSet<String>, disconnected: impl Fn(&str) -> bool) {
+    rejected.retain(|name| !disconnected(name));
 }
 
 /// Place a new output directly right of the output that reaches furthest
@@ -614,9 +614,9 @@ mod tests {
         let mut rejected: std::collections::BTreeSet<String> = ["DP-1".to_owned()].into_iter().collect();
         let connected = names(&["eDP-1", "DP-1", "DP-1"]);
         assert!(plan_hotplug(&owned, Some(connected.as_slice()), true, &rejected).adopt.is_empty());
-        forget_unplugged(&mut rejected, &connected);
+        forget_unplugged(&mut rejected, |name| !connected.iter().any(|connected| connected == name));
         assert_eq!(rejected.len(), 1);
-        forget_unplugged(&mut rejected, &names(&["eDP-1"]));
+        forget_unplugged(&mut rejected, |name| name == "DP-1");
         assert!(rejected.is_empty());
         assert_eq!(plan_hotplug(&owned, Some(connected.as_slice()), true, &rejected).adopt, ["DP-1"]);
     }

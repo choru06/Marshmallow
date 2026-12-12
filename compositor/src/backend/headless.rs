@@ -452,8 +452,8 @@ impl HeadlessBackend {
     }
 
     #[cfg(feature = "native-session")]
-    pub fn connected_connector_names(&self) -> Result<Vec<String>, String> {
-        self.vkms.as_ref().ok_or("missing KMS output")?.connected_connector_names()
+    pub(crate) fn connector_inventory(&self) -> Result<crate::drm_probe::ConnectorInventory, String> {
+        self.vkms.as_ref().ok_or("missing KMS output")?.connector_inventory()
     }
 
     #[cfg(feature = "native-session")]
