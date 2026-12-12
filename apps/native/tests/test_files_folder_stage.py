@@ -62,3 +62,18 @@ class StageTests(unittest.TestCase):
         self.assertTrue(self.copy())
         self.assertTrue((self.target / 'empty').is_dir())
         self.assertEqual(list(self.dest.iterdir()), [self.target])
+
+    def test_unopened_stage_directory_is_not_removed(self):
+        real_open = os.open
+
+        def fail(path, flags, *args, **kwargs):
+            if isinstance(path, str) and path.startswith('.mallow-folder-'):
+                raise OSError('staging open failed')
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(module.os, 'open', side_effect=fail), self.assertRaises(OSError):
+            self.copy()
+        self.assertFalse(self.target.exists())
+        stages = list(self.dest.glob('.mallow-folder-*'))
+        self.assertEqual(len(stages), 1)
+        self.assertEqual(list(stages[0].iterdir()), [])
