@@ -153,5 +153,70 @@ class PublicationTests(unittest.TestCase):
                 self.target.unlink()
 
 
+    def test_replacement_before_stage_open_preserves_existing_file(self):
+        mkdir = os.mkdir
+        foreign = self.parent / 'foreign'
+        foreign.mkdir(mode=0o700)
+        (foreign / 'image').write_bytes(b'important guest data')
+        displaced = self.parent / 'original-stage'
+        def swap(name, *args, **kwargs):
+            mkdir(name, *args, **kwargs)
+            if str(name).startswith('.mallow-image-'):
+                stage = self.parent / name
+                stage.rename(displaced)
+                foreign.rename(stage)
+        with patch.object(qcow.os, 'mkdir', side_effect=swap):
+            with self.assertRaises(ValueError):
+                self.publish()
+        stage = next(self.parent.glob('.mallow-image-*'))
+        self.assertIsNone(self.stage)
+        self.assertEqual((stage / 'image').read_bytes(), b'important guest data')
+        self.assertFalse(self.target.exists())
+
+    def test_preexisting_stage_is_not_deleted_on_tool_lookup_failure(self):
+        mkdir = os.mkdir
+        foreign = self.parent / 'foreign'
+        foreign.mkdir(mode=0o700)
+        (foreign / 'image').write_bytes(b'important guest data')
+        def swap(name, *args, **kwargs):
+            mkdir(name, *args, **kwargs)
+            if str(name).startswith('.mallow-image-'):
+                stage = self.parent / name
+                stage.rename(self.parent / 'original-stage')
+                foreign.rename(stage)
+        with patch.object(qcow.os, 'mkdir', side_effect=swap), \
+             patch.object(qcow.os, 'geteuid', return_value=1000), \
+             patch.object(qcow, 'command', side_effect=qcow.CompatError('missing tool')):
+            with self.assertRaises(ValueError):
+                qcow.publish_image(self.target, 'raw', ['create'], len(self.data))
+        stage = next(self.parent.glob('.mallow-image-*'))
+        self.assertEqual((stage / 'image').read_bytes(), b'important guest data')
+        self.assertFalse(self.target.exists())
+
+    def test_output_replaced_during_source_check_is_not_adopted(self):
+        def verify():
+            original = self.stage / 'approved'
+            if not original.exists():
+                (self.stage / 'image').rename(original)
+                (self.stage / 'image').write_bytes(b'F' * len(self.data))
+        with self.assertRaises(ValueError):
+            self.publish(verify_source=verify)
+        self.assertFalse(self.target.exists())
+        self.assertEqual((self.stage / 'approved').read_bytes(), self.data)
+        self.assertEqual((self.stage / 'image').read_bytes(), b'F' * len(self.data))
+
+    def test_edited_output_is_preserved_on_failure(self):
+        sync = os.fsync
+        def mutate(fd):
+            sync(fd)
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                (self.stage / 'image').write_bytes(b'foreign')
+        with patch.object(qcow.os, 'fsync', side_effect=mutate):
+            with self.assertRaises(ValueError):
+                self.publish()
+        self.assertFalse(self.target.exists())
+        self.assertEqual((self.stage / 'image').read_bytes(), b'foreign')
+
+
 if __name__ == '__main__':
     unittest.main()
