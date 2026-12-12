@@ -6,7 +6,7 @@
 //! 1. its `[[input_device]] map_to_output` entry (exact name, then `*`);
 //! 2. a built-in touchscreen or pen follows the built-in panel (eDP, LVDS, DSI);
 //!    an external touchscreen follows a display that is not the built-in panel;
-//! 3. the primary output, or the first enabled output when the primary is off.
+//! 3. the layout primary (the nearest remaining output if the original is off).
 //!
 //! The preference is kept by output name and resolved for every sample, so a
 //! device falls back while its output is unplugged or turned off and returns
@@ -155,9 +155,18 @@ pub struct DirectDevice {
 /// One output as the resolver sees it, in layout order.
 #[derive(Debug, Clone, Copy)]
 pub struct Candidate<'a> {
+    /// Published output name, also accepted in configuration.
     pub name: &'a str,
+    /// Physical DRM connector, when the backend supplies one.
+    pub connector: Option<&'a str>,
     pub enabled: bool,
     pub primary: bool,
+}
+
+impl Candidate<'_> {
+    fn builtin(&self) -> bool {
+        is_builtin_panel(self.connector.unwrap_or(self.name))
+    }
 }
 
 /// Index of the output a device maps to. `None` only when no output is enabled.
@@ -166,18 +175,21 @@ pub fn resolve_output(device: Option<&DirectDevice>, rule: Option<&InputDeviceRu
         outputs.iter().position(|output| output.enabled && accept(output))
     }
     if let Some(target) = rule.and_then(|rule| rule.map_to_output.as_deref()) {
-        if let Some(index) = find(outputs, |output| output.name == target) { return Some(index); }
+        if let Some(index) = find(outputs, |output| output.name == target)
+            .or_else(|| find(outputs, |output| output.connector == Some(target))) {
+            return Some(index);
+        }
     }
     if let Some(device) = device.filter(|device| device.touch || device.tablet) {
         match device.integration {
             Integration::Internal => {
-                if let Some(index) = find(outputs, |output| is_builtin_panel(output.name)) { return Some(index); }
+                if let Some(index) = find(outputs, |output| output.builtin()) { return Some(index); }
             }
             // A plugged-in touchscreen is a monitor of its own. A pen tablet
             // without a screen has no such display, so it keeps the primary.
             Integration::External if device.touch => {
-                if let Some(index) = find(outputs, |output| output.primary && !is_builtin_panel(output.name))
-                    .or_else(|| find(outputs, |output| !is_builtin_panel(output.name))) {
+                if let Some(index) = find(outputs, |output| output.primary && !output.builtin())
+                    .or_else(|| find(outputs, |output| !output.builtin())) {
                     return Some(index);
                 }
             }
@@ -236,16 +248,20 @@ impl State {
     pub(crate) fn direct_input_output(&self, device_id: &str) -> Output {
         let device = self.direct_input.devices.get(device_id);
         let rule = device.and_then(|device| match_input_device_rule(&self.config.input_devices, &device.name));
-        let outputs: Vec<&Output> = self.outputs().collect();
-        let names: Vec<String> = outputs.iter().map(|output| output.name()).collect();
-        let candidates: Vec<Candidate<'_>> = outputs.iter().zip(&names).map(|(output, name)| Candidate {
+        let primary = self.layout_primary();
+        let names: Vec<String> = self.outputs().map(Output::name).collect();
+        let candidates: Vec<Candidate<'_>> = self.outputs().zip(&names).map(|(output, name)| Candidate {
             name,
+            #[cfg(feature = "native-session")]
+            connector: self.output_backend(output).and_then(|backend| backend.connector_name()),
+            #[cfg(not(feature = "native-session"))]
+            connector: None,
             enabled: self.space.output_geometry(output).is_some(),
-            primary: *output == &self.output,
+            primary: output == &primary,
         }).collect();
         resolve_output(device, rule, &candidates)
-            .and_then(|index| outputs.get(index).map(|output| Output::clone(output)))
-            .unwrap_or_else(|| self.output.clone())
+            .and_then(|index| self.outputs().nth(index)).cloned()
+            .unwrap_or(primary)
     }
 
     /// Place a native absolute sample on its output's logical geometry,
@@ -283,7 +299,7 @@ mod tests {
     }
 
     fn outputs<'a>(list: &'a [(&'a str, bool)]) -> Vec<Candidate<'a>> {
-        list.iter().enumerate().map(|(index, (name, enabled))| Candidate { name: *name, enabled: *enabled, primary: index == 0 }).collect()
+        list.iter().enumerate().map(|(index, (name, enabled))| Candidate { name, connector: None, enabled: *enabled, primary: index == 0 }).collect()
     }
 
     #[test]
@@ -330,6 +346,23 @@ mod tests {
     }
 
     #[test]
+    fn usb_touch_avoids_an_aliased_internal_panel_unless_either_name_is_configured() {
+        let usb_touch = device(Integration::External, true, false);
+        let mut list = [
+            Candidate { name: "NATIVE-1", connector: Some("eDP-1"), enabled: true, primary: true },
+            Candidate { name: "HDMI-A-1", connector: Some("HDMI-A-1"), enabled: true, primary: false },
+        ];
+        assert_eq!(resolve_output(Some(&usb_touch), None, &list), Some(1));
+        for name in ["eDP-1", "NATIVE-1"] {
+            let mapped = rule("dev", Some(name));
+            assert_eq!(resolve_output(Some(&usb_touch), Some(&mapped), &list), Some(0), "{name}");
+        }
+        list[0].enabled = false;
+        let mapped = rule("dev", Some("eDP-1"));
+        assert_eq!(resolve_output(Some(&usb_touch), Some(&mapped), &list), Some(1));
+    }
+
+    #[test]
     fn explicit_mapping_wins_falls_back_while_gone_and_returns() {
         let dev = device(Integration::Internal, true, false);
         let mapped = rule("dev", Some("HDMI-A-1"));
@@ -350,6 +383,26 @@ mod tests {
         let dev = device(Integration::Internal, true, true);
         assert_eq!(resolve_output(Some(&dev), None, &outputs(&[("eDP-1", false), ("DP-1", true), ("DP-2", true)])), Some(1));
         assert_eq!(resolve_output(Some(&dev), None, &outputs(&[("eDP-1", false), ("DP-1", false)])), None);
+    }
+
+    #[test]
+    fn pen_follows_the_nearest_layout_primary_after_unplug_and_back_on_replug() {
+        let mut server = crate::test_support::TestServer::new();
+        let state = &mut server.state;
+        let primary = state.output.clone();
+        let extras = crate::backend::headless::virtual_outputs(&primary, &[((640, 480), 60_000); 2])
+            .expect("two extra outputs");
+        // The first extra is farther away than the second one at x = 1440.
+        extras[0].output.change_current_state(None, None, None, Some((2400, 0).into()));
+        let nearest = extras[1].output.clone();
+        state.add_extra_outputs(extras);
+        state.insert_input_device("pen".into(), device(Integration::External, false, true));
+
+        assert_eq!(state.direct_input_output("pen"), primary);
+        state.primary_display_lost();
+        assert_eq!(state.direct_input_output("pen"), nearest);
+        state.primary_display_returned();
+        assert_eq!(state.direct_input_output("pen"), primary);
     }
 
     #[test]
