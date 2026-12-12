@@ -545,6 +545,18 @@ impl HeadlessBackend {
         Ok(())
     }
 
+    /// The system woke from sleep: commit the mode again with the last
+    /// presented buffer, whatever state the kernel restored, and drop the
+    /// frame that was waiting for a flip before the suspend.
+    #[cfg(feature = "native-session")]
+    pub(super) fn refresh_after_sleep(&mut self, output: &Output) -> Result<(), String> {
+        let vkms = self.vkms.as_mut().filter(|kms| kms.is_native()).ok_or("missing native KMS output")?;
+        vkms.reactivate().map_err(|err| err.to_string())?;
+        self.pending_presentation = None;
+        self.reset_damage(output);
+        Ok(())
+    }
+
     /// The display came back: turn the CRTC on again with the same mode.
     #[cfg(feature = "native-session")]
     pub(super) fn unpark_kms(&mut self, output: &Output) -> Result<(), String> {

@@ -100,6 +100,15 @@ pub(crate) fn connector_action(parked: bool, status: ConnectorStatus) -> Connect
     }
 }
 
+/// Whether an output gets a fresh modeset when the system wakes from
+/// sleep. A parked output stays dark until its display returns, and an
+/// output that already waits for a fault retry gets its modeset from that
+/// retry; a second commit in between would only race it.
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub(crate) fn refresh_after_sleep(parked: bool, recovery_pending: bool) -> bool {
+    !parked && !recovery_pending
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +215,13 @@ mod tests {
         assert!(!state.extra_outputs[0].dirty, "mode loss must not start a refit on a disabled extra");
         assert!(plan.retire.is_empty() && plan.adopt.is_empty(), "{plan:?}");
         assert!(state.space.output_geometry(&output).is_none());
+    }
+
+    #[test]
+    fn wake_refreshes_only_lit_outputs_without_a_pending_retry() {
+        assert!(refresh_after_sleep(false, false));
+        assert!(!refresh_after_sleep(true, false), "a parked output stays dark");
+        assert!(!refresh_after_sleep(false, true), "the pending retry does the modeset");
+        assert!(!refresh_after_sleep(true, true));
     }
 }
