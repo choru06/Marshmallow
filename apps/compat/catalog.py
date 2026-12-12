@@ -749,12 +749,23 @@ class Catalog:
             raise CompatError("등록된 앱이 없습니다.")
         try:
             self.lock_write(fd)
-            self._snapshot(fd, app_id)
+            approved = self._snapshot(fd, app_id)
             # Remove only this registration's local history under the same
             # lock; an in-flight invocation cannot recreate a removed ID.
             History.clear_locked(fd, app_id)
+            # History cleanup can block on fsync. Revalidate before removing
+            # the registration name, rather than deleting a replacement.
+            if self._snapshot(fd, app_id) != approved:
+                raise CompatError("앱 등록 정보가 변경되었습니다. 다시 확인해 주세요.")
             os.unlink(name, dir_fd=fd)
             os.fsync(fd)
+            self._check_root(fd)
+            try:
+                os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise CompatError("앱 등록 해제 결과를 확인하지 못했습니다.")
         except OSError as exc:
             raise CompatError("앱 등록 해제를 완료하지 못했습니다. 목록을 확인해 주세요.") from exc
         finally:
