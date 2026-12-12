@@ -1449,7 +1449,8 @@ Item {
         requested: expanded || wanted
         visible: item?.transition.paintVisible ?? false
         sourceComponent: Reveal {
-            readonly property alias loadedPage: pageLoader.item
+            // Qt 6.10 cannot resolve an alias into this inline component's Loader.
+            readonly property Item loadedPage: pageLoader.item
             expanded: lazy.expanded
             animateFirstOpen: true
             Loader {

@@ -198,7 +198,20 @@ class BundleManifestTests(unittest.TestCase):
         names = set(required_files())
         referenced = set()
         for qml in SHELL.rglob("*.qml"):
-            referenced.update(re.findall(r'shellPath\("([^"]+)"\)', qml.read_text(encoding="utf-8")))
+            text = qml.read_text(encoding="utf-8")
+            if qml == SHELL / "shell.qml":
+                # The file manager runs a Python module from the bundle root.
+                # Validate that directory and its module separately, keeping
+                # every other shellPath reference subject to the file check.
+                cwd = 'workingDirectory: Quickshell.shellPath("..")'
+                self.assertEqual(text.count(cwd), 1)
+                self.assertEqual((SHELL / "..").resolve(), ROOT.resolve())
+                self.assertIn('"-m", "apps.native.files_launch"', text)
+                with patch.object(sys, "path", [str(ROOT), *sys.path]):
+                    from apps.native.native_package import native_sources
+                    self.assertIn("apps/native/files_launch.py", native_sources(ROOT))
+                text = text.replace(cwd, "")
+            referenced.update(re.findall(r'shellPath\("([^"]+)"\)', text))
         # The Rust daemon is a build product: callers probe it with [ -x ] and fall
         # back to PATH, and touch_session ships it apart from this source manifest.
         referenced = {name for name in referenced if not name.endswith("/marshmallow-daemon")}

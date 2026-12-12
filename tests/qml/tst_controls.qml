@@ -3034,6 +3034,20 @@ Item {
             controls.width = 240;
             controls.height = 320;
             const request = findChild(controls,"externalStorageRequest");
+            // Real bridge replies come back on a later event-loop turn.
+            // Do not remove the focused device delegate inside the same key
+            // dispatch that launched its request.
+            function reply(value, failed = false) {
+                const worker = findChild(request, "bridgeWorker");
+                verify(worker.running);
+                Qt.callLater(() => {
+                    worker.stdout.text = JSON.stringify(failed ? value : {ok: true, value: value});
+                    worker.stdout.streamFinished();
+                    worker.running = false;
+                    worker.exited(failed ? 1 : 0, 0);
+                });
+                tryVerify(() => !request.running);
+            }
             verify(findChild(controls,"deviceInfoToggle").visible);
             verify(!findChild(controls,"externalStorageRefresh")?.visible);
             verify(!request.running);
@@ -3047,7 +3061,7 @@ Item {
             const value = {rows:[
                 {device:"sdb1",label:"USB <b>fixture</b>",mounted:true,url:"file:///run/media/test/USB",openToken:"a".repeat(64)},
                 {device:"sdb2",label:"Other",mounted:false,url:""}],truncated:false};
-            finishRequest(request,value);
+            reply(value);
             compare(controls.externalStorage.rows.length,2);
             compare(findChild(controls,"externalStorageLabel-0").text,"USB <b>fixture</b> · sdb1");
             compare(findChild(controls,"externalStorageState-0").text,"마운트됨");
@@ -3061,29 +3075,24 @@ Item {
             activate("externalStorageOpen-0");
             compare(findChild(request,"bridgeWorker").command.slice(-3),["open-external-storage","sdb1","a".repeat(64)]);
             verify(!findChild(controls,"externalStorageManager").enabled);
-            finishRequest(request,{requested:true});
+            reply({requested:true});
             compare(controls.externalStorage.rows.length,2);
             compare(controls.externalStorageMessage,"");
             activate("externalStorageOpen-0");
-            const worker = findChild(request,"bridgeWorker");
-            worker.stdout.text = JSON.stringify({ok:false,error:"storage-changed",message:"x"});
-            worker.stdout.streamFinished();
-            worker.running = false;
-            worker.exited(1,0);
-            tryVerify(() => !request.running);
+            reply({ok:false,error:"storage-changed",message:"x"}, true);
             compare(controls.externalStorage,null);
             verify(controls.externalStorageMessage.includes("상태가 바뀌었습니다"));
             activate("externalStorageManager");
             compare(findChild(request,"bridgeWorker").command.slice(-1),["open-file-manager"]);
-            finishRequest(request,{requested:true});
+            reply({requested:true});
             compare(controls.externalStorageMessage,"");
             activate("externalStorageRefresh");
             controls.infoExpanded = false;
             controls.infoExpanded = true;
-            finishRequest(request,value);
+            reply(value);
             compare(controls.externalStorage,null);
             activate("externalStorageRefresh");
-            finishRequest(request,{rows:[{device:"sdb1",label:"bad",mounted:true,url:"https://example.com"}],truncated:false});
+            reply({rows:[{device:"sdb1",label:"bad",mounted:true,url:"https://example.com"}],truncated:false});
             compare(controls.externalStorage,null);
             verify(controls.externalStorageMessage.includes("확인하지 못했습니다"));
             controls.infoExpanded = false;
