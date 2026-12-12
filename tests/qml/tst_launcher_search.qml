@@ -833,6 +833,68 @@ Item {
             compare(opened, expected);
             compare(model.page, "");
         }
+        function test_recent_rows_notification_restarts_latest_query() {
+            launcher.searchScope = "";
+            model.standaloneMode = true;
+            const request = findChild(launcher, "launcherRecentRequest");
+            const worker = findChild(request, "bridgeWorker");
+            search.text = "최근 파일: old";
+            tryCompare(launcher, "recentQuery", "old");
+            tryVerify(() => request.running, 2000);
+            let changed = false;
+            const reenter = () => {
+                if (changed || !launcher.recentRows.length) return;
+                changed = true;
+                search.text = "최근 파일: new";
+            };
+            launcher.recentRowsChanged.connect(reenter);
+            try {
+                const row = {id:"a".repeat(64),name:"old.blend",folder:"/home/user",canOpen:true};
+                finishRecent({ok:true,value:{rows:[row]}}, 0);
+                verify(changed);
+                compare(launcher.recentQuery, "new");
+                compare(launcher.recentRows.length, 0);
+                compare(launcher.recentLoaded, false);
+                compare(launcher.recentMessage, "최근 파일을 찾는 중…");
+                tryVerify(() => request.running, 2000);
+                compare(worker.command.slice(-2), ["search", "new"]);
+                finishRecent({ok:true,value:{rows:[]}}, 0);
+                compare(launcher.recentLoaded, true);
+                compare(launcher.recentMessage, "최근 파일 · 0개");
+            } finally {
+                launcher.recentRowsChanged.disconnect(reenter);
+            }
+        }
+        function test_recent_failure_notification_cannot_overwrite_new_query() {
+            launcher.searchScope = "";
+            model.standaloneMode = true;
+            const request = findChild(launcher, "launcherRecentRequest");
+            const worker = findChild(request, "bridgeWorker");
+            search.text = "최근 파일: old";
+            tryCompare(launcher, "recentQuery", "old");
+            tryVerify(() => request.running, 2000);
+            let changed = false;
+            const reenter = () => {
+                if (changed || !launcher.recentFailed) return;
+                changed = true;
+                search.text = "최근 파일: new";
+            };
+            launcher.recentFailedChanged.connect(reenter);
+            try {
+                finishRecent({ok:false,message:"obsolete failure"}, 1);
+                verify(changed);
+                compare(launcher.recentQuery, "new");
+                compare(launcher.recentFailed, false);
+                compare(launcher.recentMessage, "최근 파일을 찾는 중…");
+                tryVerify(() => request.running, 2000);
+                compare(worker.command.slice(-2), ["search", "new"]);
+                finishRecent({ok:true,value:{rows:[]}}, 0);
+                compare(launcher.recentLoaded, true);
+                compare(launcher.recentMessage, "최근 파일 · 0개");
+            } finally {
+                launcher.recentFailedChanged.disconnect(reenter);
+            }
+        }
         function test_recent_file_search_discards_stale_search_and_open_replies() {
             launcher.searchScope = "";
             model.standaloneMode = true;
