@@ -64,6 +64,17 @@ impl ScreencopyCapture {
     }
 }
 
+/// How a refreshed screencopy target reaches its client.
+pub(crate) enum ScreencopyDelivery<'a> {
+    /// Read the target back into memory, for SHM buffers.
+    ReadBack,
+    /// Copy `region` (buffer coordinates of the target) into a client dmabuf.
+    Dmabuf {
+        dmabuf: &'a mut smithay::backend::allocator::dmabuf::Dmabuf,
+        region: smithay::utils::Rectangle<i32, smithay::utils::Buffer>,
+    },
+}
+
 struct PendingPresentation {
     feedback: OutputPresentationFeedback,
     lock_epoch: Option<u64>,
@@ -1234,6 +1245,85 @@ impl State {
         extra.backend
             .capture_screencopy(&scene, &mut cache.headless, &mut cache.headless_gles)
             .map_err(|err| err.to_string())
+    }
+
+    /// Bring a retained capture of one toplevel window up to date, using the
+    /// renderer of the output at `output_index`. The session lock is checked
+    /// like for output captures; nothing is drawn while locked.
+    pub(crate) fn refresh_toplevel_capture(
+        &mut self,
+        output_index: usize,
+        window: &smithay::desktop::Window,
+        scale: f64,
+        cache: &mut ScreencopyCapture,
+    ) -> Result<(), String> {
+        if self.lock.is_locked() {
+            return Err("capture is disabled while locking or locked".into());
+        }
+        let result = if output_index == 0 {
+            match &mut self.backend {
+                Backend::Winit(backend) =>
+                    render::screencopy_target::refresh_window(backend.renderer(), window, scale, &mut cache.winit),
+                Backend::Headless(backend) =>
+                    backend.capture_toplevel(window, scale, &mut cache.headless, &mut cache.headless_gles),
+            }
+        } else {
+            let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
+                return Err("unknown capture output index".into());
+            };
+            extra.backend.capture_toplevel(window, scale, &mut cache.headless, &mut cache.headless_gles)
+        };
+        result.map_err(|err| err.to_string())
+    }
+
+    /// Hand a refreshed screencopy target to its client: read it back for
+    /// SHM, or blit `region` of it into a dmabuf on the GPU.
+    pub(crate) fn deliver_screencopy(
+        &mut self,
+        output_index: usize,
+        cache: &mut ScreencopyCapture,
+        delivery: ScreencopyDelivery<'_>,
+    ) -> Result<(), String> {
+        if self.lock.is_locked() {
+            return Err("screencopy is disabled while locking or locked".into());
+        }
+        let result = if output_index == 0 {
+            match (&mut self.backend, delivery) {
+                (Backend::Winit(backend), ScreencopyDelivery::ReadBack) =>
+                    render::screencopy_target::read_back(backend.renderer(), &mut cache.winit),
+                (Backend::Winit(backend), ScreencopyDelivery::Dmabuf { dmabuf, region }) =>
+                    render::screencopy_target::blit_to_dmabuf(backend.renderer(), &mut cache.winit, dmabuf, region),
+                (Backend::Headless(backend), ScreencopyDelivery::ReadBack) =>
+                    backend.screencopy_read_back(&mut cache.headless, &mut cache.headless_gles),
+                (Backend::Headless(backend), ScreencopyDelivery::Dmabuf { dmabuf, region }) =>
+                    backend.screencopy_blit(&mut cache.headless_gles, dmabuf, region),
+            }
+        } else {
+            let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
+                return Err("unknown screencopy output index".into());
+            };
+            match delivery {
+                ScreencopyDelivery::ReadBack =>
+                    extra.backend.screencopy_read_back(&mut cache.headless, &mut cache.headless_gles),
+                ScreencopyDelivery::Dmabuf { dmabuf, region } =>
+                    extra.backend.screencopy_blit(&mut cache.headless_gles, dmabuf, region),
+            }
+        };
+        result.map_err(|err| err.to_string())
+    }
+
+    /// Dmabuf formats screencopy clients of this output may use.
+    pub(crate) fn screencopy_dmabuf_info(&mut self, output_index: usize) -> render::screencopy_target::DmabufCaptureInfo {
+        if output_index == 0 {
+            match &mut self.backend {
+                Backend::Winit(backend) => render::screencopy_target::dmabuf_capture_info(backend.renderer()),
+                Backend::Headless(backend) => backend.dmabuf_capture_info(),
+            }
+        } else {
+            self.extra_outputs.get(output_index - 1)
+                .map(|extra| extra.backend.dmabuf_capture_info())
+                .unwrap_or_default()
+        }
     }
 
     /// Read one bounded frame without performing file I/O or compression.

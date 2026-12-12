@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SHM screencopy, restricted to trusted clients.
+//! wlr-screencopy into SHM or dmabuf buffers, restricted to trusted clients.
 //!
 //! Every output keeps a retained, damage-tracked readback target per cursor
 //! mode (`render::screencopy_target`). `copy` completes from it at once;
@@ -8,10 +8,16 @@
 //! Waiting frames are retried when their output is about to be repainted.
 //! Buffers are in the output's buffer orientation (mode size, the output
 //! transform applied), which clients undo using the `wl_output` transform.
+//!
+//! Version 3 clients are also offered dmabuf formats when the output renders
+//! with GLES. A dmabuf frame is a GPU blit from the retained target and costs
+//! no read-back; SHM frames read the target back at most once per change.
+//! The SHM `buffer` event is always sent, so SHM stays the fallback.
 
 use std::sync::{Arc, Mutex};
 
 use smithay::{
+    backend::allocator::{dmabuf::Dmabuf, Buffer as _, Fourcc},
     output::Output,
     reexports::{
         wayland_protocols_wlr::screencopy::v1::server::{
@@ -24,13 +30,16 @@ use smithay::{
         },
     },
     utils::Transform,
-    wayland::shm::with_buffer_contents_mut,
+    wayland::{dmabuf::get_dmabuf, shm::with_buffer_contents_mut},
 };
 
-use self::conversion::{
-    buffer_region, region_damage, rgba_to_shm_region, split_timestamp, Lease, PixelFormat, Quota, Region,
+use self::conversion::{buffer_region, region_damage, rgba_to_shm_region, PixelFormat, Quota};
+pub(super) use self::conversion::{split_timestamp, validate_region, Lease, Region};
+use crate::{
+    backend::{ScreencopyCapture, ScreencopyDelivery},
+    render::CapturedFrame,
+    state::State,
 };
-use crate::{backend::ScreencopyCapture, render::CapturedFrame, state::State};
 
 /// Outputs and cursor modes one manager instance remembers; older entries fall back to full damage.
 const MAX_SEEN_ENTRIES: usize = 16;
@@ -78,11 +87,15 @@ struct PendingFrame {
     transform: Transform,
     overlay_cursor: bool,
     region: Region,
+    /// Dmabuf formats offered for this frame; empty when only SHM was.
+    dmabuf_formats: Vec<Fourcc>,
 }
 
 struct WaitingFrame {
     frame: ZwlrScreencopyFrameV1,
     buffer: WlBuffer,
+    /// Set when `buffer` is a dmabuf; SHM otherwise.
+    dmabuf: Option<Dmabuf>,
     pending: PendingFrame,
     with_damage: bool,
 }
@@ -103,7 +116,7 @@ pub fn register(dh: &DisplayHandle) {
     dh.create_global::<State, ZwlrScreencopyManagerV1, _>(3, ());
 }
 
-fn output_index(state: &State, output: &Output) -> Option<usize> {
+pub(super) fn output_index(state: &State, output: &Output) -> Option<usize> {
     if output == &state.output {
         Some(0)
     } else {
@@ -152,6 +165,7 @@ fn prepare_frame(
         transform,
         overlay_cursor,
         region,
+        dmabuf_formats: Vec::new(),
     })
 }
 
@@ -170,32 +184,29 @@ fn attempt(state: &mut State, waiting: &WaitingFrame) -> Attempt {
     if !still_valid(state, pending) {
         return Attempt::Failed;
     }
-    let Some(index) = output_index(state, &pending.output) else {
-        return Attempt::Failed;
-    };
-    let mut capture = take_capture(state, &pending.output, pending.overlay_cursor);
-    if let Err(error) = state.refresh_screencopy(index, pending.overlay_cursor, &mut capture) {
-        // The failed target was discarded; the next request starts fresh.
-        tracing::debug!(%error, "screencopy failed");
-        return Attempt::Failed;
+    let output = pending.output.clone();
+    match with_refreshed_capture(state, &output, pending.overlay_cursor, |state, index, capture| {
+        complete(state, waiting, index, capture)
+    }) {
+        Ok(result) => result,
+        Err(error) => {
+            // The failed target was discarded; the next request starts fresh.
+            tracing::debug!(%error, "screencopy failed");
+            Attempt::Failed
+        }
     }
-    let result = complete(state, waiting, &capture);
-    state
-        .screencopy
-        .captures
-        .push((pending.output.clone(), pending.overlay_cursor, capture));
-    result
 }
 
-fn complete(state: &State, waiting: &WaitingFrame, capture: &ScreencopyCapture) -> Attempt {
+fn complete(state: &mut State, waiting: &WaitingFrame, index: usize, capture: &mut ScreencopyCapture) -> Attempt {
     let pending = &waiting.pending;
     let Some(pixels) = capture.pixels() else {
         return Attempt::Failed;
     };
-    let size = pixels.frame().size;
+    let size = pixels.size();
     if !still_valid(state, pending) || (size.w, size.h) != pending.output_size {
         return Attempt::Failed;
     }
+    let generation = pixels.generation();
     let seen = pending.manager.seen(&pending.output, pending.overlay_cursor);
     let damage = if waiting.with_damage {
         let damage = match pixels.damage_since(seen) {
@@ -211,25 +222,87 @@ fn complete(state: &State, waiting: &WaitingFrame, capture: &ScreencopyCapture) 
     } else {
         Vec::new()
     };
-    if let Err(error) = write_shm(&waiting.buffer, pixels.frame(), pending.region) {
+    if let Err(error) = deliver(state, waiting, index, capture) {
         tracing::debug!(%error, "screencopy failed");
         return Attempt::Failed;
     }
     for (x, y, width, height) in damage {
         waiting.frame.damage(x, y, width, height);
     }
+    // Both SHM rows and blitted dmabufs are top-down: no y_invert.
     waiting.frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
     let (hi, lo, nsec) = split_timestamp(state.clock.now().into());
     waiting.frame.ready(hi, lo, nsec);
     pending
         .manager
-        .mark_seen(&pending.output, pending.overlay_cursor, pixels.generation());
+        .mark_seen(&pending.output, pending.overlay_cursor, generation);
     Attempt::Done
+}
+
+/// Copy the refreshed target into the client's buffer.
+fn deliver(state: &mut State, waiting: &WaitingFrame, index: usize, capture: &mut ScreencopyCapture) -> Result<(), String> {
+    let stride = ShmStride::Exact;
+    deliver_buffer(state, index, capture, &waiting.buffer, waiting.dmabuf.as_ref(), waiting.pending.region, stride)
+}
+
+/// Which SHM strides a capture protocol accepts.
+#[derive(Clone, Copy)]
+pub(super) enum ShmStride {
+    /// Exactly four bytes per pixel, as wlr-screencopy advertises.
+    Exact,
+    /// Any stride that holds a row, as ext-image-copy-capture allows.
+    AtLeastRow,
+}
+
+/// Copy `region` of a refreshed target into `buffer`: a GPU blit for a
+/// dmabuf, a read-back and conversion for SHM. Shared with
+/// ext-image-copy-capture.
+pub(super) fn deliver_buffer(
+    state: &mut State,
+    index: usize,
+    capture: &mut ScreencopyCapture,
+    buffer: &WlBuffer,
+    dmabuf: Option<&Dmabuf>,
+    region: Region,
+    stride: ShmStride,
+) -> Result<(), String> {
+    if let Some(dmabuf) = dmabuf {
+        let mut dmabuf = dmabuf.clone();
+        let region = smithay::utils::Rectangle::new((region.x, region.y).into(), (region.width, region.height).into());
+        return state.deliver_screencopy(index, capture, ScreencopyDelivery::Dmabuf { dmabuf: &mut dmabuf, region });
+    }
+    state.deliver_screencopy(index, capture, ScreencopyDelivery::ReadBack)?;
+    let frame = capture.pixels().and_then(|pixels| pixels.frame()).ok_or("missing read-back")?;
+    write_shm(buffer, frame, region, stride)
+}
+
+/// Refresh the retained target of `output` and hand it to `use_target`,
+/// then keep it for the next request. A target whose refresh failed is
+/// dropped, so the next request starts from a fresh one with full damage.
+/// Shared with ext-image-copy-capture.
+pub(super) fn with_refreshed_capture<T>(
+    state: &mut State,
+    output: &Output,
+    overlay_cursor: bool,
+    use_target: impl FnOnce(&mut State, usize, &mut ScreencopyCapture) -> T,
+) -> Result<T, String> {
+    let index = output_index(state, output).ok_or("output is gone")?;
+    let mut capture = take_capture(state, output, overlay_cursor);
+    state.refresh_screencopy(index, overlay_cursor, &mut capture)?;
+    let result = use_target(state, index, &mut capture);
+    state.screencopy.captures.push((output.clone(), overlay_cursor, capture));
+    Ok(result)
+}
+
+/// One more pending capture against the shared server-wide quota.
+pub(super) fn acquire_lease(state: &State) -> Option<Lease> {
+    state.screencopy.quota.acquire()
 }
 
 /// Retry frames waiting for damage on the output at `index`, just before it
 /// is repainted. Frames whose output went away or changed fail.
 pub fn service_waiting(state: &mut State, index: usize) {
+    super::image_copy_capture::service_waiting(state, index);
     if state.screencopy.waiting.is_empty() {
         return;
     }
@@ -260,6 +333,7 @@ pub fn service_waiting(state: &mut State, index: usize) {
 /// Drop every retained target and fail every waiting frame. Used when the
 /// session starts locking, so no pre-lock pixels survive.
 pub fn invalidate(state: &mut State) {
+    super::image_copy_capture::invalidate(state);
     state.screencopy.captures.clear();
     for frame in std::mem::take(&mut state.screencopy.waiting) {
         if frame.frame.is_alive() {
@@ -270,6 +344,7 @@ pub fn invalidate(state: &mut State) {
 
 /// Forget targets of removed outputs and fail frames that can no longer complete.
 pub fn prune_outputs(state: &mut State) {
+    super::image_copy_capture::prune_outputs(state);
     let outputs: Vec<Output> = state.outputs().cloned().collect();
     state.screencopy.captures.retain(|(output, _, _)| outputs.contains(output));
     let waiting = std::mem::take(&mut state.screencopy.waiting);
@@ -309,7 +384,7 @@ impl Dispatch<ZwlrScreencopyManagerV1, Arc<ManagerData>> for State {
     fn request(
         state: &mut Self,
         _: &Client,
-        _: &ZwlrScreencopyManagerV1,
+        manager_resource: &ZwlrScreencopyManagerV1,
         request: zwlr_screencopy_manager_v1::Request,
         manager: &Arc<ManagerData>,
         _: &DisplayHandle,
@@ -333,8 +408,15 @@ impl Dispatch<ZwlrScreencopyManagerV1, Arc<ManagerData>> for State {
             zwlr_screencopy_manager_v1::Request::Destroy => return,
             _ => return,
         };
-        let pending = prepare_frame(state, manager, &output, overlay_cursor != 0, region);
-        let dimensions = pending.as_ref().map(|pending| pending.region);
+        let manager_version = manager_resource.version();
+        let mut pending = prepare_frame(state, manager, &output, overlay_cursor != 0, region);
+        if let Some(pending) = pending.as_mut().filter(|_| frame_version_offers_dmabuf(manager_version)) {
+            if let Some(index) = output_index(state, &pending.output) {
+                pending.dmabuf_formats = state.screencopy_dmabuf_info(index)
+                    .formats.into_iter().map(|(code, _)| code).collect();
+            }
+        }
+        let dimensions = pending.as_ref().map(|pending| (pending.region, pending.dmabuf_formats.clone()));
         // Even rejected new_ids must be initialized before sending failed.
         let frame = init.init(
             frame,
@@ -342,7 +424,7 @@ impl Dispatch<ZwlrScreencopyManagerV1, Arc<ManagerData>> for State {
                 pending: Mutex::new(pending),
             },
         );
-        if let Some(region) = dimensions {
+        if let Some((region, dmabuf_formats)) = dimensions {
             // The protocol sends the SHM buffer event once, even in v3.
             // Keep the original first advertised format for older clients.
             frame.buffer(
@@ -352,6 +434,9 @@ impl Dispatch<ZwlrScreencopyManagerV1, Arc<ManagerData>> for State {
                 region.width as u32 * 4,
             );
             if frame.version() >= 3 {
+                for format in dmabuf_formats {
+                    frame.linux_dmabuf(format as u32, region.width as u32, region.height as u32);
+                }
                 frame.buffer_done();
             }
         } else {
@@ -395,9 +480,18 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for State {
             );
             return;
         };
+        let dmabuf = get_dmabuf(&buffer).ok().cloned();
+        if let Some(dmabuf) = &dmabuf {
+            let size = dmabuf.size();
+            if !dmabuf_fits((size.w, size.h), dmabuf.format().code, pending.region, &pending.dmabuf_formats) {
+                frame.failed();
+                return;
+            }
+        }
         let waiting = WaitingFrame {
             frame: frame.clone(),
             buffer,
+            dmabuf,
             pending,
             with_damage,
         };
@@ -424,6 +518,18 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for State {
     }
 }
 
+/// Frames of version 3 managers advertise dmabuf formats before `buffer_done`.
+fn frame_version_offers_dmabuf(manager_version: u32) -> bool {
+    manager_version >= 3
+}
+
+/// A client dmabuf is used only if it has the advertised size and one of the
+/// advertised formats. Modifiers are the client's choice: the copy fails if
+/// the renderer cannot import them.
+fn dmabuf_fits(size: (i32, i32), format: Fourcc, region: Region, offered: &[Fourcc]) -> bool {
+    size == (region.width, region.height) && offered.contains(&format)
+}
+
 #[allow(unsafe_code)]
 fn write_shm_bytes(dst: *mut u8, offset: usize, src: &[u8]) {
     // SAFETY: Caller verified `offset + src.len() <= pool_len` inside
@@ -435,17 +541,19 @@ fn write_shm_bytes(dst: *mut u8, offset: usize, src: &[u8]) {
     }
 }
 
-fn write_shm(buffer: &WlBuffer, captured: &CapturedFrame, region: Region) -> Result<(), String> {
+fn write_shm(buffer: &WlBuffer, captured: &CapturedFrame, region: Region, stride: ShmStride) -> Result<(), String> {
     with_buffer_contents_mut(buffer, |ptr, len, spec| {
         let format = match spec.format {
             wl_shm::Format::Argb8888 => PixelFormat::Argb8888,
             wl_shm::Format::Xrgb8888 => PixelFormat::Xrgb8888,
             _ => return Err("unsupported SHM format".into()),
         };
-        if spec.width != region.width
-            || spec.height != region.height
-            || spec.stride != region.width * 4
-        {
+        let row = region.width.checked_mul(4).ok_or("SHM row overflow")?;
+        let stride_fits = match stride {
+            ShmStride::Exact => spec.stride == row,
+            ShmStride::AtLeastRow => spec.stride >= row,
+        };
+        if spec.width != region.width || spec.height != region.height || !stride_fits {
             return Err("SHM dimensions or stride differ from advertisement".into());
         }
         let offset = usize::try_from(spec.offset).map_err(|_| "negative SHM offset")?;
@@ -474,7 +582,11 @@ fn write_shm(buffer: &WlBuffer, captured: &CapturedFrame, region: Region) -> Res
             &mut converted,
         )
         .map_err(str::to_owned)?;
-        write_shm_bytes(ptr, offset, &converted);
+        // Pixels only: row padding stays as the client left it.
+        let row_bytes = row as usize;
+        for (index, line) in converted.chunks_exact(stride).enumerate() {
+            write_shm_bytes(ptr, offset + index * stride, &line[..row_bytes]);
+        }
         Ok(())
     })
     .map_err(|error| error.to_string())?
@@ -495,14 +607,14 @@ mod conversion {
     const MAX_FRAME_BYTES: usize = 64_000_000;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) struct Region {
+    pub(in crate::handlers) struct Region {
         pub x: i32,
         pub y: i32,
         pub width: i32,
         pub height: i32,
     }
 
-    pub(super) fn validate_region(
+    pub(in crate::handlers) fn validate_region(
         output: (i32, i32),
         rect: (i32, i32, i32, i32),
     ) -> Option<Region> {
@@ -649,7 +761,7 @@ mod conversion {
         Ok(())
     }
 
-    pub(super) fn split_timestamp(time: Duration) -> (u32, u32, u32) {
+    pub(in crate::handlers) fn split_timestamp(time: Duration) -> (u32, u32, u32) {
         (
             (time.as_secs() >> 32) as u32,
             time.as_secs() as u32,
@@ -660,7 +772,7 @@ mod conversion {
     #[derive(Default)]
     pub(super) struct Quota(Arc<AtomicUsize>);
 
-    pub(super) struct Lease(Arc<AtomicUsize>);
+    pub(in crate::handlers) struct Lease(Arc<AtomicUsize>);
 
     impl Quota {
         pub fn acquire(&self) -> Option<Lease> {
@@ -976,5 +1088,29 @@ mod conversion {
             assert_eq!(pending, 32);
             assert_eq!(quota.0.load(Ordering::Relaxed), 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod dmabuf_tests {
+    use super::*;
+
+    #[test]
+    fn only_version_three_frames_offer_dmabuf_formats() {
+        assert!(!frame_version_offers_dmabuf(1));
+        assert!(!frame_version_offers_dmabuf(2));
+        assert!(frame_version_offers_dmabuf(3));
+    }
+
+    #[test]
+    fn dmabufs_must_match_the_advertised_size_and_format() {
+        let region = Region { x: 10, y: 20, width: 64, height: 32 };
+        let offered = [Fourcc::Argb8888, Fourcc::Xrgb8888];
+        assert!(dmabuf_fits((64, 32), Fourcc::Xrgb8888, region, &offered));
+        assert!(dmabuf_fits((64, 32), Fourcc::Argb8888, region, &offered));
+        assert!(!dmabuf_fits((32, 64), Fourcc::Xrgb8888, region, &offered), "rotated size");
+        assert!(!dmabuf_fits((65, 32), Fourcc::Xrgb8888, region, &offered));
+        assert!(!dmabuf_fits((64, 32), Fourcc::Abgr8888, region, &offered), "format never offered");
+        assert!(!dmabuf_fits((64, 32), Fourcc::Xrgb8888, region, &[]), "SHM-only frames reject dmabufs");
     }
 }

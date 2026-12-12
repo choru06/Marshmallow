@@ -364,6 +364,7 @@ pub mod workspace;
 pub mod window_workspace;
 pub mod group_control;
 pub mod screencopy;
+pub mod image_copy_capture;
 pub mod foreign_toplevel;
 pub mod output_management;
 pub mod output_power;

@@ -21,10 +21,17 @@ use std::{
 
 use smithay::{
     backend::{
-        allocator::Fourcc,
-        renderer::{damage::OutputDamageTracker, ExportMem, ImportAll, ImportMem, Offscreen, Renderer, Texture},
+        allocator::{dmabuf::Dmabuf, Buffer as DmabufBuffer, Fourcc},
+        egl::EGLDevice,
+        renderer::{
+            damage::OutputDamageTracker,
+            gles::{GlesRenderbuffer, GlesRenderer},
+            Bind, BlitFrame, ExportMem, Frame, ImportAll, ImportMem, Offscreen, Renderer, Texture, TextureFilter,
+        },
     },
-    utils::{Buffer, Logical, Physical, Rectangle, Size, Transform},
+    backend::renderer::element::{surface::WaylandSurfaceRenderElement, AsRenderElements},
+    desktop::Window,
+    utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
 };
 
 use super::{rgba_byte_len, scene_elements, CapturedFrame, Scene, ScreenshotError};
@@ -41,24 +48,31 @@ fn next_generation() -> u64 {
     NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Read-back pixels and their damage history, independent of the renderer.
+/// Damage history of a retained target and, once someone asked for it, the
+/// CPU read-back of its current contents. Independent of the renderer.
+///
+/// Rendering and reading back are separate steps: a dmabuf client is served
+/// by a GPU blit from the retained framebuffer, so its frames never cost a
+/// GPU-to-CPU copy. Only SHM clients read back, at most once per generation.
 pub struct ScreencopyPixels {
-    frame: CapturedFrame,
+    size: Size<i32, Physical>,
+    /// The read-back of `generation`, if one was made.
+    frame: Option<CapturedFrame>,
     generation: u64,
     /// `None` marks a full repaint (a new or resized target).
     history: VecDeque<(u64, Option<Vec<Rectangle<i32, Buffer>>>)>,
 }
 
 impl ScreencopyPixels {
-    fn new(frame: CapturedFrame) -> Self {
+    fn new(size: Size<i32, Physical>) -> Self {
         let generation = next_generation();
         let mut history = VecDeque::with_capacity(DAMAGE_HISTORY);
         history.push_back((generation, None));
-        Self { frame, generation, history }
+        Self { size, frame: None, generation, history }
     }
 
-    fn advance(&mut self, frame: CapturedFrame, damage: Vec<Rectangle<i32, Buffer>>) {
-        self.frame = frame;
+    fn advance(&mut self, damage: Vec<Rectangle<i32, Buffer>>) {
+        self.frame = None;
         self.generation = next_generation();
         if self.history.len() == DAMAGE_HISTORY {
             self.history.pop_front();
@@ -66,9 +80,14 @@ impl ScreencopyPixels {
         self.history.push_back((self.generation, Some(damage)));
     }
 
-    /// Top-down RGBA in buffer orientation, `size` equal to the mode size.
-    pub fn frame(&self) -> &CapturedFrame {
-        &self.frame
+    /// Buffer size: the mode size for outputs, in buffer orientation.
+    pub fn size(&self) -> Size<i32, Physical> {
+        self.size
+    }
+
+    /// Top-down RGBA of the current generation, once [`read_back`] made it.
+    pub fn frame(&self) -> Option<&CapturedFrame> {
+        self.frame.as_ref()
     }
 
     pub fn generation(&self) -> u64 {
@@ -157,20 +176,19 @@ pub(crate) fn buffer_damage(
 
 /// Bring a retained target up to date with `scene`.
 ///
-/// Renders only damaged elements and reads back only when something changed.
-/// Any failure discards the target and its damage history, so the next
-/// reader receives full damage from a fresh target.
+/// Renders only damaged elements and never reads back; see [`read_back`] and
+/// [`blit_to_dmabuf`]. Any failure discards the target and its damage
+/// history, so the next reader receives full damage from a fresh target.
 pub fn refresh<R, T>(
     renderer: &mut R,
     scene: &Scene<'_>,
     cache: &mut Option<ScreencopyTarget<T>>,
 ) -> Result<(), ScreenshotError>
 where
-    R: Renderer + ImportAll + ImportMem + super::rounded_clip::ClipRenderer + crate::snapshot::SnapshotRenderer + Offscreen<T> + ExportMem,
+    R: Renderer + ImportAll + ImportMem + super::rounded_clip::ClipRenderer + crate::snapshot::SnapshotRenderer + Offscreen<T>,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let previous = cache.take();
-    let render_err = |err: &dyn std::fmt::Display| ScreenshotError::Render(err.to_string());
     if scene.lock.is_some() {
         return Err(ScreenshotError::Render("screencopy is disabled while locking or locked".into()));
     }
@@ -178,9 +196,72 @@ where
     let mode = output.current_mode()
         .ok_or_else(|| ScreenshotError::Render("output has no mode".into()))?;
     let size = mode.size;
-    let byte_len = rgba_byte_len(size.w, size.h)?;
+    // Bounds the read-back a later SHM client may ask for.
+    rgba_byte_len(size.w, size.h)?;
     let scale = output.current_scale().fractional_scale();
     let transform = output.current_transform();
+    let elements = scene_elements(renderer, scene);
+    render_retained(renderer, previous, size, scale, transform, &elements, scene.clear_color(), cache)
+}
+
+/// Bring a retained target up to date with a toplevel window alone, drawn
+/// at `scale` with its geometry at the origin. Popups and subsurfaces
+/// outside the geometry are cut off; decorations the compositor draws are
+/// not included. Like [`refresh`], failures discard the target.
+pub fn refresh_window<R, T>(
+    renderer: &mut R,
+    window: &Window,
+    scale: f64,
+    cache: &mut Option<ScreencopyTarget<T>>,
+) -> Result<(), ScreenshotError>
+where
+    R: Renderer + ImportAll + Offscreen<T>,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let previous = cache.take();
+    let (size, location) = window_capture_layout(window.geometry(), scale)
+        .ok_or_else(|| ScreenshotError::Render("window has no capturable size".into()))?;
+    rgba_byte_len(size.w, size.h)?;
+    let elements = window.render_elements::<WaylandSurfaceRenderElement<R>>(renderer, location, Scale::from(scale), 1.0);
+    let clear = smithay::backend::renderer::Color32F::new(0.0, 0.0, 0.0, 0.0);
+    render_retained(renderer, previous, size, scale, Transform::Normal, &elements, clear, cache)
+}
+
+/// Buffer size of a window capture and where the window's surface origin
+/// lands in it: the geometry, scaled and rounded up, starts at (0, 0).
+pub(crate) fn window_capture_layout(
+    geometry: Rectangle<i32, Logical>,
+    scale: f64,
+) -> Option<(Size<i32, Physical>, Point<i32, Physical>)> {
+    if !scale.is_finite() || scale <= 0.0 || geometry.size.w <= 0 || geometry.size.h <= 0 {
+        return None;
+    }
+    let size: Size<i32, Physical> = geometry.size.to_f64().to_physical(scale).to_i32_ceil();
+    let location: Point<i32, Physical> = Point::<f64, Logical>::from((-f64::from(geometry.loc.x), -f64::from(geometry.loc.y)))
+        .to_physical(scale)
+        .to_i32_round();
+    (size.w > 0 && size.h > 0).then_some((size, location))
+}
+
+/// Render `elements` into the retained target `previous` if it still has
+/// the same size, scale and transform, or into a fresh one, and record the
+/// damage as a new generation.
+#[allow(clippy::too_many_arguments)]
+fn render_retained<R, T, E>(
+    renderer: &mut R,
+    previous: Option<ScreencopyTarget<T>>,
+    size: Size<i32, Physical>,
+    scale: f64,
+    transform: Transform,
+    elements: &[E],
+    clear: smithay::backend::renderer::Color32F,
+    cache: &mut Option<ScreencopyTarget<T>>,
+) -> Result<(), ScreenshotError>
+where
+    R: Renderer + Offscreen<T>,
+    E: smithay::backend::renderer::element::RenderElement<R>,
+{
+    let render_err = |err: &dyn std::fmt::Display| ScreenshotError::Render(err.to_string());
     let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
     let (mut target, mut tracker, retained) = match previous {
         Some(previous) if previous.size == size && previous.scale == scale && previous.transform == transform =>
@@ -192,44 +273,141 @@ where
         ),
     };
     let age = if retained.is_some() { 1 } else { 0 };
-    let elements = scene_elements(renderer, scene);
-    let (damage, mapping) = {
+    let damage = {
         let mut framebuffer = renderer.bind(&mut target).map_err(|err| render_err(&err))?;
         let damage: Option<Vec<Rectangle<i32, Physical>>> = tracker
-            .render_output(renderer, &mut framebuffer, age, &elements, scene.clear_color())
+            .render_output(renderer, &mut framebuffer, age, elements, clear)
             .map_err(|err| render_err(&format!("{err:?}")))?
             .damage
             .map(|damage| damage.to_vec());
-        let damage = damage.filter(|damage| !damage.is_empty());
-        if retained.is_some() && damage.is_none() {
-            (None, None)
-        } else {
-            let region = Rectangle::from_size(buffer_size);
-            let mapping = renderer.copy_framebuffer(&framebuffer, region, Fourcc::Abgr8888)
-                .map_err(|err| render_err(&err))?;
-            (damage, Some(mapping))
-        }
+        damage.filter(|damage| !damage.is_empty())
     };
-    let pixels = match mapping {
-        None => retained.ok_or_else(|| ScreenshotError::Render("missing retained pixels".into()))?,
-        Some(mapping) => {
-            // Offscreen targets are top-down, matching `capture_rgba`.
-            let pixels = renderer.map_texture(&mapping).map_err(|err| render_err(&err))?;
-            let pixels = pixels.get(..byte_len)
-                .ok_or_else(|| ScreenshotError::Render("short pixel read-back".into()))?;
-            let frame = CapturedFrame { size, rgba: pixels.to_vec() };
-            match retained {
-                Some(mut retained) => {
-                    let rects = buffer_damage(damage.as_deref().unwrap_or_default(), size, transform);
-                    retained.advance(frame, rects);
-                    retained
-                }
-                None => ScreencopyPixels::new(frame),
-            }
+    let pixels = match (retained, damage) {
+        (Some(retained), None) => retained,
+        (Some(mut retained), Some(damage)) => {
+            retained.advance(buffer_damage(&damage, size, transform));
+            retained
         }
+        (None, _) => ScreencopyPixels::new(size),
     };
     *cache = Some(ScreencopyTarget { target, tracker, size, scale, transform, pixels });
     Ok(())
+}
+
+/// Read the current generation of a retained target back into memory, for
+/// SHM clients. Does nothing if this generation was already read back.
+pub fn read_back<R, T>(renderer: &mut R, cache: &mut Option<ScreencopyTarget<T>>) -> Result<(), ScreenshotError>
+where
+    R: Renderer + Offscreen<T> + ExportMem,
+{
+    let Some(retained) = cache.as_mut() else {
+        return Err(ScreenshotError::Render("no retained screencopy target".into()));
+    };
+    if retained.pixels.frame.is_some() {
+        return Ok(());
+    }
+    let result = read_target(renderer, &mut retained.target, retained.size);
+    match result {
+        Ok(frame) => {
+            retained.pixels.frame = Some(frame);
+            Ok(())
+        }
+        Err(err) => {
+            *cache = None;
+            Err(err)
+        }
+    }
+}
+
+fn read_target<R, T>(renderer: &mut R, target: &mut T, size: Size<i32, Physical>) -> Result<CapturedFrame, ScreenshotError>
+where
+    R: Renderer + Offscreen<T> + ExportMem,
+{
+    let render_err = |err: &dyn std::fmt::Display| ScreenshotError::Render(err.to_string());
+    let byte_len = rgba_byte_len(size.w, size.h)?;
+    let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+    let framebuffer = renderer.bind(target).map_err(|err| render_err(&err))?;
+    let mapping = renderer.copy_framebuffer(&framebuffer, region, Fourcc::Abgr8888)
+        .map_err(|err| render_err(&err))?;
+    // Offscreen targets are top-down, matching `capture_rgba`.
+    let pixels = renderer.map_texture(&mapping).map_err(|err| render_err(&err))?;
+    let pixels = pixels.get(..byte_len)
+        .ok_or_else(|| ScreenshotError::Render("short pixel read-back".into()))?;
+    Ok(CapturedFrame { size, rgba: pixels.to_vec() })
+}
+
+/// Copy `region` of a retained GLES target into a client dmabuf on the GPU.
+///
+/// Both framebuffers are top-down in memory, so buffer coordinates are GL
+/// coordinates and no flip is needed. The copy is complete when this returns:
+/// the client may read the dmabuf as soon as it receives `ready`.
+pub fn blit_to_dmabuf(
+    renderer: &mut GlesRenderer,
+    cache: &mut Option<ScreencopyTarget<GlesRenderbuffer>>,
+    dmabuf: &mut Dmabuf,
+    region: Rectangle<i32, Buffer>,
+) -> Result<(), ScreenshotError> {
+    let render_err = |err: &dyn std::fmt::Display| ScreenshotError::Render(err.to_string());
+    let Some(retained) = cache.as_mut() else {
+        return Err(ScreenshotError::Render("no retained screencopy target".into()));
+    };
+    let bounds = Rectangle::<i32, Buffer>::from_size((retained.size.w, retained.size.h).into());
+    let dmabuf_size = DmabufBuffer::size(dmabuf);
+    if region.intersection(bounds) != Some(region) || dmabuf_size != region.size {
+        return Err(ScreenshotError::Render("dmabuf does not match the captured region".into()));
+    }
+    let source = Rectangle::<i32, Physical>::new((region.loc.x, region.loc.y).into(), (region.size.w, region.size.h).into());
+    let destination = Rectangle::<i32, Physical>::from_size((region.size.w, region.size.h).into());
+    let from = renderer.bind(&mut retained.target).map_err(|err| render_err(&err))?;
+    let mut to = renderer.bind(dmabuf).map_err(|err| render_err(&err))?;
+    let mut frame = renderer.render(&mut to, destination.size, Transform::Normal)
+        .map_err(|err| render_err(&err))?;
+    frame.blit_from(&from, source, destination, TextureFilter::Nearest)
+        .map_err(|err| render_err(&err))?;
+    let sync = frame.finish().map_err(|err| render_err(&err))?;
+    sync.wait().map_err(|err| render_err(&format!("{err:?}")))?;
+    Ok(())
+}
+
+/// Dmabuf formats a GLES renderer can blit captures into, with the
+/// modifiers it can render to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DmabufCaptureInfo {
+    /// `dev_t` of the render node the blits run on, when EGL names one.
+    /// ext-image-copy-capture offers dmabufs only with it.
+    pub device: Option<u64>,
+    pub formats: Vec<(Fourcc, Vec<u64>)>,
+}
+
+/// Formats offered to capture clients, in order of preference.
+pub(crate) const CAPTURE_DMABUF_FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Xrgb8888];
+
+pub fn dmabuf_capture_info(renderer: &GlesRenderer) -> DmabufCaptureInfo {
+    let formats = <GlesRenderer as Bind<Dmabuf>>::supported_formats(renderer).unwrap_or_default();
+    let device = EGLDevice::device_for_display(renderer.egl_context().display())
+        .and_then(|device| device.try_get_render_node())
+        .ok()
+        .flatten()
+        .map(|node| u64::from(node.dev_id()));
+    DmabufCaptureInfo {
+        device,
+        formats: capture_formats(formats.iter().map(|format| (format.code, u64::from(format.modifier)))),
+    }
+}
+
+/// Keep the capture formats the renderer can render to, each with its
+/// modifiers in the renderer's order and without duplicates.
+pub(crate) fn capture_formats(renderable: impl Iterator<Item = (Fourcc, u64)>) -> Vec<(Fourcc, Vec<u64>)> {
+    let mut formats: Vec<(Fourcc, Vec<u64>)> = CAPTURE_DMABUF_FORMATS.iter().map(|code| (*code, Vec::new())).collect();
+    for (code, modifier) in renderable {
+        if let Some((_, modifiers)) = formats.iter_mut().find(|(entry, _)| *entry == code) {
+            if !modifiers.contains(&modifier) {
+                modifiers.push(modifier);
+            }
+        }
+    }
+    formats.retain(|(_, modifiers)| !modifiers.is_empty());
+    formats
 }
 
 #[cfg(test)]
@@ -246,10 +424,9 @@ mod tests {
     }
 
     fn pixels_with_history() -> ScreencopyPixels {
-        let frame = || CapturedFrame { size: (2, 2).into(), rgba: vec![0; 16] };
-        let mut pixels = ScreencopyPixels::new(frame());
-        pixels.advance(frame(), vec![rect(0, 0, 1, 1)]);
-        pixels.advance(frame(), vec![rect(1, 1, 1, 1)]);
+        let mut pixels = ScreencopyPixels::new((2, 2).into());
+        pixels.advance(vec![rect(0, 0, 1, 1)]);
+        pixels.advance(vec![rect(1, 1, 1, 1)]);
         pixels
     }
 
@@ -269,11 +446,10 @@ mod tests {
 
     #[test]
     fn damage_history_expires_to_full_damage() {
-        let frame = || CapturedFrame { size: (2, 2).into(), rgba: vec![0; 16] };
-        let mut pixels = ScreencopyPixels::new(frame());
+        let mut pixels = ScreencopyPixels::new((2, 2).into());
         let first = pixels.generation();
         for _ in 0..DAMAGE_HISTORY + 2 {
-            pixels.advance(frame(), vec![rect(0, 0, 1, 1)]);
+            pixels.advance(vec![rect(0, 0, 1, 1)]);
         }
         assert_eq!(pixels.history.len(), DAMAGE_HISTORY);
         assert_eq!(pixels.damage_since(Some(first)), None);
@@ -283,9 +459,8 @@ mod tests {
 
     #[test]
     fn generations_never_repeat_across_targets() {
-        let frame = || CapturedFrame { size: (1, 1).into(), rgba: vec![0; 4] };
-        let old = ScreencopyPixels::new(frame());
-        let replacement = ScreencopyPixels::new(frame());
+        let old = ScreencopyPixels::new((1, 1).into());
+        let replacement = ScreencopyPixels::new((1, 1).into());
         assert!(replacement.generation() > old.generation());
         assert_eq!(replacement.damage_since(Some(old.generation())), None);
     }
@@ -339,26 +514,32 @@ mod tests {
         let mut cache: Option<ScreencopyTarget<Image<'static, 'static>>> = None;
         refresh(backend.renderer(), &scene, &mut cache).unwrap();
         let first = cache.as_ref().unwrap().pixels().generation();
+        assert!(cache.as_ref().unwrap().pixels().frame().is_none(), "rendering alone reads nothing back");
+        read_back(backend.renderer(), &mut cache).unwrap();
         let reference = crate::render::capture_rgba::<_, Image<'static, 'static>>(backend.renderer(), &scene).unwrap();
-        assert_eq!(cache.as_ref().unwrap().pixels().frame().rgba, reference.rgba);
+        assert_eq!(cache.as_ref().unwrap().pixels().frame().unwrap().rgba, reference.rgba);
         let before = CapturedFrame { size: reference.size, rgba: reference.rgba.clone() };
 
         refresh(backend.renderer(), &scene, &mut cache).unwrap();
         assert_eq!(cache.as_ref().unwrap().pixels().generation(), first, "an unchanged scene is not read back");
+        assert!(cache.as_ref().unwrap().pixels().frame().is_some(), "the earlier read-back stays current");
         assert_eq!(cache.as_ref().unwrap().pixels().damage_since(Some(first)), Some(Vec::new()));
 
         scene.previews[1] = Some((Rectangle::new((8, 8).into(), (24, 24).into()), &paint));
         refresh(backend.renderer(), &scene, &mut cache).unwrap();
+        assert!(cache.as_ref().unwrap().pixels().frame().is_none(), "a repaint invalidates the read-back");
+        read_back(backend.renderer(), &mut cache).unwrap();
         let pixels = cache.as_ref().unwrap().pixels();
         assert!(pixels.generation() > first);
         let damage = pixels.damage_since(Some(first)).unwrap();
         assert!(!damage.is_empty());
         let reference = crate::render::capture_rgba::<_, Image<'static, 'static>>(backend.renderer(), &scene).unwrap();
-        assert_eq!(pixels.frame().rgba, reference.rgba);
+        let frame = pixels.frame().unwrap();
+        assert_eq!(frame.rgba, reference.rgba);
         // Every changed pixel lies inside the reported damage.
         for y in 0..64 {
             for x in 0..64 {
-                if pixel(&before, x, y) != pixel(pixels.frame(), x, y) {
+                if pixel(&before, x, y) != pixel(frame, x, y) {
                     assert!(damage.iter().any(|rect| rect.contains((x, y))), "({x}, {y}) changed outside {damage:?}");
                 }
             }
@@ -402,7 +583,8 @@ mod tests {
         let mut capture = |scene: &Scene<'_>| {
             let (mut pixman, mut gles_cache) = (None, None);
             backend.capture_screencopy(scene, &mut pixman, &mut gles_cache).unwrap();
-            pixman.map(|target| target.pixels.frame).or_else(|| gles_cache.map(|target| target.pixels.frame)).unwrap()
+            backend.screencopy_read_back(&mut pixman, &mut gles_cache).unwrap();
+            pixman.and_then(|target| target.pixels.frame).or_else(|| gles_cache.and_then(|target| target.pixels.frame)).unwrap()
         };
         let background = capture(&scene);
         let background = pixel(&background, 0, 0);
@@ -433,5 +615,41 @@ mod tests {
                     "gles={gles} {transform:?}: upright {reference:?}, the other mapping would give {other:?}");
             }
         }
+    }
+
+    #[test]
+    fn capture_formats_keep_renderable_formats_and_their_modifiers() {
+        let linear = 0u64;
+        let tiled = 0x0100_0000_0000_0001u64;
+        let formats = capture_formats([
+            (Fourcc::Xrgb8888, tiled),
+            (Fourcc::Nv12, linear),
+            (Fourcc::Xrgb8888, linear),
+            (Fourcc::Xrgb8888, tiled),
+            (Fourcc::Abgr8888, linear),
+        ].into_iter());
+        assert_eq!(formats, vec![(Fourcc::Xrgb8888, vec![tiled, linear])],
+            "formats the renderer cannot target are not offered");
+        assert!(capture_formats(std::iter::empty()).is_empty());
+        let both = capture_formats([(Fourcc::Xrgb8888, linear), (Fourcc::Argb8888, linear)].into_iter());
+        assert_eq!(both.iter().map(|(code, _)| *code).collect::<Vec<_>>(), CAPTURE_DMABUF_FORMATS.to_vec(),
+            "the preferred order does not depend on the renderer's order");
+    }
+
+    #[test]
+    fn window_capture_layout_puts_the_geometry_at_the_origin() {
+        let geometry = Rectangle::new((12, 8).into(), (160, 120).into());
+        let (size, location) = window_capture_layout(geometry, 1.0).unwrap();
+        assert_eq!((size.w, size.h), (160, 120));
+        assert_eq!((location.x, location.y), (-12, -8));
+
+        // Fractional scales round the size up so no window pixel is lost.
+        let (size, location) = window_capture_layout(Rectangle::new((3, 0).into(), (101, 51).into()), 1.5).unwrap();
+        assert_eq!((size.w, size.h), (152, 77));
+        assert_eq!((location.x, location.y), (-5, 0));
+
+        assert!(window_capture_layout(Rectangle::new((0, 0).into(), (0, 10).into()), 1.0).is_none());
+        assert!(window_capture_layout(geometry, 0.0).is_none());
+        assert!(window_capture_layout(geometry, f64::NAN).is_none());
     }
 }
