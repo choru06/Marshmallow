@@ -2021,6 +2021,34 @@ pub fn send_frames(scene: &Scene<'_>, time: Duration) {
     }
 }
 
+/// Release fifo and commit-timing barriers for the frame just submitted.
+/// Surfaces this frame shows follow the output's refresh; hidden ones fall
+/// back to the once-a-second release, the same split as `send_frames`.
+pub fn release_frame_barriers(scene: &Scene<'_>, time: Duration, period: Duration) -> crate::frame_barriers::Released {
+    use crate::frame_barriers::{release_surface, Frame, Released};
+    let frame = Frame { output: scene.output, target: time + period, period };
+    let mut out = Released::default();
+    for window in &scene.windows {
+        let frame = window_visible_in_scene(scene, window).then_some(frame);
+        window.with_surfaces(|surface, states| release_surface(surface, states, time, frame, &mut out));
+    }
+    for layer in layer_map_for_output(scene.output).layers() {
+        let frame = layer_visible_in_scene(scene, layer.layer()).then_some(frame);
+        layer.with_surfaces(|surface, states| release_surface(surface, states, time, frame, &mut out));
+    }
+    if let Some(Some(lock_surface)) = scene.lock {
+        with_surfaces_surface_tree(lock_surface.wl_surface(), |surface, states| {
+            release_surface(surface, states, time, Some(frame), &mut out);
+        });
+    }
+    for (root, _) in scene.pointer_overlays().into_iter().flatten() {
+        with_surfaces_surface_tree(root, |surface, states| {
+            release_surface(surface, states, time, Some(frame), &mut out);
+        });
+    }
+    out
+}
+
 /// Collects wp_presentation feedback for surfaces drawn in this frame.
 pub fn take_presentation_feedback(
     scene: &Scene<'_>,

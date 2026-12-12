@@ -83,6 +83,10 @@ use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
     zxdg_toplevel_decoration_v1::{self, ZxdgToplevelDecorationV1},
 };
+use wayland_protocols::wp::fifo::v1::client::{wp_fifo_manager_v1::WpFifoManagerV1, wp_fifo_v1::WpFifoV1};
+use wayland_protocols::wp::commit_timing::v1::client::{
+    wp_commit_timer_v1::WpCommitTimerV1, wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
+};
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
@@ -412,6 +416,8 @@ pub(crate) struct TestClientState {
     pub touch: Option<WlTouch>,
     pub touch_events: Vec<wl_touch::Event>,
     pub layer_shell: Option<ZwlrLayerShellV1>,
+    pub fifo_manager: Option<WpFifoManagerV1>,
+    pub commit_timing: Option<WpCommitTimingManagerV1>,
     scale_manager: Option<WpFractionalScaleManagerV1>,
     scale_events: Vec<(WlSurface, u32)>,
     pub layer_configures: Vec<(ZwlrLayerSurfaceV1, u32, u32, u32)>,
@@ -464,6 +470,8 @@ impl Dispatch<WlRegistry, ()> for TestClientState {
                 "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
                 "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
                 "wp_fractional_scale_manager_v1" => state.scale_manager = Some(registry.bind(name, 1, qh, ())),
+                "wp_fifo_manager_v1" => state.fifo_manager = Some(registry.bind(name, 1, qh, ())),
+                "wp_commit_timing_manager_v1" => state.commit_timing = Some(registry.bind(name, 1, qh, ())),
                 "wl_output" => {
                     let output: WlOutput = registry.bind(name, version.min(4), qh, ());
                     state.output = Some(output.clone());
@@ -712,6 +720,10 @@ delegate_noop!(TestClientState: ignore XdgActivationV1);
 delegate_noop!(TestClientState: ignore ZwlrLayerShellV1);
 delegate_noop!(TestClientState: ignore WlOutput);
 delegate_noop!(TestClientState: ignore WpFractionalScaleManagerV1);
+delegate_noop!(TestClientState: ignore WpFifoManagerV1);
+delegate_noop!(TestClientState: ignore WpFifoV1);
+delegate_noop!(TestClientState: ignore WpCommitTimingManagerV1);
+delegate_noop!(TestClientState: ignore WpCommitTimerV1);
 impl Dispatch<WpFractionalScaleV1, WlSurface> for TestClientState {
     fn event(state: &mut Self, _: &WpFractionalScaleV1, event: wp_fractional_scale_v1::Event,
              surface: &WlSurface, _: &Connection, _: &QueueHandle<Self>) {

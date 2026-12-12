@@ -246,6 +246,8 @@ pub struct State {
     pub(crate) focus_ring_paint: crate::focus_ring::FocusRingPaint,
     pub(crate) super_tap_armed: Option<smithay::input::keyboard::Keycode>,
     pub dnd_icon: Option<WlSurface>,
+    /// Wake-up for a held fifo or commit-timing barrier, with its monotonic time.
+    pub(crate) barrier_wake: Option<(smithay::reexports::calloop::RegistrationToken, std::time::Duration)>,
     /// Key codes whose press was consumed by a compositor binding; their
     /// release must not reach clients either.
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
@@ -484,6 +486,9 @@ impl State {
         SecurityContextState::new::<Self, _>(&dh, is_trusted);
         AlphaModifierState::new::<Self>(&dh);
         ContentTypeState::new::<Self>(&dh);
+        // Managed: Smithay holds back the commits; frame_barriers releases them.
+        smithay::wayland::fifo::FifoManagerState::new::<Self>(&dh);
+        smithay::wayland::commit_timing::CommitTimingManagerState::new::<Self>(&dh);
         XdgSystemBellState::new::<Self>(&dh);
         XdgToplevelIconManager::new::<Self>(&dh);
         XdgToplevelTagManager::new::<Self>(&dh);
@@ -627,6 +632,7 @@ impl State {
             wallpaper_paint: Default::default(),
             super_tap_armed: None,
             dnd_icon: None,
+            barrier_wake: None,
             suppressed_keys: Vec::new(),
             discarded_overview_buttons: Vec::new(),
             discarded_overview_touches: Vec::new(),
