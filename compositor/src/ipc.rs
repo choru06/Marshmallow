@@ -200,6 +200,8 @@ pub struct StatusSnapshot {
     pub window_count: usize,
     pub output_count: usize,
     pub keyboard_layout: Option<String>,
+    /// `tablet_mode`, `touch_present`, `pointing` and `text_input_active`.
+    pub input: crate::input_state::InputFacts,
 }
 
 impl StatusSnapshot {
@@ -208,7 +210,7 @@ impl StatusSnapshot {
             concat!(
                 "{{\"ok\":true,\"version\":{},\"socket\":{},\"backend\":{},",
                 "\"locked\":{},\"workspace\":{},\"focused_app_id\":{},",
-                "\"focused_title\":{},\"window_count\":{},\"output_count\":{},\"keyboard_layout\":{}}}"
+                "\"focused_title\":{},\"window_count\":{},\"output_count\":{},\"keyboard_layout\":{},{}}}"
             ),
             json_escape(&self.version),
             json_escape(&self.socket),
@@ -220,6 +222,7 @@ impl StatusSnapshot {
             self.window_count,
             self.output_count,
             optional_json_string(&self.keyboard_layout),
+            self.input.json_fields(),
         )
     }
 }
@@ -356,6 +359,8 @@ pub enum IpcEvent {
     WindowsChanged { count: usize },
     OutputsChanged { count: usize },
     ConfigReloaded,
+    /// Any of the four input facts changed; the event carries all of them.
+    Input(crate::input_state::InputFacts),
 }
 
 impl IpcEvent {
@@ -377,6 +382,7 @@ impl IpcEvent {
                 format!("{{\"event\":\"outputs_changed\",\"count\":{count}}}")
             }
             Self::ConfigReloaded => "{\"event\":\"config_reloaded\"}".into(),
+            Self::Input(input) => format!("{{\"event\":\"input\",{}}}", input.json_fields()),
         }
     }
 }
@@ -723,6 +729,14 @@ mod tests {
         }
     }
 
+    /// A tablet being touched, with no text field focused.
+    fn input_facts() -> crate::input_state::InputFacts {
+        let mut state = crate::input_state::InputState::default();
+        state.set_tablet_mode("hinge", true);
+        state.touched("panel");
+        state.facts(false, false)
+    }
+
     fn serve_one(server: &IpcServer, mut handle: impl FnMut(IpcRequest) -> String) {
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut accepted = false;
@@ -832,10 +846,11 @@ mod tests {
             window_count: 3,
             output_count: 1,
             keyboard_layout: Some("English (US)".into()),
+            input: input_facts(),
         };
         assert_eq!(
             status.to_json(),
-            r#"{"ok":true,"version":"0.1.0","socket":"wayland-0","backend":"winit","locked":false,"workspace":2,"focused_app_id":"org.test","focused_title":null,"window_count":3,"output_count":1,"keyboard_layout":"English (US)"}"#
+            r#"{"ok":true,"version":"0.1.0","socket":"wayland-0","backend":"winit","locked":false,"workspace":2,"focused_app_id":"org.test","focused_title":null,"window_count":3,"output_count":1,"keyboard_layout":"English (US)","tablet_mode":true,"touch_present":true,"pointing":"touch","text_input_active":false}"#
         );
         let mut output = OutputSnapshot {
             name: "DP-1".into(),
@@ -1264,6 +1279,10 @@ mod tests {
             r#"{"event":"outputs_changed","count":1}"#
         );
         assert_eq!(IpcEvent::ConfigReloaded.to_json(), r#"{"event":"config_reloaded"}"#);
+        assert_eq!(
+            IpcEvent::Input(input_facts()).to_json(),
+            r#"{"event":"input","tablet_mode":true,"touch_present":true,"pointing":"touch","text_input_active":false}"#
+        );
     }
 
     #[test]

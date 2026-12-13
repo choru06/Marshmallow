@@ -118,6 +118,7 @@ struct IpcStateKey {
     locked: bool,
     window_count: usize,
     output_count: usize,
+    input: crate::input_state::InputFacts,
 }
 
 pub struct State {
@@ -265,6 +266,8 @@ pub struct State {
     pub(crate) physical_touches: crate::physical_touches::PhysicalTouches,
     /// Connected input devices and the output each direct device maps to.
     pub(crate) direct_input: crate::input_mapping::DirectInputDevices,
+    /// Tablet mode, touch screens and the last pointing device kind, for IPC.
+    pub(crate) input_state: crate::input_state::InputState,
     pub(crate) pointer_constraint_state: crate::pointer_constraints::ConstraintState,
     pub activation_ledger: crate::activation::ActivationLedger<
         ClientId, WlSurface, smithay::wayland::xdg_activation::XdgActivationToken,
@@ -636,6 +639,7 @@ impl State {
             tablet_input: Default::default(),
             physical_touches: Default::default(),
             direct_input: Default::default(),
+            input_state: Default::default(),
             pointer_constraint_state: Default::default(),
             activation_ledger: crate::activation::ActivationLedger::default(),
             needs_redraw: true,
@@ -1045,6 +1049,7 @@ impl State {
             locked: self.lock.is_locked(),
             window_count: self.stack.all().count(),
             output_count: self.outputs().count(),
+            input: self.input_facts(),
         };
         let Some(previous) = &self.ipc_last else {
             self.ipc_last = Some(current);
@@ -1069,6 +1074,9 @@ impl State {
         }
         if previous.output_count != current.output_count {
             self.emit_ipc_event(IpcEvent::OutputsChanged { count: current.output_count });
+        }
+        if previous.input != current.input {
+            self.emit_ipc_event(IpcEvent::Input(current.input));
         }
         self.ipc_last = Some(current);
     }
@@ -1135,6 +1143,7 @@ impl State {
                     window_count: self.stack.all().count(),
                     output_count: self.outputs().count(),
                     keyboard_layout: self.active_keyboard_layout_name(),
+                    input: self.input_facts(),
                 };
                 snap.to_json()
             }

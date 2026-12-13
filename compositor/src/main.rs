@@ -27,6 +27,7 @@ mod handlers;
 mod input;
 mod input_config;
 mod input_mapping;
+mod input_state;
 mod ipc;
 #[cfg(feature = "native-session")]
 mod native_session;

@@ -246,6 +246,7 @@ Smithay 0.7의 `xwayland` 기능(`XWayland` 실행, `X11Wm`)과 anvil `shell/x11
 - **직접 스캔아웃 계획기:** 잠금·오버뷰·HUD·애니메이션·확대 중이거나 전체화면 창 조건이 맞지 않으면 합성 사유를 돌려주는 판정 로직. 현재는 **판정 결과를 IPC 텔레메트리로만 노출**하며 KMS 클라이언트 버퍼 직접 커밋은 연결하지 않았습니다(합성이 유일한 표시 경로).
 - **Explicit sync:** 아래 [explicit sync](#explicit-sync-linux-drm-syncobj-v1) 절 참고.
 - **IPC:** 사용자 런타임 디렉터리의 JSON 요청/응답 소켓(`status`·`outputs`·`windows`·`workspaces`·`reload`·`action`)과 줄 단위 JSON(NDJSON) `subscribe` 스트림.
+- **입력 상태 IPC:** `status` 응답 끝에 `tablet_mode`(태블릿 모드 스위치가 켜짐), `touch_present`(터치 화면이 하나 이상 연결됨), `pointing`(마지막으로 가리킨 장치: `"pointer"`·`"touch"`·`"pen"`), `text_input_active`(키보드 포커스를 가진 앱이 글자 입력을 켜 둠)가 있습니다. 넷 중 하나라도 바뀌면 `subscribe` 스트림에 네 값을 모두 담은 `{"event":"input",...}` 한 줄이 나옵니다. 셸이 화면 키보드를 띄울 때를 정하는 데 씁니다. 입력한 글자, 주변 글, 커서 위치는 내보내지 않으며, 화면이 잠겨 있으면 `text_input_active`는 항상 `false`입니다. 한계: `tablet_mode`는 스위치가 처음 바뀔 때까지 `false`이고, text-input v3 앱(GTK·Qt)은 fcitx5 같은 입력기가 연결되어 있을 때만 `text_input_active`에 잡힙니다(text-input v1 앱은 입력기 없이도 잡힘). 키보드 입력과 컴포지터가 스스로 옮긴 포인터는 `pointing`을 바꾸지 않습니다.
 - **프레임 시간 계측:** IPC `stats`가 출력별 렌더 시간, 표시 지연, 표시된 프레임 사이 간격의 p50·p95·p99·최댓값과 놓친 vblank 수를 돌려주고 `stats reset`이 새 측정 구간을 시작합니다. 출력마다 최근 8192개 표본만 고정 크기로 보관합니다. 사용법과 한계는 [COMPOSITOR-EVALUATION.ko.md](COMPOSITOR-EVALUATION.ko.md#전용-컴포지터-프레임-시간)에 있습니다.
 - **입력기:** `text-input-v3`·`input-method-v2`·가상 키보드와 세션 검증. Chrome·Electron이 쓰는 `text-input-v1`은 `input-method-v2`(fcitx5)에 연결합니다([동작과 확인 방법](COMPOSITOR-TEXT-INPUT-V1.ko.md)).
 
