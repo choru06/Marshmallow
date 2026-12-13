@@ -296,6 +296,10 @@ pub struct State {
     /// Accessibility magnification, `1.0..=4.0`; runtime-only, bypassed while locked.
     pub zoom_factor: f64,
     pub overview: Option<crate::overview::Overview<Window>>,
+    /// The output the Overview opened on (the one under the pointer). Only
+    /// it draws the Overview and its exit transition; it stays set after a
+    /// close so the exit transition keeps its output.
+    pub(crate) overview_output: Option<Output>,
     /// Invalidates physical navigation ownership on another input or modal lifecycle.
     pub(crate) overview_input_epoch: u64,
     pub overview_exit: Option<crate::render::OverviewExit>,
@@ -666,6 +670,7 @@ impl State {
             buttons_down: Vec::new(),
             zoom_factor: 1.0,
             overview: None,
+            overview_output: None,
             overview_input_epoch: 0,
             overview_exit: None,
             overview_editing: false,

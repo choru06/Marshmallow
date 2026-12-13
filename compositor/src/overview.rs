@@ -8,6 +8,7 @@ use smithay::{
     backend::input::{Axis, AxisSource},
     desktop::Window,
     input::pointer::{CursorIcon, CursorImageStatus},
+    output::Output,
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
     wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
 };
@@ -844,9 +845,32 @@ fn layout_with_search(area: Rectangle<i32, Logical>, first: usize, count: usize,
 pub enum SearchEdit { Insert(char), Backspace, Clear }
 
 impl State {
+    /// The output a new Overview opens on: the one under the pointer, else
+    /// the output that holds the primary role.
+    pub(crate) fn overview_target_output(&self) -> Output {
+        self.seat.get_pointer()
+            .and_then(|pointer| self.output_at(pointer.current_location()).cloned())
+            .unwrap_or_else(|| self.layout_primary())
+    }
+
+    /// Geometry of the output that shows the Overview and its exit
+    /// transition. Empty once that output has left the layout, so no
+    /// gallery layout fits there any more.
+    pub(crate) fn overview_area(&self) -> Rectangle<i32, Logical> {
+        self.overview_output.as_ref()
+            .and_then(|output| self.space.output_geometry(output))
+            .unwrap_or_default()
+    }
+
+    /// Whether `output` draws the Overview and its exit transition. Every
+    /// other output keeps showing its ordinary desktop.
+    pub(crate) fn shows_overview(&self, output: &Output) -> bool {
+        self.overview_output.as_ref() == Some(output)
+    }
+
     pub fn toggle_overview_search(&mut self) {
         self.validate_overview();
-        let area = self.output_geometry();
+        let area = self.overview_area();
         if self.overview.as_ref().is_some_and(|view| view.search.is_none())
             && layout_with_search(area, 0, PAGE_SIZE, true, true).is_none() { return; }
         self.cancel_overview_press();
@@ -908,15 +932,16 @@ impl State {
         }
         if self.overview_exit.as_ref().is_some_and(|exit| {
             !self.overview_allowed()
-                || !exit.matches(self.output_geometry(), self.stack.active_workspace(), self.stack.visible_bottom_to_top())
+                || !exit.matches(self.overview_area(), self.stack.active_workspace(), self.stack.visible_bottom_to_top())
         }) {
             self.cancel_overview_exit();
         }
         if self.overview.as_ref().is_some_and(|view| {
             !self.overview_allowed()
                 || !view.matches(self.stack.active_workspace(), self.stack.overview_entries().rev())
-                || view.layout(self.output_geometry()).is_none()
+                || view.layout(self.overview_area()).is_none()
         }) {
+            // Also closes when the Overview's output has left the layout.
             self.close_overview();
         }
     }
@@ -937,7 +962,7 @@ impl State {
             window: window.clone(), workspace, minimized,
         }).collect();
         let updated = old.reconcile(entries, preferred, crate::shell::title_and_app_id)
-            .filter(|view| view.layout(self.output_geometry()).is_some());
+            .filter(|view| view.layout(self.overview_area()).is_some());
         // Invalidate all old index-bearing transactions before replacing
         // the snapshot. Keep consumed button/touch IDs until their release.
         self.cancel_overview_press();
@@ -954,12 +979,13 @@ impl State {
     }
 
     pub fn can_open_overview(&self) -> bool {
+        let area = self.space.output_geometry(&self.overview_target_output()).unwrap_or_default();
         self.overview_allowed()
             && self.overview_buttons.is_empty()
             && self.overview_touches.is_empty()
             && self.stack.all().next().is_some()
-            && self.output_geometry().size.w >= 120
-            && self.output_geometry().size.h >= 120
+            && area.size.w >= 120
+            && area.size.h >= 120
     }
 
     pub fn toggle_overview(&mut self) {
@@ -970,8 +996,11 @@ impl State {
             let entries = self.stack.overview_entries().rev().map(|(window, workspace, minimized)| Entry {
                 window: window.clone(), workspace, minimized
             }).collect::<Vec<Entry<Window>>>();
+            // Open on the output under the pointer; the others keep their desktop.
+            let output = self.overview_target_output();
+            let area = self.space.output_geometry(&output).unwrap_or_default();
             if let Some(mut view) = Overview::new(entries, self.stack.active_workspace())
-                .filter(|view| view.layout(self.output_geometry()).is_some()) {
+                .filter(|view| view.layout(area).is_some()) {
                 let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
                 self.cancel_client_gesture(time);
                 self.cancel_all_tablets(time);
@@ -983,6 +1012,7 @@ impl State {
                 }
                 view.start_entry_reveal(self.config.overview_animations, Instant::now());
                 self.overview = Some(view);
+                self.overview_output = Some(output);
                 self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
                 self.clear_drag_snap();
                 self.cancel_switcher();
@@ -1027,16 +1057,16 @@ impl State {
 
     fn capture_overview_exit(&self) -> Option<crate::render::ExitSnapshot> {
         if !self.config.overview_animations { return None; }
-        let output = self.layout_primary();
+        let output = self.overview_output.as_ref()?;
         self.overview.as_ref().and_then(|view|
-            crate::render::capture_exit_snapshot(&self.space, &output, view))
+            crate::render::capture_exit_snapshot(&self.space, output, view))
     }
 
     fn start_overview_exit(&mut self, snapshot: Option<crate::render::ExitSnapshot>) {
         if !self.overview_allowed() || self.overview.is_some() { return; }
         let Some(snapshot) = snapshot else { return; };
         self.overview_exit = Some(crate::render::OverviewExit::new(
-            snapshot, self.output_geometry(), self.stack.active_workspace(),
+            snapshot, self.overview_area(), self.stack.active_workspace(),
             self.stack.visible_bottom_to_top().cloned().collect(), Instant::now()));
         if self.overview_exit.is_some() { self.needs_redraw = true; }
     }
@@ -1084,7 +1114,7 @@ impl State {
     }
 
     pub fn overview_hit(&self, point: Point<f64, Logical>) -> Hit {
-        self.overview.as_ref().and_then(|view| view.layout(self.output_geometry()))
+        self.overview.as_ref().and_then(|view| view.layout(self.overview_area()))
             .map_or(Hit::Dismiss, |layout| layout.hit(point))
     }
 
@@ -1163,7 +1193,7 @@ impl State {
         }
         let Some(view) = &self.overview else { return; };
         let Some(pointer) = self.seat.get_pointer() else { return; };
-        let Some(layout) = view.layout(self.output_geometry()) else {
+        let Some(layout) = view.layout(self.overview_area()) else {
             self.overview_scroll.reset();
             return;
         };
@@ -1216,7 +1246,7 @@ impl State {
     pub fn navigate_overview(&mut self, direction: Direction) {
         self.validate_overview();
         self.disarm_overview_close();
-        let area = self.output_geometry();
+        let area = self.overview_area();
         if let Some(view) = &mut self.overview {
             let next = view.directional_target(area, direction);
             if let Some(next) = next {
@@ -1244,7 +1274,7 @@ impl State {
     pub fn browse_overview(&mut self, workspace: u8) {
         self.validate_overview();
         self.disarm_overview_close();
-        let area = self.output_geometry();
+        let area = self.overview_area();
         if let Some(view) = &mut self.overview {
             let prior = (view.workspace, view.selected, view.drag, view.search.clone());
             if view.browse(workspace) {
@@ -1286,7 +1316,7 @@ impl State {
         if action == Manage::Close {
             // A confirmation must be visible; do not arm a close on a
             // compact card without a close button and explanatory label.
-            let area = self.output_geometry();
+            let area = self.overview_area();
             if !self.overview.as_ref().and_then(|view| view.layout(area))
                 .is_some_and(|layout| layout.cards.iter().any(|(i, card)| *i == index && card_controls(*card).is_some())) { return; }
             let decision = self.overview.as_mut().and_then(|view| view.request_close(index, Instant::now()));
