@@ -849,6 +849,53 @@ test("display draft rejects malformed or unsupported changes before starting the
         assert.equal(context.displayChange(row,scale,rotation),null);
 });
 
+test("display draft selects only a mode the output advertised",()=>{
+    const plain=x=>JSON.parse(JSON.stringify(x));
+    const original={name:"DP-2",scale:1,rotation:"90",mode:"1920x1080@60.000000",
+        modes:["3840x2160@59.997002","1920x1080@60.000000","1920x1080@50.000000"]};
+    assert.deepEqual(plain(context.displayChange(original,1,"90","1920x1080@50.000000")),
+        {scale:1,rotation:"90",args:["--mode","1920x1080@50.000000"],mode:"1920x1080@50.000000"});
+    assert.deepEqual(plain(context.displayChange(original,1.5,"normal","3840x2160@59.997002")).args,
+        ["--mode","3840x2160@59.997002","--scale","1.5","--rotation","normal"]);
+    assert.equal(context.displayChange(original,1,"90","1920x1080@60.000000"),null);
+    assert.equal(context.displayChange(original,1,"90",null),null);
+    assert.equal(plain(context.displayChange(original,2,"90",original.mode)).mode,undefined);
+    for (const mode of ["1280x720@60.000000","1920x1080@60","1920x1080@60.000000Hz",42])
+        assert.equal(context.displayChange(original,1,"90",mode),null,String(mode));
+    assert.equal(context.displayChange({name:"DP-1",scale:1,rotation:"normal"},1,"normal","1920x1080@60.000000"),null);
+});
+test("display preview keeps every output only when every row is usable",()=>{
+    const plain=x=>JSON.parse(JSON.stringify(x));
+    const panel={name:"eDP-1",scale:1.5,rotation:"normal",make:"BOE",model:"0x0BCA",mode:"2256x1504@59.999001",
+        modes:["2256x1504@59.999001","1920x1200@59.999001"]};
+    const monitor={name:"DP-2",scale:1,rotation:"90"};
+    const ready={canApply:true,canChangeMode:true,expectedState:"a".repeat(64),outputs:[panel,monitor]};
+    assert.deepEqual(plain(context.displayPreviewRows(ready)),[
+        {...panel},{name:"DP-2",scale:1,rotation:"90",make:"",model:"",mode:null,modes:[]}]);
+    // Without the backend capability no mode is offered.
+    assert.deepEqual(plain(context.displayPreviewRows({...ready,canChangeMode:false}))[0].modes,[]);
+    for (const bad of [{...ready,canApply:false},{...ready,expectedState:"A".repeat(64)},{...ready,outputs:[]},
+        {...ready,outputs:[panel,{...monitor,scale:"1"}]},{...ready,outputs:[panel,{...panel}]},
+        {...ready,outputs:[{...monitor,name:"DP 2"}]},{...ready,outputs:Array(17).fill(monitor)}])
+        assert.equal(context.displayPreviewRows(bad),null);
+    // A malformed mode list drops modes, never the output.
+    for (const row of [{...panel,mode:"1024x768@60.000000"},{...panel,modes:[...panel.modes,"bad"]},
+        {...panel,modes:[...panel.modes,panel.mode]}])
+        assert.deepEqual(plain(context.displayOutputRow(row)).modes,[]);
+    assert.equal(context.displayOutputRow({...panel,model:"A\u202eB"}).model,"");
+});
+test("display mode choices read clearly and keep the advertised order",()=>{
+    const plain=x=>JSON.parse(JSON.stringify(x));
+    const row={mode:"1920x1080@60.000000",modes:["3840x2160@59.997002","1920x1080@60.000000","1920x1080@59.940002","1920x1080@59.999001","1280x720@50.000000"]};
+    // 60.000000 and 59.999001 would both read "60 Hz": both keep their digits.
+    assert.deepEqual(plain(context.displayModeChoices(row)).map(choice=>[choice.label,choice.current]),[
+        ["3840 × 2160 · 60 Hz",false],["1920 × 1080 · 60 Hz",true],["1920 × 1080 · 59.94 Hz",false],
+        ["1920 × 1080 · 59.999001 Hz",false],["1280 × 720 · 50 Hz",false]]);
+    assert.deepEqual(plain(context.displayModeChoices({mode:"1920x1080@60.000000",modes:["1920x1080@60.000000"]})),[]);
+    assert.equal(context.displayOutputTitle({name:"DP-2",make:"Dell Inc.",model:"DELL U2720Q"},2),"2 · DP-2 · Dell Inc. DELL U2720Q");
+    assert.equal(context.displayOutputTitle({name:"DP-2",make:"",model:""},0),"DP-2");
+});
+
 test("selected window minimize and restore require observed state and capability", () => {
  const a={...row,minimized:false,minimizable:true};
  const caps=["window-minimize"];

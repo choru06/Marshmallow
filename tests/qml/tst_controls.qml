@@ -4003,6 +4003,83 @@ Item {
             tryVerify(() => preview.running);
             finishRequest(preview,{canApply:true,expectedState:"c".repeat(64),outputs:[row]});
         }
+        function test_display_settings_choose_one_of_several_screens_and_mode() {
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            const preview = findChild(controls,"displayPreview");
+            const modes = ["3840x2160@59.997002","1920x1080@60.000000","1920x1080@50.000000"];
+            const ready = {canApply:true, canChangeMode:true, expectedState:"d".repeat(64), outputs:[
+                {name:"DP-1",rotation:"normal",scale:1},
+                {name:"DP-2",rotation:"90",scale:1,make:"Dell Inc.",model:"DELL U2720Q",mode:modes[1],modes:modes}]};
+            finishRequest(preview, ready);
+            compare(controls.displayOutputs.length, 2);
+            // The panel's own screen is edited first.
+            compare(controls.editableOutput.name, "DP-1");
+            const mode = findChild(controls, "displayDraftMode");
+            verify(mode !== null && !mode.visible);
+            const first = button("displaySelect-DP-1");
+            verify(first.text.includes("이 화면"));
+            verify(first.Accessible.checked);
+            const second = activate("displaySelect-DP-2");
+            verify(second.text.includes("DELL U2720Q"));
+            compare(controls.selectedDisplayName, "DP-2");
+            compare(controls.editableOutput.name, "DP-2");
+            verify(second.Accessible.checked);
+            verify(!first.Accessible.checked);
+            compare(controls.draftDisplayRotation, "90");
+            compare(controls.draftDisplayMode, modes[1]);
+            tryVerify(() => mode.visible);
+            verify(mode.height >= 48);
+            compare(mode.count, 3);
+            compare(mode.displayText, "1920 × 1080 · 60 Hz");
+            verify(!controls.stageDisplay("--mode", "1280x720@60.000000"));
+            verify(controls.stageDisplay("--mode", modes[2]));
+            verify(findChild(controls,"displayDraftSummary").text.includes("1920 × 1080 · 50 Hz"));
+            const worker = findChild(controls,"displayApply");
+            activate("displayDraftApply");
+            verify(worker.running);
+            compare(worker.command.slice(-8), ["--expected-state",ready.expectedState,"--apply","--gui-confirm","--output","DP-2","--mode",modes[2]]);
+            compare(controls.displayRequest.mode, modes[2]);
+            // A pending change without the requested mode is not this change.
+            const before = worker.writes.length;
+            worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-2",transform:"90",scale:1}));
+            compare(controls.remainingSeconds, 0);
+            compare(worker.writes.slice(before), ["REVERT\n"]);
+            worker.stdout.read(JSON.stringify({event:"reverted"}));
+            worker.running = false;
+            worker.exited(0,0);
+            // The chosen screen survives the refresh that follows.
+            tryVerify(() => preview.running);
+            finishRequest(preview, ready);
+            compare(controls.editableOutput.name, "DP-2");
+            compare(controls.draftDisplayMode, modes[1]);
+            verify(controls.stageDisplay("--mode", modes[0]));
+            verify(controls.stageDisplay("--scale", 1.5));
+            verify(controls.applyDisplayDraft());
+            compare(worker.command.slice(-5), ["DP-2","--mode",modes[0],"--scale","1.5"]);
+            worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-2",transform:"90",scale:1.5,mode:modes[0]}));
+            compare(controls.remainingSeconds, 15);
+            verify(!controls.selectDisplay("DP-1"));
+            verify(controls.answerDisplay(true));
+            compare(worker.writes[worker.writes.length-1], "KEEP\n");
+            worker.stdout.read(JSON.stringify({event:"kept"}));
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => preview.running);
+            // Without the capability no mode is offered; one screen needs no picker.
+            finishRequest(preview, {canApply:true, canChangeMode:false, expectedState:"e".repeat(64), outputs:[ready.outputs[1]]});
+            compare(controls.editableOutput.name, "DP-2");
+            verify(!mode.visible);
+            tryVerify(() => findChild(controls, "displaySelect-DP-2") === null);
+            verify(!controls.stageDisplay("--mode", modes[0]));
+            // One unusable row withholds every change: its token covers all rows.
+            controls.refreshDisplay();
+            tryVerify(() => preview.running);
+            finishRequest(preview, Object.assign({}, ready, {outputs:[ready.outputs[0], {name:"DP 2", rotation:"normal", scale:1}]}));
+            compare(controls.editableOutput, null);
+            compare(controls.displayExpectedState, "");
+            controls.selectedDisplayName = "";
+        }
         function test_suspend_requires_fresh_confirmation_and_capability() {
             scene.standaloneMode=true;
             scene.sessionActions=["lock","logout","suspend"];

@@ -543,6 +543,10 @@ Item {
         const row = displayIdentityRows.find(item => item.name === name);
         return row ? row.number + " · " + name : name;
     }
+    function displayIdentityNumber(name) {
+        const row = displayIdentityRows.find(item => item.name === name);
+        return row ? row.number : 0;
+    }
     function toggleDisplayIdentification() {
         if (!displayIdentifyReady) return false;
         if (displayIdentifyActive) {
@@ -591,16 +595,34 @@ Item {
         if (displayRequest !== null && displayApply.running) answerDisplay(false);
         if (displayOpen) refreshDisplay();
     }
+    // Every output of the last preview; one of them is edited at a time.
+    property var displayOutputs: []
+    property string selectedDisplayName: ""
     property var editableOutput: null
     property var draftDisplayScale: null
     property string draftDisplayRotation: ""
+    property var draftDisplayMode: null
     onEditableOutputChanged: resetDisplayDraft()
-    readonly property var displayDraftChange: Standalone.displayChange(editableOutput,draftDisplayScale,draftDisplayRotation)
+    readonly property var displayDraftChange: Standalone.displayChange(editableOutput,draftDisplayScale,draftDisplayRotation,draftDisplayMode)
     readonly property bool displayDraftEditable: displayOpen && !!editableOutput && !!displayExpectedState
         && !displayPreview.running && !displayApply.running && displayRequest === null
+    readonly property var displayModeChoices: Standalone.displayModeChoices(editableOutput)
     function resetDisplayDraft() {
         draftDisplayScale = editableOutput ? editableOutput.scale : null;
         draftDisplayRotation = editableOutput ? editableOutput.rotation : "";
+        draftDisplayMode = editableOutput ? editableOutput.mode : null;
+    }
+    function selectDisplay(name) {
+        if (!displayDraftEditable) return false;
+        const row = displayOutputs.find(item => item.name === name);
+        if (!row) return false;
+        selectedDisplayName = name;
+        if (editableOutput !== row) editableOutput = row;
+        return true;
+    }
+    function displayModeLabel(mode) {
+        const choice = displayModeChoices.find(item => item.mode === mode);
+        return choice ? choice.label : "";
     }
     function stageDisplay(option,value) {
         if (!displayDraftEditable) return false;
@@ -608,12 +630,14 @@ Item {
             draftDisplayScale = value;
         else if (option === "--rotation" && ["normal","90","180","270"].includes(value))
             draftDisplayRotation = value;
+        else if (option === "--mode" && displayModeChoices.some(item => item.mode === value))
+            draftDisplayMode = value;
         else return false;
         return true;
     }
     function applyDisplayDraft() {
         if (!displayDraftEditable || !displayDraftChange) return false;
-        return startDisplayChange(draftDisplayScale,draftDisplayRotation);
+        return startDisplayChange(draftDisplayScale,draftDisplayRotation,draftDisplayMode);
     }
     property string displayExpectedState: ""
     property int displayPreviewEpoch: 0
@@ -644,6 +668,7 @@ Item {
     readonly property var outputCommand: [Quickshell.env("MARSHMALLOW_DAEMON") || "marshmallow-daemon", "--outputctl"]
     function refreshDisplay() {
         editableOutput = null;
+        displayOutputs = [];
         displayExpectedState = "";
         if (!displayOpen || displayRequest !== null || displayApply.running || displayPreview.running) return;
         displayPreview.epoch = displayPreviewEpoch;
@@ -671,14 +696,16 @@ Item {
                 return;
             }
             const value = result.ok && result.value;
-            const row = value && value.canApply === true && Array.isArray(value.outputs) && value.outputs.length === 1 ? value.outputs[0] : null;
-            const valid = row && typeof row.name === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(row.name)
-                && typeof row.scale === "number" && Number.isFinite(row.scale) && row.scale >= 0.5 && row.scale <= 4
-                && ["normal", "90", "180", "270"].includes(row.rotation)
-                && typeof value.expectedState === "string" && /^[a-f0-9]{64}$/.test(value.expectedState);
-            controls.editableOutput = valid ? row : null;
-            controls.displayExpectedState = valid ? value.expectedState : "";
-            if (!valid) controls.displayMessage = (value && value.reason) || qsTr("화면 변경 기능을 확인할 수 없습니다.");
+            // The token covers every output: keep the user's choice of screen
+            // across refreshes, else start from the screen this panel is on.
+            const rows = Standalone.displayPreviewRows(value);
+            const row = rows ? rows.find(item => item.name === controls.selectedDisplayName)
+                || rows.find(item => item.name === controls.currentDisplay) || rows[0] : null;
+            controls.displayOutputs = rows || [];
+            if (row) controls.selectedDisplayName = row.name;
+            controls.editableOutput = row;
+            controls.displayExpectedState = row ? value.expectedState : "";
+            if (!row) controls.displayMessage = (value && typeof value.reason === "string" && value.reason) || qsTr("화면 변경 기능을 확인할 수 없습니다.");
             controls.restoreDisplayFocus();
         }
     }
@@ -691,9 +718,9 @@ Item {
             return startDisplayChange(value,editableOutput.rotation);
         return false;
     }
-    function startDisplayChange(scale,rotation) {
+    function startDisplayChange(scale,rotation,mode) {
         if (!displayDraftEditable) return false;
-        const change=Standalone.displayChange(editableOutput,scale,rotation);
+        const change=Standalone.displayChange(editableOutput,scale,rotation,mode);
         if (!change) return false;
         stopDisplayIdentification();
         displayMessage = "";
@@ -701,7 +728,7 @@ Item {
         displayDecisionSent = false;
         confirmationEnd = 0;
         remainingSeconds = 0;
-        displayRequest = {output: editableOutput.name, scale: change.scale, rotation: change.rotation};
+        displayRequest = {output: editableOutput.name, scale: change.scale, rotation: change.rotation, mode: change.mode || null};
         displayApply.command = outputCommand.concat(["--expected-state",displayExpectedState,
             "--apply","--gui-confirm","--output",editableOutput.name],change.args);
         displayApply.running = true;
@@ -746,7 +773,8 @@ Item {
                     if (controls.displayDecisionSent || controls.confirmationEnd !== 0) return;
                     const request = controls.displayRequest;
                     if (!controls.displayOpen || event.seconds !== 15 || event.output !== request.output
-                            || event.transform !== request.rotation || event.scale !== request.scale) {
+                            || event.transform !== request.rotation || event.scale !== request.scale
+                            || (request.mode ? event.mode !== request.mode : event.mode !== undefined)) {
                         controls.answerDisplay(false);
                         return;
                     }
@@ -5633,13 +5661,92 @@ Item {
                             Layout.fillWidth: true
                             visible: !!controls.editableOutput
                             enabled: controls.displayDraftEditable
+                            // Several screens: choose the one to edit. Each is
+                            // its own 48 px row, named as in the identify overlay.
+                            Text {
+                                objectName: "displaySelectHeading"
+                                Layout.fillWidth: true
+                                visible: controls.displayOutputs.length > 1
+                                text: qsTr("변경할 화면")
+                                color: controls.theme.ink
+                                font.family: controls.theme.fontFamily
+                                font.pixelSize: controls.theme.typeScale.control
+                                Accessible.role: Accessible.Heading
+                            }
+                            Repeater {
+                                model: controls.displayOutputs.length > 1 ? controls.displayOutputs : []
+                                ActionButton {
+                                    required property var modelData
+                                    objectName: "displaySelect-" + modelData.name
+                                    Layout.fillWidth: true
+                                    text: Standalone.displayOutputTitle(modelData, controls.displayIdentityNumber(modelData.name))
+                                        + (modelData.name === controls.currentDisplay ? qsTr(" · 이 화면") : "")
+                                    accent: controls.selectedDisplayName === modelData.name
+                                    Accessible.checkable: true
+                                    Accessible.checked: accent
+                                    onClicked: controls.selectDisplay(modelData.name)
+                                }
+                            }
                             Text {
                                 Layout.fillWidth: true
-                                text: qsTr("배율과 회전을 선택한 뒤 변경 미리보기를 누르세요.")
+                                text: controls.displayModeChoices.length
+                                    ? qsTr("%1의 해상도·주사율, 배율과 회전을 선택한 뒤 변경 미리보기를 누르세요.").arg(controls.selectedDisplayName)
+                                    : controls.displayOutputs.length > 1
+                                    ? qsTr("%1의 배율과 회전을 선택한 뒤 변경 미리보기를 누르세요.").arg(controls.selectedDisplayName)
+                                    : qsTr("배율과 회전을 선택한 뒤 변경 미리보기를 누르세요.")
+                                textFormat: Text.PlainText
                                 font.family: controls.theme.fontFamily
                                 font.pixelSize: controls.theme.typeScale.caption
                                 color: controls.theme.secondary
                                 wrapMode: Text.Wrap
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                visible: controls.displayModeChoices.length > 0
+                                spacing: 4
+                                Text {
+                                    font.family: controls.theme.fontFamily
+                                    text: qsTr("해상도·주사율")
+                                    color: controls.theme.ink
+                                    Layout.fillWidth: true
+                                }
+                                ComboBox {
+                                    id: modeSelector
+                                    PointerPull { id: modePull; control: modeSelector; theme: controls.theme; pressed: modeSelector.pressed }
+                                    z: (modeSelector.pressed || modePull.activeMotion) ? 20 : 0
+                                    Translate { id: modeShift; x: modePull.offset.x; y: modePull.offset.y }
+                                    Component.onCompleted: {
+                                        if (background) background.transform = [modeShift];
+                                        if (contentItem) contentItem.transform = [modeShift];
+                                    }
+                                    objectName: "displayDraftMode"
+                                    Layout.fillWidth: true
+                                    Accessible.name: qsTr("변경할 해상도와 주사율")
+                                    implicitHeight: 48
+                                    model: controls.displayModeChoices
+                                    textRole: "label"
+                                    currentIndex: controls.displayModeChoices.findIndex(item => item.mode === controls.draftDisplayMode)
+                                    displayText: controls.displayModeLabel(controls.draftDisplayMode)
+                                    delegate: ItemDelegate {
+                                        id: modeChoice
+                                        readonly property bool visualPressed: pressed || down || modeChoicePull.tracking
+                                        down: pressed || modeChoicePull.tracking
+                                        z: (visualPressed || modeChoicePull.activeMotion) ? 20 : 0
+                                        PointerPull { id: modeChoicePull; control: modeChoice; theme: controls.theme; pressed: modeChoice.pressed || modeChoice.down }
+                                        Binding { target: modeChoice.background; property: "scale"; value: modeChoice.visualPressed ? motion.pressedScale : 1; when: modeChoice.background !== null }
+                                        Binding { target: modeChoice.contentItem; property: "scale"; value: modeChoice.visualPressed ? motion.pressedScale : 1; when: modeChoice.contentItem !== null }
+                                        Component.onCompleted: {
+                                            for (const part of [background, contentItem])
+                                                if (part) part.transform = [modeChoiceShift];
+                                        }
+                                        Translate { id: modeChoiceShift; x: modeChoicePull.offset.x; y: modeChoicePull.offset.y }
+                                        required property var modelData
+                                        width: modeSelector.width
+                                        height: 48
+                                        text: modelData.label + (modelData.current ? qsTr(" · 현재") : "")
+                                    }
+                                    onActivated: index => controls.stageDisplay("--mode", controls.displayModeChoices[index].mode)
+                                }
                             }
                             GridLayout {
                                 Layout.fillWidth: true
@@ -5712,7 +5819,10 @@ Item {
                                     .arg(Math.round(controls.editableOutput.scale * 100))
                                     .arg(controls.editableOutput.rotation === "normal" ? "0°" : controls.editableOutput.rotation + "°")
                                     .arg(Math.round(controls.draftDisplayScale * 100))
-                                    .arg(controls.draftDisplayRotation === "normal" ? "0°" : controls.draftDisplayRotation + "°") : ""
+                                    .arg(controls.draftDisplayRotation === "normal" ? "0°" : controls.draftDisplayRotation + "°")
+                                    + (controls.displayDraftChange.mode ? "\n" + qsTr("해상도 %1 → %2")
+                                        .arg(controls.displayModeLabel(controls.editableOutput.mode))
+                                        .arg(controls.displayModeLabel(controls.displayDraftChange.mode)) : "") : ""
                                 font.family: controls.theme.fontFamily
                                 font.pixelSize: controls.theme.typeScale.caption
                                 color: controls.theme.secondary
