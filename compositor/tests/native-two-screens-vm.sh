@@ -16,7 +16,9 @@
 # QEMU with the OpenGL display modules and a render node for egl-headless.
 # TEST is a test path in TEST_BINARY, by default the two-screen session test;
 # touch_pen::native_touch_and_pen_map_to_the_right_screen drives fake (uinput)
-# touch and pen devices. The heads are virtio-gpu scanouts, not real panels: see
+# touch and pen devices, and explicit_sync::native_explicit_sync_acquire_and_release
+# runs a GBM/GL session with a dmabuf client on the virgl render node. The
+# heads are virtio-gpu scanouts, not real panels: see
 # compositor/NATIVE-TWO-SCREENS-VM.ko.md for what this does not cover.
 set -euo pipefail
 

@@ -174,3 +174,12 @@ jobs:
           bash compositor/tests/native-two-screens-vm.sh host
           "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/native-touch-pen-vm"
           touch_pen::native_touch_and_pen_map_to_the_right_screen
+      # The same guest, one screen, a GBM/GL session and a dmabuf client
+      # using linux-drm-syncobj-v1; see compositor/NATIVE-TWO-SCREENS-VM.ko.md.
+      - name: Verify explicit sync acquire waits, release signals and protocol errors
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: >-
+          bash compositor/tests/native-two-screens-vm.sh host
+          "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/explicit-sync-vm"
+          explicit_sync::native_explicit_sync_acquire_and_release

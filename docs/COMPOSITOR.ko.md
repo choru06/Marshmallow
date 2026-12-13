@@ -337,7 +337,7 @@ AGENTS.md의 원칙대로 실행한 검사와 확인하지 못한 범위를 구�
 - 실제 GPU/KMS에서의 출력 모드 설정, 다중 모니터, 핫플러그, VT 전환·절전 복귀, libseat/libinput 실제 장치 동작.
 - VRR(`adaptive_sync`)의 실제 패널 동작, 하드웨어 커서 plane의 실제 표시, 직접 스캔아웃의 실제 GPU 동작(클라이언트 DMA-BUF 가져오기, TEST_ONLY 판정, 전환 시 화면 깨짐 여부를 실기기와 VKMS 어느 쪽에서도 시험하지 않았고 CI는 컴파일과 판정 단위 테스트만 함).
 - 감마 램프(Night Light)의 실제 CRTC 적용, 실물 터치패드 3·4손가락 제스처·태블릿·멀티터치 감도.
-- explicit sync(`linux-drm-syncobj-v1`)의 실제 GPU 동작: 광고 판정, acquire 대기, release 신호를 NVIDIA 독점 드라이버·Mesa(AMD·Intel)·Vulkan 앱에서 확인하지 않았습니다. CI에는 DRM 장치가 없어 판정 로직과 "장치가 없으면 광고하지 않음"만 시험합니다.
+- explicit sync(`linux-drm-syncobj-v1`)의 실제 GPU 동작: 광고 판정, acquire 대기, release 신호를 NVIDIA 독점 드라이버·Mesa(AMD·Intel)·Vulkan 앱에서 확인하지 않았습니다. CI는 판정 로직과 "장치가 없으면 광고하지 않음"을 단위 테스트로 보고, QEMU 게스트의 virgl render node에서 광고, CPU가 신호하는 acquire 점까지 커밋을 막는 것, 바뀐 버퍼의 release 신호를 실제 클라이언트로 시험합니다([NATIVE-TWO-SCREENS-VM.ko.md](../compositor/NATIVE-TWO-SCREENS-VM.ko.md)). GPU가 신호하는 점, implicit fence가 없는 드라이버, release와 GPU 읽기의 경합은 여전히 실기기에서 확인해야 합니다.
 - 실제 GPU에서의 프레임 시간·전력·블러 성능, 분수 배율 실기기 렌더 품질, XWayland 앱 호환성(외부 `xwayland-satellite`와의 실제 연동).
 
 
