@@ -447,4 +447,52 @@ impl State {
         }
         self.needs_redraw = true;
     }
+
+    /// An overlay's remembered output while that output is still in the
+    /// layout, otherwise the output that holds the primary role.
+    fn overlay_host(&self, remembered: Option<&Output>) -> Output {
+        remembered.filter(|output| self.is_mapped_output(output)).cloned()
+            .unwrap_or_else(|| self.layout_primary())
+    }
+
+    /// The one output that draws the Alt+Tab HUD: the output under the
+    /// pointer when it opened. `None` while it is closed or hidden.
+    pub(crate) fn switcher_host(&self) -> Option<Output> {
+        if self.switcher.is_none() || self.lock.is_locked() || self.overview.is_some() {
+            return None;
+        }
+        Some(self.overlay_host(self.switcher_output.as_ref()))
+    }
+
+    /// The one output that draws the OSD: the output under the pointer when
+    /// it appeared. `None` while there is no OSD or the session is locked.
+    pub(crate) fn osd_host(&self) -> Option<Output> {
+        if self.osd.is_none() || self.lock.is_locked() {
+            return None;
+        }
+        Some(self.overlay_host(self.osd_output.as_ref()))
+    }
+
+    /// Whether `output` draws the Alt+Tab HUD.
+    pub(crate) fn switcher_on(&self, output: &Output) -> bool {
+        self.switcher_host().as_ref() == Some(output)
+    }
+
+    /// The usable area of `output` when it draws the OSD, `None` otherwise.
+    pub(crate) fn osd_area_on(&self, output: &Output) -> Option<Rectangle<i32, Logical>> {
+        (self.osd_host().as_ref() == Some(output)).then(|| self.output_usable_area(output))
+    }
+
+    /// An overlay whose output left the layout moves to the output that
+    /// holds the primary role and stays there, even if its own output
+    /// comes back while it is still visible.
+    pub(super) fn rehome_overlays(&mut self) {
+        let primary = self.layout_primary();
+        if self.osd_output.as_ref().is_some_and(|output| !self.is_mapped_output(output)) {
+            self.osd_output = Some(primary.clone());
+        }
+        if self.switcher_output.as_ref().is_some_and(|output| !self.is_mapped_output(output)) {
+            self.switcher_output = Some(primary);
+        }
+    }
 }

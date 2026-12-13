@@ -1220,3 +1220,214 @@ fn overview_on_the_primary_output_still_animates_in_primary_frames() {
     assert_eq!(open_overview_at(&mut single, (400.0, 300.0)), output);
     assert!(single.state.drives_overview_animation(&output));
 }
+
+/// The OSD and the Alt+Tab HUD show on the output under the pointer.
+mod overlays {
+    use std::time::{Duration, Instant};
+
+    use smithay::{backend::input::KeyState, input::keyboard::Keycode};
+
+    use super::{extra_output, place, two_outputs};
+    use crate::{
+        osd::{OsdKind, FADE_MS, HOLD_MS},
+        test_support::TestServer,
+    };
+
+    const ALT: u32 = 64; // KEY_LEFTALT + 8
+    const TAB: u32 = 23; // KEY_TAB + 8
+
+    /// RGBA pixels of the first secondary output, as `capture_virtual` writes them.
+    fn extra_pixels(server: &mut TestServer, name: &str) -> Vec<u8> {
+        let path = std::env::temp_dir()
+            .join(format!("mm-overlay-{}-{name}.png", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        server.state.capture_virtual(0, &path);
+        let file = std::fs::File::open(&path).expect("virtual capture PNG");
+        let mut reader = png::Decoder::new(file).read_info().expect("capture header");
+        let mut pixels = vec![0; reader.output_buffer_size()];
+        let frame = reader.next_frame(&mut pixels).expect("capture pixels");
+        assert_eq!(frame.color_type, png::ColorType::Rgba);
+        assert_eq!((frame.width, frame.height), (640, 480));
+        pixels.truncate(frame.buffer_size());
+        let _ = std::fs::remove_file(&path);
+        pixels
+    }
+
+    /// Pixels that differ inside `x` by `y` of a `width`-pixel-wide RGBA image.
+    fn count_diff(a: &[u8], b: &[u8], x: std::ops::Range<usize>, y: std::ops::Range<usize>, width: usize) -> usize {
+        y.flat_map(|row| x.clone().map(move |col| (row * width + col) * 4))
+            .filter(|&i| a[i..i + 4] != b[i..i + 4])
+            .count()
+    }
+
+    /// Restart the hold so slow renders in between cannot let the OSD fade.
+    fn keep_visible(server: &mut TestServer) {
+        server.state.osd.as_mut().expect("visible OSD").started = Instant::now();
+    }
+
+    fn expire_osd(server: &mut TestServer) {
+        server.state.osd.as_mut().expect("visible OSD").started =
+            Instant::now() - Duration::from_millis(HOLD_MS + FADE_MS + 50);
+        server.state.advance_osd();
+        assert!(server.state.osd.is_none());
+    }
+
+    #[test]
+    fn osd_shows_on_the_pointer_output_only_and_does_not_jump_while_visible() {
+        let mut server = two_outputs();
+        let primary = server.state.output.clone();
+        let extra = extra_output(&server);
+        server.pointer_motion((1000.0, 200.0).into());
+        let primary_before = server.screenshot_pixels();
+        let extra_before = extra_pixels(&mut server, "osd-before");
+
+        server.state.show_osd(OsdKind::Zoom(150));
+        assert_eq!(server.state.osd_host(), Some(extra.clone()));
+        assert_eq!(server.state.osd_area_on(&extra), Some(server.state.output_usable_area(&extra)));
+        assert_eq!(server.state.osd_area_on(&primary), None, "the primary scene has no OSD");
+        assert_eq!(server.screenshot_pixels(), primary_before, "the primary output draws nothing");
+        keep_visible(&mut server);
+        let extra_shown = extra_pixels(&mut server, "osd-shown");
+        // Bottom centre of the 640x480 output, inside the capsule.
+        let pill_top = 480 - crate::osd::BOTTOM_GAP as usize - crate::osd::HEIGHT as usize;
+        let inside = count_diff(&extra_before, &extra_shown, 260..380, pill_top + 8..pill_top + 34, 640);
+        assert!(inside > 1000, "the capsule is drawn at the secondary output's bottom centre: {inside}");
+        assert_eq!(count_diff(&extra_before, &extra_shown, 0..640, 0..200, 640), 0,
+            "nothing is drawn away from the capsule");
+
+        // A replacing OSD stays where the visible one is.
+        keep_visible(&mut server);
+        server.pointer_motion((100.0, 100.0).into());
+        server.state.show_osd(OsdKind::Zoom(200));
+        assert_eq!(server.state.osd_host(), Some(extra.clone()), "a visible OSD does not jump");
+        assert_eq!(server.state.osd_area_on(&primary), None);
+
+        // Once it is gone, the next one appears under the pointer again.
+        expire_osd(&mut server);
+        assert_eq!(server.state.osd_host(), None);
+        server.state.show_osd(OsdKind::Reload);
+        assert_eq!(server.state.osd_host(), Some(primary.clone()));
+        assert_eq!(server.state.osd_area_on(&primary), Some(server.state.usable_area()));
+        assert_eq!(server.state.osd_area_on(&extra), None);
+        // The pointer moved, so compare only the bottom half, where the capsule was.
+        let extra_back = extra_pixels(&mut server, "osd-back");
+        assert_eq!(count_diff(&extra_before, &extra_back, 0..640, 300..480, 640), 0,
+            "the secondary output draws nothing");
+    }
+
+    #[test]
+    fn switcher_hud_opens_on_the_pointer_output_only() {
+        let mut server = two_outputs();
+        server.state.config.window_animation_ms = 0;
+        let mut client = server.connect();
+        let primary = server.state.output.clone();
+        let extra = extra_output(&server);
+        let first = server.window(&mut client, 100, 80);
+        let second = server.window(&mut client, 100, 80);
+        place(&mut server, &first, 20, 20);
+        place(&mut server, &second, 60, 60);
+        server.state.activate_window(&second.window);
+        server.pointer_motion((1000.0, 200.0).into());
+        let primary_before = server.screenshot_pixels();
+        let extra_before = extra_pixels(&mut server, "hud-before");
+
+        server.state.on_key(Keycode::new(ALT), KeyState::Pressed, 1);
+        server.state.on_key(Keycode::new(TAB), KeyState::Pressed, 2);
+        server.state.on_key(Keycode::new(TAB), KeyState::Released, 3);
+        assert!(server.state.switcher.is_some(), "Alt+Tab opens the HUD");
+        assert_eq!(server.state.switcher_host(), Some(extra.clone()));
+        assert!(server.state.switcher_on(&extra));
+        assert!(!server.state.switcher_on(&primary), "the primary scene has no HUD");
+        let primary_shown = server.screenshot_pixels();
+        assert_eq!(count_diff(&primary_before, &primary_shown, 200..600, 200..400, 800), 0,
+            "the primary output does not draw the HUD at its centre");
+        let extra_shown = extra_pixels(&mut server, "hud-shown");
+        assert!(count_diff(&extra_before, &extra_shown, 200..440, 180..300, 640) > 1000,
+            "the HUD is drawn at the secondary output's centre");
+
+        // Stepping with the pointer elsewhere keeps the HUD where it opened.
+        server.pointer_motion((100.0, 100.0).into());
+        server.state.on_key(Keycode::new(TAB), KeyState::Pressed, 4);
+        server.state.on_key(Keycode::new(TAB), KeyState::Released, 5);
+        assert!(server.state.switcher_on(&extra), "an open HUD does not jump");
+        server.state.on_key(Keycode::new(ALT), KeyState::Released, 6);
+        assert!(server.state.switcher.is_none());
+        assert_eq!(server.state.switcher_host(), None);
+        assert!(!server.state.switcher_on(&extra));
+
+        // The next HUD follows the pointer to the primary output.
+        server.state.on_key(Keycode::new(ALT), KeyState::Pressed, 7);
+        server.state.on_key(Keycode::new(TAB), KeyState::Pressed, 8);
+        server.state.on_key(Keycode::new(TAB), KeyState::Released, 9);
+        assert_eq!(server.state.switcher_host(), Some(primary.clone()));
+        assert!(server.state.switcher_on(&primary));
+        assert!(!server.state.switcher_on(&extra));
+        server.state.on_key(Keycode::new(ALT), KeyState::Released, 10);
+    }
+
+    #[test]
+    fn a_single_output_keeps_both_overlays() {
+        let mut server = TestServer::new();
+        server.state.config.window_animation_ms = 0;
+        let mut client = server.connect();
+        let primary = server.state.output.clone();
+        let _first = server.window(&mut client, 100, 80);
+        let _second = server.window(&mut client, 100, 80);
+        for (round, pointer) in [(400.0, 300.0), (-50.0, -50.0)].into_iter().enumerate() {
+            let time = 10 * round as u32;
+            server.pointer_motion(pointer.into());
+            server.state.show_osd(OsdKind::Reload);
+            assert_eq!(server.state.osd_host(), Some(primary.clone()), "pointer at {pointer:?}");
+            assert_eq!(server.state.osd_area_on(&primary), Some(server.state.usable_area()));
+            expire_osd(&mut server);
+            server.state.on_key(Keycode::new(ALT), KeyState::Pressed, time + 1);
+            server.state.on_key(Keycode::new(TAB), KeyState::Pressed, time + 2);
+            server.state.on_key(Keycode::new(TAB), KeyState::Released, time + 3);
+            assert_eq!(server.state.switcher_host(), Some(primary.clone()), "pointer at {pointer:?}");
+            assert!(server.state.switcher_on(&primary));
+            server.state.on_key(Keycode::new(ALT), KeyState::Released, time + 4);
+        }
+    }
+
+    #[test]
+    fn overlays_move_to_the_primary_role_when_their_output_goes_away() {
+        let mut server = two_outputs();
+        let primary = server.state.output.clone();
+        let extra = extra_output(&server);
+        server.pointer_motion((1000.0, 200.0).into());
+        server.state.show_osd(OsdKind::Reload);
+        assert_eq!(server.state.osd_host(), Some(extra.clone()));
+
+        server.state.handle_output_removed(&extra);
+        assert_eq!(server.state.osd_host(), Some(primary.clone()), "the OSD falls back to the primary output");
+        assert_eq!(server.state.osd_area_on(&primary), Some(server.state.usable_area()));
+        assert_eq!(server.state.osd_area_on(&extra), None);
+        keep_visible(&mut server);
+        let shown = server.screenshot_pixels();
+        server.state.osd = None;
+        let hidden = server.screenshot_pixels();
+        let pill_top = 600 - crate::osd::BOTTOM_GAP as usize - crate::osd::HEIGHT as usize;
+        assert!(count_diff(&hidden, &shown, 340..460, pill_top + 8..pill_top + 34, 800) > 1000,
+            "the primary output now draws the capsule");
+    }
+
+    #[test]
+    fn an_overlay_stays_on_the_output_that_took_over_when_its_own_comes_back() {
+        let mut server = two_outputs();
+        let primary = server.state.output.clone();
+        let extra = extra_output(&server);
+        server.pointer_motion((100.0, 100.0).into());
+        server.state.show_osd(OsdKind::Reload);
+        assert_eq!(server.state.osd_host(), Some(primary.clone()));
+
+        server.state.take_output_out_of_layout(&primary);
+        server.state.output_layout_changed();
+        assert_eq!(server.state.osd_host(), Some(extra.clone()), "the output with the primary role shows it");
+        assert!(server.state.osd_area_on(&extra).is_some());
+
+        server.state.return_output_to_layout(&primary);
+        server.state.output_layout_changed();
+        assert_eq!(server.state.osd_host(), Some(extra.clone()), "a visible OSD does not jump back");
+        assert_eq!(server.state.osd_area_on(&primary), None);
+    }
+}

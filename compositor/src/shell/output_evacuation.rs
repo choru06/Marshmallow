@@ -71,8 +71,9 @@ impl State {
     /// The output that holds the primary role in the layout: the primary
     /// output while it is in the layout, otherwise the remaining output
     /// nearest to where it was (earlier outputs win ties). Workspace
-    /// arrangements, the scrolling layout, Overview, the window switcher,
-    /// on-screen messages and anything that names no output use it.
+    /// arrangements, the scrolling layout, Overview and anything that names
+    /// no output use it. The window switcher and on-screen messages show on
+    /// the output under the pointer and fall back to it.
     pub(crate) fn layout_primary(&self) -> Output {
         if self.is_mapped_output(&self.output) {
             return self.output.clone();

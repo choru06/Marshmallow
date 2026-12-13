@@ -188,6 +188,27 @@ impl Backend {
     }
 }
 
+/// The Alt+Tab HUD and the OSD that `$output` draws, borrowed from disjoint
+/// fields of the state like [`scene!`]. Each overlay is drawn by one output
+/// only: the one under the pointer when it appeared (see
+/// [`State::switcher_host`] and [`State::osd_host`]). The OSD carries the
+/// usable area of that output, which it is laid out in.
+macro_rules! overlays {
+    ($state:expr, $output:expr) => {{
+        let switcher_here = $state.switcher_on($output);
+        let osd_area = $state.osd_area_on($output);
+        let animated = $state.config.window_animation_ms > 0;
+        (
+            $state.switcher.as_ref().filter(|_| switcher_here)
+                .map(|switcher| (switcher, &$state.switcher_paint)),
+            osd_area.and_then(|area| $state.osd.as_ref().and_then(|osd| {
+                osd.opacity(std::time::Instant::now(), animated)
+                    .map(|opacity| (&osd.kind, &$state.osd_paint, opacity, area))
+            })),
+        )
+    }};
+}
+
 /// Builds a [`Scene`] from disjoint fields of the state so the backend can be
 /// borrowed mutably at the same time.
 macro_rules! scene {
@@ -201,16 +222,12 @@ macro_rules! scene {
         // the fallback when it added the frosted preview, which broke the
         // nested shift_drag pixel tests (EDGE_OUTLINE expects white).
         let target = assist.map(|(_, target, _)| target).or_else(|| $state.snap_preview_rect());
+        let (switcher, osd) = overlays!($state, &$state.output);
         Scene {
             ssd_titlebars: Some(&$state.ssd_titlebars),
             ssd_hover: $state.ssd_hover.clone(),
-            osd: $state.osd.as_ref().filter(|_| !$state.lock.is_locked()).and_then(|osd| {
-                osd.opacity(std::time::Instant::now(), $state.config.window_animation_ms > 0)
-                    .map(|opacity| (&osd.kind, &$state.osd_paint, opacity))
-            }),
-            switcher: $state.switcher.as_ref()
-                .filter(|_| !$state.lock.is_locked() && $state.overview.is_none())
-                .map(|switcher| (switcher, &$state.switcher_paint)),
+            osd,
+            switcher,
             drop_preview: if assist.is_none() && !$state.lock.is_locked() { $state.drop_preview_scene() } else { None },
             zoom: $state.zoom_scene_on(&$state.output),
             output: &$state.output,
@@ -446,6 +463,7 @@ impl State {
             scene.overview_exit = self.overview_exit.as_ref().filter(|_| shows_overview).map(|exit| (exit, &self.overview_paint));
             scene.lock = self.lock.is_locked().then_some(extra.lock_surface.as_ref());
             scene.zoom = self.zoom_scene_on(&extra.output);
+            (scene.switcher, scene.osd) = overlays!(self, &extra.output);
             render::send_occluded_frames(&scene, time);
         }
     }
@@ -1317,6 +1335,8 @@ impl State {
         let fullscreen = self.extra_outputs.get(index).and_then(|extra| self.fullscreen_window_on(&extra.output));
         let shows_overview = self.extra_outputs.get(index).is_some_and(|extra| self.shows_overview(&extra.output));
         let zoom = self.extra_outputs.get(index).and_then(|extra| self.zoom_scene_on(&extra.output));
+        let Some(output) = self.extra_outputs.get(index).map(|extra| extra.output.clone()) else { return };
+        let (switcher, osd) = overlays!(self, &output);
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         let scene = Scene {
             ssd_titlebars: Some(&self.ssd_titlebars),
@@ -1398,6 +1418,10 @@ impl State {
             .is_some_and(|extra| self.shows_overview(&extra.output));
         let zoom = self.extra_outputs.get(output_index - 1)
             .and_then(|extra| self.zoom_scene_on(&extra.output));
+        let Some(output) = self.extra_outputs.get(output_index - 1).map(|extra| extra.output.clone()) else {
+            return Err("unknown screencopy output index".into());
+        };
+        let (switcher, osd) = overlays!(self, &output);
         let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
             return Err("unknown screencopy output index".into());
         };

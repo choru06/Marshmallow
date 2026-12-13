@@ -794,9 +794,17 @@ impl State {
     }
 
     /// Replace any visible OSD with `kind`. The lock screen never shows one.
+    /// A new OSD appears on the output under the pointer; one that replaces
+    /// a visible OSD stays on that OSD's output instead of jumping.
     pub(crate) fn show_osd(&mut self, kind: crate::osd::OsdKind) {
         if self.lock.is_locked() { return; }
-        self.osd = Some(crate::osd::Osd::new(kind, std::time::Instant::now()));
+        let now = std::time::Instant::now();
+        let visible = self.osd.as_ref()
+            .is_some_and(|osd| osd.opacity(now, self.config.window_animation_ms > 0).is_some());
+        if !visible || self.osd_output.is_none() {
+            self.osd_output = Some(self.focused_output());
+        }
+        self.osd = Some(crate::osd::Osd::new(kind, now));
         self.needs_redraw = true;
     }
 
@@ -813,6 +821,7 @@ impl State {
         if self.lock.is_locked()
             || osd.opacity(std::time::Instant::now(), self.config.window_animation_ms > 0).is_none() {
             self.osd = None;
+            self.osd_output = None;
         }
         // The final frame removes the capsule; live frames animate the fade.
         self.needs_redraw = true;
@@ -1405,6 +1414,8 @@ impl State {
         self.switcher = crate::switcher::WindowSwitcher::open_from_entries(
             self.switcher_entries(), self.focus.is_some(), reverse,
         );
+        // The HUD opens on the output under the pointer and stays there.
+        self.switcher_output = self.switcher.is_some().then(|| self.focused_output());
         self.needs_redraw = true;
     }
 
@@ -2274,6 +2285,7 @@ impl State {
         if self.lock.is_locked() { self.update_focus(); }
         self.usable_area = self.usable_area();
         self.extra_usable_areas = self.extra_usable_areas();
+        self.rehome_overlays();
         self.refresh_toplevel_bounds();
         self.refit_windows();
         self.rescue_offscreen_windows();
