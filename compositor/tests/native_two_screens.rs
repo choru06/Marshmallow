@@ -1357,3 +1357,6 @@ fn native_two_screens_share_one_session() {
     drop(compositor);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[path = "native_two_screens/explicit_sync.rs"]
+mod explicit_sync;
