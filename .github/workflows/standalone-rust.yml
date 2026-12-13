@@ -50,6 +50,13 @@ jobs:
         run: |
           python3 -c 'from PySide6.QtWidgets import QApplication, QLabel'
           node --test tests/test_marshmallow_backend.js
+      - name: Auto-rotate helper turns the headless compositor's output
+        env:
+          MARSHMALLOW_COMPOSITOR_BIN: ${{ github.workspace }}/compositor/target/debug/marshmallow-compositor
+        run: |
+          # The package index was refreshed by the install step above.
+          sudo apt-get install --no-install-recommends -y wlr-randr dbus-daemon
+          cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --test auto_rotate_process headless_auto_rotate_turns_the_compositor_output -- --ignored --exact
   protocol:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
