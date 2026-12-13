@@ -69,6 +69,8 @@ mod vpn;
 mod wifi_portal;
 #[path = "wired.rs"]
 mod wired;
+#[path = "locale_time.rs"]
+mod locale_time;
 #[path = "desktop_apps.rs"]
 mod desktop_apps;
 #[path = "printers.rs"]

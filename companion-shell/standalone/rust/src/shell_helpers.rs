@@ -373,9 +373,11 @@ fn connectivity_check() -> Value {
 
 // ---- date and time -------------------------------------------------------------
 
-const TIMEDATE: &str = "org.freedesktop.timedate1";
-const TIMEDATE_PATH: &str = "/org/freedesktop/timedate1";
+pub(super) const TIMEDATE: &str = "org.freedesktop.timedate1";
+pub(super) const TIMEDATE_PATH: &str = "/org/freedesktop/timedate1";
 const TIME_CHOICE: Refusal = refusal("time-choice", "이 시간 설정을 사용할 수 없습니다.");
+/// Shared with bridge.py and `set-timezone`/`set-ntp`: one time write at a time.
+pub(super) const TIME_LOCK: &str = "marshmallow-time-settings.lock";
 const NO_TIME: Refusal = refusal("time-unavailable", "시간 설정을 확인하지 못했습니다. 시스템 서비스와 권한을 확인한 뒤 새로 고침하세요.");
 const NO_TIMEDATED: Refusal = refusal("time-missing",
     "이 시스템에는 날짜·시간 서비스(systemd-timedated)가 없어 여기서 바꿀 수 없습니다.");
@@ -383,7 +385,7 @@ const NO_TIMEDATED: Refusal = refusal("time-missing",
 const TIME_AUTH_LIMIT: Duration = Duration::from_secs(120);
 const TIME_READ_LIMIT: Duration = Duration::from_secs(4);
 
-fn valid_zone(zone: &str) -> bool {
+pub(super) fn valid_zone(zone: &str) -> bool {
     let first = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     zone.len() <= 128 && zone.split('/').count() <= 8 && zone.split('/').all(|part| {
         part.bytes().next().is_some_and(first) && part.bytes().all(|byte| first(byte) || b"+.-".contains(&byte))
@@ -924,6 +926,7 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["system-updates"] => system_updates::status(),
         ["wired-status"] => wired::status(),
         ["wired-ipv4", ref rest @ ..] => wired::set_ipv4(rest),
+        ["time-status" | "timezones" | "set-timezone" | "set-ntp" | "locale-status" | "set-system-locale", ..] => return locale_time::dispatch(&args),
         ["time-settings"] => time_settings(None),
         ["time-settings", kind, target, expected] => time_settings(Some((kind, target, expected))),
         ["recording", kind @ ("inspect" | "play"), path] => recording(kind, path),
