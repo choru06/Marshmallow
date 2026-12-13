@@ -482,6 +482,13 @@ test("diagnostics only renders known observation fields and never service identi
     assert.equal(night.length,20);
     assert.deepEqual(JSON.parse(JSON.stringify(night.slice(-2))),[{label:"야간 모드 · hyprsunset",value:"설치됨"},{label:"야간 모드 · gammastep",value:"없음"}]);
     assert.equal(context.diagnosticRows({...v,tools:{...v.tools,wlsunset:"yes"}}),null);
+    const privacy={microphone:"pipewire",camera:"unavailable",screen:"pipewire",undetected:["direct-camera","screencopy"]};
+    const watched=context.diagnosticRows({...v,privacyIndicators:privacy});
+    assert.equal(watched.length,22);
+    assert.deepEqual(JSON.parse(JSON.stringify(watched.slice(-4).map(row=>row.value))),
+        ["PipeWire로 확인","확인할 수 없음","PipeWire로 확인","PipeWire를 거치지 않는 카메라·화면 캡처"]);
+    for (const bad of [null,"pipewire",{...privacy,camera:"maybe"},{...privacy,screen:{toString:null}},{...privacy,microphone:"__proto__"}])
+        assert.equal(context.diagnosticRows({...v,privacyIndicators:bad}),null);
 });
 
 

@@ -423,7 +423,8 @@ DockState {
     onMediaProgressWantedChanged: followMediaProgress()
     onShellMediaChanged: followMediaProgress()
     property var privacyState: null
-    readonly property bool audioInputActive: !!privacyState && privacyState.active === true
+    // Microphone, camera and screen sharing in use (MediaPrivacyState), shown by its own chip.
+    property var mediaPrivacy: null
     property var sharedVolume: null
     Loader { id: volumeState; active: scene.sharedVolume === null; source: Qt.resolvedUrl("VolumeState.qml") }
     readonly property var audioState: sharedVolume || volumeState.item
@@ -2170,16 +2171,6 @@ DockState {
                     Layout.preferredWidth: 16
                     Layout.preferredHeight: 16
                 }
-                ShellGlyph {
-                    objectName: "audioInputIndicator"
-                    visible: scene.audioInputActive
-                    theme: scene.theme
-                    tone: scene.theme.berry
-                    source: Fluent.urlFor("audio-input-microphone")
-                    Layout.preferredWidth: 18
-                    Layout.preferredHeight: 18
-                    Accessible.ignored: true
-                }
                 // Only while muted: why there is no sound, without opening Controls.
                 ShellGlyph {
                     visible: scene.soundMuted
@@ -2235,7 +2226,6 @@ DockState {
             Accessible.name: "제어 센터 열기, " + text
                 + (bellSegment.visible ? (scene.unreadNoteCount > 0 ? ", 새 알림 " + scene.unreadNoteCount + "개" : ", 새 알림 없음") : "")
                 + (scene.recordingTool && scene.recordingTool.busy ? ", " + scene.recordingTool.statusLabel : "")
-                + (scene.audioInputActive ? ", 오디오 입력 연결 중" : "")
                 + (scene.soundMuted ? ", 음소거" : "")
                 + (batterySegment.visible ? ", " + scene.batteryState.detailSummary : "")
             focusPolicy: Qt.StrongFocus
@@ -2334,6 +2324,14 @@ DockState {
         }
     }
 
+    // In-use chip just left of the status chip (PrivacyIndicator.qml).
+    PrivacyIndicatorWindow {
+        targetScreen: scene.targetScreen
+        theme: scene.theme
+        privacy: scene.mediaPrivacy
+        rightInset: top.width - statusBody.x + 8
+        pillY: statusBody.y
+    }
     DockScene { id: dock; scene: host }
 
     PanelWindow {

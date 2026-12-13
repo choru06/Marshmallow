@@ -86,6 +86,12 @@ ShellRoot {
     }
     // One optional PipeWire capture observer for both session types and all outputs.
     Loader { id: audioPrivacy; source: Quickshell.shellPath("AudioPrivacyState.qml") }
+    // Microphone, camera and screen sharing in use, for every output's top-bar chip.
+    MediaPrivacyState {
+        id: mediaPrivacy
+        audio: audioPrivacy.item
+        allowed: !["pending","secure"].includes(lockRouter.lockState)
+    }
     SessionExtras {
         id: sharedSessionExtras
         recordingAllowed: Standalone.clipboardSessionAllowed(root.standaloneMode,
@@ -595,6 +601,7 @@ ShellRoot {
             sharedBattery: powerSource
             sharedVolume: volumeChoice.item
             privacyState: audioPrivacy.item
+            mediaPrivacy: mediaPrivacy
             sheetOwner: openSheet
             standaloneMode: root.standaloneMode
             taskMonitor: root.taskMonitor

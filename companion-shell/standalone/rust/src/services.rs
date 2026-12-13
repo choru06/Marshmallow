@@ -59,6 +59,8 @@ mod wifi_nearby;
 mod desktop_apps;
 #[path = "session_diagnostics.rs"]
 mod session_diagnostics;
+#[path = "media_privacy.rs"]
+mod media_privacy;
 const LOGIN: &str = "org.freedesktop.login1";
 const LOGIN_PATH: &str = "/org/freedesktop/login1";
 const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";

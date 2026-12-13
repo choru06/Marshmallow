@@ -2,7 +2,7 @@
 //! `--helper diagnostics`: what can be observed of this session, matching
 //! session_diagnostics.py. Read only: no service is started, and no path, bus
 //! name or input context is reported.
-use super::{session_actions::control, shell_helpers::{refusal, which, Reply}};
+use super::{media_privacy, session_actions::control, shell_helpers::{refusal, which, Reply}};
 use crate::auto_lock::managed_status;
 use futures_util::future::join_all;
 use serde_json::{json, Map, Value};
@@ -166,14 +166,14 @@ fn report(found: Vec<(Owner, &'static str, Value)>) -> Value {
     };
     let (runtime, display) = (PathBuf::from(var("XDG_RUNTIME_DIR")), var("WAYLAND_DISPLAY"));
     let tools: Map<String, Value> = ["fcitx5", "fcitx5-remote", "pipewire", "wireplumber", "grim", "slurp", "swaylock", "spectacle",
-        "hyprsunset", "gammastep", "wlsunset"].into_iter().map(|name| (name.into(), which(name).is_some().into())).collect();
+        "hyprsunset", "gammastep", "wlsunset", "pw-dump"].into_iter().map(|name| (name.into(), which(name).is_some().into())).collect();
     let modules: Map<String, Value> = ["GTK_IM_MODULE", "QT_IM_MODULE", "XMODIFIERS"].into_iter()
         .map(|name| (name.into(), input_module(&var(name)).into())).collect();
     let (control_runtime, endpoint) = control();
     json!({"schema": 1, "backend": backend, "waylandSocket": !display.is_empty() && socket(&runtime.join(&display)),
         "pipewireSocket": socket(&runtime.join("pipewire-0")), "ownership": ownership, "services": states,
         "managedSession": managed_status(&control_runtime, &endpoint), "portalVersions": portals, "tools": tools,
-        "imeEnvironment": modules, "inputMethods": methods,
+        "imeEnvironment": modules, "inputMethods": methods, "privacyIndicators": media_privacy::detection(),
         "note": "Read-only observations; running interfaces do not prove capture, lock or IME functionality."})
 }
 
@@ -207,5 +207,7 @@ mod tests {
         for name in OWNED { assert_eq!(value["ownership"][name], "unknown"); }
         for name in PORTALS { assert_eq!(value["portalVersions"][name], Value::Null); }
         assert_eq!(value["inputMethods"], Value::Null);
+        assert_eq!(value["privacyIndicators"]["microphone"], "pipewire");
+        assert_eq!(value["privacyIndicators"]["undetected"], json!(["direct-camera", "screencopy"]));
     }
 }

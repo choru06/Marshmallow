@@ -270,6 +270,10 @@ class SessionDiagnosticsTests(unittest.TestCase):
                 self.assertEqual(value["imeEnvironment"], {"GTK_IM_MODULE":"other", "QT_IM_MODULE":"fcitx", "XMODIFIERS":"fcitx"})
                 self.assertNotIn(folder, str(value))
                 self.assertNotIn("private-setting", str(value))
+                self.assertEqual(value["privacyIndicators"]["microphone"], "pipewire")
+                self.assertEqual(value["privacyIndicators"]["camera"],
+                                 "pipewire" if value["tools"]["pw-dump"] else "unavailable")
+                self.assertEqual(value["privacyIndicators"]["undetected"], ["direct-camera", "screencopy"])
 
 
 class ManagedOverlapTests(unittest.TestCase):
