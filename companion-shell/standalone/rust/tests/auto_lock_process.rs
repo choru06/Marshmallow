@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Exercise the daemon with a private PATH, supervisor and logind. No real
 //! Wayland display, system bus, lock or power command is used.
+#[path = "../src/test_support.rs"]
+mod support;
+
 use serde_json::{json, Value};
 use std::{
     env, ffi::OsStr, fs,
@@ -23,8 +26,7 @@ impl Session {
 
     fn tool(&self, name: &str, body: &str) {
         let path = self.0.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        support::write_script(&path, &format!("#!/bin/sh\n{body}\n"));
     }
 
     fn daemon(&self, args: &[&str]) -> Command {

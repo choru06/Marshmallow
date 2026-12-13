@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! The real `--capture` process: a disposable capture tool, then a real SIGTERM.
+#[path = "../src/test_support.rs"]
+mod support;
+
 use serde_json::Value;
 use std::{env, fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::{Command, Stdio},
           thread, time::{Duration, Instant}};
@@ -12,8 +15,7 @@ impl Drop for TestDir {
 }
 
 fn script(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    support::write_script(path, &format!("#!/bin/sh\n{body}"));
 }
 
 fn setup(name: &str) -> (TestDir, PathBuf, PathBuf, String) {

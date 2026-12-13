@@ -15,6 +15,8 @@ mod shell_bus;
 mod audio_spectrum;
 mod window_actions;
 mod record_output;
+#[cfg(test)]
+mod test_support;
 
 use marshmallow_daemon::{detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend, labwc::LabwcBackend, marshmallow::MarshmallowBackend, ext_toplevel::ExtToplevelBackend};
 use serde_json::Value;
