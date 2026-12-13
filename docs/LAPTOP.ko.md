@@ -180,3 +180,19 @@ sudo install -Dm644 companion-shell/standalone/marshmallow-laptop.desktop /usr/s
 python3 -B laptop.py status
 python3 -B laptop.py remove
 ```
+
+## 6. 개인 파일 예약 백업 (선택)
+
+외장 디스크 등에 문서·사진 폴더를 매일 또는 매주 스냅샷으로 보관하려면 배포 폴더에서
+일반 사용자로 아래처럼 설정합니다. 디스크가 분리되어 있으면 백업하지 않고 "대상 연결 누락"으로
+기록하며, 복원은 항상 다른 폴더로만 하고 원본과의 차이를 JSON으로 보여 줍니다.
+`install-timer`는 유닛 파일만 쓰므로 출력에 나온 systemctl 명령은 직접 실행하세요.
+자세한 동작과 제한은 [독립 세션 문서](STANDALONE.ko.md#개인-파일-예약-백업과-다른-위치-복원-60번)를 참고하세요.
+
+```sh
+python3 -B companion-shell/standalone/file_backup.py configure --source "$HOME/Documents" \
+    --target "/run/media/$USER/BACKUP" --schedule weekly --keep 8
+python3 -B companion-shell/standalone/file_backup.py run
+python3 -B companion-shell/standalone/file_backup.py status
+python3 -B companion-shell/standalone/file_backup.py install-timer
+```

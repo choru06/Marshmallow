@@ -99,6 +99,7 @@ jobs:
           python3 -B tests/test_settings_snapshots.py
           python3 -B tests/test_snapshot_capacity.py
           python3 -B tests/test_snapshot_ui_model.py
+          python3 -B tests/test_file_backup.py
           python3 -B tests/test_shared_launcher.py
           sh -n companion-shell/standalone/gesture.sh
           sh -n companion-shell/standalone/start.sh

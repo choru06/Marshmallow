@@ -148,7 +148,7 @@
 | 57 | P1 | USB와 암호화 볼륨 | 부분 · [UDisks2](../companion-shell/standalone/rust/src/storage.rs)로 마운트·열기·해제. 암호 해제와 장치 전원 차단은 별도 | 쓰는 중 분리 경고, 인증 취소, 안전 제거 가능 여부 표시. 재연결 후 복사본 일치 |
 | 58 | P1 | 공간 부족·디스크 상태 | 부분 · [사용량 분석](../apps/native/disk_scan.py) 구현. 물리 디스크 상태와 파티션 관리 UI 미확인 | 부족한 공간과 부분 집계를 구분. 정리 전 대상·예상 용량 표시, 장치 진단 도구 연결 |
 | 59 | P1 | 미리보기·압축·기본 뷰어 | 조건부 · [파일 미리보기](../apps/native/files_preview.py), [압축](../apps/native/archive_host.py), [사진·PDF·미디어](../apps/native/app_catalog.py) 존재 | 한글 경로·큰 파일·손상된 문서·지원하지 않는 형식에서 오류와 다른 앱 선택 제공 |
-| 60 | P1 | 개인 파일 자동 백업·복원 | 부분 · [설정 스냅샷](../companion-shell/standalone/settings_snapshots.py)과 [메모 백업](../apps/native/notes_backup.py) 존재. 공통 예약 백업 미확인 | 폴더·대상·주기를 선택하고 연결 누락을 알림. 이전 버전을 다른 위치에 복원해 내용 비교 |
+| 60 | P1 | 개인 파일 자동 백업·복원 | 부분 · [개인 파일 백업 CLI](../companion-shell/standalone/file_backup.py) 구현: 폴더·대상·주기(daily/weekly/수동)·보관 개수 설정, 대상 연결 누락 기록(종료 코드 75·status alert), 임시 이름→rename 스냅샷과 하드링크 절약, 다른 위치 복원 후 추가/삭제/변경 JSON, systemd --user 타이머 유닛 파일 생성([문서](STANDALONE.ko.md#개인-파일-예약-백업과-다른-위치-복원-60번)). [설정 스냅샷](../companion-shell/standalone/settings_snapshots.py)·[메모 백업](../apps/native/notes_backup.py) 유지. 셸 설정 화면·누락 알림 연결은 남음, 실기기 외장 디스크·타이머 미확인 | 폴더·대상·주기를 선택하고 연결 누락을 알림. 이전 버전을 다른 위치에 복원해 내용 비교 |
 | 61 | P2 | 파일 보내기·공유 | 공백 · [공유 메뉴 계획 OS-21](MODERN-OS-FOUNDATION.ko.md). 범용 전송 대상 선택 미확인 | 파일 형식에 맞는 앱과 승인된 기기를 표시하고 전송 전 대상 확인·취소 지원 |
 
 ### 인증·개인정보·화면 공유
