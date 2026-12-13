@@ -133,6 +133,33 @@ class PureLogicTests(unittest.TestCase):
         self.assertIn("갑자기 끝났어요", body)
         self.assertIsNone(guard.notice(None, None, None))
 
+    def test_laptop_rollback_hint(self):
+        hint = "TTY에서 laptop.py rollback"
+        failure = {"mode": "normal", "kind": "early", "status": "exit 1", "seconds": 1.0,
+                   "at": 1_800_000_000.0, "log": None}
+        self.assertIn(hint, guard.notice(None, None, failure, hint)[1])
+        self.assertIn(hint, guard.notice(None, "repeated", None, hint)[1])
+        self.assertIn(hint, guard.notice(dict(failure, kind="both", mode="safe"), None, None, hint)[1])
+        self.assertNotIn(hint, guard.notice(None, "requested", None, hint)[1])
+        self.assertNotIn(hint, guard.notice(dict(failure, kind="crash"), None, None, hint)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp) / "marshmallow-laptop/marshmallow-standalone"
+            module = base / "0.1.0/companion-shell/standalone/compositor_start_guard.py"
+            module.parent.mkdir(parents=True)
+            module.touch()
+            (base / "0.1.0/laptop.py").touch()
+            # Only a laptop install that kept an update checkpoint offers the command.
+            self.assertIsNone(guard.laptop_rollback_hint(module))
+            (base / ".0.1.0.rollback-checkpoint").mkdir()
+            line = guard.laptop_rollback_hint(module)
+            self.assertIn(str(base / "0.1.0/laptop.py") + " rollback", line)
+            self.assertIn("TTY", line)
+            other = Path(temp) / "other/marshmallow-standalone/0.1.0/companion-shell/standalone/guard.py"
+            other.parent.mkdir(parents=True)
+            (other.parents[2] / "laptop.py").touch()
+            (other.parents[3] / ".0.1.0.rollback-checkpoint").mkdir()
+            self.assertIsNone(guard.laptop_rollback_hint(other))
+
     def test_notice_waits_for_the_shell_notification_service(self):
         calls = []
         replies = iter(["b false", "b true", ""])

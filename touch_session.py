@@ -22,7 +22,7 @@ import time
 import uuid
 
 sys.dont_write_bytecode = True
-from manage import (boot_id, fingerprint, flush_to_disk, identity, move_new, same_boot, same_identity,
+from manage import (boot_id, exchange, fingerprint, flush_to_disk, identity, move_new, same_boot, same_identity,
                     sync_directory, valid_fingerprint, valid_identity, write_synced, xdg_home)
 
 SOURCE = Path(__file__).resolve().parent
@@ -1127,6 +1127,8 @@ def run():
     parser.add_argument("--discard-damaged-journal", action="store_true",
                         help="recover --apply 전용: 비어 있거나 손상된 복구 기록을 옆에 보관하고 임시 폴더는 남김")
     parser.add_argument("--rollback-token", help="rollback 미리보기의 검증 토큰")
+    parser.add_argument("--replace-checkpoint", action="store_true",
+                        help="checkpoint 전용: 검증된 기존 체크포인트를 새 체크포인트 검증 후 원자적으로 교체")
     # The installed standalone tool belongs to its bundle even if the caller
     # inherited XDG_DATA_HOME from another login. An explicit root still wins.
     installed_standalone = SOURCE.name == VERSION and SOURCE.parent.name == STANDALONE_PRODUCT
@@ -1152,6 +1154,8 @@ def run():
         parser.error("--rollback-token은 rollback --apply 전용입니다.")
     if args.action == "rollback" and args.apply and not args.rollback_token:
         parser.error("rollback --apply에는 미리보기의 --rollback-token이 필요합니다.")
+    if args.replace_checkpoint and args.action != "checkpoint":
+        parser.error("--replace-checkpoint는 checkpoint 전용입니다.")
     if args.action == "status" and args.apply:
         parser.error("status는 읽기 전용입니다. --apply 없이 실행하세요.")
     if args.details and args.action not in ("status", "update"):
@@ -1202,7 +1206,8 @@ def run():
             if args.action == "recovery-status":
                 result = touch_rollback.diagnose(api, layout)
             elif args.action == "checkpoint":
-                result = touch_rollback.checkpoint(api, layout, apply=args.apply)
+                result = touch_rollback.checkpoint(api, layout, apply=args.apply,
+                                                   replace=args.replace_checkpoint)
             else:
                 result = touch_rollback.rollback(api, layout, apply=args.apply, token=args.rollback_token)
             print(json.dumps(result, ensure_ascii=False))

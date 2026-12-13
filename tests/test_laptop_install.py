@@ -149,6 +149,109 @@ class LaptopInstallation(unittest.TestCase):
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
+    def laptop_main(self, *args, script=ROOT / "laptop.py", success=True, **env):
+        result = subprocess.run([sys.executable, "-B", str(script), *args], cwd=self.home,
+                                env={**self.env, **env}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def checkpoint_before_update(self, *, success=True, **env):
+        # The step laptop.py update runs after validation and before replacing the bundle.
+        result = subprocess.run([sys.executable, "-B", "-c", "import laptop; laptop.checkpoint_before_update()"],
+                                cwd=ROOT, env={**self.env, **env}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def laptop_paths(self):
+        base = self.home / ".local/share/marshmallow-laptop" / ts.STANDALONE_PRODUCT
+        return base, base / ts.VERSION, base / ("." + ts.VERSION + ".rollback-checkpoint")
+
+    def binaries(self, value):
+        for name in ("marshmallow-compositor", "marshmallow-daemon"):
+            self.script(name, value)
+
+    def test_update_checkpoint_follows_each_update_and_rolls_back_from_a_console(self):
+        base, bundle, saved = self.laptop_paths()
+        compositor = "companion-shell/bin/marshmallow-compositor"
+        self.assertIn("이전 설치본이 없어", self.checkpoint_before_update())
+        self.assertFalse(saved.exists())
+        self.assertIn("복원 지점이 없습니다", self.laptop_main("rollback", success=False))
+        self.laptop_manage("install")
+        self.assertIn("복원 지점에 보관", self.checkpoint_before_update())
+        self.binaries("second")
+        self.laptop_manage("update")
+        # Each update replaces the checkpoint with the bundle it is about to replace.
+        self.assertIn("복원 지점에 보관", self.checkpoint_before_update())
+        self.assertIn("echo second", (saved / "bundle" / compositor).read_text())
+        self.assertIn("그대로 둡니다", self.checkpoint_before_update())
+        self.binaries("third")
+        self.laptop_manage("update")
+        self.assertEqual(list(base.glob(".rollback-stage-*")), [])
+        preview = self.laptop_main("rollback", "--details")
+        self.assertIn(compositor, preview)
+        self.assertIn("미리보기", preview)
+        token = next(line.split()[-1] for line in preview.splitlines() if line.startswith("확인 토큰 "))
+        self.assertIn("echo third", (bundle / compositor).read_text())
+        self.assertIn("--rollback-token", self.laptop_main("rollback", "--apply", success=False))
+        self.laptop_main("rollback", "--rollback-token", "0" * 64, "--apply", success=False)
+        self.assertIn("echo third", (bundle / compositor).read_text())
+        # Without the distribution folder: the installed laptop.py runs the checkpoint's own tools.
+        restored = self.laptop_main("rollback", "--rollback-token", token, "--apply", script=bundle / "laptop.py")
+        self.assertIn("이전 복구 도구", restored)
+        self.assertIn("되돌렸습니다", restored)
+        self.assertIn("echo second", (bundle / compositor).read_text())
+        self.assertTrue((saved / "manifest.json").is_file())
+        self.assertIn("되돌릴 내용이 없습니다", self.laptop_main("rollback", script=bundle / "laptop.py"))
+        self.assertIn("계산기", self.laptop_manage("status"))
+
+    def test_update_keeps_a_good_checkpoint_when_the_install_or_checkpoint_cannot_be_verified(self):
+        base, bundle, saved = self.laptop_paths()
+        self.laptop_manage("install")
+        self.checkpoint_before_update()
+        original = (bundle / "laptop.py").read_bytes()
+        (bundle / "laptop.py").write_bytes(original + b"# personal edit\n")
+        output = self.checkpoint_before_update(success=False)
+        self.assertIn("--no-checkpoint", output)
+        self.assertIn("업데이트하지 않았습니다", output)
+        self.assertEqual((saved / "bundle/laptop.py").read_bytes(), original)
+        (bundle / "laptop.py").write_bytes(original)
+        self.binaries("second")
+        self.laptop_manage("update")
+        (saved / "bundle/laptop.py").write_bytes(b"changed")
+        output = self.checkpoint_before_update(success=False)
+        self.assertIn("교체하지 않고", output)
+        self.assertEqual((saved / "bundle/laptop.py").read_bytes(), b"changed")
+        self.assertEqual(list(base.glob(".rollback-stage-*")), [])
+
+    def test_update_takes_a_settings_snapshot_with_the_existing_tool(self):
+        runtime = self.home / "run"
+        runtime.mkdir(mode=0o700)
+        settings = self.home / "config/marshmallow-touch.json"
+        settings.parent.mkdir(parents=True)
+        settings.parent.chmod(0o755)  # The snapshot tool refuses shared-writable settings.
+        settings.write_text('{"schemaVersion": 5, "flavour": "Mint"}\n')
+        settings.chmod(0o644)
+        self.laptop_manage("install")
+        output = self.checkpoint_before_update(XDG_RUNTIME_DIR=str(runtime))
+        self.assertIn("셸 설정 스냅샷 snap-", output)
+        self.assertIn("preview", output)
+        snapshot, = (self.home / "config/marshmallow-settings-snapshots").iterdir()
+        self.assertEqual(snapshot.read_bytes(), settings.read_bytes())
+        # A snapshot is best effort; the bundle checkpoint already succeeded.
+        self.assertIn("[확인 필요]", self.checkpoint_before_update(XDG_RUNTIME_DIR=""))
+
+    def test_rollback_arguments(self):
+        import laptop
+        with patch("os.geteuid", return_value=1000), patch("sys.stderr", new_callable=io.StringIO):
+            for args in (["rollback", "--apply"], ["rollback", "--rollback-token", "0" * 64],
+                         ["rollback", "--details", "--apply", "--rollback-token", "0" * 64]):
+                with self.subTest(args=args), self.assertRaises(SystemExit):
+                    laptop.main(args)
+        parser = subprocess.run([sys.executable, "-B", str(ROOT / "touch_session.py"), "update", "--standalone",
+                                 "--replace-checkpoint"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(parser.returncode, 2)
+        self.assertIn("checkpoint 전용", parser.stderr)
+
     def test_menu_keeps_venv_python_as_one_argument(self):
         layout = ts.Layout(self.home / "data", self.home / "config", standalone=True)
         layout.session_bin_dir = self.bins

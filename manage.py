@@ -181,6 +181,18 @@ def move_new(src, dst):
         raise OSError(err, os.strerror(err), dst)
 
 
+def exchange(first, second):
+    # RENAME_EXCHANGE swaps two existing paths in one step, so each name
+    # always holds one complete directory, even across a crash.
+    try:
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+    except AttributeError as error:
+        raise OSError(errno.ENOSYS, "이 환경은 안전한 renameat2를 지원하지 않습니다.") from error
+    if rename(-100, os.fsencode(first), -100, os.fsencode(second), 2):
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), second)
+
+
 def load_receipt(root):
     path = root / RECEIPT
     if path.is_symlink() or (path.exists() and not path.is_file()):
