@@ -2,6 +2,8 @@
 """Recording lifecycle contracts with no live display or microphone access."""
 import os
 from pathlib import Path
+import shutil
+import socket
 import subprocess
 import stat
 import sys
@@ -71,7 +73,7 @@ class RecordingTests(unittest.TestCase):
             popen.assert_called_once()
             self.assertEqual(popen.call_args.kwargs['pass_fds'], (5, 7))
             proc.send_signal.assert_called_once_with(record.signal.SIGINT)
-            verify.assert_called_once_with('probe', 7)
+            verify.assert_called_once_with('probe', 7, audio=False)
         proc.reset_mock()
         proc.poll.return_value = 0
         with patch.object(record.subprocess, 'Popen', return_value=proc), \
@@ -199,7 +201,7 @@ class RecordingTests(unittest.TestCase):
                                         lambda: True, progress=progress)
                 self.assertEqual([c.args[0] for c in progress.call_args_list], ['recording', 'stopping'])
                 self.assertEqual(progress.call_args.kwargs, {'reason': expected})
-                verify.assert_called_once_with('probe', 7)
+                verify.assert_called_once_with('probe', 7, audio=False)
 
     def test_suspend_counts_toward_recording_deadline(self):
         proc = Mock()
@@ -215,7 +217,7 @@ class RecordingTests(unittest.TestCase):
             record.encode_video('gst', 'probe', 42, 5, 7, lambda: False, lambda: True, progress=progress)
         self.assertEqual(progress.call_args.kwargs, {'reason': 'time-limit'})
         proc.send_signal.assert_called_once_with(record.signal.SIGINT)
-        verify.assert_called_once_with('probe', 7)
+        verify.assert_called_once_with('probe', 7, audio=False)
 
     def test_unavailable_clock_never_starts_encoder(self):
         with patch.object(record.subprocess, 'Popen') as popen, \
@@ -400,9 +402,9 @@ class RecordingAdmissionTests(unittest.TestCase):
                 children = []
                 original_pipeline, original_spawn = record.pipeline, subprocess.Popen
 
-                def prepare(*args):
+                def prepare(*args, **kwargs):
                     nonlocal write, stopped
-                    argv = original_pipeline(*args)
+                    argv = original_pipeline(*args, **kwargs)
                     if revoke:
                         os.close(write)
                         write = None
@@ -636,6 +638,430 @@ class RecordingRetirementTests(unittest.TestCase):
                         os.close(read)
                     except OSError:
                         pass
+
+
+
+def webm_bytes(payload=b'cluster', *, finalized=True):
+    """Minimal EBML header plus a Segment with known or "unknown" size."""
+    header = b'\x1a\x45\xdf\xa3' + bytes([0x80 | 4]) + b'webm'
+    size = (b'\x01' + len(payload).to_bytes(7, 'big')) if finalized else b'\x01' + b'\xff' * 7
+    return header + b'\x18\x53\x80\x67' + size + payload
+
+
+FAKE_ENCODER = r"""
+import os, signal, sys, time
+fd, live, final, mode = int(sys.argv[1]), bytes.fromhex(sys.argv[2]), bytes.fromhex(sys.argv[3]), sys.argv[4]
+def finish(*_):
+    if mode == 'finalize':
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, final, 0)
+    sys.exit(0)
+signal.signal(signal.SIGINT, signal.SIG_IGN if mode == 'ignore' else finish)
+os.pwrite(fd, live, 0)
+while True:
+    time.sleep(0.02)
+"""
+
+
+class RecordingOptionTests(unittest.TestCase):
+    def test_defaults_keep_single_monitor_without_audio(self):
+        self.assertEqual(record.parse_options([]), {'shell': False, 'plan': False, 'json': False, 'audio': 'none',
+                                                    'multiple': False, 'types': 1})
+        self.assertEqual(record.parse_options(['--shell'])['audio'], 'none')
+
+    def test_explicit_audio_sources_and_selection(self):
+        options = record.parse_options(['--audio', 'both', '--multiple', '--types', 'monitor,window'])
+        self.assertEqual((options['audio'], options['multiple'], options['types']), ('both', True, 3))
+        self.assertEqual(record.parse_options(['--types', 'window'])['types'], 2)
+        self.assertTrue(record.parse_options(['--plan', '--json'])['json'])
+
+    def test_rejects_ambiguous_or_unknown_options(self):
+        for argv in (['--json'], ['--plan', '--audio', 'mic'], ['--shell', '--plan'], ['--audio'],
+                     ['--audio', 'loud'], ['--types', 'virtual'], ['--types', 'monitor,monitor'],
+                     ['--types', ''], ['--multiple', '--multiple'], ['--audio', 'mic', '--audio', 'none'],
+                     ['extra']):
+            with self.subTest(argv=argv), self.assertRaises(ValueError):
+                record.parse_options(argv)
+
+
+class RecordingStreamTests(unittest.TestCase):
+    def test_multiple_streams_only_when_allowed(self):
+        response = (0, {'streams': [(42, {'size': (1920, 1080)}), (43, {'size': (800, 600)})]})
+        self.assertEqual(record.stream_list(response, 4), [(42, (1920, 1080)), (43, (800, 600))])
+        with self.assertRaises(ValueError):
+            record.stream_list(response)
+        with self.assertRaises(ValueError):
+            record.stream_node(response)
+        with self.assertRaises(ValueError):
+            record.stream_list((0, {'streams': [(42, {}), (42, {})]}), 4)
+        with self.assertRaises(ValueError):
+            record.stream_list((0, {'streams': [(n, {}) for n in range(1, 6)]}), record.MAX_STREAMS)
+
+    def test_invalid_sizes_are_unknown_not_trusted(self):
+        for size in (None, (0, 10), (10,), (True, 10), (10, record.MAX_DIMENSION + 1), '1920x1080'):
+            with self.subTest(size=size):
+                self.assertEqual(record.stream_list((0, {'streams': [(7, {'size': size})]})), [(7, None)])
+
+    def test_canvas_places_streams_side_by_side(self):
+        self.assertEqual(record.canvas_layout([(42, (1920, 1080)), (43, (800, 600))]),
+                         ((42, 0, 1920, 1080), (43, 1920, 800, 600)))
+        with self.assertRaises(ValueError):
+            record.canvas_layout([(42, (1920, 1080)), (43, None)])
+        with self.assertRaises(ValueError):
+            record.canvas_layout([(42, (10000, 100)), (43, (10000, 100))])
+
+    def test_video_bitrate_scales_with_resolution_within_bounds(self):
+        self.assertEqual(record.video_bitrate([(1920, 1080)]), 3110400)
+        self.assertEqual(record.video_bitrate([(320, 200)]), record.MIN_VIDEO_BITRATE)
+        self.assertEqual(record.video_bitrate([(3840, 2160), (3840, 2160)]), record.MAX_VIDEO_BITRATE)
+        self.assertEqual(record.video_bitrate([None]), record.FALLBACK_VIDEO_BITRATE)
+
+    def test_window_or_multiple_selection_uses_fixed_canvas(self):
+        for types, multiple, streams, canvas in (
+                (1, False, [(42, {'size': (1920, 1080)})], False),
+                (2, False, [(42, {'size': (640, 480)})], True),
+                (2, False, [(42, {})], False),
+                (1, True, [(42, {'size': (1920, 1080)}), (43, {'size': (1280, 1024)})], True)):
+            with self.subTest(types=types, multiple=multiple, streams=len(streams)):
+                connection, gio, glib = Mock(), Mock(), Mock()
+                glib.Error = OSError
+                glib.Variant.side_effect = lambda signature, value: value
+                glib.MainContext.default.return_value.pending.return_value = False
+                connection.is_closed.return_value = False
+                remote, write_end = os.pipe()
+                self.addCleanup(os.close, write_end)
+                descriptors = Mock()
+                descriptors.get_length.return_value = 1
+                descriptors.get.return_value = remote
+                value = Mock()
+                value.unpack.return_value = (0,)
+                connection.call_with_unix_fd_list_sync.return_value = (value, descriptors)
+                selected = []
+
+                def request(_conn, _gio, _glib, interface, minimum, method, signature,
+                            prefix, options, parser, cancelled, *, pinned):
+                    if method == 'CreateSession':
+                        return {'session_handle': record.DESKTOP + '/session/1_42/' + options['session_handle_token']}
+                    if method == 'SelectSources':
+                        selected.append(options)
+                        return {}
+                    return parser((0, {'streams': streams}))
+
+                encoded = []
+                with patch.object(record, 'probe_interface', return_value=(':1.7', ':1.42')), \
+                        patch.object(record, 'dbus_call', return_value=Mock(return_value=(3,))), \
+                        patch.object(record, 'request_portal', side_effect=request), \
+                        patch.object(record, 'encode_video', side_effect=lambda *a, **k: encoded.append((a, k))), \
+                        patch.object(record, 'save_video', side_effect=lambda folder, encode, **_: encode(9)):
+                    record.record_session(connection, gio, glib, 'gst', 'probe', lambda: False,
+                                          audio=('mic.source',), types=types, multiple=multiple)
+                self.assertEqual(selected, [{'types': types, 'multiple': multiple}])
+                node = encoded[0][0][2]
+                self.assertEqual(isinstance(node, tuple), canvas)
+                self.assertEqual(encoded[0][1]['audio'], ('mic.source',))
+                self.assertIs(encoded[0][1]['space'], record._fd_free_bytes)
+
+    def test_unsupported_source_type_fails_before_selection(self):
+        connection, gio, glib = Mock(), Mock(), Mock()
+        glib.Error = OSError
+        glib.Variant.side_effect = lambda signature, value: value
+        glib.MainContext.default.return_value.pending.return_value = False
+        connection.is_closed.return_value = False
+        methods = []
+
+        def request(_conn, _gio, _glib, interface, minimum, method, signature,
+                    prefix, options, parser, cancelled, *, pinned):
+            methods.append(method)
+            return {'session_handle': record.DESKTOP + '/session/1_42/' + options['session_handle_token']}
+
+        call = Mock(return_value=(1,))
+        with patch.object(record, 'probe_interface', return_value=(':1.7', ':1.42')), \
+                patch.object(record, 'dbus_call', return_value=call), \
+                patch.object(record, 'request_portal', side_effect=request):
+            with self.assertRaises(record.SourceTypeUnsupported):
+                record.record_session(connection, gio, glib, 'gst', 'probe', lambda: False, types=3)
+        self.assertEqual(methods, ['CreateSession'])
+        self.assertEqual(call.call_args.args[2:4], (record.SESSION, 'Close'))
+
+
+class RecordingPipelineTests(unittest.TestCase):
+    def test_default_pipeline_stays_silent_with_explicit_bitrate(self):
+        args = record.pipeline('gst', 42, 5, 7, bitrate=3110400)
+        self.assertIn('target-bitrate=3110400', args)
+        for element in ('pulsesrc', 'audiomixer', 'opusenc', 'autoaudiosrc', 'compositor'):
+            self.assertNotIn(element, args)
+        self.assertEqual(args[-2:], ['filesink', 'location=/proc/self/fd/7'])
+
+    def test_single_audio_source_feeds_muxer(self):
+        args = record.pipeline('gst', 42, 5, 7, audio=('alsa_input.pci-0000_00_1f.3.analog-stereo',))
+        self.assertIn('device=alsa_input.pci-0000_00_1f.3.analog-stereo', args)
+        self.assertEqual(args.count('pulsesrc'), 1)
+        self.assertIn('opusenc', args)
+        self.assertIn('mux.', args)
+        self.assertIn('webmmux', args)
+        self.assertNotIn('audiomixer', args)
+
+    def test_both_sources_mix_into_one_track(self):
+        args = record.pipeline('gst', 42, 5, 7, audio=('mic', 'alsa_output.usb-1.monitor'))
+        self.assertEqual(args.count('pulsesrc'), 2)
+        self.assertEqual(args.count('opusenc'), 1)
+        self.assertEqual(args.count('amix.'), 2)
+        self.assertIn('device=alsa_output.usb-1.monitor', args)
+
+    def test_device_names_cannot_inject_pipeline_syntax(self):
+        for device in ('mic ! filesink location=/tmp/x', 'a b', '', 'x"y', '!', 'dev,ice', '-flag'):
+            with self.subTest(device=device), self.assertRaises(ValueError):
+                record.pipeline('gst', 42, 5, 7, audio=(device,))
+        with self.assertRaises(ValueError):
+            record.pipeline('gst', 42, 5, 7, audio=('a', 'b', 'c'))
+
+    def test_canvas_pipeline_shares_portal_descriptor(self):
+        args = record.pipeline('gst', ((42, 0, 1920, 1080), (43, 1920, 800, 600)), 5, 7)
+        self.assertEqual(args[3], 'compositor')
+        self.assertIn('sink_1::xpos=1920', args)
+        self.assertIn('video/x-raw,width=2720,height=1080,framerate=30/1', args)
+        self.assertEqual(args.count('fd=5'), 2)
+        self.assertEqual([a for a in args if a.startswith('path=')], ['path=42', 'path=43'])
+        self.assertIn('canvas.sink_1', args)
+        with self.assertRaises(ValueError):
+            record.pipeline('gst', tuple((n, 0, 10, 10) for n in range(1, 6)), 5, 7)
+
+
+class RecordingAudioDiscoveryTests(unittest.TestCase):
+    SOURCE = """id 52, type PipeWire:Interface:Node
+    alsa.card = "0"
+  * media.class = "Audio/Source"
+  * node.description = "Built-in Audio Analog Stereo"
+  * node.name = "alsa_input.pci-0000_00_1f.3.analog-stereo"
+    object.serial = "52"
+"""
+    SINK = """id 48, type PipeWire:Interface:Node
+  * media.class = "Audio/Sink"
+  * node.description = "USB Speakers\x07"
+  * node.name = "alsa_output.usb-Speakers-00.analog-stereo"
+"""
+
+    def test_default_devices_map_to_capture_names(self):
+        self.assertEqual(record.audio_device(record.parse_inspect(self.SOURCE), 'mic'),
+                         {'device': 'alsa_input.pci-0000_00_1f.3.analog-stereo',
+                          'label': 'Built-in Audio Analog Stereo'})
+        self.assertEqual(record.audio_device(record.parse_inspect(self.SINK), 'system'),
+                         {'device': 'alsa_output.usb-Speakers-00.analog-stereo.monitor', 'label': 'USB Speakers'})
+        self.assertIsNone(record.audio_device(record.parse_inspect(self.SINK), 'mic'))
+        self.assertIsNone(record.audio_device(record.parse_inspect(self.SOURCE), 'system'))
+        self.assertIsNone(record.audio_device({'media.class': 'Audio/Source', 'node.name': 'bad name'}, 'mic'))
+        self.assertIsNone(record.audio_device({}, 'mic'))
+
+    def inventory(self, *, tools=('wpctl', 'gst-inspect-1.0'), missing=(), outputs=None, pulse=True):
+        outputs = {'@DEFAULT_AUDIO_SOURCE@': self.SOURCE, '@DEFAULT_AUDIO_SINK@': self.SINK} if outputs is None else outputs
+
+        def run(argv):
+            if argv[1] == '--exists':
+                return None if argv[2] in missing else ''
+            return outputs.get(argv[2])
+
+        with tempfile.TemporaryDirectory() as runtime:
+            environ = {'XDG_RUNTIME_DIR': runtime}
+            if pulse:
+                (Path(runtime) / 'pulse').mkdir()
+                server = socket.socket(socket.AF_UNIX)
+                self.addCleanup(server.close)
+                server.bind(str(Path(runtime) / 'pulse' / 'native'))
+            return record.audio_inventory(lambda name: f'/usr/bin/{name}' if name in tools else None, run, environ)
+
+    def test_inventory_reports_every_choice_when_both_defaults_exist(self):
+        result = self.inventory()
+        self.assertTrue(result['available'])
+        self.assertEqual(result['choices'], ['none', 'mic', 'system', 'both'])
+        self.assertEqual(record.audio_devices('both', result),
+                         ('alsa_input.pci-0000_00_1f.3.analog-stereo',
+                          'alsa_output.usb-Speakers-00.analog-stereo.monitor'))
+        self.assertEqual(record.audio_devices('none', result), ())
+
+    def test_inventory_is_honest_when_audio_cannot_be_checked(self):
+        for kwargs, reason in (({'tools': ('gst-inspect-1.0',)}, 'wpctl-missing'),
+                               ({'tools': ('wpctl',)}, 'gstreamer-audio-missing'),
+                               ({'missing': ('opusenc',)}, 'gstreamer-audio-missing'),
+                               ({'pulse': False}, 'pulse-compat-missing'),
+                               ({'outputs': {}}, 'no-default-device')):
+            with self.subTest(reason=reason):
+                result = self.inventory(**kwargs)
+                self.assertFalse(result['available'])
+                self.assertEqual(result['reason'], reason)
+                self.assertEqual(result['choices'], ['none'])
+                with self.assertRaises(record.AudioUnavailable):
+                    record.audio_devices('mic', result)
+
+    def test_partial_inventory_offers_only_present_sources(self):
+        result = self.inventory(outputs={'@DEFAULT_AUDIO_SOURCE@': self.SOURCE})
+        self.assertEqual(result['choices'], ['none', 'mic'])
+        with self.assertRaises(record.AudioUnavailable):
+            record.audio_devices('system', result)
+        result = self.inventory(missing=('audiomixer',))
+        self.assertEqual(result['choices'], ['none', 'mic', 'system'])
+
+    def test_plan_reports_choices_space_and_unknown_resolution(self):
+        inventory = self.inventory()
+        with tempfile.TemporaryDirectory() as root, \
+                patch.object(record, 'free_bytes', return_value=record.SPACE_RESERVE_BYTES + 100 * 1024 * 1024):
+            plan = record.recording_plan(inventory, Path(root) / 'Videos' / 'Recordings', ['monitor', 'window'])
+        self.assertIsNone(plan['resolution'])
+        self.assertEqual(plan['audio']['choices'], ['none', 'mic', 'system', 'both'])
+        self.assertEqual(plan['audio']['default'], 'none')
+        self.assertEqual(plan['audio']['mic'], 'Built-in Audio Analog Stereo')
+        self.assertEqual(set(plan['estimatedSeconds']), {'none', 'mic', 'system', 'both'})
+        self.assertGreater(plan['estimatedSeconds']['none'], plan['estimatedSeconds']['both'])
+        text = record.plan_text(plan)
+        self.assertIn('마이크 - Built-in Audio Analog Stereo', text)
+        self.assertIn('화면, 창', text)
+        unknown = record.plan_text(record.recording_plan(self.inventory(tools=()), Path('/nonexistent/x'), None))
+        self.assertIn('음원 확인 불가', unknown)
+
+
+class RecordingSpaceTests(unittest.TestCase):
+    def test_estimate_is_bounded_by_limits_and_reserve(self):
+        self.assertIsNone(record.estimate_seconds(None, 4_000_000))
+        self.assertEqual(record.estimate_seconds(record.SPACE_RESERVE_BYTES, 4_000_000), 0)
+        self.assertEqual(record.estimate_seconds(10**15, 4_000_000), record.MAX_SECONDS)
+        free = record.SPACE_RESERVE_BYTES + 125_000_000
+        self.assertEqual(record.estimate_seconds(free, 4_000_000), int(125_000_000 * 8 / (4_000_000 * 1.25)))
+
+    def test_free_space_uses_nearest_existing_ancestor(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(record.free_bytes(Path(root) / 'missing' / 'Recordings'), record.free_bytes(root))
+            self.assertIsNotNone(record.free_bytes(root))
+
+    def test_low_space_stops_and_finalizes(self):
+        proc = Mock()
+        proc.poll.return_value = None
+        proc.wait.return_value = 0
+        progress = Mock()
+        with patch.object(record.subprocess, 'Popen', return_value=proc), \
+                patch.object(record, 'verify_video') as verify, \
+                patch.object(record.os, 'fstat', return_value=Mock(st_size=100)):
+            record.encode_video('gst', 'probe', 42, 5, 7, lambda: False, lambda: True, progress=progress,
+                                audio=('mic',), space=lambda fd: record.SPACE_STOP_BYTES - 1)
+        self.assertEqual(progress.call_args.kwargs, {'reason': 'space-limit'})
+        proc.send_signal.assert_called_once_with(record.signal.SIGINT)
+        verify.assert_called_once_with('probe', 7, audio=True)
+
+
+class RecordingFinalizationTests(unittest.TestCase):
+    def test_container_must_be_closed_by_the_muxer(self):
+        data = webm_bytes()
+        self.assertTrue(record.container_finalized(data, len(data)))
+        live = webm_bytes(finalized=False)
+        self.assertFalse(record.container_finalized(live, len(live)))
+        self.assertFalse(record.container_finalized(data[:-2], len(data) - 2))
+        self.assertFalse(record.container_finalized(data, len(data) + 5))
+        self.assertFalse(record.container_finalized(b'\x1a\x45\xdf\xa3', 4))
+        self.assertFalse(record.container_finalized(b'', 0))
+        self.assertFalse(record.container_finalized(b'\x00' * 32, 32))
+
+    def test_unfinalized_file_is_rejected_before_probing(self):
+        with tempfile.TemporaryFile() as output:
+            output.write(webm_bytes(finalized=False))
+            output.flush()
+            with patch.object(record.subprocess, 'run') as run, self.assertRaisesRegex(ValueError, 'not finalized'):
+                record.verify_video('probe', output.fileno())
+            run.assert_not_called()
+
+    def test_requested_audio_track_must_contain_packets(self):
+        with tempfile.TemporaryFile() as output:
+            output.write(webm_bytes())
+            output.flush()
+            with patch.object(record, '_first_packet', side_effect=lambda probe, fd, selector: selector == 'v:0'):
+                record.verify_video('probe', output.fileno())
+                with self.assertRaisesRegex(ValueError, 'audio'):
+                    record.verify_video('probe', output.fileno(), audio=True)
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'ffmpeg and ffprobe required')
+    def test_real_webm_finalization_and_tracks(self):
+        with tempfile.TemporaryDirectory() as root:
+            final, live = Path(root) / 'final.webm', Path(root) / 'live.webm'
+            try:
+                subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=64x48:rate=30',
+                                '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '0.5',
+                                '-c:v', 'libvpx', '-c:a', 'libopus', '-f', 'webm', str(final)],
+                               check=True, timeout=60, stdin=subprocess.DEVNULL)
+                # Non-seekable output: the muxer cannot rewrite the Segment size.
+                with live.open('wb') as sink:
+                    encoder = subprocess.Popen(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                                                'testsrc=size=64x48:rate=30', '-t', '0.5', '-c:v', 'libvpx',
+                                                '-f', 'webm', 'pipe:1'], stdout=subprocess.PIPE,
+                                               stdin=subprocess.DEVNULL)
+                    sink.write(encoder.stdout.read())
+                    encoder.stdout.close()
+                    self.assertEqual(encoder.wait(timeout=60), 0)
+            except (OSError, subprocess.SubprocessError) as error:
+                self.skipTest(f'ffmpeg cannot encode VP8/Opus WebM: {error}')
+            probe = shutil.which('ffprobe')
+            with final.open('rb') as handle:
+                record.verify_video(probe, handle.fileno(), audio=True)
+            with live.open('rb') as handle, self.assertRaisesRegex(ValueError, 'not finalized'):
+                record.verify_video(probe, handle.fileno())
+
+
+class RecordingInterruptTests(unittest.TestCase):
+    """A real child receives SIGINT; only a muxer-closed file is published."""
+
+    def run_encoder(self, mode):
+        children = []
+        original = subprocess.Popen
+        live, final = webm_bytes(finalized=False), webm_bytes(b'cluster+cues')
+
+        def spawn(argv, **kwargs):
+            child = original(argv, **kwargs)
+            children.append(child)
+            return child
+
+        def argv(_executable, _node, _remote, output_fd, **_):
+            return [sys.executable, '-c', FAKE_ENCODER, str(output_fd), live.hex(), final.hex(), mode]
+
+        remote, write_end = os.pipe()
+        self.addCleanup(os.close, remote)
+        self.addCleanup(os.close, write_end)
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        folder = Path(temporary.name) / 'Recordings'
+        progress = Mock()
+        try:
+            with patch.object(record, 'pipeline', side_effect=argv), \
+                    patch.object(record.subprocess, 'Popen', side_effect=spawn), \
+                    patch.object(record, 'FINALIZE_SECONDS', 2), \
+                    patch.object(record, '_first_packet', return_value=True):
+                def encode(fd):
+                    # Stop only once the child has written, so its SIGINT handler is installed.
+                    record.encode_video('gst', 'probe', 42, remote, fd,
+                                        lambda: os.fstat(fd).st_size > 4, lambda: True, progress=progress)
+                try:
+                    result = record.save_video(folder, encode)
+                except (ValueError, subprocess.SubprocessError) as error:
+                    result = error
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=5)
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(children[0].returncode)
+        return result, folder, final
+
+    def test_interrupt_finalizes_container_before_publication(self):
+        result, folder, final = self.run_encoder('finalize')
+        self.assertIsInstance(result, Path)
+        self.assertEqual(result.read_bytes(), final)
+        self.assertEqual(list(folder.iterdir()), [result])
+
+    def test_encoder_exit_without_closing_container_publishes_nothing(self):
+        result, folder, _ = self.run_encoder('abandon')
+        self.assertIsInstance(result, ValueError)
+        self.assertEqual(list(folder.iterdir()), [])
+
+    def test_encoder_ignoring_interrupt_is_reaped_and_publishes_nothing(self):
+        result, folder, _ = self.run_encoder('ignore')
+        self.assertIsInstance(result, subprocess.TimeoutExpired)
+        self.assertEqual(list(folder.iterdir()), [])
 
 
 if __name__ == '__main__':

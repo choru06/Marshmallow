@@ -163,7 +163,7 @@
 | 66 | P0 | 캡처 접근과 잠금 경계 | 부분 · [클라이언트 구분](../compositor/src/state.rs)과 [잠금 처리](../compositor/src/handlers/lock.rs) 구현. 포털과 직접 요청의 정책은 별도 | 잠금·출력 변경 시 대기 중 캡처를 취소하고 보호된 프레임과 이전 화면이 새로 노출되지 않음 |
 | 67 | P0 | 브라우저·회의 화면 공유 | 조건부 · [wlr 포털 설정](../companion-shell/standalone/install_compositor.py)과 [screencopy](../compositor/src/handlers/screencopy.rs) 구현. 실제 앱의 창 선택 지원 미확인 | 제공 가능한 대상만 나열. 공유 승인·거부·중지·잠금 후 수신 측 영상과 표시 상태 확인 |
 | 68 | P1 | 스크린샷 | 연결 · [컴포지터 캡처](../compositor/src/backend/mod.rs)와 [셸 캡처](../companion-shell/CaptureState.qml)는 경로가 다름. 영역 선택에 외부 도구 필요 | 전체·현재 화면·영역을 구분하고 혼합 배율에서 정확히 저장. 취소 후 빈 파일 없음 |
-| 69 | P1 | 화면 녹화·소리 | 부분 · [포털 녹화](../companion-shell/portal_record.py)는 단일 화면·무음. [자체 녹화](../compositor/src/recording.rs)는 실험 기능 | 가능한 시간·해상도·음원 안내. 항상 보이는 중지 버튼과 정상 재생 가능한 결과 파일 제공 |
+| 69 | P1 | 화면 녹화·소리 | 부분 · [포털 녹화](../companion-shell/portal_record.py)는 기본 단일 화면·무음. `--audio mic|system|both`(wpctl 기본 장치, 확인 불가는 그대로 안내), `--multiple`·`--types monitor,window`, `--plan`(음원·여유 공간 기준 대략 시간)과 선택 후 스트림 해상도 안내, 중지 시 WebM 마무리(Segment 크기) 검증 추가. 셸 연결은 남음(중지 버튼·음원 선택 UI). 실제 PipeWire 녹음·재생 미검증. [자체 녹화](../compositor/src/recording.rs)는 실험 기능 | 가능한 시간·해상도·음원 안내. 항상 보이는 중지 버튼과 정상 재생 가능한 결과 파일 제공 |
 
 ### 배포·장애 대응·성능
 
