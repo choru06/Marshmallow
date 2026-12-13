@@ -877,7 +877,7 @@ def _prepare_destination(destination, forbidden):
 
 
 def _restore_file(src_dir, dst_dir, name, mode, mtime):
-    src = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=src_dir)
+    src = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=src_dir)
     try:
         if not stat.S_ISREG(os.fstat(src).st_mode):
             raise BackupError('unexpected file type in snapshot')
