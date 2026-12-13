@@ -61,6 +61,7 @@ mod osk_avoid;
 mod hot_corner;
 mod zoom;
 mod ssd;
+mod toplevel_icon;
 mod touch;
 mod wm;
 mod xcursor;

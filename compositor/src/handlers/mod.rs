@@ -31,9 +31,12 @@ use smithay::{
     backend::renderer::utils::RendererSurfaceStateUserData,
     desktop::{find_popup_root_surface, layer_map_for_output, utils::with_surfaces_surface_tree, PopupKind, PopupManager},
     input::{pointer::CursorImageStatus, Seat, SeatHandler, SeatState},
-    reexports::wayland_server::{
-        protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
-        Resource,
+    reexports::{
+        wayland_protocols::xdg::shell::server::xdg_toplevel::XdgToplevel,
+        wayland_server::{
+            protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
+            Resource,
+        },
     },
     utils::{Logical, Rectangle},
     wayland::{
@@ -365,7 +368,13 @@ impl XdgSystemBellHandler for State {
 }
 delegate_xdg_system_bell!(State);
 
-impl XdgToplevelIconHandler for State {}
+impl XdgToplevelIconHandler for State {
+    /// The icon (or its removal) becomes current with the next surface
+    /// commit; the paints pick it up from there.
+    fn set_icon(&mut self, _toplevel: XdgToplevel, wl_surface: WlSurface) {
+        crate::toplevel_icon::icon_set(&wl_surface);
+    }
+}
 delegate_xdg_toplevel_icon!(State);
 
 impl XdgToplevelTagHandler for State {}

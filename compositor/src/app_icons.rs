@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Application icons for Overview cards and the Alt+Tab switcher, resolved
-//! from the window's app ID.
+//! Application icons for Overview cards and the Alt+Tab switcher.
 //!
-//! Only standard XDG data directories are consulted: `applications/<id>.desktop`
-//! supplies `Icon=`, then the hicolor theme's PNG sizes and `pixmaps/` are
-//! searched. The app ID is client-controlled, so it is validated as a single
-//! file-name component and never used as a path. SVG-only icons are skipped
-//! (no SVG decoder is bundled). Each app ID is resolved and decoded at most once
-//! while it stays in a small LRU cache; misses are cached too. One cache is
-//! shared by both paints, so an app shown in either is decoded only once.
+//! An icon the client attached with xdg-toplevel-icon comes first: its wl_shm
+//! buffers (the one whose pixel edge best fits each raster), else its icon
+//! name looked up like an `Icon=` value. Without either, the window's app ID
+//! is resolved through standard XDG data directories only:
+//! `applications/<id>.desktop` supplies `Icon=`, then the hicolor theme's PNG
+//! sizes and `pixmaps/` are searched. App IDs and icon names are
+//! client-controlled, so they are validated as a single file-name component
+//! and never used as a path. SVG-only icons are skipped (no SVG decoder is
+//! bundled). Each app ID, and each committed client icon, is resolved and
+//! decoded at most once while it stays in a small LRU cache; misses are cached
+//! too. One cache is shared by both paints, so an icon shown in either is
+//! decoded only once.
 
 use std::{
     cell::RefCell,
@@ -46,6 +50,120 @@ pub(crate) struct Image {
     height: u32,
     /// Premultiplied RGBA bytes (Abgr8888 on little endian).
     pixels: Vec<u8>,
+}
+
+/// Client buffers decoded per committed icon: the sizes below
+/// [`MAX_SOURCE_EDGE`] closest to it, plus the smallest one at or above it.
+const MAX_CLIENT_BUFFERS: usize = 6;
+
+/// Identity of a window's committed xdg-toplevel-icon state. `generation`
+/// is unique for every `set_icon` (including an unset), so a cached client
+/// icon is never reused after the client replaces or removes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientIconKey {
+    /// Stable per surface; a new generation evicts the surface's older one.
+    pub surface: u64,
+    pub generation: u64,
+}
+
+/// What a client attached with xdg-toplevel-icon, read once per generation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClientIcon {
+    pub(crate) name: Option<String>,
+    /// Converted wl_shm buffers with the original pixel edge of each.
+    pub(crate) buffers: Vec<(u32, Image)>,
+}
+
+/// A window that may carry a client-provided icon.
+pub trait ClientIconSource {
+    /// The committed icon's identity; None when the client never set one.
+    fn client_icon_key(&self) -> Option<ClientIconKey>;
+    /// Name and buffers of the committed icon. Called only on a cache miss.
+    fn read_client_icon(&self) -> ClientIcon;
+}
+
+/// Byte order of a 32-bit wl_shm pixel in memory (formats are little endian).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShmLayout {
+    /// Argb8888 (premultiplied alpha).
+    Bgra,
+    /// Xrgb8888.
+    Bgrx,
+    /// Abgr8888 (premultiplied alpha).
+    Rgba,
+    /// Xbgr8888.
+    Rgbx,
+}
+
+/// Offset and byte length of a `width`x`height` buffer inside a pool of
+/// `pool_len` bytes, or None for any inconsistent or oversized description.
+/// The last row needs only `width * 4` bytes, not a whole stride.
+pub(crate) fn shm_span(offset: i32, width: i32, height: i32, stride: i32, pool_len: usize) -> Option<(usize, usize)> {
+    let max = MAX_PNG_DIMENSION as i32;
+    if !(1..=max).contains(&width) || !(1..=max).contains(&height) { return None; }
+    let offset = usize::try_from(offset).ok()?;
+    let stride = usize::try_from(stride).ok()?;
+    let row = width as usize * 4;
+    if stride < row { return None; }
+    let span = stride.checked_mul(height as usize - 1)?.checked_add(row)?;
+    (offset.checked_add(span)? <= pool_len).then_some((offset, span))
+}
+
+/// Convert a copied wl_shm buffer (starting at its own offset) into the
+/// cache's premultiplied RGBA, reduced to [`MAX_SOURCE_EDGE`]. Colour
+/// channels above alpha (invalid premultiplication) are clamped.
+pub(crate) fn shm_image(bytes: &[u8], width: u32, height: u32, stride: usize, layout: ShmLayout) -> Option<Image> {
+    if width == 0 || height == 0 || width > MAX_PNG_DIMENSION || height > MAX_PNG_DIMENSION { return None; }
+    let row = width as usize * 4;
+    if stride < row { return None; }
+    let needed = stride.checked_mul(height as usize - 1)?.checked_add(row)?;
+    if bytes.len() < needed { return None; }
+    let mut pixels = Vec::with_capacity(row * height as usize);
+    for y in 0..height as usize {
+        for src in bytes[y * stride..y * stride + row].chunks_exact(4) {
+            let (r, g, b, a) = match layout {
+                ShmLayout::Bgra => (src[2], src[1], src[0], src[3]),
+                ShmLayout::Bgrx => (src[2], src[1], src[0], 255),
+                ShmLayout::Rgba => (src[0], src[1], src[2], src[3]),
+                ShmLayout::Rgbx => (src[0], src[1], src[2], 255),
+            };
+            pixels.extend_from_slice(&[r.min(a), g.min(a), b.min(a), a]);
+        }
+    }
+    Some(reduced(Image { width, height, pixels }))
+}
+
+/// Buffers worth converting for a client icon, by index into `edges`:
+/// distinct valid sizes, at most one at or above [`MAX_SOURCE_EDGE`] (the
+/// smallest, since larger ones reduce to the same source) and otherwise the
+/// largest small ones, [`MAX_CLIENT_BUFFERS`] in all.
+pub(crate) fn client_buffers_to_read(edges: &[u32]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..edges.len())
+        .filter(|&index| (1..=MAX_PNG_DIMENSION).contains(&edges[index])).collect();
+    order.sort_by_key(|&index| edges[index]);
+    order.dedup_by_key(|index| edges[*index]);
+    if let Some(large) = order.iter().position(|&index| edges[index] >= MAX_SOURCE_EDGE) {
+        order.truncate(large + 1);
+    }
+    let skip = order.len().saturating_sub(MAX_CLIENT_BUFFERS);
+    order.drain(..skip);
+    order
+}
+
+/// Index of the source that best fits a `target` pixel edge: the smallest
+/// edge at or above it (downscaling keeps detail), else the largest one.
+/// Among equal edges the first wins.
+pub(crate) fn best_fit(edges: impl IntoIterator<Item = u32>, target: u32) -> Option<usize> {
+    let mut best: Option<(usize, u32)> = None;
+    for (index, edge) in edges.into_iter().enumerate() {
+        let better = match best {
+            None => true,
+            Some((_, current)) if current >= target => edge >= target && edge < current,
+            Some((_, current)) => edge > current,
+        };
+        if better { best = Some((index, edge)); }
+    }
+    best.map(|(index, _)| index)
 }
 
 /// `$XDG_DATA_HOME` (or `~/.local/share`) then `$XDG_DATA_DIRS`; relative
@@ -234,13 +352,53 @@ fn resample(image: &Image, size: u32) -> Vec<u8> {
     pixels
 }
 
+/// Large sources are reduced so the cache stays small.
+fn reduced(image: Image) -> Image {
+    if image.width.max(image.height) <= MAX_SOURCE_EDGE { return image; }
+    let pixels = resample(&image, MAX_SOURCE_EDGE);
+    Image { width: MAX_SOURCE_EDGE, height: MAX_SOURCE_EDGE, pixels }
+}
+
+fn load_path(path: &Path) -> Option<Image> {
+    decode_png(&read_bounded(path, MAX_PNG_BYTES)?).map(reduced)
+}
+
 /// Resolve and decode once; large sources are reduced so the cache stays small.
 pub(crate) fn load(roots: &[PathBuf], app_id: &str) -> Option<Image> {
-    let path = icon_path(roots, app_id)?;
-    let image = decode_png(&read_bounded(&path, MAX_PNG_BYTES)?)?;
-    if image.width.max(image.height) <= MAX_SOURCE_EDGE { return Some(image); }
-    let pixels = resample(&image, MAX_SOURCE_EDGE);
-    Some(Image { width: MAX_SOURCE_EDGE, height: MAX_SOURCE_EDGE, pixels })
+    load_path(&icon_path(roots, app_id)?)
+}
+
+/// A client's xdg-toplevel-icon name, searched like a bare `Icon=` value.
+/// Unlike `Icon=`, it may never be a path, not even inside a data directory.
+pub(crate) fn load_named(roots: &[PathBuf], name: &str) -> Option<Image> {
+    if !valid_name(name) { return None; }
+    icon_candidates(roots, name).iter().find(|path| path.is_file()).and_then(|path| load_path(path))
+}
+
+/// One decoded source of an entry, with the pixel edge it was supplied at.
+struct Source {
+    edge: u32,
+    image: Image,
+}
+
+/// Client buffers first; without a usable one, the icon name. Empty when
+/// neither works, so the window falls back to its app ID.
+fn client_sources(roots: &[PathBuf], icon: ClientIcon) -> Vec<Source> {
+    let buffers: Vec<Source> = icon.buffers.into_iter()
+        .filter(|(edge, image)| *edge > 0 && image.width > 0 && image.height > 0
+            && image.pixels.len() == image.width as usize * image.height as usize * 4)
+        .map(|(edge, image)| Source { edge, image })
+        .collect();
+    if !buffers.is_empty() { return buffers; }
+    icon.name.as_deref().and_then(|name| load_named(roots, name))
+        .map(|image| vec![Source { edge: image.width.max(image.height), image }])
+        .unwrap_or_default()
+}
+
+/// Premultiplied pixels of a `px` square from the best-fitting source.
+fn raster_pixels(sources: &[Source], px: u32) -> Option<Vec<u8>> {
+    let index = best_fit(sources.iter().map(|source| source.edge), px)?;
+    Some(resample(&sources.get(index)?.image, px))
 }
 
 struct Raster {
@@ -249,15 +407,47 @@ struct Raster {
     buffer: MemoryRenderBuffer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Key {
+    App(Box<str>),
+    Client(ClientIconKey),
+}
+
+/// A lookup key that allocates only when it is inserted.
+#[derive(Clone, Copy)]
+enum KeyRef<'a> {
+    App(&'a str),
+    Client(ClientIconKey),
+}
+
+impl KeyRef<'_> {
+    fn is(self, key: &Key) -> bool {
+        match (self, key) {
+            (KeyRef::App(app_id), Key::App(cached)) => cached.as_ref() == app_id,
+            (KeyRef::Client(client), Key::Client(cached)) => client == *cached,
+            _ => false,
+        }
+    }
+
+    fn owned(self) -> Key {
+        match self {
+            KeyRef::App(app_id) => Key::App(app_id.into()),
+            KeyRef::Client(client) => Key::Client(client),
+        }
+    }
+}
+
 struct Entry {
-    app_id: Box<str>,
-    image: Option<Image>,
+    key: Key,
+    /// Empty for a cached miss.
+    sources: Vec<Source>,
     // Two most recent (edge, scale) rasters: the overview title icon and the
     // switcher badge at one output scale both stay resident.
     rasters: [Option<Raster>; 2],
 }
 
-/// Bounded LRU of resolved app IDs and their small premultiplied textures.
+/// Bounded LRU of resolved icons (app IDs and committed client icons) and
+/// their small premultiplied textures.
 pub struct AppIcons {
     roots: Vec<PathBuf>,
     entries: RefCell<VecDeque<Entry>>,
@@ -270,7 +460,7 @@ impl Default for AppIcons {
 }
 
 impl AppIcons {
-    /// File-system resolutions so far (cache misses of the LRU itself).
+    /// Resolutions so far (cache misses of the LRU itself).
     #[cfg(test)]
     pub(crate) fn lookups(&self) -> usize { self.lookups.get() }
 
@@ -280,41 +470,73 @@ impl AppIcons {
             lookups: std::cell::Cell::new(0) }
     }
 
-    /// The cached [`ICON_SIZE`] icon texture for `app_id` at `scale` (1..=4).
+    /// The cached [`ICON_SIZE`] app ID icon texture at `scale` (1..=4).
+    #[cfg(test)]
     pub fn with_buffer<T>(&self, app_id: &str, scale: i32, f: impl FnOnce(&MemoryRenderBuffer) -> T) -> Option<T> {
         self.with_sized_buffer(app_id, ICON_SIZE, scale, f)
     }
 
-    /// The cached icon texture for `app_id`, `edge` logical pixels square at
-    /// `scale` (1..=4), or None when the app has no usable PNG icon. Never
-    /// touches the file system again for an app ID that is still cached,
-    /// whether it was found or not; other sizes reuse the decoded source.
+    /// The cached app ID icon texture, `edge` logical pixels square.
+    #[cfg(test)]
     pub fn with_sized_buffer<T>(&self, app_id: &str, edge: i32, scale: i32,
         f: impl FnOnce(&MemoryRenderBuffer) -> T) -> Option<T> {
-        if !valid_app_id(app_id) { return None; }
+        self.with_window_buffer(Some(app_id), None, edge, scale, f)
+    }
+
+    /// The cached icon texture of a window, `edge` logical pixels square at
+    /// `scale` (1..=4), or None when it has no usable icon. A committed
+    /// client icon wins; without one, or when neither its buffers nor its
+    /// name give an image, the app ID is resolved. Never touches the file
+    /// system or the client's buffers again for an icon that is still
+    /// cached, whether it was found or not; other sizes reuse the decoded
+    /// sources.
+    pub fn with_window_buffer<T>(&self, app_id: Option<&str>, client: Option<&dyn ClientIconSource>, edge: i32,
+        scale: i32, f: impl FnOnce(&MemoryRenderBuffer) -> T) -> Option<T> {
         let edge = edge.clamp(1, MAX_EDGE);
         let scale = scale.clamp(1, 4);
+        let from_client = client.and_then(|source| source.client_icon_key().map(|key| (source, key)))
+            .is_some_and(|(source, key)| self.ensure(KeyRef::Client(key), |roots| client_sources(roots, source.read_client_icon())));
+        if !from_client {
+            let app_id = app_id.filter(|app_id| valid_app_id(app_id))?;
+            let found = self.ensure(KeyRef::App(app_id), |roots| load(roots, app_id)
+                .map(|image| Source { edge: image.width.max(image.height), image }).into_iter().collect());
+            if !found { return None; }
+        }
+        self.with_front_raster(edge, scale, f)
+    }
+
+    /// Move `key` to the front, resolving it on a miss. A client icon of a
+    /// new generation replaces the surface's older one. Returns whether the
+    /// entry has any source.
+    fn ensure(&self, key: KeyRef<'_>, resolve: impl FnOnce(&[PathBuf]) -> Vec<Source>) -> bool {
         let mut entries = self.entries.borrow_mut();
-        if let Some(index) = entries.iter().position(|entry| entry.app_id.as_ref() == app_id) {
+        if let Some(index) = entries.iter().position(|entry| key.is(&entry.key)) {
             if index != 0 {
-                let entry = entries.remove(index)?;
-                entries.push_front(entry);
+                if let Some(entry) = entries.remove(index) { entries.push_front(entry); }
             }
         } else {
             #[cfg(test)]
             { self.lookups.set(self.lookups.get() + 1); }
-            let image = load(&self.roots, app_id);
-            entries.push_front(Entry { app_id: app_id.into(), image, rasters: [None, None] });
+            if let KeyRef::Client(client) = key {
+                let surface = client.surface;
+                entries.retain(|entry| !matches!(&entry.key, Key::Client(other) if other.surface == surface));
+            }
+            let sources = resolve(&self.roots);
+            entries.push_front(Entry { key: key.owned(), sources, rasters: [None, None] });
             entries.truncate(MAX_ENTRIES);
         }
+        entries.front().is_some_and(|entry| !entry.sources.is_empty())
+    }
+
+    fn with_front_raster<T>(&self, edge: i32, scale: i32, f: impl FnOnce(&MemoryRenderBuffer) -> T) -> Option<T> {
+        let mut entries = self.entries.borrow_mut();
         let entry = entries.front_mut()?;
-        let image = entry.image.as_ref()?;
         if let Some(index) = entry.rasters.iter()
             .position(|raster| raster.as_ref().is_some_and(|r| r.edge == edge && r.scale == scale)) {
             entry.rasters.swap(0, index);
         } else {
             let px = edge * scale;
-            let pixels = resample(image, px as u32);
+            let pixels = raster_pixels(&entry.sources, px as u32)?;
             let buffer = MemoryRenderBuffer::from_slice(&pixels, Fourcc::Abgr8888, (px, px), scale,
                 Transform::Normal, None);
             entry.rasters[1] = entry.rasters[0].take();
@@ -534,5 +756,207 @@ pub(crate) mod tests {
         assert_eq!(element(ICON_SIZE).id(), title.id());
         assert_eq!(element(48).id(), badge.id());
         assert_eq!(icons.lookups(), 1, "both sizes come from one resolution");
+    }
+
+    /// Switcher tests use plain numbers as windows; they never carry a client icon.
+    impl ClientIconSource for u32 {
+        fn client_icon_key(&self) -> Option<ClientIconKey> { None }
+        fn read_client_icon(&self) -> ClientIcon { ClientIcon::default() }
+    }
+
+    /// A square of one premultiplied colour, as a converted client buffer.
+    pub(crate) fn solid(edge: u32, rgba: [u8; 4]) -> Image {
+        Image { width: edge, height: edge, pixels: rgba.repeat((edge * edge) as usize) }
+    }
+
+    /// A window whose committed xdg-toplevel-icon state the test controls.
+    #[derive(Default)]
+    pub(crate) struct FakeWindow {
+        pub(crate) key: std::cell::Cell<Option<ClientIconKey>>,
+        icon: RefCell<ClientIcon>,
+        pub(crate) reads: std::cell::Cell<usize>,
+    }
+    impl FakeWindow {
+        /// Commit a new icon (empty name and buffers: an unset) as `generation`.
+        pub(crate) fn set(&self, generation: u64, name: Option<&str>, buffers: Vec<(u32, Image)>) {
+            self.key.set(Some(ClientIconKey { surface: 7, generation }));
+            *self.icon.borrow_mut() = ClientIcon { name: name.map(str::to_owned), buffers };
+        }
+    }
+    impl ClientIconSource for FakeWindow {
+        fn client_icon_key(&self) -> Option<ClientIconKey> { self.key.get() }
+        fn read_client_icon(&self) -> ClientIcon {
+            self.reads.set(self.reads.get() + 1);
+            self.icon.borrow().clone()
+        }
+    }
+
+    /// Top-left pixel of the `px` raster the most recently used entry gives.
+    fn front_pixel(icons: &AppIcons, px: u32) -> Option<[u8; 4]> {
+        let entries = icons.entries.borrow();
+        let pixels = raster_pixels(&entries.front()?.sources, px)?;
+        Some([pixels[0], pixels[1], pixels[2], pixels[3]])
+    }
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+    fn editor_data() -> DataDir {
+        let data = DataDir::new();
+        data.desktop("org.example.Editor", "example-editor");
+        data.write("icons/hicolor/48x48/apps/example-editor.png", &png(48, RED));
+        data
+    }
+
+    #[test]
+    fn client_buffer_icon_wins_over_desktop_entry() {
+        let data = editor_data();
+        let icons = AppIcons::with_roots(vec![data.0.clone()]);
+        let window = FakeWindow::default();
+        let source: &dyn ClientIconSource = &window;
+        let draw = |app_id: Option<&str>, edge: i32, scale: i32|
+            icons.with_window_buffer(app_id, Some(source), edge, scale, |_| ()).is_some();
+
+        assert!(draw(Some("org.example.Editor"), ICON_SIZE, 1));
+        assert_eq!(front_pixel(&icons, 18), Some(RED), "no client icon: the desktop entry");
+        assert_eq!(window.reads.get(), 0, "nothing committed, nothing read");
+
+        window.set(1, Some("example-editor"), vec![(32, solid(32, BLUE))]);
+        for scale in [1, 2, 1] { assert!(draw(Some("org.example.Editor"), ICON_SIZE, scale)); }
+        assert!(draw(Some("org.example.Editor"), 48, 2));
+        assert_eq!(front_pixel(&icons, 18), Some(BLUE), "the client's buffer beats its own name and Icon=");
+        assert_eq!(window.reads.get(), 1, "one read per committed icon, whatever the size");
+        // A client icon needs no app ID; an invalid app ID does not hide it.
+        assert!(draw(None, ICON_SIZE, 1));
+        assert!(draw(Some("../escape"), ICON_SIZE, 1));
+        assert_eq!(window.reads.get(), 1);
+    }
+
+    #[test]
+    fn client_icon_name_resolves_through_the_icon_theme() {
+        let data = editor_data();
+        let custom = data.write("icons/hicolor/64x64/apps/custom-name.png", &png(64, GREEN));
+        let roots = vec![data.0.clone()];
+        assert!(load_named(&roots, "custom-name").is_some());
+        assert!(load_named(&roots, "custom-name.png").is_some(), "legacy extension, as in Icon=");
+        assert!(load_named(&roots, custom.to_str().unwrap()).is_none(), "a client name is never a path");
+        assert!(load_named(&roots, "../custom-name").is_none());
+
+        let icons = AppIcons::with_roots(roots);
+        let window = FakeWindow::default();
+        let source: &dyn ClientIconSource = &window;
+        let pixel = |generation: u64, name: &str, buffers: Vec<(u32, Image)>| {
+            window.set(generation, Some(name), buffers);
+            icons.with_window_buffer(Some("org.example.Editor"), Some(source), ICON_SIZE, 1, |_| ())?;
+            front_pixel(&icons, 18)
+        };
+        assert_eq!(pixel(1, "custom-name", Vec::new()), Some(GREEN));
+        // Unusable buffers fall through to the name.
+        let mut torn = solid(4, BLUE);
+        torn.pixels.pop();
+        assert_eq!(pixel(2, "custom-name", vec![(0, solid(4, BLUE)), (4, torn)]), Some(GREEN));
+        // A path-like or unknown name falls back to the app ID.
+        let path = custom.to_str().unwrap().to_owned();
+        for (generation, name) in [(3, path.as_str()), (4, "../custom-name"), (5, "absent-icon")] {
+            assert_eq!(pixel(generation, name, Vec::new()), Some(RED), "{name}");
+        }
+    }
+
+    #[test]
+    fn unset_or_new_client_icon_invalidates_the_cached_one() {
+        let data = editor_data();
+        let icons = AppIcons::with_roots(vec![data.0.clone()]);
+        let window = FakeWindow::default();
+        let source: &dyn ClientIconSource = &window;
+        let pixel = |app_id: Option<&str>| {
+            icons.with_window_buffer(app_id, Some(source), ICON_SIZE, 1, |_| ())?;
+            front_pixel(&icons, 18)
+        };
+        let client_entries = || icons.entries.borrow().iter()
+            .filter_map(|entry| match &entry.key { Key::Client(key) => Some(key.generation), Key::App(_) => None })
+            .collect::<Vec<_>>();
+
+        window.set(1, None, vec![(48, solid(48, BLUE))]);
+        assert_eq!(pixel(Some("org.example.Editor")), Some(BLUE));
+        // Unset: the new generation has nothing, so the app ID is used again.
+        window.set(2, None, Vec::new());
+        assert_eq!(pixel(Some("org.example.Editor")), Some(RED));
+        assert_eq!(pixel(None), None, "no app ID to fall back to");
+        assert_eq!(client_entries(), vec![2], "the replaced icon is evicted, not kept");
+        // New contents in the same sizes are read again for the new generation.
+        window.set(3, None, vec![(48, solid(48, GREEN))]);
+        assert_eq!(pixel(Some("org.example.Editor")), Some(GREEN));
+        assert_eq!(window.reads.get(), 3);
+        assert_eq!(client_entries(), vec![3]);
+        // Repeated frames hit the cache.
+        for _ in 0..3 { assert_eq!(pixel(Some("org.example.Editor")), Some(GREEN)); }
+        assert_eq!(window.reads.get(), 3);
+        // A window that never set an icon uses its app ID.
+        window.key.set(None);
+        assert_eq!(pixel(Some("org.example.Editor")), Some(RED));
+    }
+
+    #[test]
+    fn best_fitting_client_buffer_is_chosen_per_raster_size() {
+        assert_eq!(best_fit([16, 48, 96], 18), Some(1));
+        assert_eq!(best_fit([16, 48, 96], 48), Some(1));
+        assert_eq!(best_fit([16, 48, 96], 72), Some(2));
+        assert_eq!(best_fit([96, 48, 16], 16), Some(2));
+        assert_eq!(best_fit([96, 48, 16], 192), Some(0), "nothing large enough: the largest");
+        assert_eq!(best_fit([32, 32], 18), Some(0));
+        assert_eq!(best_fit(std::iter::empty(), 18), None);
+
+        let data = DataDir::new();
+        let icons = AppIcons::with_roots(vec![data.0.clone()]);
+        let window = FakeWindow::default();
+        let source: &dyn ClientIconSource = &window;
+        window.set(1, None, vec![(16, solid(16, RED)), (96, solid(96, BLUE)), (48, solid(48, GREEN))]);
+        assert!(icons.with_window_buffer(None, Some(source), ICON_SIZE, 1, |_| ()).is_some());
+        assert_eq!(front_pixel(&icons, 18), Some(GREEN), "title at scale 1");
+        assert_eq!(front_pixel(&icons, 16), Some(RED));
+        assert_eq!(front_pixel(&icons, 72), Some(BLUE), "title at scale 4");
+        assert_eq!(front_pixel(&icons, 192), Some(BLUE), "badge at scale 4 upscales the largest");
+        assert!(icons.with_window_buffer(None, Some(source), 48, 2, |_| ()).is_some());
+
+        // Only useful buffers are converted: distinct valid sizes, the
+        // smallest one at or above the source edge, and at most six.
+        assert_eq!(client_buffers_to_read(&[48, 0, 16, 2048, 256, 128, 48, 32]), vec![2, 7, 0, 5]);
+        let many: Vec<u32> = (1..=20).collect();
+        assert_eq!(client_buffers_to_read(&many), (14..20).collect::<Vec<usize>>());
+        assert!(client_buffers_to_read(&[]).is_empty());
+    }
+
+    #[test]
+    fn shm_buffers_convert_and_bad_descriptions_are_rejected() {
+        // 2x2 Argb8888 (B, G, R, A in memory) with a 12-byte stride; the
+        // last row stops at its last pixel.
+        let mut bytes = vec![30, 20, 10, 255, 0, 0, 0, 0, 9, 9, 9, 9];
+        bytes.extend_from_slice(&[200, 200, 200, 100, 3, 2, 1, 128]);
+        let image = shm_image(&bytes, 2, 2, 12, ShmLayout::Bgra).unwrap();
+        assert_eq!((image.width, image.height), (2, 2));
+        assert_eq!(image.pixels, vec![10, 20, 30, 255, 0, 0, 0, 0, 100, 100, 100, 100, 1, 2, 3, 128],
+            "colour above alpha is clamped");
+        let opaque = shm_image(&bytes, 2, 2, 12, ShmLayout::Bgrx).unwrap();
+        assert_eq!(&opaque.pixels[..8], &[10, 20, 30, 255, 0, 0, 0, 255]);
+        assert_eq!(shm_image(&[1, 2, 3, 4], 1, 1, 4, ShmLayout::Rgba).unwrap().pixels, vec![1, 2, 3, 4]);
+        assert_eq!(shm_image(&[1, 2, 3, 4], 1, 1, 4, ShmLayout::Rgbx).unwrap().pixels, vec![1, 2, 3, 255]);
+        assert!(shm_image(&bytes[..bytes.len() - 1], 2, 2, 12, ShmLayout::Bgra).is_none(), "truncated");
+        assert!(shm_image(&bytes, 2, 2, 4, ShmLayout::Bgra).is_none(), "stride shorter than a row");
+        assert!(shm_image(&[], 0, 0, 0, ShmLayout::Bgra).is_none());
+        let big = [0u8, 0, 255, 255].repeat(300 * 300);
+        let reduced = shm_image(&big, 300, 300, 1200, ShmLayout::Bgra).unwrap();
+        assert_eq!((reduced.width, reduced.height), (MAX_SOURCE_EDGE, MAX_SOURCE_EDGE));
+        assert!(reduced.pixels.chunks_exact(4).all(|p| p == RED));
+
+        assert_eq!(shm_span(16, 2, 2, 12, 36), Some((16, 20)));
+        assert_eq!(shm_span(16, 2, 2, 12, 35), None, "past the pool");
+        assert_eq!(shm_span(-1, 2, 2, 12, 100), None);
+        assert_eq!(shm_span(0, 2, 2, 7, 100), None);
+        assert_eq!(shm_span(0, 2, 2, -12, 100), None);
+        assert_eq!(shm_span(0, 0, 2, 8, 100), None);
+        assert_eq!(shm_span(0, 2, -2, 8, 100), None);
+        assert_eq!(shm_span(0, 2048, 2048, 8192, usize::MAX), None, "oversized");
+        assert_eq!(shm_span(i32::MAX, 1, 1, 4, usize::MAX), Some((i32::MAX as usize, 4)));
     }
 }
