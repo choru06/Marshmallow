@@ -1,0 +1,87 @@
+name: zz probe vkms scanout
+on:
+  push:
+    branches: ['zz/probe-scanout-facts']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  RUSTFLAGS: -D warnings
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Install system libraries
+        run: |
+          bash .github/scripts/apt-update.sh
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
+            libseat-dev libinput-dev libudev-dev libgbm-dev jq
+      - name: Environment before and after loading VKMS
+        shell: bash
+        run: |
+          set +e
+          uname -r
+          echo "--- /proc/fb before"; cat /proc/fb
+          echo "--- cards before"; ls -l /dev/dri
+          echo "--- modinfo"; modinfo vkms | head -5; modinfo vgem | head -3
+          sudo modprobe vkms; echo "modprobe vkms -> $?"
+          sleep 1
+          echo "--- /proc/fb after"; cat /proc/fb
+          echo "--- cards after"; ls -l /dev/dri
+          echo "--- vtconsole"; for c in /sys/class/vtconsole/vtcon*; do echo "$c: $(cat "$c/name") bind=$(cat "$c/bind")"; done
+          echo "--- fbdev_emulation"; cat /sys/module/drm_kms_helper/parameters/fbdev_emulation 2>&1; ls /sys/module | grep -E '^drm' | tr '\n' ' '; echo
+          echo "--- debugfs dri"; sudo sh -c 'for d in /sys/kernel/debug/dri/*; do echo "$d: $(cat "$d/name" 2>/dev/null)"; done'
+          echo "--- vkms state"; sudo sh -c 'for d in /sys/kernel/debug/dri/*; do if grep -q "^vkms" "$d/name" 2>/dev/null; then cat "$d/state"; ls "$d"; ls "$d"/crtc-0 "$d"/crtc-0/crc 2>&1; break; fi; done'
+          echo "--- sysfs"; for c in /sys/class/drm/card*; do echo "$c -> $(readlink -f "$c") status=$(cat "$c/status" 2>/dev/null) driver=$(readlink -f "$c/device/driver" 2>/dev/null)"; done
+          true
+      - name: Build the native-session unit test binary
+        shell: bash
+        run: |
+          cargo test --locked --features native-session --manifest-path compositor/Cargo.toml \
+            --bin marshmallow-compositor --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' | tail -n 1 > "$RUNNER_TEMP/binary"
+          cat "$RUNNER_TEMP/binary"
+          test -x "$(cat "$RUNNER_TEMP/binary")"
+      - name: The ignored test is not part of the default inventory
+        shell: bash
+        run: |
+          binary=$(cat "$RUNNER_TEMP/binary")
+          "$binary" --list --format terse | grep -c ': test$'
+          "$binary" --list --format terse --ignored | grep vkms
+      - name: Run the VKMS hand-off test 25 times as root
+        shell: bash
+        run: |
+          binary=$(cat "$RUNNER_TEMP/binary")
+          passed=0; failed=0
+          for i in $(seq 1 25); do
+            if sudo "$binary" --ignored --exact --nocapture \
+                drm_probe::client_scanout::vkms::client_buffer_reaches_the_plane_and_is_held_until_replaced > "$RUNNER_TEMP/run-$i.log" 2>&1 \
+                && grep -Fq "test result: ok. 1 passed;" "$RUNNER_TEMP/run-$i.log"; then
+              passed=$((passed + 1))
+            else
+              failed=$((failed + 1)); echo "=== run $i failed"; cat "$RUNNER_TEMP/run-$i.log"
+            fi
+          done
+          echo "passed=$passed failed=$failed"
+          cat "$RUNNER_TEMP/run-25.log" | tail -15
+          sudo dmesg | tail -30
+          test "$failed" -eq 0
+      - name: The same step as the real workflow
+        shell: bash
+        run: |
+          sudo modprobe vkms
+          binary=$(cargo test --locked --features native-session --manifest-path compositor/Cargo.toml \
+            --bin marshmallow-compositor --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' | tail -n 1)
+          test -x "$binary"
+          log="$RUNNER_TEMP/marshmallow-vkms-scanout.log"
+          sudo "$binary" --ignored --exact --nocapture \
+            drm_probe::client_scanout::vkms::client_buffer_reaches_the_plane_and_is_held_until_replaced 2>&1 | tee "$log"
+          grep -Fq "test result: ok. 1 passed;" "$log"
