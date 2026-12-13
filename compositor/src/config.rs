@@ -85,6 +85,8 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    /// Runtime reduced-motion override for the compositor's own animations; never saved.
+    ReducedMotion(crate::wm::reduced_motion::Request),
     /// Start or stop the configured screen reader (`[accessibility]`).
     ToggleScreenReader,
     // Internal modal commands; only ToggleOverview is a configurable action.
@@ -155,6 +157,7 @@ impl Action {
             Action::ZoomIn => "zoom-in",
             Action::ZoomOut => "zoom-out",
             Action::ZoomReset => "zoom-reset",
+            Action::ReducedMotion(request) => request.action_name(),
             Action::ToggleScreenReader => "toggle-screen-reader",
             Action::OverviewStep { .. } | Action::OverviewConfirm | Action::OverviewWorkspace(_)
                 | Action::OverviewMove(_) | Action::OverviewDirection(_) | Action::OverviewCancel
@@ -1067,6 +1070,9 @@ pub fn parse_action_name(name: &str, zones: &BTreeMap<String, SnapZone>) -> Resu
         "zoom-in" => Action::ZoomIn,
         "zoom-out" => Action::ZoomOut,
         "zoom-reset" => Action::ZoomReset,
+        "reduced-motion-on" => Action::ReducedMotion(crate::wm::reduced_motion::Request::On),
+        "reduced-motion-off" => Action::ReducedMotion(crate::wm::reduced_motion::Request::Off),
+        "toggle-reduced-motion" => Action::ReducedMotion(crate::wm::reduced_motion::Request::Toggle),
         "toggle-screen-reader" => Action::ToggleScreenReader,
         "snap-left" => Action::Snap(SnapSide::Left),
         "snap-right" => Action::Snap(SnapSide::Right),
