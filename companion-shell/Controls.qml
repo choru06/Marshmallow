@@ -1076,9 +1076,13 @@ Item {
     property bool externalStorageAccept: false
     // The confirmation is a panel-local selection, never a queued command.
     property string externalUnmountToken: ""
-    property string externalUnmountDevice: ""
+    // The row an unmount, lock or power-off request was made for.
+    property var externalStorageTarget: null
     property string externalMountDevice: ""
-    // "list", "open", "mount", "unmount" or "manager".
+    // The passphrase form runs its own helper; the panel waits for either.
+    property bool externalUnlockRunning: false
+    readonly property bool externalStorageBusy: externalStorageRequest.running || externalUnlockRunning
+    // "list", "open", "mount", "unmount", "lock", "poweroff" or "manager".
     property string externalStorageMode: "list"
     // The printer card reads CUPS only while this and the info section are open.
     property bool printersExpanded: false
@@ -1089,24 +1093,28 @@ Item {
             controls.printersExpanded = false;
             controls.externalStorageAccept = false;
             controls.externalUnmountToken = "";
-            controls.externalUnmountDevice = "";
+            controls.externalStorageTarget = null;
             controls.externalMountDevice = "";
+            if (infoSection.page) infoSection.page.storageUnlock.close();
             controls.externalStorage = null;
             controls.externalStorageMessage = "";
         }
     }
     function startExternalStorage(mode, args, pending) {
-        if (!infoExpanded || externalStorageRequest.running) return;
+        if (!infoExpanded || externalStorageBusy) return;
         externalStorageMode = mode;
         externalUnmountToken = "";
         externalStorageAccept = true;
         externalStorageMessage = pending;
         if (!externalStorageRequest.start(["python3","-B",Quickshell.shellPath("bridge.py")].concat(args))) {
             externalStorageAccept = false;
-            if (mode === "list" || mode === "unmount" || mode === "mount") externalStorage = null;
+            externalStorageTarget = null;
+            if (["list", "unmount", "mount", "lock", "poweroff"].includes(mode)) externalStorage = null;
             externalStorageMessage = mode === "list" ? qsTr("외부 저장 장치를 확인하지 못했습니다. 다시 확인하세요.")
                 : mode === "mount" ? qsTr("장치 연결을 시작하지 못했습니다. 다시 확인하세요.")
                 : mode === "unmount" ? qsTr("마운트 해제를 시작하지 못했습니다. 다시 확인하세요.")
+                : mode === "lock" ? qsTr("다시 잠그기를 시작하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.")
+                : mode === "poweroff" ? qsTr("전원 끄기를 시작하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.")
                 : qsTr("파일 관리자를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
         }
     }
@@ -1116,7 +1124,7 @@ Item {
     // The bridge re-reads UDisks and only opens a folder that is still this
     // device's automount; the shell never opens or runs the path itself.
     function openExternalStorage(row) {
-        if (!infoExpanded || externalStorageRequest.running || externalUnmountToken || !externalStorage
+        if (!infoExpanded || externalStorageBusy || externalUnmountToken || !externalStorage
                 || !row || !row.openToken) return;
         const current = externalStorage.rows.find(item => item.device === row.device
             && item.openToken === row.openToken && item.url === row.url && item.mounted);
@@ -1124,7 +1132,7 @@ Item {
         startExternalStorage("open", ["open-external-storage", current.device, current.openToken], qsTr("폴더를 여는 중입니다."));
     }
     function mountExternalStorage(row) {
-        if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageRequest.running
+        if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageBusy
                 || externalUnmountToken || !externalStorage || !row || !row.mountToken) return;
         const current = externalStorage.rows.find(item=>item.device === row.device && item.mountToken === row.mountToken);
         if (!current || current.mounted) return;
@@ -1134,17 +1142,63 @@ Item {
         Qt.callLater(() => { if (infoExpanded && infoSection.page) infoSection.page.storageRefreshButton.forceActiveFocus(Qt.OtherFocusReason); });
     }
     function chooseExternalUnmount(row) {
-        if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageRequest.running
+        if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageBusy
                 || !row || !row.unmountToken) return;
+        if (infoSection.page) infoSection.page.storageUnlock.close();
         externalUnmountToken = row.unmountToken;
     }
     function confirmExternalUnmount() {
-        if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageRequest.running
+        if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageBusy
                 || !externalStorage || !externalUnmountToken) return;
         const row = externalStorage.rows.find(item => item.unmountToken === externalUnmountToken);
         if (!row) { externalUnmountToken = ""; return; }
-        externalUnmountDevice = row.device;
+        externalStorageTarget = row;
         startExternalStorage("unmount", ["unmount-external-storage", row.device, row.unmountToken], qsTr("마운트를 해제하는 중입니다."));
+        focusStorageRefresh();
+    }
+    function currentExternalRow(row, key) {
+        if (!externalStorage || !row || !row[key]) return null;
+        return externalStorage.rows.find(item => item.device === row.device && item[key] === row[key]) || null;
+    }
+    // The passphrase never passes through this panel: the form hands it to
+    // the daemon helper's stdin and reports only the outcome.
+    function openExternalUnlock(row) {
+        if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageBusy
+                || externalUnmountToken || !infoSection.page) return;
+        const current = currentExternalRow(row, "unlockToken");
+        if (!current || !current.locked) return;
+        externalStorageMessage = "";
+        infoSection.page.storageUnlock.open(current);
+    }
+    function lockExternalStorage(row) {
+        if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageBusy || externalUnmountToken) return;
+        const current = currentExternalRow(row, "lockToken");
+        if (!current || !current.lockDevice) return;
+        externalStorageTarget = current;
+        // The token belongs to the container, which may be another row's device.
+        startExternalStorage("lock", ["lock-external-storage", current.lockDevice, current.lockToken], qsTr("다시 잠그는 중입니다."));
+        focusStorageRefresh();
+    }
+    // "이제 뽑아도 됩니다" is shown only after UDisks reports the drive off.
+    function powerOffExternalStorage(row) {
+        if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageBusy || externalUnmountToken) return;
+        const current = currentExternalRow(row, "powerOffToken");
+        if (!current || current.mounted) return;
+        externalStorageTarget = current;
+        startExternalStorage("poweroff", ["power-off-external-storage", current.device, current.powerOffToken],
+            qsTr("전원을 끄는 중입니다. 아직 빼지 마세요."));
+        focusStorageRefresh();
+    }
+    function applyExternalStorageOutcome(outcome) {
+        if (outcome.storage !== undefined) externalStorage = outcome.storage;
+        externalStorageMessage = outcome.message;
+    }
+    function finishExternalUnlock(outcome) {
+        if (!infoExpanded) return;
+        applyExternalStorageOutcome(outcome);
+        focusStorageRefresh();
+    }
+    function focusStorageRefresh() {
         Qt.callLater(() => { if (infoExpanded && infoSection.page) infoSection.page.storageRefreshButton.forceActiveFocus(Qt.OtherFocusReason); });
     }
     function openStorageManager() {
@@ -1153,7 +1207,9 @@ Item {
     BridgeProcess {
         id: externalStorageRequest
         objectName: "externalStorageRequest"
-        timeoutMs: ["mount","unmount"].includes(controls.externalStorageMode) ? 32000 : 8000
+        // Unmount, lock and power off may wait for an authentication prompt.
+        timeoutMs: controls.externalStorageMode === "mount" ? 32000
+            : ["unmount","lock","poweroff"].includes(controls.externalStorageMode) ? 120000 : 8000
         onFinished: result => {
             if (!controls.infoExpanded || !controls.externalStorageAccept) return;
             controls.externalStorageAccept = false;
@@ -1169,16 +1225,10 @@ Item {
                     : qsTr("장치 연결 상태를 확인하지 못했습니다. 다시 확인하세요.");
                 return;
             }
-            if (controls.externalStorageMode === "unmount") {
-                const checked = result.ok ? Standalone.externalStorageRows(result.value) : null;
-                const confirmed = checked && checked.rows.some(row => row.device === controls.externalUnmountDevice && !row.mounted);
-                controls.externalUnmountDevice = "";
-                controls.externalStorage = confirmed ? checked : null;
-                controls.externalStorageMessage = confirmed
-                    ? qsTr("마운트 해제를 확인했습니다. 장치를 빼려면 파일 관리자에서 안전하게 제거하세요.")
-                    : result.error === "storage-changed" ? qsTr("장치 상태가 바뀌었습니다. 다시 확인하세요.")
-                    : result.error === "storage-unmount-failed" ? qsTr("마운트를 해제하지 못했습니다. 사용 중인 파일을 닫고 다시 확인하세요.")
-                    : qsTr("마운트 해제 상태를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
+            if (["unmount","lock","poweroff"].includes(controls.externalStorageMode)) {
+                const outcome = Standalone.externalStorageOutcome(controls.externalStorageMode, result, controls.externalStorageTarget);
+                controls.externalStorageTarget = null;
+                controls.applyExternalStorageOutcome(outcome);
                 return;
             }
             if (controls.externalStorageMode !== "list") {
@@ -5149,6 +5199,7 @@ Item {
                     property alias revertButton: displayRevert
                     property alias keepButton: displayKeep
                     property alias storageRefreshButton: externalStorageRefresh
+                    property alias storageUnlock: externalUnlock
                     spacing: 8
                     Group {
                         objectName: "keyboardShortcutsGroup"
@@ -6114,7 +6165,7 @@ Item {
                                     Text {
                                         objectName: "externalStorageState-" + storageRow.index
                                         Layout.fillWidth: true
-                                        text: storageRow.modelData.mounted ? qsTr("마운트됨") : qsTr("마운트되지 않음")
+                                        text: Standalone.externalStorageState(storageRow.modelData)
                                         color: controls.theme.secondary
                                         font.family: controls.theme.fontFamily
                                         font.pixelSize: controls.theme.typeScale.caption
@@ -6124,7 +6175,7 @@ Item {
                                         objectName: "externalStorageOpen-" + storageRow.index
                                         Layout.fillWidth: true
                                         visible: !!storageRow.modelData.openToken
-                                        enabled: !externalStorageRequest.running && controls.externalUnmountToken === ""
+                                        enabled: !controls.externalStorageBusy && controls.externalUnmountToken === ""
                                         plain: true
                                         text: qsTr("폴더 열기")
                                         label: qsTr("%1 폴더 열기").arg(storageRow.modelData.label)
@@ -6139,18 +6190,49 @@ Item {
                                         objectName: "externalStorageMount-" + storageRow.index
                                         Layout.fillWidth: true
                                         visible: !!storageRow.modelData.mountToken && controls.stateModel.standaloneMode === true
-                                        enabled: !externalStorageRequest.running && controls.externalUnmountToken === ""
+                                        enabled: !controls.externalStorageBusy && controls.externalUnmountToken === ""
                                         plain: true
                                         text: qsTr("장치 연결")
                                         label: qsTr("%1 연결").arg(storageRow.modelData.label)
                                         onClicked: controls.mountExternalStorage(storageRow.modelData)
                                     }
                                     ActionButton {
+                                        objectName: "externalStorageUnlock-" + storageRow.index
+                                        Layout.fillWidth: true
+                                        visible: !!storageRow.modelData.unlockToken && controls.stateModel.standaloneMode === true
+                                        enabled: !controls.externalStorageBusy && controls.externalUnmountToken === ""
+                                        plain: true
+                                        text: qsTr("잠금 해제")
+                                        label: qsTr("%1 잠금 해제").arg(storageRow.modelData.label)
+                                        onClicked: controls.openExternalUnlock(storageRow.modelData)
+                                    }
+                                    ActionButton {
+                                        objectName: "externalStorageLock-" + storageRow.index
+                                        Layout.fillWidth: true
+                                        visible: !!storageRow.modelData.lockToken && controls.stateModel.standaloneMode === true
+                                        enabled: !controls.externalStorageBusy && controls.externalUnmountToken === ""
+                                        plain: true
+                                        text: qsTr("다시 잠그기")
+                                        label: qsTr("%1 다시 잠그기").arg(storageRow.modelData.label)
+                                        onClicked: controls.lockExternalStorage(storageRow.modelData)
+                                    }
+                                    ActionButton {
+                                        objectName: "externalStoragePowerOff-" + storageRow.index
+                                        Layout.fillWidth: true
+                                        visible: !!storageRow.modelData.powerOffToken && storageRow.modelData.powerOffShown === true
+                                            && controls.stateModel.standaloneMode === true
+                                        enabled: !controls.externalStorageBusy && controls.externalUnmountToken === ""
+                                        plain: true
+                                        text: qsTr("전원 끄기")
+                                        label: qsTr("%1 장치 전원 끄기").arg(storageRow.modelData.label)
+                                        onClicked: controls.powerOffExternalStorage(storageRow.modelData)
+                                    }
+                                    ActionButton {
                                         id: unmountOpener
                                         objectName: "externalStorageUnmount-" + storageRow.index
                                         Layout.fillWidth: true
                                         visible: !!storageRow.modelData.unmountToken && controls.stateModel.standaloneMode === true
-                                        enabled: !externalStorageRequest.running && controls.externalUnmountToken === ""
+                                        enabled: !controls.externalStorageBusy && controls.externalUnmountToken === ""
                                         plain: true
                                         text: qsTr("마운트 해제")
                                         label: qsTr("%1 마운트 해제").arg(storageRow.modelData.label)
@@ -6189,18 +6271,27 @@ Item {
                                             Layout.fillWidth: true
                                             text: qsTr("해제 확인")
                                             label: qsTr("%1 마운트 해제 확인").arg(storageRow.modelData.label)
-                                            enabled: !externalStorageRequest.running
+                                            enabled: !controls.externalStorageBusy
                                             onClicked: controls.confirmExternalUnmount()
                                             Keys.onEscapePressed: unmountCancel.click()
                                         }
                                     }
                                 }
                             }
+                            ExternalStorageUnlock {
+                                id: externalUnlock
+                                objectName: "externalStorageUnlockForm"
+                                theme: controls.theme
+                                blocked: externalStorageRequest.running
+                                onRunningChanged: controls.externalUnlockRunning = externalUnlock.running
+                                onFinished: outcome => controls.finishExternalUnlock(outcome)
+                                onClosed: if (controls.infoExpanded) controls.focusStorageRefresh()
+                            }
                             ActionButton {
                                 id: externalStorageRefresh
                                 objectName: "externalStorageRefresh"
                                 Layout.fillWidth: true
-                                enabled: !externalStorageRequest.running
+                                enabled: !controls.externalStorageBusy
                                 plain: true
                                 text: controls.externalStorage || controls.externalStorageMessage ? qsTr("다시 확인") : qsTr("장치 확인")
                                 label: qsTr("외부 저장 장치 확인")
@@ -6208,7 +6299,7 @@ Item {
                             }
                             Text {
                                 Layout.fillWidth: true
-                                text: qsTr("장치를 빼기 전 파일 관리자에서 안전하게 제거하세요. 마운트되지 않았다는 표시만으로 제거 가능 여부를 판단할 수 없습니다.")
+                                text: qsTr("장치를 빼기 전 마운트를 해제하고, 전원 끄기가 보이면 누르세요. ‘이제 뽑아도 됩니다’가 나오기 전에는 마운트되지 않았다는 표시만으로 제거 가능 여부를 판단할 수 없습니다.")
                                 color: controls.theme.secondary
                                 font.family: controls.theme.fontFamily
                                 font.pixelSize: controls.theme.typeScale.caption
@@ -6218,7 +6309,7 @@ Item {
                                 objectName: "externalStorageManager"
                                 Layout.fillWidth: true
                                 plain: true
-                                enabled: !externalStorageRequest.running
+                                enabled: !controls.externalStorageBusy
                                 text: qsTr("파일 관리자 열기")
                                 onClicked: controls.openStorageManager()
                             }

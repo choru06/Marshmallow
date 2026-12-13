@@ -1779,3 +1779,148 @@ test("VPN action results need the daemon's own observation and name the failure 
         "timeout", "target-unavailable", "rejected", "unavailable", "expired", "unconfirmed", "invalid-action"])
         assert.match(context.vpnResultMessage("vpn-connect", error), /[가-힣]/);
 });
+
+// Rows as `marshmallow-daemon --helper external-storage` lists one USB drive
+// with a LUKS container (sdc1) and the filesystem it opens (dm_2d0).
+const vaultDrive = "e".repeat(64);
+function vaultRows(state) {
+    const token = n => String(n).repeat(64);
+    const drive = {driveKey:vaultDrive,canPowerOff:true,readyToRemove:state === "locked"};
+    const container = {device:"sdc1",label:"sdc1",mounted:false,url:"",encrypted:true,encryption:"luks",...drive,
+        locked:state === "locked"};
+    if (state === "locked") return [{...container,unlockToken:token(1),powerOffToken:token(4)}];
+    const mounted = state === "mounted";
+    return [{...container,cleartextDevice:"dm_2d0",cleartextMounted:mounted,lockToken:token(3)},
+        {device:"dm_2d0",label:"비밀",mounted,url:mounted ? "file:///run/media/u/비밀" : "",encrypted:true,encryption:"luks",
+            backingDevice:"sdc1",...drive,...(mounted ? {openToken:token(5),unmountToken:token(6)} : {mountToken:token(2)})}];
+}
+
+test("encrypted storage rows offer only what their lock state allows", () => {
+    const token = n => String(n).repeat(64);
+    const rows = state => context.externalStorageRows({rows:vaultRows(state),truncated:false}).rows;
+    const [locked] = rows("locked");
+    assert.equal(locked.locked,true);
+    assert.equal(locked.unlockToken,token(1));
+    assert.equal(locked.powerOffToken,token(4));
+    assert.equal(locked.powerOffShown,true);
+    assert.equal("mountToken" in locked || "lockToken" in locked,false);
+    assert.equal(context.externalStorageState(locked),"암호화됨 · 잠김");
+    // Once unlocked, the opened filesystem stands for its container.
+    const mounted = rows("mounted");
+    assert.equal(mounted.length,1);
+    assert.equal(mounted[0].device,"dm_2d0");
+    assert.equal(mounted[0].backing,"sdc1");
+    assert.equal(mounted[0].unmountToken,token(6));
+    assert.equal("lockToken" in mounted[0] || "powerOffToken" in mounted[0],false, "unmounting it locks the container");
+    assert.equal(context.externalStorageState(mounted[0]),"암호화됨 · 잠금 해제됨 · 마운트됨");
+    const open = rows("open")[0];
+    assert.equal(open.mountToken,token(2));
+    assert.equal(open.lockToken,token(3));
+    assert.equal(open.lockDevice,"sdc1", "locking names the container");
+    assert.equal(context.externalStorageState(open),"암호화됨 · 잠금 해제됨 · 마운트되지 않음");
+    // A container whose opened filesystem is not listed is shown with its own lock.
+    const alone = context.externalStorageRows({rows:[vaultRows("open")[0]],truncated:false}).rows[0];
+    assert.equal(alone.device,"sdc1");
+    assert.equal(alone.lockDevice,"sdc1");
+    assert.equal(context.externalStorageState(alone),"암호화됨 · 잠금 해제됨");
+    assert.equal(context.externalStorageState({device:"sdb1",mounted:true}),"마운트됨");
+    // A state that contradicts itself rejects the whole listing.
+    const bad = (state, index, patch) => {
+        const list = vaultRows(state);
+        list[index] = {...list[index], ...patch};
+        return context.externalStorageRows({rows:list,truncated:false});
+    };
+    for (const [state, index, patch] of [["locked",0,{encrypted:false}], ["locked",0,{mounted:true}],
+        ["locked",0,{cleartextDevice:"dm_2d0"}], ["open",0,{cleartextDevice:undefined}], ["locked",0,{locked:"yes"}],
+        ["open",1,{encrypted:undefined}], ["open",1,{backingDevice:"../sdc1"}], ["open",1,{cleartextMounted:false}],
+        ["locked",0,{encryption:"rot13"}], ["locked",0,{driveKey:"drive"}], ["locked",0,{readyToRemove:1}]])
+        assert.equal(bad(state,index,patch),null,JSON.stringify([state,index,patch]));
+    // Power off is shown once for a drive with several rows, never while one is mounted.
+    const ready = {driveKey:vaultDrive,canPowerOff:true,readyToRemove:true,powerOffToken:token(7)};
+    const both = context.externalStorageRows({rows:[
+        {device:"sdb1",label:"A",mounted:false,url:"",...ready},
+        {device:"sdb2",label:"B",mounted:false,url:"",...ready},
+        {device:"sdb3",label:"C",mounted:false,url:"",...ready,readyToRemove:false},
+        {device:"sdb4",label:"D",mounted:false,url:"",...ready,canPowerOff:false}],truncated:false}).rows;
+    assert.equal(JSON.stringify(both.map(row => row.powerOffShown)),"[true,false,null,null]");
+    assert.equal(both[3].powerOffUnsupported,true);
+    // Rows from a bridge without these fields decode as before.
+    assert.deepEqual(JSON.parse(JSON.stringify(context.externalStorageRows({rows:[{device:"sdb1",label:"USB",mounted:false,url:""}],
+        truncated:false}))), {rows:[{device:"sdb1",label:"USB",mounted:false,url:""}],truncated:false});
+});
+
+test("a passphrase is checked locally only for what the daemon would refuse", () => {
+    assert.equal(context.passphraseProblem(""),"empty");
+    assert.equal(context.passphraseProblem(null),"empty");
+    assert.equal(context.passphraseProblem("correct horse 비밀"),"");
+    assert.equal(context.passphraseProblem("가".repeat(170)),"", "510 bytes");
+    assert.equal(context.passphraseProblem("가".repeat(171)),"long", "513 bytes");
+    assert.equal(context.passphraseProblem("a".repeat(512)),"");
+    assert.equal(context.passphraseProblem("a".repeat(513)),"long");
+    assert.equal(context.passphraseProblem("tab\there"),"", "cryptsetup accepts a tab");
+    for (const bad of ["line\nbreak", "cr\rhere", "nul\u0000", "\ud800x", "x\udc00"])
+        assert.equal(context.passphraseProblem(bad),"invalid",JSON.stringify(bad));
+    assert.equal(context.passphraseProblem("🙂"),"");
+});
+
+test("external storage outcomes keep the form only for a manual retry and never invent safety", () => {
+    const outcome = (mode, result, target) => JSON.parse(JSON.stringify(context.externalStorageOutcome(mode, result, target)));
+    const decode = state => context.externalStorageRows({rows:vaultRows(state),truncated:false});
+    const locked = decode("locked").rows[0];
+    const listing = state => ({rows:vaultRows(state),truncated:false});
+    let result = outcome("unlock",{ok:true,value:listing("mounted")},locked);
+    assert.equal(result.message,"잠금을 해제하고 연결했습니다.");
+    assert.equal(result.storage.rows[0].device,"dm_2d0");
+    assert.equal(result.keepForm,false);
+    for (const [error, text, keep] of [["storage-wrong-passphrase","암호가 맞지 않습니다",true],
+        ["storage-auth-cancelled","인증을 취소했습니다",true], ["storage-passphrase","다시 입력하세요",true],
+        ["storage-not-authorized","권한이 없습니다",false], ["storage-unlock-failed","잠금을 해제하지 못했습니다",false]]) {
+        result = context.externalStorageOutcome("unlock",{ok:false,error},locked);
+        assert.equal(result.keepForm,keep,error);
+        assert.equal(result.storage,undefined,error);
+        assert.ok(result.message.includes(text),error);
+    }
+    // A reply that does not show the opened filesystem mounted is not a success.
+    for (const value of [listing("locked"), listing("open")]) {
+        result = outcome("unlock",{ok:true,value},locked);
+        assert.equal(result.storage,null);
+        assert.ok(result.message.includes("확인하지 못했습니다"));
+    }
+    result = outcome("unlock",{ok:false,error:"storage-unlocked-not-mounted",value:listing("open")},locked);
+    assert.equal(result.storage.rows[0].lockToken,"3".repeat(64));
+    assert.ok(result.message.includes("연결하지 못했습니다"));
+    // Unmounting an opened filesystem is confirmed only once its container is locked again.
+    const opened = decode("mounted").rows[0];
+    result = outcome("unmount",{ok:true,value:listing("locked")},opened);
+    assert.equal(result.message,"마운트를 해제하고 다시 잠갔습니다. 빼기 전에 전원 끄기를 누르세요.");
+    result = outcome("unmount",{ok:true,value:listing("open")},opened);
+    assert.equal(result.storage,null);
+    result = outcome("unmount",{ok:false,error:"storage-relock-failed",value:listing("open")},opened);
+    assert.equal(result.storage.rows[0].lockToken,"3".repeat(64));
+    assert.ok(result.message.includes("다시 잠그지 못했습니다"));
+    result = context.externalStorageOutcome("unmount",{ok:false,error:"storage-busy"},opened);
+    assert.equal(result.storage,undefined);
+    assert.ok(result.message.startsWith("사용 중인 파일이 있어 꺼낼 수 없습니다"));
+    const plain = {device:"sdb1",label:"USB",mounted:true,url:"file:///run/media/u/USB",unmountToken:"a".repeat(64)};
+    result = outcome("unmount",{ok:true,value:{rows:[{device:"sdb1",label:"USB",mounted:false,url:""}],truncated:false}},plain);
+    assert.equal(result.message,"마운트 해제를 확인했습니다. 장치를 빼려면 파일 관리자에서 안전하게 제거하세요.");
+    result = outcome("unmount",{ok:true,value:{rows:[{device:"sdb1",label:"USB",mounted:false,url:"",
+        canPowerOff:false,readyToRemove:true}],truncated:false}},plain);
+    assert.equal(result.message,"마운트 해제를 확인했습니다. 이 장치는 전원 끄기를 지원하지 않습니다.");
+    result = outcome("lock",{ok:true,value:listing("locked")},decode("open").rows[0]);
+    assert.ok(result.message.startsWith("다시 잠갔습니다."));
+    // Only a confirmed power-off says the drive may be unplugged.
+    const powered = {rows:[{device:"sdb1",label:"USB",mounted:false,url:""}],truncated:false,poweredOff:true};
+    result = outcome("poweroff",{ok:true,value:powered},locked);
+    assert.equal(result.message,"이제 뽑아도 됩니다.");
+    for (const failed of [{ok:true,value:{rows:[],truncated:false}},{ok:true,value:{...listing("locked"),poweredOff:true}},
+        {ok:false,error:"storage-power-off-failed"},{ok:false,error:"storage-power-off-unsupported"},{ok:false,error:"storage-busy"},
+        {ok:false,error:"storage-not-ready",value:listing("open")},{ok:false,error:"timeout"}]) {
+        const text = context.externalStorageOutcome("poweroff",failed,locked).message;
+        assert.ok(!text.includes("뽑아도"),JSON.stringify(failed));
+    }
+    assert.ok(context.externalStorageOutcome("poweroff",{ok:true,value:powered},{device:"sdc1"}).message.includes("확인하지 못했습니다"),
+        "a target without its drive cannot be confirmed");
+    assert.ok(context.externalStorageOutcome("poweroff",{ok:false,error:"storage-power-off-unsupported"},locked)
+        .message.includes("지원하지 않습니다"));
+});
