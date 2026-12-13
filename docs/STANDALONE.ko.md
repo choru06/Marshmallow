@@ -537,6 +537,34 @@ CLI와 동일한 Store를 사용하므로 파일·스키마·권한·잠금·백
 
 
 
+## 개인 파일 예약 백업과 다른 위치 복원 (60번)
+
+선택한 개인 폴더를 외장 디스크 등 대상 폴더에 시각별 스냅샷으로 보관하는 CLI입니다. Python 표준 라이브러리만 사용하며 rsync 등 외부 도구, 권한 상승, 네트워크 전송은 없습니다. sudo 없이 일반 로그인 사용자로 실행하세요.
+
+```sh
+F=companion-shell/standalone/file_backup.py
+python3 -B $F configure --source "$HOME/Documents" --source "$HOME/Pictures" \
+    --target /run/media/$USER/BACKUP --schedule daily --keep 7   # --add-source/--remove-source, --require-mount
+python3 -B $F config
+python3 -B $F run                      # 지금 한 번 백업
+python3 -B $F status                   # 마지막 성공·실패·누락, 다음 예정, 스냅샷 목록 JSON
+python3 -B $F restore SNAPSHOT_ID [PATH] --to "$HOME/복원-확인"
+python3 -B $F install-timer            # systemd --user 유닛 파일만 작성
+python3 -B $F remove-timer
+```
+
+- 설정: `$XDG_CONFIG_HOME/marshmallow/file-backup.json`(기본 ~/.config, 0600, 임시 파일 fsync 후 rename). 원본 폴더 최대 32개, 서로 포함 금지, 원본 폴더 자체가 심볼릭 링크면 실제 경로를 요구합니다. 대상이 원본 안에 있거나 원본이 대상 안에 있으면(심볼릭 링크 해석 후 포함) 설정과 실행 모두 거절합니다. 주기는 daily/weekly/manual, 보관 개수는 1~365.
+- 상태: `$XDG_STATE_HOME/marshmallow/file-backup-state.json`(기본 ~/.local/state)에 마지막 성공/실패/누락 시각(UTC ISO), 마지막 결과·사유·스냅샷만 기록합니다. 파일 이름 목록은 기록하지 않습니다.
+- 대상 연결 누락: 대상 폴더가 없거나, `--require-mount`인데 마운트 지점이 아니거나, 첫 백업 때 대상의 `marshmallow-backup/.backup-id`에 기록한 식별자가 맞지 않으면(디스크를 분리해 빈 마운트 지점만 남은 경우 포함) 아무것도 쓰지 않고 `{"result":"missing","reason":...}`를 출력, 상태에 누락 시각을 남기고 종료 코드 75로 끝납니다. 설정에서 대상을 바꾸면 식별자를 다시 등록합니다.
+- 스냅샷: `대상/marshmallow-backup/snapshots/YYYYMMDDTHHMMSSZ[-N]/<폴더이름-해시8>/...`. `.partial-*` 임시 폴더에 복사·fsync 후 index/manifest를 쓰고 마지막에 rename하므로, 중단된 반쪽 스냅샷은 목록·복원 대상이 아니며 다음 실행 때 지웁니다. 직전 스냅샷과 크기·수정 시각(ns)·권한이 같은 파일은 하드링크로 공간을 절약하고, 하드링크를 지원하지 않는 파일 시스템(exFAT/FAT 등)에서는 복사합니다. 복사 중 바뀐 파일은 기록하고 다음 번 하드링크 대상에서 뺍니다. 파일 0600/0700, 폴더 0700으로 보관하며 원래 권한·수정 시각은 index.json에 남겨 복원 때 적용합니다.
+- 심볼릭 링크는 따라가지 않고 건너뛰며(개수만 보고), FIFO·소켓·장치 파일도 건너뜁니다. 읽을 수 없는 파일은 `errorPaths`(최대 500개)에 남기고 백업은 계속합니다. 원본 폴더가 하나라도 없으면 스냅샷을 만들지 않고 실패로 기록합니다(오래된 스냅샷 자동 정리 보호). 같은 대상에 대한 동시 실행·복원은 `.lock` flock으로 거절합니다.
+- 보관 개수를 넘는 가장 오래된 완성 스냅샷은 성공한 실행 직후에만 지웁니다.
+- `status`의 `alert`: `not-configured`, `target-missing`, `failed`, `never-run`, `overdue`(예정 시각 후 한 주기 이상 지남) 또는 null. `nextDue`는 마지막 성공 + 주기(manual이면 null), `snapshots`는 대상이 연결되지 않았으면 null.
+- `restore`: 항상 새 폴더 또는 비어 있는 자기 소유 폴더(`--to`)로만 복원하고 O_EXCL로 만들어 기존 파일을 덮어쓰지 않습니다. 복원 폴더가 스냅샷/현재 설정의 원본 폴더 안이거나 백업 폴더 안이면 거절합니다. PATH는 원래 절대 경로(예: `$HOME/Documents/a.txt`) 또는 스냅샷 안 경로(`폴더이름-해시8/sub`)이며 생략하면 전체를 복원합니다. 결과 JSON의 `items[].diff`는 원본 현재 상태 기준 `added`(백업 뒤 생긴 항목), `removed`(백업에는 있으나 지금 없는 항목), `changed`(SHA-256 내용 또는 종류가 다름) 목록(각 최대 500개, `*Count`, `truncated`), `unchangedFiles`, `originalMissing`을 담습니다. 폴더는 `/`로 끝나고 `.`은 복원한 항목 자체입니다.
+- 예약: `install-timer`는 daily/weekly일 때만 `$XDG_CONFIG_HOME/systemd/user/marshmallow-file-backup.{service,timer}`를 씁니다(OnCalendar, Persistent=true, RandomizedDelaySec=15min, oneshot·Nice·idle I/O, `run --scheduled`). 이 도구가 쓴 표시가 없는 같은 이름의 파일은 바꾸지 않습니다. systemctl은 실행하지 않으며 출력의 `nextSteps`(`systemctl --user daemon-reload`, `systemctl --user enable --now marshmallow-file-backup.timer`)를 직접 실행하세요. `remove-timer`는 타이머가 아직 enable 상태면 먼저 `systemctl --user disable --now marshmallow-file-backup.timer`를 안내하고 거절합니다. 유닛에는 실행한 파이썬과 이 파일의 절대 경로가 들어가므로 배포 폴더를 옮기거나 업데이트한 뒤 다시 실행하세요.
+
+**백업에는 개인 파일 전체가 들어가며 암호화하지 않습니다.** 외장 디스크를 분실하면 내용이 노출될 수 있습니다. 셸 연결(설정 화면, 누락·실패 알림 표시)은 남음이며 현재는 CLI와 `status` JSON만 제공합니다. 실제 외장 디스크 분리·재연결과 systemd 타이머 동작은 실기기에서 확인하지 않았습니다.
+
 ### 주변 Wi-Fi 이름·대역 필터
 
 주변 Wi-Fi 찾기를 직접 실행하면 기존 연결 우선·신호 순서 및 이름/보안 종류별 대표 접속점 정책을 유지하면서, NetworkManager의 FREQ(MHz) 관측으로 2.4/5/6 GHz를 표시합니다. 이름이나 BSSID에서 대역을 추측하지 않으며 잘못된/상충하는 주파수는 미확인으로 둡니다. 이름 검색(NFKC·대소문자 무시)과 관측된 대역 필터로 현재 최대 40개 결과를 좁힐 수 있습니다. 별도 스캔을 실행하지 않으며, 필터로 가려진 다른 보안 종류도 저장 프로필 모호성 검사에서 제외하지 않습니다. 대역은 대표 접속점에 대한 관측이고 모든 AP/대역의 완전한 목록이나 특정 대역 고정 연결을 뜻하지 않습니다. 저장 프로필의 연결 정책, 암호 처리, BSSID 재검증은 기존 계약을 유지합니다. 닫기/재검색/라디오 끄기에서 필터를 초기화합니다. 실제 라디오 검증은 별도입니다.
