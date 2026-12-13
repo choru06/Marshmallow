@@ -489,15 +489,30 @@ Item {
     property var draftDisplayScale: null
     property string draftDisplayRotation: ""
     property var draftDisplayMode: null
+    // "left:eDP-1": the screen to edit goes on that side of eDP-1.
+    property var draftDisplayPlace: null
     onEditableOutputChanged: resetDisplayDraft()
-    readonly property var displayDraftChange: Standalone.displayChange(editableOutput,draftDisplayScale,draftDisplayRotation,draftDisplayMode)
+    readonly property var displayDraftChange: Standalone.displayChange(editableOutput,draftDisplayScale,draftDisplayRotation,draftDisplayMode,draftDisplayPlace,displayOutputs)
     readonly property bool displayDraftEditable: displayOpen && !!editableOutput && !!displayExpectedState
         && !displayPreview.running && !displayApply.running && displayRequest === null
     readonly property var displayModeChoices: Standalone.displayModeChoices(editableOutput)
+    // Placement beside each other screen, for the draft size of this one.
+    readonly property var displayArrangeChoices: editableOutput ? Standalone.displayArrangeChoices(displayOutputs,editableOutput.name,
+        {scale: draftDisplayScale, rotation: draftDisplayRotation, mode: draftDisplayMode}) : []
+    readonly property var displayRelation: editableOutput ? Standalone.displayRelation(displayOutputs,editableOutput.name) : null
+    function displayPlaceSelected(place) {
+        return draftDisplayPlace !== null ? draftDisplayPlace === place : !!displayRelation && displayRelation.place === place;
+    }
+    function displayPlaceText(place) {
+        const parts = typeof place === "string" ? place.split(":") : [];
+        const side = ({left: qsTr("왼쪽"), right: qsTr("오른쪽"), above: qsTr("위"), below: qsTr("아래")})[parts[0]];
+        return side && parts[1] ? qsTr("%1의 %2").arg(displayIdentityName(parts[1])).arg(side) : "";
+    }
     function resetDisplayDraft() {
         draftDisplayScale = editableOutput ? editableOutput.scale : null;
         draftDisplayRotation = editableOutput ? editableOutput.rotation : "";
         draftDisplayMode = editableOutput ? editableOutput.mode : null;
+        draftDisplayPlace = null;
     }
     function selectDisplay(name) {
         if (!displayDraftEditable) return false;
@@ -519,12 +534,14 @@ Item {
             draftDisplayRotation = value;
         else if (option === "--mode" && displayModeChoices.some(item => item.mode === value))
             draftDisplayMode = value;
+        else if (option === "--place" && displayArrangeChoices.some(group => group.choices.some(item => item.place === value && item.valid)))
+            draftDisplayPlace = value;
         else return false;
         return true;
     }
     function applyDisplayDraft() {
         if (!displayDraftEditable || !displayDraftChange) return false;
-        return startDisplayChange(draftDisplayScale,draftDisplayRotation,draftDisplayMode);
+        return startDisplayChange(draftDisplayScale,draftDisplayRotation,draftDisplayMode,draftDisplayPlace);
     }
     property string displayExpectedState: ""
     property int displayPreviewEpoch: 0
@@ -605,9 +622,9 @@ Item {
             return startDisplayChange(value,editableOutput.rotation);
         return false;
     }
-    function startDisplayChange(scale,rotation,mode) {
+    function startDisplayChange(scale,rotation,mode,place) {
         if (!displayDraftEditable) return false;
-        const change=Standalone.displayChange(editableOutput,scale,rotation,mode);
+        const change=Standalone.displayChange(editableOutput,scale,rotation,mode,place,displayOutputs);
         if (!change) return false;
         stopDisplayIdentification();
         displayMessage = "";
@@ -615,7 +632,8 @@ Item {
         displayDecisionSent = false;
         confirmationEnd = 0;
         remainingSeconds = 0;
-        displayRequest = {output: editableOutput.name, scale: change.scale, rotation: change.rotation, mode: change.mode || null};
+        displayRequest = {output: editableOutput.name, scale: change.scale, rotation: change.rotation, mode: change.mode || null,
+            place: change.place || null};
         displayApply.command = outputCommand.concat(["--expected-state",displayExpectedState,
             "--apply","--gui-confirm","--output",editableOutput.name],change.args);
         displayApply.running = true;
@@ -661,7 +679,8 @@ Item {
                     const request = controls.displayRequest;
                     if (!controls.displayOpen || event.seconds !== 15 || event.output !== request.output
                             || event.transform !== request.rotation || event.scale !== request.scale
-                            || (request.mode ? event.mode !== request.mode : event.mode !== undefined)) {
+                            || (request.mode ? event.mode !== request.mode : event.mode !== undefined)
+                            || (request.place ? event.place !== request.place : event.place !== undefined)) {
                         controls.answerDisplay(false);
                         return;
                     }
@@ -5404,6 +5423,103 @@ Item {
                                     onActivated: index => controls.stageDisplay("--scale", model[index])
                                 }
                             }
+                            // Placement beside another screen (Marshmallow
+                            // compositor): 48 px choices, keyboard and touch,
+                            // no dragging. Impossible places are disabled.
+                            ColumnLayout {
+                                objectName: "displayArrange"
+                                Layout.fillWidth: true
+                                visible: controls.displayArrangeChoices.length > 0
+                                spacing: 4
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: qsTr("화면 배치")
+                                    color: controls.theme.ink
+                                    font.family: controls.theme.fontFamily
+                                    Accessible.role: Accessible.Heading
+                                }
+                                Repeater {
+                                    model: controls.displayArrangeChoices
+                                    ColumnLayout {
+                                        id: arrangeGroup
+                                        required property var modelData
+                                        readonly property string anchorTitle: controls.displayIdentityName(modelData.anchor)
+                                        Layout.fillWidth: true
+                                        spacing: 4
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: qsTr("%1 기준").arg(arrangeGroup.anchorTitle)
+                                            textFormat: Text.PlainText
+                                            font.family: controls.theme.fontFamily
+                                            font.pixelSize: controls.theme.typeScale.caption
+                                            color: controls.theme.secondary
+                                            wrapMode: Text.Wrap
+                                        }
+                                        GridLayout {
+                                            Layout.fillWidth: true
+                                            columns: width >= 440 ? 4 : 2
+                                            uniformCellWidths: true
+                                            Repeater {
+                                                model: arrangeGroup.modelData.choices
+                                                ActionButton {
+                                                    required property var modelData
+                                                    objectName: "displayPlace-" + modelData.place
+                                                    Layout.fillWidth: true
+                                                    Layout.preferredWidth: 1
+                                                    text: modelData.label
+                                                    Accessible.name: qsTr("%1의 %2").arg(arrangeGroup.anchorTitle).arg(modelData.label)
+                                                    enabled: modelData.valid
+                                                    accent: controls.displayPlaceSelected(modelData.place)
+                                                    Accessible.checkable: true
+                                                    Accessible.checked: accent
+                                                    onClicked: controls.stageDisplay("--place", modelData.place)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                // The layout the staged placement would give.
+                                Item {
+                                    id: arrangeMap
+                                    objectName: "displayArrangePreview"
+                                    readonly property var layout: controls.displayDraftChange && controls.displayDraftChange.layout
+                                        ? controls.displayDraftChange.layout : []
+                                    Layout.fillWidth: true
+                                    visible: layout.length > 0
+                                    Layout.preferredHeight: visible ? 112 : 0
+                                    implicitHeight: visible ? 112 : 0
+                                    Accessible.role: Accessible.Graphic
+                                    Accessible.name: qsTr("변경 후 화면 배치")
+                                    Accessible.description: controls.displayDraftChange && controls.displayDraftChange.place
+                                        ? controls.displayPlaceText(controls.displayDraftChange.place) : ""
+                                    Repeater {
+                                        model: arrangeMap.visible ? Standalone.layoutPreview(arrangeMap.layout, arrangeMap.width, arrangeMap.height, 8) : []
+                                        Rectangle {
+                                            required property var modelData
+                                            readonly property bool chosen: !!controls.editableOutput && modelData.name === controls.editableOutput.name
+                                            x: modelData.x; y: modelData.y
+                                            width: modelData.width; height: modelData.height
+                                            radius: Math.min(8, width / 4, height / 4)
+                                            color: chosen ? controls.theme.card : "transparent"
+                                            border.color: chosen ? controls.theme.ink : controls.theme.secondary
+                                            border.width: chosen ? 2 : 1
+                                            clip: true
+                                            Text {
+                                                anchors.centerIn: parent
+                                                width: Math.max(0, parent.width - 8)
+                                                text: controls.displayIdentityName(modelData.name)
+                                                textFormat: Text.PlainText
+                                                horizontalAlignment: Text.AlignHCenter
+                                                elide: Text.ElideRight
+                                                color: controls.theme.ink
+                                                font.family: controls.theme.fontFamily
+                                                font.pixelSize: 11
+                                                visible: parent.width >= 24 && parent.height >= 16
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             Text {
                                 objectName: "displayDraftSummary"
                                 Layout.fillWidth: true
@@ -5415,7 +5531,9 @@ Item {
                                     .arg(controls.draftDisplayRotation === "normal" ? "0°" : controls.draftDisplayRotation + "°")
                                     + (controls.displayDraftChange.mode ? "\n" + qsTr("해상도 %1 → %2")
                                         .arg(controls.displayModeLabel(controls.editableOutput.mode))
-                                        .arg(controls.displayModeLabel(controls.displayDraftChange.mode)) : "") : ""
+                                        .arg(controls.displayModeLabel(controls.displayDraftChange.mode)) : "")
+                                    + (controls.displayDraftChange.place ? "\n" + qsTr("배치: %1")
+                                        .arg(controls.displayPlaceText(controls.displayDraftChange.place)) : "") : ""
                                 font.family: controls.theme.fontFamily
                                 font.pixelSize: controls.theme.typeScale.caption
                                 color: controls.theme.secondary
