@@ -3,7 +3,8 @@
 # QEMU guest (virtio-vga-gl, so the guest gets a KMS node with fbcon on it
 # and a matching virgl render node).
 #
-#   native-session-vm.sh host TEST_BINARY OUT_DIR [TEST]   boot the guest (virtme-ng) and run the test
+#   native-session-vm.sh host TEST_BINARY OUT_DIR [TEST]   boot the guest (virtme-ng) and run TEST; without TEST,
+#                                                          the session test and then the sleep extras, one guest each
 #   native-session-vm.sh guest TEST_BINARY OUT_DIR [TEST]  inside the guest: seatd, device discovery, test
 #   native-session-vm.sh vt-away|vt-back|unplug|replug|unplug-quiet|replug-quiet|freeze   control helper the test calls
 #
@@ -13,6 +14,7 @@ set -euo pipefail
 
 script=$(readlink -f "$0")
 test_name=native_session_survives_vt_switches_lock_hotplug_and_sleep
+sleep_extras_test=sleep_extras::native_session_wake_handles_quiet_hotplug_vt_switch_and_freeze
 
 # The CRTC is active and every framebuffer on a plane was made by someone
 # other than the compositor (fbcon's is made at boot).
@@ -140,11 +142,10 @@ guest() {
     echo "$rc" > "$out/result"
 }
 
-host() {
-    local binary out kernel test=${3:-$test_name}
-    binary=$(readlink -f "$1")
-    mkdir -p "$2"
-    out=$(readlink -f "$2")
+# Boots one guest (virtme-ng) that runs TEST and reports its result.
+boot() {
+    local binary=$1 out=$2 test=$3 kernel
+    mkdir -p "$out"
     kernel=/boot/vmlinuz-$(uname -r)
     rm -f "$out/result"
     timeout 720 vng --run "$kernel" --user root --rwdir "$out" --memory 2G --cpus 2 \
@@ -153,11 +154,29 @@ host() {
     cat "$out/guest.log" || true
     echo "----- seatd log"
     cat "$out/seatd.log" || true
-    [[ -f $out/result ]] || { echo "the guest did not record a test result"; return 1; }
+    [[ -f $out/result ]] || { echo "the guest did not record a result for $test"; return 1; }
     local rc
     rc=$(cat "$out/result")
-    echo "native-session test exit status: $rc"
+    echo "$test exit status: $rc"
     [[ $rc == 0 ]]
+}
+
+host() {
+    local binary out
+    binary=$(readlink -f "$1")
+    mkdir -p "$2"
+    out=$(readlink -f "$2")
+    if [[ -n ${3:-} ]]; then
+        boot "$binary" "$out" "$3"
+        return
+    fi
+    # Without TEST: the session test, then the sleep extras in a guest of
+    # their own, so neither inherits the other's VT, connector or seat state.
+    local rc=0
+    boot "$binary" "$out" "$test_name" || rc=1
+    echo "===== second guest: $sleep_extras_test"
+    boot "$binary" "$out/sleep-extras" "$sleep_extras_test" || rc=1
+    return "$rc"
 }
 
 case "${1:-}" in
