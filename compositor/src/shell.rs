@@ -38,7 +38,7 @@ use crate::{
         geometry::{auto_tile_plan, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_exact_plan, viewport_density, viewport_swap_plan, viewport_width_change, viewport_strip_plan, viewport_strip_width_change, strip_scroll_origin, strip_scroll_bounds, strip_swipe_target, strip_resize_plan, strip_swap_plan, strip_insert_plan, strip_drop_target, strip_drag_preview, strip_reorder_offsets, strip_settle_offsets, StripDragPreview, move_strip_item, StripResizePlan, viewport_translation, viewport_boundary, viewport_boundary_plan, ViewportBoundary, ViewportBoundaryPlan, ViewportWidth, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, MAX_VIEWPORT_COLUMNS, ViewportClip, TileMode},
         keyboard_geometry::{nudge, preset_geometry},
         batch_layout::{assign_zones, BatchLayout, MAX_BATCH_WINDOWS},
-        stack::{raise_suffix_start, DesktopChange, WorkspaceTarget},
+        stack::{raise_suffix_start, DesktopChange, Screen, WorkspaceTarget},
     },
 };
 
@@ -48,6 +48,7 @@ mod output_evacuation;
 pub(crate) use output_evacuation::last_output_rect;
 mod snap_groups;
 mod transient;
+mod workspace_screens;
 
 /// Immutable drag candidates plus the last applied plan. Revalidate
 /// membership, hints and focus on every motion before applying anything.
@@ -799,9 +800,10 @@ impl State {
         self.needs_redraw = true;
     }
 
-    pub(crate) fn workspace_osd_kind(&self) -> crate::osd::OsdKind {
-        let count = self.stack.all_with_workspace().map(|(_, workspace)| workspace).max().unwrap_or(1);
-        crate::osd::OsdKind::Workspace { active: self.stack.active_workspace(), count }
+    pub(crate) fn workspace_osd_kind_on(&self, screen: Screen) -> crate::osd::OsdKind {
+        let active = self.stack.active_on(screen);
+        let count = self.stack.all_with_workspace().map(|(_, workspace)| workspace).max().unwrap_or(1).max(active);
+        crate::osd::OsdKind::Workspace { active, count }
     }
 
 
@@ -890,7 +892,12 @@ impl State {
             .filter(|parent| self.stack.contains(parent));
         let parent_workspace = parent_surface.as_ref()
             .map(|_| parent.as_ref().and_then(|parent| self.stack.workspace_of(parent)));
-        let active = self.stack.active_workspace();
+        // The output chosen when the client first configured; its first
+        // maximized or fullscreen size was computed for the same output.
+        let placement_output = self.placement_output_for(&window);
+        self.forget_new_window_output(&window);
+        let screen = self.screen_of_output(&placement_output);
+        let active = self.stack.active_on(screen);
         // The client acknowledged a configure generated from this exact
         // rule decision. Do not combine its size/mode with another config or
         // title that arrived while the first buffer was still in flight.
@@ -912,10 +919,6 @@ impl State {
         let workspace = rule_effect
             .workspace
             .unwrap_or_else(|| self.config.initial_workspace(&app_id, parent_workspace, active));
-        // The output chosen when the client first configured; its first
-        // maximized or fullscreen size was computed for the same output.
-        let placement_output = self.placement_output_for(&window);
-        self.forget_new_window_output(&window);
         let output = self.output_rect(&placement_output);
         let usable = floating_client_area(&window, self.output_usable_area(&placement_output));
         let location = if has_state(&window, xdg_toplevel::State::Fullscreen) {
@@ -934,7 +937,7 @@ impl State {
             dialog_origin.unwrap_or_else(|| {
                 // Windows on other outputs do not cover this area; keep them
                 // from using up the placement limit.
-                let occupied: Vec<_> = self.stack.non_minimized_in_workspace(workspace)
+                let occupied: Vec<_> = self.stack.non_minimized_on(screen, workspace)
                     .rev()
                     .filter_map(|other| self.window_geometry_for_restore(other))
                     .filter(|rect| rect.intersection(usable).is_some())
@@ -945,7 +948,7 @@ impl State {
         } else {
             let occupied: Vec<_> = self
                 .stack
-                .non_minimized_in_workspace(workspace)
+                .non_minimized_on(screen, workspace)
                 .filter_map(|other| {
                     if workspace == active {
                         self.space.element_location(other)
@@ -956,7 +959,7 @@ impl State {
                 .collect();
             place_new_window(usable, window.geometry().size, &occupied)
         };
-        self.stack.push(window.clone());
+        self.stack.push_on(window.clone(), screen);
         self.stack.set_parent(&window, parent.as_ref());
         if rule_effect.is_pinned() {
             self.stack.set_pinned(&window, true);
@@ -1136,11 +1139,13 @@ impl State {
         if self.lock.is_locked() {
             return;
         }
+        self.reconcile_window_screens();
         let Some(workspace) = self.stack.workspace_of(window) else { return; };
-        let switched = workspace != self.stack.active_workspace();
+        let screen = self.window_screen(window);
+        let switched = workspace != self.stack.active_on(screen);
         if switched {
             // Only existing activation-policy-approved requests reach here.
-            if !self.switch_workspace(workspace) {
+            if !self.switch_workspace_on(screen, workspace) {
                 return;
             }
         }
@@ -1177,19 +1182,36 @@ impl State {
         self.space.unmap_elem(window);
     }
 
+    /// Switch the layout screen (the primary output). Overview, group
+    /// overview and IPC address that screen.
     pub fn switch_workspace(&mut self, workspace: u8) -> bool {
+        self.reconcile_window_screens();
+        self.switch_workspace_on(self.stack.layout_screen(), workspace)
+    }
+
+    /// Switch the screen the user is working on. Keyboard shortcuts, desktop
+    /// swipes and workspace pagers use this.
+    pub fn switch_focused_workspace(&mut self, workspace: u8) -> bool {
+        self.reconcile_window_screens();
+        let screen = self.focused_screen();
+        self.switch_workspace_on(screen, workspace)
+    }
+
+    /// Show `workspace` on one screen. Other screens keep what they show.
+    pub fn switch_workspace_on(&mut self, screen: Screen, workspace: u8) -> bool {
         if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited() {
             return false;
         }
-        let old: Vec<_> = self.stack.visible_bottom_to_top().cloned().collect();
-        let from = self.stack.active_workspace();
-        if !self.stack.switch_workspace(workspace) {
+        self.reconcile_window_screens();
+        let old: Vec<_> = self.stack.visible_on(screen).cloned().collect();
+        let from = self.stack.active_on(screen);
+        if !self.stack.switch_workspace_on(screen, workspace) {
             return false;
         }
         // Pinned windows are sticky: they travel with the user.
-        self.stack.carry_pinned_to_active(from);
-        self.finish_workspace_switch(from, workspace, old);
-        let kind = self.workspace_osd_kind();
+        self.stack.carry_pinned_on(screen, from);
+        self.finish_workspace_switch(screen, from, workspace, old);
+        let kind = self.workspace_osd_kind_on(screen);
         self.show_osd(kind);
         true
     }
@@ -1197,13 +1219,15 @@ impl State {
     /// Commit one visible-set change after the stack transaction is complete.
     /// Move-and-follow passes the pre-move snapshot so no intermediate source
     /// focus or membership notification is emitted.
-    fn finish_workspace_switch(&mut self, from: u8, workspace: u8, old: Vec<Window>) {
+    fn finish_workspace_switch(&mut self, screen: Screen, from: u8, workspace: u8, old: Vec<Window>) {
         self.auto_restore = None;
         self.requested_window_focus = None;
         self.clear_window_fades();
         self.clear_drag_snap();
         self.cancel_switcher();
-        let animate = self.config.workspace_animation_ms > 0 && !self.lock.is_locked()
+        // The glide covers the primary output; other screens switch at once.
+        let layout_screen = screen == self.stack.layout_screen();
+        let animate = layout_screen && self.config.workspace_animation_ms > 0 && !self.lock.is_locked()
             && self.overview.is_none() && self.overview_exit.is_none();
         let ghosts: Vec<(Window, Rectangle<i32, Logical>)> = if animate {
             old.iter().filter(|window| !has_state(window, xdg_toplevel::State::Fullscreen)
@@ -1216,8 +1240,8 @@ impl State {
         for window in old {
             self.hide_workspace_window(&window);
         }
-        let usable = self.usable_area();
-        let new: Vec<_> = self.stack.visible_bottom_to_top().cloned().collect();
+        let usable = self.screen_usable_area(screen);
+        let new: Vec<_> = self.stack.visible_on(screen).cloned().collect();
         for window in new {
             let location = with_extra(&window, |extra| extra.minimized_at.take())
                 .unwrap_or_else(|| place_new_window(usable, window.geometry().size, &[]));
@@ -1228,8 +1252,8 @@ impl State {
         self.update_focus();
         self.refresh_workspace_pointer();
         if animate { self.begin_workspace_transition(from, workspace, ghosts); }
-        else { self.workspace_transition = None; }
-        debug!(workspace, "workspace switched");
+        else if layout_screen { self.workspace_transition = None; }
+        debug!(screen, workspace, "workspace switched");
     }
 
     /// New navigation actions share eligibility between key filtering and
@@ -1244,27 +1268,38 @@ impl State {
         if follow && !self.focused_window().is_some_and(|window| self.stack.is_visible(&window)) {
             return None;
         }
-        self.stack.resolve_workspace(target)
+        self.stack.resolve_workspace_on(self.navigation_screen(follow), target)
+    }
+
+    /// The screen a workspace shortcut acts on: the focused window's when it
+    /// travels along, else the screen the user is working on.
+    fn navigation_screen(&self, follow: bool) -> Screen {
+        match self.focused_window().filter(|_| follow) {
+            Some(window) => self.window_screen(&window),
+            None => self.focused_screen(),
+        }
     }
 
     pub(crate) fn navigate_workspace(&mut self, target: WorkspaceTarget, follow: bool) {
+        self.reconcile_window_screens();
         let Some(workspace) = self.workspace_navigation_target(target, follow) else { return; };
+        let screen = self.navigation_screen(follow);
         if !follow {
-            self.switch_workspace(workspace);
+            self.switch_workspace_on(screen, workspace);
             return;
         }
         let Some(window) = self.focused_window() else { return; };
-        let old: Vec<_> = self.stack.visible_bottom_to_top().cloned().collect();
+        let old: Vec<_> = self.stack.visible_on(screen).cloned().collect();
         if !self.stack.move_visible_to_workspace(&window, workspace) {
             return;
         }
         self.snap_groups.detach(&window);
         // The resolver and move policy both guarantee a different valid
         // workspace. No external event can interleave these stack mutations.
-        let from = self.stack.active_workspace();
-        self.stack.switch_workspace(workspace);
-        self.stack.carry_pinned_to_active(from);
-        self.finish_workspace_switch(from, workspace, old);
+        let from = self.stack.active_on(screen);
+        self.stack.switch_workspace_on(screen, workspace);
+        self.stack.carry_pinned_on(screen, from);
+        self.finish_workspace_switch(screen, from, workspace, old);
         self.refresh_membership_subscribers();
     }
 
@@ -1279,6 +1314,7 @@ impl State {
         if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited() {
             return false;
         }
+        self.reconcile_window_screens();
         let was_visible = self.stack.is_visible(window);
         let moved = if was_visible {
             self.stack.move_visible_to_workspace(window, workspace)
@@ -1293,7 +1329,7 @@ impl State {
         if was_visible {
             self.hide_workspace_window(window);
         } else if self.stack.is_visible(window) {
-            let usable = self.usable_area();
+            let usable = self.screen_usable_area(self.window_screen(window));
             let location = with_extra(window, |extra| extra.minimized_at.take())
                 .unwrap_or_else(|| place_new_window(usable, window.geometry().size, &[]));
             self.space.map_element(window.clone(), location, false);
@@ -2863,8 +2899,9 @@ impl State {
             Some(action @ (DesktopAction::NextWorkspace | DesktopAction::PreviousWorkspace))
                 if self.overview.is_none() => {
                 let forward = action == DesktopAction::NextWorkspace;
-                if let Some(target) = step_workspace(self.stack.active_workspace(), forward) {
-                    self.switch_workspace(target);
+                let screen = self.focused_screen();
+                if let Some(target) = step_workspace(self.stack.active_on(screen), forward) {
+                    self.switch_workspace_on(screen, target);
                 }
             }
             _ => {}
@@ -3415,11 +3452,14 @@ impl State {
             }
             return;
         };
-        let active = self.stack.active_workspace();
+        // The scratchpad opens on the screen the user is working on.
+        let screen = self.focused_screen();
+        self.stack.assign_screen(&window, screen, false);
+        let active = self.stack.active_on(screen);
         if self.stack.workspace_of(&window) != Some(active) {
             self.stack.move_to_workspace(&window, active);
         }
-        let usable = self.usable_area();
+        let usable = self.screen_usable_area(screen);
         let origin = crate::window_rules::compute_centered_origin(usable, window.geometry().size);
         with_extra(&window, |extra| extra.minimized_at = Some(origin));
         self.restore(&window);
@@ -4405,6 +4445,9 @@ mod multi_output_tests;
 
 #[cfg(test)]
 mod output_evacuation_tests;
+
+#[cfg(test)]
+mod workspace_screens_tests;
 
 #[cfg(test)]
 mod viewport_integration_tests {

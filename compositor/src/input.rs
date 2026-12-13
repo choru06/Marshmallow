@@ -1081,14 +1081,17 @@ impl State {
                 return FilterResult::Forward;
             }
             if let Action::AdjacentWorkspace { next, move_window } = &binding.action {
-                if !state.can_toggle_desktop() || state.stack.adjacent_workspace(*next).is_none()
+                let screen = state.focused_window().filter(|_| *move_window)
+                    .map(|window| state.window_screen(&window))
+                    .unwrap_or_else(|| state.focused_screen());
+                if !state.can_toggle_desktop() || state.stack.adjacent_workspace_on(screen, *next).is_none()
                     || (*move_window && state.focused_window().is_none())
                 {
                     return FilterResult::Forward;
                 }
             }
             if binding.action == Action::LastWorkspace
-                && (!state.can_toggle_desktop() || state.stack.last_workspace().is_none())
+                && (!state.can_toggle_desktop() || state.stack.last_workspace_on(state.focused_screen()).is_none())
             {
                 return FilterResult::Forward;
             }
@@ -1218,7 +1221,7 @@ impl State {
             Action::OverviewSearch => self.toggle_overview_search(),
             Action::OverviewManage(action) => self.manage_selected_overview_window(action),
             Action::OverviewSearchEdit(edit) => self.edit_overview_search(edit),
-            Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
+            Action::SwitchWorkspace(workspace) => { self.switch_focused_workspace(workspace); }
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),
             Action::NavigateWorkspace { target, follow } => self.navigate_workspace(target, follow),
             Action::SwapTile(direction) => self.swap_tile(direction),
@@ -1235,17 +1238,22 @@ impl State {
             Action::AdjustViewportWidth(change) => self.adjust_viewport_width(change),
             Action::SetViewportWidth(width) => self.set_viewport_width(width),
             Action::AdjacentWorkspace { next, move_window } => {
-                if let Some(workspace) = self.stack.adjacent_workspace(next) {
+                // A moved window steps from its own screen's workspace.
+                let screen = self.focused_window().filter(|_| move_window)
+                    .map(|window| self.window_screen(&window))
+                    .unwrap_or_else(|| self.focused_screen());
+                if let Some(workspace) = self.stack.adjacent_workspace_on(screen, next) {
                     if move_window {
                         self.move_focused_to_workspace(workspace);
                     } else {
-                        self.switch_workspace(workspace);
+                        self.switch_workspace_on(screen, workspace);
                     }
                 }
             }
             Action::LastWorkspace => {
-                if let Some(workspace) = self.stack.last_workspace() {
-                    self.switch_workspace(workspace);
+                let screen = self.focused_screen();
+                if let Some(workspace) = self.stack.last_workspace_on(screen) {
+                    self.switch_workspace_on(screen, workspace);
                 }
             }
             Action::Snap(side) => {
@@ -1397,7 +1405,7 @@ impl State {
             && !self.tablet_contact_active()
         {
             if let Some(window) = hovered_window {
-                if self.stack.workspace_of(&window) == Some(self.stack.active_workspace())
+                if self.stack.is_on_active_workspace(&window)
                     && self.focused_window().as_ref() != Some(&window)
                 {
                     self.activate_window(&window);

@@ -316,11 +316,10 @@ impl State {
         if self.wlr_foreign_toplevel.subscribers.is_empty() { return; }
         let focused = if self.lock.is_locked() { None } else { self.focused_window() };
         let usable = self.usable_area();
-        let active = self.stack.active_workspace();
         let windows: Vec<_> = self
             .stack
             .overview_entries()
-            .map(|(window, workspace, minimized)| {
+            .map(|(window, _, minimized)| {
                 let (title, app_id) = crate::shell::title_and_app_id(window);
                 let states = window.toplevel().map(|toplevel| toplevel.current_state().states);
                 let flags = Flags {
@@ -334,7 +333,7 @@ impl State {
                     title,
                     app_id,
                     flags,
-                    outputs: window_outputs(self, window, usable, workspace == active && !minimized),
+                    outputs: window_outputs(self, window, usable, self.stack.is_on_active_workspace(window) && !minimized),
                 }
             })
             .collect();

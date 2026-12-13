@@ -852,7 +852,10 @@ mod tests {
         let mut client = server.connect();
         let hidden = server.window(&mut client, 160, 120);
         server.state.space.map_element(hidden.window.clone(), (880, 40), false);
-        assert!(server.state.switch_workspace(2));
+        // Each display shows its own workspace; switch the one that holds the window.
+        let display = server.state.extra_outputs[0].output.clone();
+        let screen = server.state.screen_of_output(&display);
+        assert!(server.state.switch_workspace_on(screen, 2));
         let minimized = server.window(&mut client, 160, 120);
         let state = &mut server.state;
         state.space.map_element(minimized.window.clone(), (900, 130), false);
@@ -866,7 +869,7 @@ mod tests {
         assert!(state.space.element_location(&minimized.window).is_none());
         state.restore(&minimized.window);
         assert_eq!(state.space.element_location(&minimized.window), Some((-540, 40).into()));
-        assert!(state.switch_workspace(1));
+        assert!(state.switch_workspace_on(screen, 1));
         assert_eq!(state.space.element_location(&hidden.window), Some((-560, -50).into()));
     }
 

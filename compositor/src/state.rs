@@ -155,6 +155,9 @@ pub struct State {
     pub(crate) deferred_evacuation: Option<(smithay::output::WeakOutput, Rectangle<i32, Logical>)>,
     pub space: Space<Window>,
     pub stack: Stack<Window>,
+    /// Output name of each screen with its own workspaces, by screen number.
+    /// A screen keeps its number while its output is unplugged.
+    pub(crate) screen_names: Vec<String>,
     /// Coalesce membership/geometry changes until event-loop refresh.
     pub auto_layout_dirty: bool,
     pub viewport_slide_requested: bool,
@@ -534,6 +537,8 @@ impl State {
 
         let config_reload = crate::reload::ReloadTask::with_wakeup(loop_signal.clone());
         let stack = Stack::with_auto_layout(config.auto_layout_workspaces, config.viewport_workspaces, config.strip_workspaces, config.viewport_columns);
+        // The primary output starts as screen 0, the stack's layout screen.
+        let screen_names = vec![output.name()];
         info!(socket = ?socket_name, "listening");
 
         let a11y = crate::a11y_keyboard::Shared::new(config.accessibility.keyboard_monitor.clone());
@@ -564,6 +569,7 @@ impl State {
             deferred_evacuation: None,
             space,
             stack,
+            screen_names,
             auto_layout_dirty: false,
             viewport_slide_requested: false,
             strip_reorder_drag: None,
@@ -819,6 +825,7 @@ impl State {
         self.foreign_toplevel_state.cleanup_closed_handles();
         crate::handlers::image_copy_capture::prune_closed(self);
         self.refresh_idle_inhibition();
+        self.reconcile_window_screens();
         self.refresh_auto_layout();
         self.advance_strip_reorder();
         self.advance_strip_settle();

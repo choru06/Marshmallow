@@ -46,10 +46,37 @@ struct Entry<T> {
     layout_order: u64,
     /// Always-on-top: kept above every unpinned entry of its workspace.
     pinned: bool,
+    /// The screen whose numbered workspaces this entry belongs to.
+    screen: Screen,
 }
 
 /// Numbered workspaces are available on demand; no windows are persisted.
 pub const WORKSPACE_COUNT: u8 = 9;
+
+/// A screen (output) with its own numbered workspaces. Every screen shows one
+/// of its workspaces at a time, independently of the others. The shell maps
+/// output names to screens; a screen that was unplugged keeps its slot.
+pub type Screen = u8;
+
+/// Screens beyond this share the last slot. Real seats have far fewer.
+pub const MAX_SCREENS: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScreenWorkspaces {
+    active: u8,
+    /// Last successfully departed workspace, including empty ones.
+    previous: Option<u8>,
+}
+
+impl Default for ScreenWorkspaces {
+    fn default() -> Self {
+        Self { active: 1, previous: None }
+    }
+}
+
+fn screen_index(screen: Screen) -> usize {
+    usize::from(screen).min(MAX_SCREENS - 1)
+}
 
 /// Resolve navigation against the live stack, not stale shell state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,9 +94,11 @@ pub enum WorkspaceTarget {
 #[derive(Debug, Clone)]
 pub struct Stack<T> {
     entries: Vec<Entry<T>>,
-    active_workspace: u8,
-    /// Last successfully departed workspace, including empty ones.
-    previous_workspace: Option<u8>,
+    /// Active and previous workspace of each screen, indexed by screen.
+    screens: Vec<ScreenWorkspaces>,
+    /// The screen that holds the primary role: workspace arrangements, the
+    /// scrolling layout, Overview and the unqualified queries below use it.
+    layout_screen: Screen,
     auto_layout: [bool; WORKSPACE_COUNT as usize],
     viewport_layout: [bool; WORKSPACE_COUNT as usize],
     strip_layout: [bool; WORKSPACE_COUNT as usize],
@@ -94,8 +123,8 @@ impl<T> Default for Stack<T> {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
-            active_workspace: 1,
-            previous_workspace: None,
+            screens: vec![ScreenWorkspaces::default()],
+            layout_screen: 0,
             auto_layout: [false; WORKSPACE_COUNT as usize],
             viewport_layout: [false; WORKSPACE_COUNT as usize],
             strip_layout: [false; WORKSPACE_COUNT as usize],
@@ -117,20 +146,77 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.position(item).is_some()
     }
 
+    fn screen_state(&self, screen: Screen) -> ScreenWorkspaces {
+        self.screens.get(screen_index(screen)).copied().unwrap_or_default()
+    }
+
+    fn screen_state_mut(&mut self, screen: Screen) -> &mut ScreenWorkspaces {
+        let index = screen_index(screen);
+        if self.screens.len() <= index {
+            self.screens.resize(index + 1, ScreenWorkspaces::default());
+        }
+        &mut self.screens[index]
+    }
+
+    /// Whether an entry is on the workspace its screen shows.
+    fn on_active(&self, entry: &Entry<T>) -> bool {
+        entry.workspace == self.active_on(entry.screen)
+    }
+
+    /// The active workspace of the layout screen.
     pub fn active_workspace(&self) -> u8 {
-        self.active_workspace
+        self.active_on(self.layout_screen)
     }
 
-    /// The last successfully left workspace, not the last moved window.
+    /// The workspace `screen` shows.
+    pub fn active_on(&self, screen: Screen) -> u8 {
+        self.screen_state(screen).active
+    }
+
+    /// The screen that holds the primary role.
+    pub fn layout_screen(&self) -> Screen {
+        self.layout_screen
+    }
+
+    /// Hand the primary role to `screen`. Each screen keeps its own active
+    /// workspace; only the unqualified queries follow the new screen.
+    pub fn set_layout_screen(&mut self, screen: Screen) -> bool {
+        let screen = screen_index(screen) as Screen;
+        if self.layout_screen == screen {
+            return false;
+        }
+        self.screen_state_mut(screen);
+        self.layout_screen = screen;
+        true
+    }
+
+    /// The screen a window belongs to.
+    pub fn screen_of(&self, item: &T) -> Option<Screen> {
+        self.position(item).map(|index| self.entries[index].screen)
+    }
+
+    /// The last successfully left workspace of the layout screen.
+    #[cfg(test)]
     pub fn last_workspace(&self) -> Option<u8> {
-        self.previous_workspace
+        self.last_workspace_on(self.layout_screen)
     }
 
+    /// The last successfully left workspace of `screen`, not the last moved window.
+    pub fn last_workspace_on(&self, screen: Screen) -> Option<u8> {
+        self.screen_state(screen).previous
+    }
+
+    #[cfg(test)]
     pub fn adjacent_workspace(&self, next: bool) -> Option<u8> {
+        self.adjacent_workspace_on(self.layout_screen, next)
+    }
+
+    pub fn adjacent_workspace_on(&self, screen: Screen, next: bool) -> Option<u8> {
+        let active = self.active_on(screen);
         if next {
-            (self.active_workspace < WORKSPACE_COUNT).then(|| self.active_workspace + 1)
+            (active < WORKSPACE_COUNT).then(|| active + 1)
         } else {
-            (self.active_workspace > 1).then(|| self.active_workspace - 1)
+            (active > 1).then(|| active - 1)
         }
     }
 
@@ -144,55 +230,55 @@ impl<T: Clone + PartialEq> Stack<T> {
     }
 
     pub fn auto_layout_enabled(&self) -> bool {
-        self.auto_layout[usize::from(self.active_workspace - 1)]
+        self.auto_layout[usize::from(self.active_workspace() - 1)]
     }
 
     pub fn set_auto_layout(&mut self, enabled: bool) {
-        let index = usize::from(self.active_workspace - 1);
+        let index = usize::from(self.active_workspace() - 1);
         self.auto_layout[index] = enabled;
         self.viewport_layout[index] = false;
         self.strip_layout[index] = false;
     }
 
     pub fn viewport_enabled(&self) -> bool {
-        self.viewport_layout[usize::from(self.active_workspace - 1)]
+        self.viewport_layout[usize::from(self.active_workspace() - 1)]
     }
 
     pub fn viewport_columns(&self) -> u8 {
-        self.viewport_columns[usize::from(self.active_workspace - 1)]
+        self.viewport_columns[usize::from(self.active_workspace() - 1)]
     }
 
     pub fn set_viewport_columns(&mut self, columns: u8) -> bool {
         if !self.viewport_enabled() || !(1..=MAX_VIEWPORT_COLUMNS).contains(&columns) {
             return false;
         }
-        let value = &mut self.viewport_columns[usize::from(self.active_workspace - 1)];
+        let value = &mut self.viewport_columns[usize::from(self.active_workspace() - 1)];
         if *value == columns { return false; }
         *value = columns;
         true
     }
 
     pub fn enable_viewport(&mut self) {
-        let index = usize::from(self.active_workspace - 1);
+        let index = usize::from(self.active_workspace() - 1);
         self.auto_layout[index] = true;
         self.viewport_layout[index] = true;
         self.strip_layout[index] = false;
     }
 
     pub fn strip_enabled(&self) -> bool {
-        self.strip_layout[usize::from(self.active_workspace - 1)]
+        self.strip_layout[usize::from(self.active_workspace() - 1)]
     }
 
     pub fn enable_strip(&mut self) {
         self.enable_viewport();
-        self.strip_layout[usize::from(self.active_workspace - 1)] = true;
+        self.strip_layout[usize::from(self.active_workspace() - 1)] = true;
     }
 
     /// Stable map order independent of the z-order. Bound sorting and cloning
     /// to MAX_AUTO_WINDOWS; one additional entry detects overflow.
     pub fn layout_candidates(&self) -> Option<Vec<T>> {
         let mut entries: Vec<_> = self.entries.iter()
-            .filter(|entry| entry.workspace == self.active_workspace && !entry.minimized)
+            .filter(|entry| entry.screen == self.layout_screen && self.on_active(entry) && !entry.minimized)
             .take(MAX_AUTO_WINDOWS + 1).collect();
         if entries.len() > MAX_AUTO_WINDOWS {
             return None;
@@ -242,16 +328,23 @@ impl<T: Clone + PartialEq> Stack<T> {
     pub fn is_visible(&self, item: &T) -> bool {
         self.position(item).is_some_and(|index| {
             let entry = &self.entries[index];
-            entry.workspace == self.active_workspace && !entry.minimized
+            self.on_active(entry) && !entry.minimized
         })
     }
 
     /// Numeric navigation wraps. Occupied means any mapped toplevel,
     /// including minimized ones and those temporarily hidden by show desktop.
     /// The active workspace is never returned.
+    #[cfg(test)]
     pub fn resolve_workspace(&self, target: WorkspaceTarget) -> Option<u8> {
+        self.resolve_workspace_on(self.layout_screen, target)
+    }
+
+    /// Resolve `target` among the workspaces of `screen`. Occupied counts only
+    /// the windows of that screen.
+    pub fn resolve_workspace_on(&self, screen: Screen, target: WorkspaceTarget) -> Option<u8> {
         use WorkspaceTarget::*;
-        let current = self.active_workspace;
+        let current = self.active_on(screen);
         let offset = |distance: u8, reverse: bool| {
             let delta = if reverse { WORKSPACE_COUNT - distance } else { distance };
             (current - 1 + delta) % WORKSPACE_COUNT + 1
@@ -260,10 +353,10 @@ impl<T: Clone + PartialEq> Stack<T> {
             Number(number) => ((1..=WORKSPACE_COUNT).contains(&number) && number != current).then_some(number),
             Previous => Some(offset(1, true)),
             Next => Some(offset(1, false)),
-            Last => self.previous_workspace.filter(|number| *number != current),
+            Last => self.last_workspace_on(screen).filter(|number| *number != current),
             PreviousOccupied | NextOccupied | NextEmpty => {
                 let mut occupied = [false; WORKSPACE_COUNT as usize + 1];
-                for entry in &self.entries {
+                for entry in self.entries.iter().filter(|entry| entry.screen == screen) {
                     occupied[usize::from(entry.workspace)] = true;
                 }
                 let reverse = target == PreviousOccupied;
@@ -275,18 +368,26 @@ impl<T: Clone + PartialEq> Stack<T> {
     }
 
     /// Switching never changes the minimized state or z-order of any entry.
+    #[cfg(test)]
     pub fn switch_workspace(&mut self, workspace: u8) -> bool {
-        if !(1..=WORKSPACE_COUNT).contains(&workspace) || workspace == self.active_workspace {
+        self.switch_workspace_on(self.layout_screen, workspace)
+    }
+
+    /// Show `workspace` on `screen`. Other screens keep what they show.
+    pub fn switch_workspace_on(&mut self, screen: Screen, workspace: u8) -> bool {
+        let state = self.screen_state_mut(screen);
+        if !(1..=WORKSPACE_COUNT).contains(&workspace) || workspace == state.active {
             return false;
         }
-        self.previous_workspace = Some(self.active_workspace);
-        self.active_workspace = workspace;
+        state.previous = Some(state.active);
+        state.active = workspace;
         true
     }
 
     /// Move a visible window only, without following it to the destination.
     pub fn move_visible_to_workspace(&mut self, item: &T, workspace: u8) -> bool {
-        if !(1..=WORKSPACE_COUNT).contains(&workspace) || workspace == self.active_workspace
+        if !(1..=WORKSPACE_COUNT).contains(&workspace)
+            || self.screen_of(item).is_some_and(|screen| workspace == self.active_on(screen))
             || !self.is_visible(item)
         {
             return false;
@@ -372,18 +473,30 @@ impl<T: Clone + PartialEq> Stack<T> {
         true
     }
 
-    /// Adds a new window on top. Adding a known window only raises it.
+    /// Adds a new window on top of the layout screen's active workspace.
+    /// Adding a known window only raises it.
+    #[cfg(test)]
     pub fn push(&mut self, item: T) {
+        self.push_on(item, self.layout_screen);
+    }
+
+    /// Adds a new window on top of the active workspace of `screen`.
+    /// Adding a known window only raises it.
+    pub fn push_on(&mut self, item: T, screen: Screen) {
         if self.contains(&item) {
             self.raise(&item);
         } else {
+            let screen = screen_index(screen) as Screen;
+            self.screen_state_mut(screen);
+            let workspace = self.active_on(screen);
             self.entries.push(Entry {
                 item,
                 minimized: false,
-                workspace: self.active_workspace,
+                workspace,
                 parent: None,
                 layout_order: self.next_layout_order,
                 pinned: false,
+                screen,
             });
             self.next_layout_order = self.next_layout_order.saturating_add(1);
             self.lift_pinned();
@@ -421,14 +534,20 @@ impl<T: Clone + PartialEq> Stack<T> {
 
     /// Moves pinned, non-minimized windows from `from` to the active workspace
     /// so they stay visible. Returns whether any window moved.
+    #[cfg(test)]
     pub fn carry_pinned_to_active(&mut self, from: u8) -> bool {
-        let active = self.active_workspace;
+        self.carry_pinned_on(self.layout_screen, from)
+    }
+
+    /// Like `carry_pinned_to_active`, for the windows of `screen` only.
+    pub fn carry_pinned_on(&mut self, screen: Screen, from: u8) -> bool {
+        let active = self.active_on(screen);
         if from == active {
             return false;
         }
         let mut moved = false;
         for entry in &mut self.entries {
-            if entry.pinned && !entry.minimized && entry.workspace == from {
+            if entry.pinned && !entry.minimized && entry.screen == screen && entry.workspace == from {
                 entry.workspace = active;
                 moved = true;
             }
@@ -526,9 +645,14 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.minimized_recent_first().next()
     }
 
-    /// Most recently minimized first, limited to the active workspace.
+    /// Most recently minimized first, limited to the workspaces the screens show.
     pub fn minimized_recent_first(&self) -> impl Iterator<Item = &T> {
-        self.minimize_order.iter().rev().filter(move |item| self.workspace_of(item) == Some(self.active_workspace))
+        self.minimize_order.iter().rev().filter(move |item| self.is_on_active_workspace(item))
+    }
+
+    /// Whether a window, minimized or not, is on the workspace its screen shows.
+    pub fn is_on_active_workspace(&self, item: &T) -> bool {
+        self.position(item).is_some_and(|index| self.on_active(&self.entries[index]))
     }
 
     /// Most recently minimized first, across every workspace.
@@ -541,17 +665,48 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.visible_bottom_to_top().next_back()
     }
 
-    /// Visible windows from bottom to top.
+    /// Visible windows of every screen from bottom to top.
     pub fn visible_bottom_to_top(&self) -> impl DoubleEndedIterator<Item = &T> {
-        self.non_minimized_in_workspace(self.active_workspace)
-    }
-
-    /// Windows eligible to be shown in a workspace, even when inactive.
-    pub fn non_minimized_in_workspace(&self, workspace: u8) -> impl DoubleEndedIterator<Item = &T> {
         self.entries
             .iter()
-            .filter(move |entry| entry.workspace == workspace && !entry.minimized)
+            .filter(move |entry| self.on_active(entry) && !entry.minimized)
             .map(|entry| &entry.item)
+    }
+
+    /// Visible windows of one screen from bottom to top.
+    pub fn visible_on(&self, screen: Screen) -> impl DoubleEndedIterator<Item = &T> {
+        self.non_minimized_on(screen, self.active_on(screen))
+    }
+
+    /// Windows of `screen` eligible to be shown in a workspace, even when inactive.
+    pub fn non_minimized_on(&self, screen: Screen, workspace: u8) -> impl DoubleEndedIterator<Item = &T> {
+        self.entries
+            .iter()
+            .filter(move |entry| entry.screen == screen && entry.workspace == workspace && !entry.minimized)
+            .map(|entry| &entry.item)
+    }
+
+    /// Give a window to `screen`. A window that stays on screen while it
+    /// changes screens (dragged or moved across) takes the workspace the new
+    /// screen shows; a hidden one keeps its number. Returns whether the
+    /// window's screen or workspace changed.
+    pub fn assign_screen(&mut self, item: &T, screen: Screen, follow_active: bool) -> bool {
+        let screen = screen_index(screen) as Screen;
+        let Some(index) = self.position(item) else { return false; };
+        if self.entries[index].screen == screen {
+            return false;
+        }
+        self.screen_state_mut(screen);
+        let active = self.active_on(screen);
+        let entry = &mut self.entries[index];
+        entry.screen = screen;
+        if follow_active && entry.workspace != active {
+            entry.workspace = active;
+            // Show-desktop and isolation batches belong to the old screen.
+            self.desktop_hidden.retain(|other| other != item);
+            self.isolation_hidden.retain(|other| other != item);
+        }
+        true
     }
 
     /// Cycle visible windows in stacking order without restoring minimized ones.
@@ -585,7 +740,7 @@ impl<T: Clone + PartialEq> Stack<T> {
         for offset in 0..len {
             let index = if reverse { offset } else { len - 1 - offset };
             let entry = &self.entries[index];
-            if entry.workspace != self.active_workspace || entry.minimized || !matches(&entry.item) {
+            if !self.on_active(entry) || entry.minimized || !matches(&entry.item) {
                 continue;
             }
             if let Some(previous) = previous {
@@ -603,11 +758,11 @@ impl<T: Clone + PartialEq> Stack<T> {
     where T: Eq + Hash
     {
         if hidden.len() <= 4 {
-            return hidden.iter().filter(|item| self.workspace_of(item) == Some(self.active_workspace))
+            return hidden.iter().filter(|item| self.is_on_active_workspace(item))
                 .cloned().collect();
         }
         let local: HashSet<&T> = self.entries.iter()
-            .filter(|entry| entry.workspace == self.active_workspace)
+            .filter(|entry| self.on_active(entry))
             .map(|entry| &entry.item).collect();
         hidden.iter().filter(|item| local.contains(*item)).cloned().collect()
     }
@@ -632,8 +787,9 @@ impl<T: Clone + PartialEq> Stack<T> {
     where T: Eq + Hash
     {
         let mut batch = Vec::new();
-        for entry in &mut self.entries {
-            if entry.workspace == self.active_workspace && !entry.minimized && Some(&entry.item) != keep {
+        let shown: Vec<bool> = self.entries.iter().map(|entry| self.on_active(entry)).collect();
+        for (entry, shown) in self.entries.iter_mut().zip(shown) {
+            if shown && !entry.minimized && Some(&entry.item) != keep {
                 entry.minimized = true;
                 batch.push(entry.item.clone());
             }
@@ -672,10 +828,10 @@ impl<T: Clone + PartialEq> Stack<T> {
     where T: Eq + Hash
     {
         let local = if self.isolation_hidden.len() <= 4 {
-            self.isolation_hidden.iter().any(|item| self.workspace_of(item) == Some(self.active_workspace))
+            self.isolation_hidden.iter().any(|item| self.is_on_active_workspace(item))
         } else {
             let hidden: HashSet<&T> = self.isolation_hidden.iter().collect();
-            self.entries.iter().any(|entry| entry.workspace == self.active_workspace
+            self.entries.iter().any(|entry| self.on_active(entry)
                 && hidden.contains(&entry.item))
         };
         local || keep.is_some_and(|item| self.is_visible(item)
@@ -759,6 +915,7 @@ mod tests {
                 parent: None,
                 layout_order: value as u64,
                 pinned: false,
+                screen: 0,
             }).collect(),
             ..Stack::default()
         };
@@ -1183,7 +1340,7 @@ mod tests {
     fn legacy_toggle(stack: &mut Stack<u32>, isolation: bool, keep: Option<&u32>) -> DesktopChange<u32> {
         let hidden = if isolation { &stack.isolation_hidden } else { &stack.desktop_hidden };
         let batch: Vec<_> = hidden.iter()
-            .filter(|item| stack.workspace_of(item) == Some(stack.active_workspace)).copied().collect();
+            .filter(|item| stack.workspace_of(item) == Some(stack.active_workspace())).copied().collect();
         if !batch.is_empty() {
             let hidden = if isolation { &mut stack.isolation_hidden } else { &mut stack.desktop_hidden };
             hidden.retain(|item| !batch.contains(item));
@@ -1231,8 +1388,8 @@ mod tests {
 
     fn assert_same_stack(a: &Stack<u32>, b: &Stack<u32>) {
         assert_eq!(a.overview_entries().collect::<Vec<_>>(), b.overview_entries().collect::<Vec<_>>());
-        assert_eq!(a.active_workspace, b.active_workspace);
-        assert_eq!(a.previous_workspace, b.previous_workspace);
+        assert_eq!(a.screens, b.screens);
+        assert_eq!(a.layout_screen, b.layout_screen);
         assert_eq!(a.minimize_order, b.minimize_order);
         assert_eq!(a.desktop_hidden, b.desktop_hidden);
         assert_eq!(a.isolation_hidden, b.isolation_hidden);
@@ -1270,7 +1427,7 @@ mod tests {
                     7 => { assert_eq!(a.toggle_desktop(), legacy_toggle(&mut b, false, None)); }
                     8 => {
                         let keep = (item % 3 != 0).then_some(&item);
-                        let expected = b.isolation_hidden.iter().any(|item| b.workspace_of(item) == Some(b.active_workspace))
+                        let expected = b.isolation_hidden.iter().any(|item| b.workspace_of(item) == Some(b.active_workspace()))
                             || keep.is_some_and(|item| b.is_visible(item)
                                 && b.visible_bottom_to_top().any(|other| other != item));
                         assert_eq!(a.can_toggle_isolation(keep), expected);
@@ -1818,5 +1975,106 @@ mod tests {
         let mut stack = stack_of(&[1, 2]);
         stack.minimize(&1);
         assert_eq!(stack.all().copied().collect::<Vec<_>>(), vec![1, 2]);
+    }
+
+    #[test]
+    fn each_screen_switches_its_own_workspace() {
+        let mut stack: Stack<u32> = Stack::default();
+        stack.push_on(1, 0);
+        stack.push_on(2, 1);
+        assert_eq!(stack.screen_of(&2), Some(1));
+        assert!(stack.switch_workspace_on(1, 2));
+        assert_eq!(stack.active_on(0), 1);
+        assert_eq!(stack.active_on(1), 2);
+        assert_eq!(stack.last_workspace_on(1), Some(1));
+        assert_eq!(stack.last_workspace_on(0), None);
+        assert!(stack.is_visible(&1), "the other screen keeps its workspace");
+        assert!(!stack.is_visible(&2));
+        assert_eq!(visible(&stack), vec![1]);
+        stack.push_on(3, 1);
+        assert_eq!(stack.workspace_of(&3), Some(2), "a new window opens on its screen's workspace");
+        assert_eq!(stack.visible_on(1).copied().collect::<Vec<_>>(), vec![3]);
+        assert_eq!(stack.visible_on(0).copied().collect::<Vec<_>>(), vec![1]);
+        assert_eq!(visible(&stack), vec![1, 3]);
+    }
+
+    #[test]
+    fn unqualified_queries_follow_the_layout_screen() {
+        let mut stack: Stack<u32> = Stack::default();
+        stack.push_on(1, 0);
+        stack.push_on(2, 1);
+        stack.switch_workspace_on(1, 4);
+        assert_eq!(stack.active_workspace(), 1);
+        assert_eq!(stack.layout_candidates(), Some(vec![1]), "only the layout screen arranges");
+        assert!(stack.set_layout_screen(1));
+        assert_eq!(stack.active_workspace(), 4);
+        assert_eq!(stack.layout_candidates(), Some(vec![]));
+        assert!(!stack.set_layout_screen(1));
+        assert!(stack.switch_workspace(5));
+        assert_eq!(stack.active_on(1), 5);
+        assert_eq!(stack.active_on(0), 1);
+    }
+
+    #[test]
+    fn occupied_navigation_counts_only_the_screens_own_windows() {
+        let mut stack: Stack<u32> = Stack::default();
+        stack.push_on(1, 0);
+        stack.move_to_workspace(&1, 3);
+        stack.push_on(2, 1);
+        stack.move_to_workspace(&2, 5);
+        assert_eq!(stack.resolve_workspace_on(0, super::WorkspaceTarget::NextOccupied), Some(3));
+        assert_eq!(stack.resolve_workspace_on(1, super::WorkspaceTarget::NextOccupied), Some(5));
+        assert_eq!(stack.resolve_workspace_on(1, super::WorkspaceTarget::Last), None);
+    }
+
+    #[test]
+    fn a_window_dragged_across_takes_the_shown_workspace_and_a_hidden_one_keeps_its_number() {
+        let mut stack: Stack<u32> = Stack::default();
+        stack.push_on(1, 0);
+        stack.push_on(2, 0);
+        stack.move_to_workspace(&2, 3);
+        stack.switch_workspace_on(1, 6);
+        assert!(stack.assign_screen(&1, 1, true));
+        assert_eq!((stack.screen_of(&1), stack.workspace_of(&1)), (Some(1), Some(6)));
+        assert!(stack.is_visible(&1));
+        assert!(stack.assign_screen(&2, 1, false));
+        assert_eq!((stack.screen_of(&2), stack.workspace_of(&2)), (Some(1), Some(3)));
+        assert!(!stack.is_visible(&2));
+        assert!(!stack.assign_screen(&2, 1, true), "no change on the same screen");
+    }
+
+    #[test]
+    fn pinned_windows_follow_only_their_own_screen() {
+        let mut stack: Stack<u32> = Stack::default();
+        stack.push_on(1, 0);
+        stack.push_on(2, 1);
+        stack.set_pinned(&1, true);
+        stack.set_pinned(&2, true);
+        stack.switch_workspace_on(1, 2);
+        assert!(stack.carry_pinned_on(1, 1));
+        assert_eq!(stack.workspace_of(&2), Some(2));
+        assert_eq!(stack.workspace_of(&1), Some(1), "the other screen's pinned window stays");
+    }
+
+    #[test]
+    fn show_desktop_hides_and_restores_every_screen() {
+        let mut stack: Stack<u32> = Stack::default();
+        stack.push_on(1, 0);
+        stack.push_on(2, 1);
+        stack.switch_workspace_on(1, 2);
+        stack.push_on(3, 1);
+        assert_eq!(stack.toggle_desktop(), DesktopChange::Hidden(vec![1, 3]));
+        assert_eq!(stack.toggle_desktop(), DesktopChange::Restored(vec![1, 3]));
+        assert_eq!(stack.workspace_of(&2), Some(1));
+        assert!(!stack.is_minimized(&2));
+    }
+
+    #[test]
+    fn screens_beyond_the_limit_share_the_last_slot() {
+        let mut stack: Stack<u32> = Stack::default();
+        stack.push_on(1, u8::MAX);
+        assert_eq!(stack.screen_of(&1), Some((super::MAX_SCREENS - 1) as super::Screen));
+        assert!(stack.switch_workspace_on(u8::MAX, 2));
+        assert_eq!(stack.active_on((super::MAX_SCREENS - 1) as super::Screen), 2);
     }
 }
