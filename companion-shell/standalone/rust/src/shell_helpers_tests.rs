@@ -158,6 +158,25 @@ fn only_exact_requests_are_dispatched() {
     }
 }
 
+#[test]
+fn printer_requests_refuse_bad_arguments_before_any_tool_runs() {
+    let ask = |args: &[&str]| dispatch(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+    for bad in [&["printers", "x"][..], &["printer-cancel-job"], &["printer-cancel-job", "1", "2"], &["printer-test-page"],
+                &["printer-tools", "x"], &["printer-tool-open"], &["scanners", "-L"], &["printer"]] {
+        assert!(ask(bad).is_none(), "{bad:?}");
+    }
+    let code = |args: &[&str]| ask(args).unwrap().unwrap_err().code;
+    for bad in ["", "0", "042", "x", "-1", "1;rm", "../1", "2147483648"] {
+        assert_eq!(code(&["printer-cancel-job", bad]), "printer-job-invalid", "{bad:?}");
+    }
+    for bad in ["", "-d", "a b", "../x", "a#b", "a\u{202e}", &"a".repeat(128)] {
+        assert_eq!(code(&["printer-test-page", bad]), "printer-name-invalid", "{bad:?}");
+    }
+    for bad in ["", "rm", "/usr/bin/xsane", "cups-web2", "SIMPLE-SCAN"] {
+        assert_eq!(code(&["printer-tool-open", bad]), "printer-tool-invalid", "{bad:?}");
+    }
+}
+
 struct TimeService { zone: String, stuck: bool }
 #[zbus::interface(name = "org.freedesktop.timedate1")]
 impl TimeService {

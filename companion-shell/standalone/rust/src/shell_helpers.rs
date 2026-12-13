@@ -797,6 +797,8 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["folders", ref rest @ ..] => return favorite_folders::dispatch(rest),
         ["palette-pick"] => file_preview::palette_pick(),
         ["palette-file", uri] => file_preview::palette_file(uri),
+        ["printers" | "printer-cancel-job" | "printer-test-page" | "printer-tool-open" | "printer-tools" | "scanners", ..] =>
+            return super::printers::dispatch(&args),
         ["capabilities"] | ["session", ..] => return session_actions::dispatch(&args),
         ["default-app" | "set-default-app" | "startup-apps" | "startup-apps-run", ..] => return desktop_apps::dispatch(&args),
         ["open-trash"] => open_trash(),
