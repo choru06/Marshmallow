@@ -71,6 +71,8 @@ mod wifi_portal;
 mod wired;
 #[path = "locale_time.rs"]
 mod locale_time;
+#[path = "power_thermal.rs"]
+mod power_thermal;
 #[path = "desktop_apps.rs"]
 mod desktop_apps;
 #[path = "printers.rs"]

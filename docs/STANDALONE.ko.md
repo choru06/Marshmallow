@@ -636,3 +636,12 @@ Rust 데몬의 `--helper`에 날짜·시간과 시스템 언어·지역 형식�
 - 키보드 배치(X11Layout·VConsoleKeymap 등)와 입력기는 이 helper가 읽지도 바꾸지도 않습니다. 같은 locale1 객체라도 `Locale` 속성만 `Get`합니다.
 
 검증 범위: 파싱·비교·인자 검사는 단위 테스트로, timedate1·locale1 쓰기는 private dbus-daemon의 모의 서비스(`private_bus_` 테스트, `--ignored`)로 확인합니다. 실제 systemd-timedated/localed와 polkit 에이전트의 인증 대화, 배포판별 `locale -a` 표기, 재로그인 후 실제 세션 환경은 실기기에서 확인해야 합니다.
+
+### 전원·온도 센서 읽기
+
+같은 작업을 설정만 바꿔 비교할 수 있도록 Rust 데몬에 읽기 전용 helper 두 개를 두었다(`power_thermal.rs`). 전원 프로필·센서·한도는 바꾸지 않으며 프로필 변경은 셸의 `PowerPolicy.js` 몫으로 남는다. 프레임 시간은 컴포지터 몫이라 여기서 재지 않는다.
+
+- `marshmallow-daemon --helper power-sensors`: `{"ok":true,"value":{...}}` 한 줄. `upower`는 시스템 배터리(Type 2, PowerSupply)마다 상태와 EnergyRate(W)·Energy/EnergyFull(Wh)·TimeToEmpty/TimeToFull(초)를 담고, 마우스·헤드셋 배터리는 뺀다. UPower가 없으면 `state:"absent"`, 시스템 버스를 읽지 못하면 `"unreadable"`이며 UPower를 일부러 시작하지 않는다. `powerSupplies`는 `/sys/class/power_supply`의 기기 자체 배터리(scope=Device 제외)별 `power_now`, 없거나 응답하지 않으면 `current_now × voltage_now`(방향 부호는 크기만 사용)와 상태, `lineOnline`은 배터리가 아닌 전원 중 하나라도 online=1인지(없으면 null), `thermalZones`는 `thermal_zone*/temp`·`type`, `hwmon`은 `hwmon*/temp*_input`·`name`·`label`, `rapl`은 `/sys/class/powercap/intel-rapl*:*`의 `energy_uj`(누적, J)와 `max_energy_range_uj`이다.
+- 값마다 `{"state":"ok","value","unit","source"}` 또는 `{"state":"zero","value":0,...}`(실제로 읽은 0), `{"state":"absent"}`(파일·속성 없음), `{"state":"unreadable","reason":"permission"|"io"|"format"|"range"}`(권한 없음, ENODATA 같은 읽기 오류, 숫자가 아님, 영하 40도 미만·150도 초과·1000 W 초과 같은 믿기 어려운 값), `{"state":"unknown","reason":...}`(UPower의 예상 시간 0은 "추정 없음"이므로 `no-estimate`)를 쓴다. `source`는 `sysfs:thermal/thermal_zone0/temp`, `upower:BAT0/EnergyRate`처럼 읽은 곳이다. 센서 종류 자체가 없으면 빈 목록이다. 커널 5.10 이후 RAPL `energy_uj`는 대개 root 전용이라 일반 사용자에게는 `unreadable`/`permission`으로 보인다.
+- `marshmallow-daemon --helper power-sample [--seconds N]`: 기본 5초, N은 1~60(그 밖은 `power-sample-seconds` 거절). 시작 시점과 그 뒤 1초마다 sysfs를 읽어(N+1개 표본, `samples`) 방전 중인 배터리 전력 합의 평균(`batteryDischarge`, 방전 표본 수 `dischargingSamples`; 배터리는 있으나 방전하지 않으면 `unknown`/`not-discharging`), RAPL 영역별 평균 전력(연속 표본 차분, 카운터가 한 번 돌아간 경우 `max_energy_range_uj`로 보정), 모든 온도 센서의 최고값과 그 출처(`maxTemperature`), 실제 경과 시간(`elapsedSeconds`)을 돌려준다. 측정 중 절전으로 부팅 시계와 단조 시계가 1초 넘게 벌어지면 결과를 버리고 `power-sample-interrupted`로 거절한다. 표본은 UPower가 아니라 sysfs만 읽는다(UPower 값은 갱신 주기가 길다).
+- 검증: `power_thermal_tests.rs`가 임시 폴더의 가짜 sysfs 트리로 경로·단위 변환·상태 분류, 주변기기 배터리 제외, 자연 순서 정렬, RAPL 한 번 돌아감, 방전·충전이 섞인 표본 평균, 절전 감지, 인자 범위를 검사한다. sysfs 루트는 테스트에서만 바꾸며 명령 인자로는 열려 있지 않다. 실제 노트북의 UPower·배터리 드라이버·hwmon·RAPL 값과 권한, 셸 연결(측정 화면)은 남아 있다.
