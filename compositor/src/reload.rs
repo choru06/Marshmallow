@@ -659,7 +659,23 @@ mod tests {
         finish_reload(&mut server);
         assert!(!server.state.config.drag_snap);
         assert_eq!(server.state.config.autostart.len(), 1);
+        // A launch returns only after the child has exec'd, so a wrongly
+        // started `touch` is either still listed here or has already
+        // created the marker. Neither check alone covers both moments.
+        let running = processes_naming(&marker);
+        assert!(running.is_empty(), "config reload started autostart process(es) {running:?}");
         assert!(!marker.exists(), "config reload must not start or restart processes");
+    }
+
+    /// Live processes whose command line contains `path`. An exited child
+    /// keeps no command line, so callers check the path's effect afterwards.
+    fn processes_naming(path: &std::path::Path) -> Vec<u32> {
+        let needle = path.as_os_str().as_encoded_bytes();
+        fs::read_dir("/proc").unwrap().filter_map(|entry| {
+            let pid = entry.ok()?.file_name().to_str()?.parse::<u32>().ok()?;
+            let cmdline = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+            cmdline.windows(needle.len()).any(|part| part == needle).then_some(pid)
+        }).collect()
     }
 
     #[test]
