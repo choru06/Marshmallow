@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! The real `--device-status` process with a disposable `wpctl` and no buses.
+#[path = "../src/test_support.rs"]
+mod support;
+
 use serde_json::{json, Value};
-use std::{env, fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::{Command, Output}, time::{Duration, Instant}};
+use std::{env, fs, path::{Path, PathBuf}, process::{Command, Output}, time::{Duration, Instant}};
 
 struct TestDir(PathBuf);
 impl Drop for TestDir {
@@ -16,8 +19,7 @@ fn root(name: &str, wpctl: &str) -> TestDir {
     fs::create_dir_all(&root.0).unwrap();
     if !wpctl.is_empty() {
         let tool = root.0.join("wpctl");
-        fs::write(&tool, format!("#!/bin/sh\n{wpctl}\n")).unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+        support::write_script(&tool, &format!("#!/bin/sh\n{wpctl}\n"));
     }
     root
 }

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! The real `--clipboard-watch` process with a disposable `wl-paste`, never a
 //! real clipboard.
+#[path = "../src/test_support.rs"]
+mod support;
+
 use serde_json::{json, Value};
-use std::{env, fs, io::{BufRead, BufReader, Read, Write}, os::unix::{fs::PermissionsExt, process::CommandExt}, path::PathBuf,
+use std::{env, fs, io::{BufRead, BufReader, Read, Write}, os::unix::process::CommandExt, path::PathBuf,
           process::{Child, Command, Stdio}, thread, time::{Duration, Instant}};
 
 const DAEMON: &str = env!("CARGO_BIN_EXE_marshmallow-daemon");
@@ -20,8 +23,7 @@ fn fake_paste(name: &str, body: &str) -> (TestDir, Command) {
     let _ = fs::remove_dir_all(&root.0);
     fs::create_dir_all(&root.0).unwrap();
     let tool = root.0.join("wl-paste");
-    fs::write(&tool, format!("#!/bin/sh\n{body}")).unwrap();
-    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    support::write_script(&tool, &format!("#!/bin/sh\n{body}"));
     let mut command = Command::new(DAEMON);
     command.env("PATH", format!("{}:{}", root.0.display(), env::var("PATH").unwrap_or_default()))
         .env("ROOT", &root.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());

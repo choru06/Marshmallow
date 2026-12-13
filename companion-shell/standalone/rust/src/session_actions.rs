@@ -237,7 +237,7 @@ pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::fs;
 
     #[test]
     fn only_possible_actions_are_offered() {
@@ -260,8 +260,7 @@ mod tests {
     /// Stands in for swaylock: `$4` is the readiness descriptor.
     fn script(name: &str, body: &str) -> PathBuf {
         let path = env::temp_dir().join(format!("mm-locker-{name}-{}", std::process::id()));
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_support::write_script(&path, &format!("#!/bin/sh\n{body}\n"));
         path
     }
     fn start(name: &str, body: &str) -> Reply<Child> {
