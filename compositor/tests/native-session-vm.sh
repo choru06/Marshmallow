@@ -130,7 +130,13 @@ guest() {
     XDG_CACHE_HOME=$(mktemp -d)
     export XDG_CACHE_HOME
     local rc=0
-    timeout 600 "$binary" "$test" --ignored --exact --nocapture --test-threads=1 || rc=$?
+    # --exact with a name that matches nothing runs nothing and passes.
+    if [[ $("$binary" "$test" --ignored --exact --list | grep -c ': test$') != 1 ]]; then
+        echo "no test named $test in $binary"
+        rc=1
+    else
+        timeout 600 "$binary" "$test" --ignored --exact --nocapture --test-threads=1 || rc=$?
+    fi
     echo "$rc" > "$out/result"
 }
 
