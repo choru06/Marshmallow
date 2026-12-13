@@ -577,6 +577,27 @@ where
     round_root(renderer, scene, window, location, scale, wrapped)
 }
 
+/// Logical position at which the native pass draws `window`'s root surface,
+/// with the same workspace, strip and glide offsets as
+/// `scene_window_elements`. `None` while the window is clipped, faded or
+/// still growing in, because the picture then differs from the bare buffer.
+pub(crate) fn scene_window_root_origin(scene: &Scene<'_>, window: &Window) -> Option<Point<i32, Logical>> {
+    let offset = scene_window_offset(scene, window)?;
+    if crate::shell::viewport_clip(window, scene.usable, offset) != crate::wm::geometry::ViewportClip::Unrestricted {
+        return None;
+    }
+    let mut location = scene.space.element_location(window)?;
+    let (glide_dx, glide_alpha) = incoming_glide(scene, window);
+    if glide_alpha < 1.0 { return None; }
+    location.x = location.x
+        .checked_add(crate::shell::viewport_render_offset(window, offset))?
+        .checked_add(glide_dx)?;
+    let scale = Scale::from(scene.output.current_scale().fractional_scale());
+    if scene_opening_pose(scene, window, location, scale).is_some() { return None; }
+    let geometry = window.geometry().loc;
+    Some((location.x.checked_sub(geometry.x)?, location.y.checked_sub(geometry.y)?).into())
+}
+
 /// Clip the window's root surface to its rounded outline when
 /// `content_clip_applies`. Child surfaces and popups are never clipped; CSD
 /// windows round all four corners, SSD windows only the bottom two (the
@@ -2058,6 +2079,16 @@ pub fn take_presentation_feedback(
             layer.take_presentation_feedback(&mut feedback, primary, flags);
         }
     }
+    feedback
+}
+
+/// Feedback for a frame in which KMS shows `window`'s own buffer instead of
+/// a composited image. Only that surface tree was presented, without a copy.
+pub fn take_direct_scanout_feedback(scene: &Scene<'_>, window: &Window) -> OutputPresentationFeedback {
+    let mut feedback = OutputPresentationFeedback::new(scene.output);
+    window.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |_, _| {
+        smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::ZeroCopy
+    });
     feedback
 }
 

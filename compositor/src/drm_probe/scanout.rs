@@ -32,8 +32,13 @@ pub(crate) struct WindowFacts {
     pub(crate) opacity: f32,
     /// The buffer has no alpha, or its opaque region covers the output.
     pub(crate) opaque: bool,
-    /// Visible window surface geometry covers the whole output.
+    /// The root buffer starts at the output's top-left corner, so a buffer
+    /// of the output's size lands on exactly the pixels it would be drawn on.
     pub(crate) covers_output: bool,
+    /// Subsurfaces, popups or dialogs above the root would be lost.
+    pub(crate) extra_surfaces: bool,
+    /// Server-side decorations or a cropping viewport change the picture.
+    pub(crate) decorated: bool,
     pub(crate) buffer_size: (i32, i32),
     /// Client buffer transform and scale already equal the output's.
     pub(crate) transform_matches: bool,
@@ -60,6 +65,8 @@ pub(crate) enum Blocker {
     Translucent,
     NotOpaque,
     NotCoveringOutput,
+    ExtraSurfaces,
+    Decorated,
     SizeMismatch,
     TransformMismatch,
     NotDmabuf,
@@ -95,6 +102,8 @@ pub(crate) fn direct_scanout_blocker(
     if !(window.opacity >= 1.0) { return Some(Blocker::Translucent); }
     if !window.opaque { return Some(Blocker::NotOpaque); }
     if !window.covers_output { return Some(Blocker::NotCoveringOutput); }
+    if window.extra_surfaces { return Some(Blocker::ExtraSurfaces); }
+    if window.decorated { return Some(Blocker::Decorated); }
     if output_size.0 <= 0 || output_size.1 <= 0 || window.buffer_size != output_size {
         return Some(Blocker::SizeMismatch);
     }
@@ -129,7 +138,8 @@ mod tests {
 
     fn window() -> WindowFacts {
         WindowFacts {
-            fullscreen: true, opacity: 1.0, opaque: true, covers_output: true, buffer_size: SIZE,
+            fullscreen: true, opacity: 1.0, opaque: true, covers_output: true,
+            extra_surfaces: false, decorated: false, buffer_size: SIZE,
             transform_matches: true, dmabuf: Some(DmabufFacts { fourcc: XRGB, modifier: 0 }),
         }
     }
@@ -168,13 +178,15 @@ mod tests {
     #[test]
     fn every_window_disqualifier_blocks() {
         let scene = SceneFacts::default();
-        let cases: [(Option<WindowFacts>, Blocker); 11] = [
+        let cases: [(Option<WindowFacts>, Blocker); 13] = [
             (None, Blocker::NoFullscreenWindow),
             (Some(WindowFacts { fullscreen: false, ..window() }), Blocker::NoFullscreenWindow),
             (Some(WindowFacts { opacity: 0.99, ..window() }), Blocker::Translucent),
             (Some(WindowFacts { opacity: f32::NAN, ..window() }), Blocker::Translucent),
             (Some(WindowFacts { opaque: false, ..window() }), Blocker::NotOpaque),
             (Some(WindowFacts { covers_output: false, ..window() }), Blocker::NotCoveringOutput),
+            (Some(WindowFacts { extra_surfaces: true, ..window() }), Blocker::ExtraSurfaces),
+            (Some(WindowFacts { decorated: true, ..window() }), Blocker::Decorated),
             (Some(WindowFacts { buffer_size: (1280, 720), ..window() }), Blocker::SizeMismatch),
             (Some(WindowFacts { transform_matches: false, ..window() }), Blocker::TransformMismatch),
             (Some(WindowFacts { dmabuf: None, ..window() }), Blocker::NotDmabuf),
