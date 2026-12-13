@@ -69,7 +69,7 @@ compositor/
 
 | 범주 | 전역 |
 | --- | --- |
-| 기본 | `wl_compositor` 5, `wl_subcompositor` 1, `wl_shm` 2, `wl_output` 4, `zxdg_output_manager_v1` 3, `wl_seat` 9(키보드·포인터·터치), `zwp_linux_dmabuf_v1` 5(winit와 GLES headless·네이티브 KMS, 렌더 노드를 찾으면 기본 피드백 포함) |
+| 기본 | `wl_compositor` 5, `wl_subcompositor` 1, `wl_shm` 2, `wl_output` 4, `zxdg_output_manager_v1` 3, `wl_seat` 9(키보드·포인터·터치), `zwp_linux_dmabuf_v1` 5(winit와 GLES headless·네이티브 KMS, 렌더 노드를 찾으면 기본 피드백 포함, 네이티브 KMS 주 출력의 전체화면 창에는 스캔아웃 tranche 추가) |
 | 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(앱이 요청한 모드를 따름, 요청이 없으면 `decoration_mode` 기본값인 클라이언트 장식, [창 장식](#창-장식-모드-협상) 참고), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1, `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1 |
 | 클립보드 | `wl_data_device_manager` 3, `zwp_primary_selection_device_manager_v1` 1, `zwlr_data_control_manager_v1` 2, `ext_data_control_manager_v1` 1 |
 | 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_fifo_manager_v1` 1·`wp_commit_timing_manager_v1` 1([프레임 장벽](#fifo와-commit-timing) 참고), `wp_cursor_shape_manager_v1` 2, `wp_linux_drm_syncobj_manager_v1` 1(GLES 렌더러의 DRM 렌더 노드가 timeline syncobj와 syncobj eventfd를 지원할 때만, [explicit sync](#explicit-sync-linux-drm-syncobj-v1) 참고) |

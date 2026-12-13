@@ -1832,6 +1832,11 @@ impl VkmsOutput {
         &self.plane_formats
     }
 
+    /// The KMS device node, the target device of the scanout tranche.
+    pub(crate) fn kms_node(&self) -> Option<smithay::backend::drm::DrmNode> {
+        smithay::backend::drm::DrmNode::from_file(&self.device.0).ok()
+    }
+
     pub fn vrr_capable(&self) -> bool {
         self.vrr.capable
     }
