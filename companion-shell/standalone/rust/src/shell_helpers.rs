@@ -2,7 +2,7 @@
 //! One-shot shell helpers: `--helper VERB ARGS...` prints one JSON reply.
 //! Verbs and replies match bridge.py (and recording_result.py, session_extras.py)
 //! which they replace in the standalone session. See BridgeRequestLogic.js.
-use super::{app_icons, desktop_apps, device_status, favorite_folders, file_preview, recent_files, session_actions, session_diagnostics, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
+use super::{app_icons, app_permissions, desktop_apps, device_status, favorite_folders, file_preview, recent_files, session_actions, session_diagnostics, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
 use crate::{auto_lock::boottime, capture::{file_uri, hand_off, resolve, wait_child, which_in, Waited}};
 use serde_json::{json, Value};
 use std::{collections::{BTreeSet, HashMap}, env, fs::{self, File, OpenOptions}, future::Future, io::{self, Read},
@@ -808,6 +808,10 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["network-connectivity-check"] => Ok(connectivity_check()),
         ["diagnostics", "--bridge", shell] => session_diagnostics::run(shell),
         ["wifi-nearby"] => wifi_nearby::scan(),
+        ["app-permissions"] => app_permissions::permissions(),
+        ["app-permission-revoke", table, id, app, "--confirm"] => app_permissions::revoke(table, id, app),
+        ["app-permission-revoke", ..] => Err(refusal("app-permission-confirm", "권한 철회는 확인한 요청에서만 실행합니다.")),
+        ["device-usage"] => app_permissions::device_usage(),
         ["time-settings"] => time_settings(None),
         ["time-settings", kind, target, expected] => time_settings(Some((kind, target, expected))),
         ["recording", kind @ ("inspect" | "play"), path] => recording(kind, path),

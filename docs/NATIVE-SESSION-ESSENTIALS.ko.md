@@ -158,7 +158,7 @@
 | 62 | P0 | 관리자 인증 | 조건부 · [Polkit 에이전트](../companion-shell/standalone/PolkitAgentHost.qml) 등록과 모듈 필요 | 요청 주체와 작업 표시. 거절·시간 초과·서비스 부재 시 원래 화면으로 복귀 |
 | 63 | P1 | 계정·암호 변경·사용자 전환 | 공백 · [로그인 메뉴](LAPTOP.ko.md)는 세션 선택 담당. 계정 관리 통합은 [OS-04](MODERN-OS-FOUNDATION.ko.md) 계획 | 호스트 인증·계정 서비스에 위임하고 마지막 관리자와 다른 사용자의 실행 중 세션 보호 |
 | 64 | P1 | 자격 증명 보관 | 부분 · [원격 접속](../companion-shell/remote.py)에 secret-tool 연동. 전체 키 저장소 준비 상태 미확인 | 서비스 없음과 잠김을 구분. 동의한 항목만 저장하고 삭제·잠금 후 재인증 확인 |
-| 65 | P0 | 앱 권한·사용 중 표시 | 부분 · [오디오 입력 관찰](../companion-shell/AudioPrivacyLogic.js)과 [포털 진단](../companion-shell/standalone/rust/src/session_diagnostics.rs) 존재 | 마이크·카메라·공유 사용과 확인 불가를 구분. 식별 가능한 앱과 철회 가능한 권한만 정확히 표시 |
+| 65 | P0 | 앱 권한·사용 중 표시 | 부분 · [오디오 입력 관찰](../companion-shell/AudioPrivacyLogic.js)과 [포털 진단](../companion-shell/standalone/rust/src/session_diagnostics.rs) 존재. 데몬에 [포털 권한 조회·앱별 철회와 카메라 사용 프로세스 관측](../companion-shell/standalone/rust/src/app_permissions.rs) helper 추가(마이크·화면 공유 사용은 확인 불가로 응답). 셸 연결은 남음 | 마이크·카메라·공유 사용과 확인 불가를 구분. 식별 가능한 앱과 철회 가능한 권한만 정확히 표시 |
 | 66 | P0 | 캡처 접근과 잠금 경계 | 부분 · [클라이언트 구분](../compositor/src/state.rs)과 [잠금 처리](../compositor/src/handlers/lock.rs) 구현. 포털과 직접 요청의 정책은 별도 | 잠금·출력 변경 시 대기 중 캡처를 취소하고 보호된 프레임과 이전 화면이 새로 노출되지 않음 |
 | 67 | P0 | 브라우저·회의 화면 공유 | 조건부 · [wlr 포털 설정](../companion-shell/standalone/install_compositor.py)과 [screencopy](../compositor/src/handlers/screencopy.rs) 구현. 실제 앱의 창 선택 지원 미확인 | 제공 가능한 대상만 나열. 공유 승인·거부·중지·잠금 후 수신 측 영상과 표시 상태 확인 |
 | 68 | P1 | 스크린샷 | 연결 · [컴포지터 캡처](../compositor/src/backend/mod.rs)와 [셸 캡처](../companion-shell/CaptureState.qml)는 경로가 다름. 영역 선택에 외부 도구 필요 | 전체·현재 화면·영역을 구분하고 혼합 배율에서 정확히 저장. 취소 후 빈 파일 없음 |
