@@ -432,9 +432,10 @@ Item {
             pending(card, {left_handed: true}, ["left_handed"]);
             for (const name of ["pointerRevert", "pointerKeep"]) {
                 const item = part(card, name);
-                tryVerify(() => item.width >= 48 && item.height >= 48, 2000, name);
                 // Under the controls, so bringing a button into view shows the question above it.
-                verify(bottom(item) > bottom(part(card, "pointerReset")), name + " is below the controls");
+                // The question has only just appeared: its place is known once it is laid out.
+                tryVerify(() => item.width >= 48 && item.height >= 48
+                          && bottom(item) > bottom(part(card, "pointerReset")), 2000, name + " is below the controls");
                 verify(bottom(item) <= root.height, name + " is inside the window");
             }
             keyClick(Qt.Key_Space);
