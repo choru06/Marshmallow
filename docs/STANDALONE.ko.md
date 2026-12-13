@@ -408,6 +408,16 @@ Rust 데몬의 [`--helper vpn-*`](../companion-shell/standalone/rust/src/vpn.rs)
 
 오류 코드는 `cups-missing`(도구 없음), `cups-service-missing`(스케줄러 미실행), `cups-timeout`, `cups-unreadable`, `printer-permission-denied`, `printer-job-missing`, `printer-cancel-failed`·`printer-cancel-unconfirmed`, `printer-test-page-*`, `printer-tool-*`, `sane-missing`, `scanners-timeout`·`scanners-unreadable`입니다. 출력 해석은 `printers_tests.rs`의 C 로캘 출력 예시로 검사합니다. 실제 CUPS·SANE 장치, 원격 CUPS 서버(`CUPS_SERVER`), 배포판별 출력 차이와 실제 인쇄는 별도 확인 대상입니다.
 
+### 유선 IPv4·DNS 변경과 원복 (helper)
+
+Rust 데몬의 `--helper`에 유선 NetworkManager 프로필용 동사 두 개를 추가했습니다. 셸 연결은 남아 있습니다.
+
+- `wired-status`: 읽기 전용. `nmcli -t`로 이더넷 장치(이름, 상태, `/sys/class/net/*/carrier`의 링크, 활성 프로필 UUID, 적용 중인 IPv4 주소·게이트웨이·DNS)와 유선 프로필(이름, UUID, 장치, 활성 상태, 저장된 `ipv4.method`·주소·게이트웨이·DNS·`ignore-auto-dns`, 프로필 프록시 방식과 PAC 주소의 호스트)을 `{"ok":true,"value":{"devices":[…],"profiles":[…],"proxy":{"environment":…}}}`로 돌려줍니다. 프록시는 프로필의 `proxy.method`/`proxy.pac-url`과 helper가 물려받은 세션 환경 변수(`http_proxy` 등)만 읽으며, 사용자 이름·암호·경로는 버리고 스킴·호스트·포트만 표시합니다. 프록시 변경은 하지 않습니다.
+- `wired-ipv4 UUID (auto | manual --address A/P --gateway G) [--dns D1,D2 | --dns auto] --confirm`: `--confirm`이 없으면 아무것도 하지 않습니다. 프로필은 `wired-status`의 UUID로만 지정하고(이름 중복 방지) 연결된(activated) 유선 프로필만 바꿉니다. 주소는 /8~/31의 호스트 주소, 게이트웨이는 같은 서브넷의 다른 호스트, DNS는 쉼표로 구분한 IPv4 1~3개(`--dns` 생략은 유지, `auto`는 자동 DNS 복귀, 고정 주소에서는 거절)입니다. 자동 주소로 바꾸면 남아 있던 고정 주소·게이트웨이를 지웁니다.
+- 순서: `XDG_RUNTIME_DIR` 잠금 → 현재 `ipv4.method`·`addresses`·`gateway`·`dns`·`ignore-auto-dns` 저장(그대로 되쓸 수 없는 값이 있으면 거절) → 기준 검사 → `nmcli connection modify`(NetworkManager의 polkit 확인에 위임, 최대 90초) → 다시 읽어 확인 → `nmcli -w 25 connection up` → 최대 30초 동안 재검사. 재검사는 프로필 활성, 요청한 주소·게이트웨이·DNS 적용, 그리고 변경 전에 통과했던 항목(게이트웨이 `ping` 응답, NetworkManager 연결성, `example.com.` 이름 풀이)이 다시 통과하는지 봅니다. 변경 전에도 실패하던 항목은 요구하지 않습니다.
+- 실패하면 저장한 다섯 값을 되쓰고 다시 연결한 뒤 `{"ok":false,"error":"wired-rolled-back","value":{"rolledBack":true,"failed":[…],"saved":…,"check":…}}`를 돌려줍니다. 되쓰기를 확인하지 못하면 `wired-rollback-failed`(`rolledBack:false`)입니다. 쓰기 자체가 거절되고 값이 그대로면 `wired-write`(`changed:false`)입니다. 성공은 `{"changed":true,"rolledBack":false,"previous":…,"saved":…,"before":…,"check":…}`입니다.
+- 한계: 원복은 helper 프로세스가 끝까지 살아 있어야 합니다. 이 유선 연결로 원격 접속(SSH, 원격 데스크톱) 중이면 변경 순간 접속이 끊기고, 세션 종료로 helper가 함께 끝나면 원복되지 않습니다(NetworkManager checkpoint 기반의 자동 원복은 아직 쓰지 않음). 원복 쓰기에도 polkit 인증이 다시 필요할 수 있어 취소하면 원복되지 않습니다. 재검사는 호스트 전체 상태라 같은 시각 다른 연결(Wi-Fi·VPN)의 변화도 실패로 볼 수 있으며, 게이트웨이가 ping에 답하지 않는 망에서는 그 항목을 요구하지 않습니다. 실제 NetworkManager·유선 장치에서는 아직 확인하지 않았습니다.
+
 ### 네이티브 작업 관리자 배포
 
 독립 설치 번들은 네이티브 앱 코드·QML·디자인 토큰을 포함합니다. 배포판 시스템 Python(/usr/bin/python3)의 PySide6 Qt Quick/Controls2 런타임은 별도 준비해야 합니다. `python3 touch_session.py install --standalone --task-manager --apply`로 관리 런처를 선택적으로 설치하고, 기존 update/remove/recover로 관리합니다. 기존 독립 설치는 update 후 해당 install 옵션을 추가하세요. 수동 등록 및 수정된 런처는 보존되며 Plasma 번들은 변경하지 않습니다. 실행 중인 네이티브 앱은 종료 후 설치 변경을 적용하세요. 자세한 의존성과 제한: [네이티브 앱 README](../apps/native/README.ko.md).

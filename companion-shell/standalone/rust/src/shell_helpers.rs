@@ -334,7 +334,7 @@ fn network_addresses() -> Reply<Value> {
     }.ok_or(refusal("network-unconfirmed", "네트워크 정보를 확인하지 못했습니다. 다시 확인하세요."))
 }
 
-fn connectivity() -> &'static str {
+pub(super) fn connectivity() -> &'static str {
     let checked = on_bus(Duration::from_secs(9), async {
         let conn = Connection::system().await?;
         let Some(owner) = unique_owner(&conn, NM).await? else { return Ok(None) };
@@ -347,7 +347,7 @@ fn connectivity() -> &'static str {
     }
 }
 
-fn name_resolution() -> &'static str {
+pub(super) fn name_resolution() -> &'static str {
     if which("getent").is_none() { return "unavailable"; }
     match tool("getent", &["ahosts", "example.com."], Duration::from_secs(5), 65_536) {
         Some((0, raw)) => {
@@ -517,15 +517,15 @@ async fn set_clock(conn: &Connection, kind: &str, target: &str, expected: &str) 
     Ok(after.value())
 }
 
-/// One time-setting write at a time; the lock is released when dropped.
-fn time_lock() -> Option<File> {
+/// One write of a kind at a time; the lock is released when dropped.
+pub(super) fn runtime_lock(name: &str) -> Option<File> {
     let runtime = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|path| path.is_absolute())?;
     // SAFETY: no arguments.
     let uid = unsafe { libc::getuid() };
     let info = fs::symlink_metadata(&runtime).ok()?;
     if !info.is_dir() || info.uid() != uid || info.mode() & 0o077 != 0 { return None; }
     let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(runtime.join("marshmallow-time-settings.lock")).ok()?;
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(runtime.join(name)).ok()?;
     let info = lock.metadata().ok()?;
     if !info.is_file() || info.uid() != uid || info.nlink() != 1 || info.mode() & 0o077 != 0 { return None; }
     // SAFETY: an owned descriptor.
@@ -919,6 +919,8 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["vpn-disconnect", uuid] => vpn::disconnect(uuid),
         ["vpn-import", kind, path] => vpn::import(kind, path),
         ["system-updates"] => system_updates::status(),
+        ["wired-status"] => wired::status(),
+        ["wired-ipv4", ref rest @ ..] => wired::set_ipv4(rest),
         ["time-settings"] => time_settings(None),
         ["time-settings", kind, target, expected] => time_settings(Some((kind, target, expected))),
         ["recording", kind @ ("inspect" | "play"), path] => recording(kind, path),

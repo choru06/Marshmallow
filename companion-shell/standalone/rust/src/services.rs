@@ -65,6 +65,8 @@ mod system_updates;
 mod vpn;
 #[path = "wifi_portal.rs"]
 mod wifi_portal;
+#[path = "wired.rs"]
+mod wired;
 #[path = "desktop_apps.rs"]
 mod desktop_apps;
 #[path = "printers.rs"]
