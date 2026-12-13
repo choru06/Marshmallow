@@ -482,15 +482,15 @@ pub(super) fn open_external(device: &str, token: &str) -> Reply<Value> {
     launch_file_manager(&drive.url, &drive.url, NO_FILE_MANAGER, OPEN_FAILED)
 }
 
-/// UDisks defaults only: no options, force, prompt or retry.
-fn filesystem_call(device: &str, method: &str) -> Option<()> {
-    on_bus(Duration::from_secs(20), async {
+/// UDisks defaults only: no options, force, lazy unmount, prompt or retry.
+fn filesystem_call(device: &str, method: &'static str) -> Result<(), Failure> {
+    on_bus_error(Duration::from_secs(20), async {
         let conn = Connection::system().await?;
         let Some(owner) = unique_owner(&conn, UDISKS).await? else { return Err(zbus::Error::InterfaceNotFound) };
         let options = HashMap::from([("auth.no_user_interaction", Variant::from(true))]);
         let filesystem = Proxy::new(&conn, owner, format!("{BLOCKS}{device}"), FILESYSTEM).await?;
         filesystem.call_method(method, &(options,)).await.map(drop)
-    })
+    }).map_err(|error| failure(error, false))
 }
 
 pub(super) fn mount(device: &str, token: &str) -> Reply<Value> {
@@ -498,7 +498,7 @@ pub(super) fn mount(device: &str, token: &str) -> Reply<Value> {
     check_request(device, token)?;
     let before = external()?;
     let identity = before.drive(device).filter(|drive| drive.mount.as_deref() == Some(token)).map(|drive| &drive.identity).ok_or(CHANGED_DEVICE)?;
-    filesystem_call(device, "Mount").ok_or(refusal("storage-mount-failed", "장치를 연결하지 못했습니다. 파일 관리자에서 다시 확인하세요."))?;
+    filesystem_call(device, "Mount").map_err(|_| refusal("storage-mount-failed", "장치를 연결하지 못했습니다. 파일 관리자에서 다시 확인하세요."))?;
     let after = external().map_err(|_| UNCONFIRMED)?;
     after.drive(device).filter(|drive| drive.identity == *identity && drive.unmount.is_some()).ok_or(UNCONFIRMED)?;
     Ok(after.value())
@@ -506,15 +506,25 @@ pub(super) fn mount(device: &str, token: &str) -> Reply<Value> {
 
 pub(super) fn unmount(device: &str, token: &str) -> Reply<Value> {
     const UNCONFIRMED: Refusal = refusal("storage-unmount-unconfirmed", "마운트 해제 상태를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
+    const FAILED: Refusal = refusal("storage-unmount-failed", "마운트를 해제하지 못했습니다. 사용 중인 파일을 닫고 장치 상태를 다시 확인하세요.");
     check_request(device, token)?;
     let before = external()?;
-    let identity = before.drive(device).filter(|drive| drive.unmount.as_deref() == Some(token)).map(|drive| &drive.identity).ok_or(CHANGED_DEVICE)?;
-    filesystem_call(device, "Unmount")
-        .ok_or(refusal("storage-unmount-failed", "마운트를 해제하지 못했습니다. 사용 중인 파일을 닫고 장치 상태를 다시 확인하세요."))?;
+    let row = before.drive(device).filter(|drive| drive.unmount.as_deref() == Some(token)).ok_or(CHANGED_DEVICE)?;
+    // An unlocked filesystem's container is locked again once it is unmounted.
+    let (identity, backing) = (row.identity.clone(), row.crypt.as_ref().and_then(|crypt| crypt.backing.clone()));
+    // Open files are reported, never forced or lazily detached.
+    filesystem_call(device, "Unmount").map_err(|failure| match failure {
+        Failure::Refused("busy") => BUSY,
+        Failure::Refused("not-authorized") => NOT_AUTHORIZED,
+        _ => FAILED,
+    })?;
     // A method reply alone is not proof that this filesystem is unmounted.
     let after = external().map_err(|_| UNCONFIRMED)?;
-    after.drive(device).filter(|drive| drive.identity == *identity && !drive.mounted).ok_or(UNCONFIRMED)?;
-    Ok(after.value())
+    after.drive(device).filter(|drive| drive.identity == identity && !drive.mounted).ok_or(UNCONFIRMED)?;
+    match backing {
+        Some(backing) => relock(after, &backing),
+        None => Ok(after.value()),
+    }
 }
 
 // ---- encrypted volumes and safe removal ------------------------------------------
@@ -532,13 +542,19 @@ const ALREADY_LOCKED: Refusal = refusal("storage-already-locked", "이미 잠긴
 const NOT_AUTHORIZED: Refusal = refusal("storage-not-authorized", "권한이 없어 작업하지 않았습니다. 관리자에게 문의하세요.");
 const AUTH_CANCELLED: Refusal = refusal("storage-auth-cancelled", "인증을 취소해 작업하지 않았습니다.");
 const TIMED_OUT: Refusal = refusal("storage-timeout", "응답이 늦어 결과를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
-const BUSY: Refusal = refusal("storage-busy", "장치를 사용 중입니다. 열린 파일과 복사를 마치고 다시 시도하세요.");
+const BUSY: Refusal = refusal("storage-busy", "사용 중인 파일이 있어 꺼낼 수 없습니다. 열린 파일과 복사를 마치고 다시 시도하세요.");
 const NOT_READY: Refusal = refusal("storage-not-ready", "먼저 마운트를 모두 해제하고 암호화 볼륨을 잠그세요.");
 const UNLOCK_FAILED: Refusal = refusal("storage-unlock-failed", "잠금을 해제하지 못했습니다. 파일 관리자에서 확인하세요.");
 const UNLOCK_UNCONFIRMED: Refusal = refusal("storage-unlock-unconfirmed", "잠금 해제 상태를 확인하지 못했습니다. 다시 확인하세요.");
 const LOCK_FAILED: Refusal = refusal("storage-lock-failed", "볼륨을 잠그지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
 const LOCK_UNCONFIRMED: Refusal = refusal("storage-lock-unconfirmed", "잠금 상태를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
 const POWER_OFF_FAILED: Refusal = refusal("storage-power-off-failed", "장치 전원을 끄지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
+const POWER_OFF_UNSUPPORTED: Refusal =
+    refusal("storage-power-off-unsupported", "이 장치는 전원 끄기를 지원하지 않습니다. 장치를 빼지 말고 다시 확인하세요.");
+const UNLOCKED_NOT_MOUNTED: Refusal =
+    refusal("storage-unlocked-not-mounted", "잠금은 해제했지만 연결하지 못했습니다. 장치 연결이나 다시 잠그기를 누르세요.");
+const RELOCK_FAILED: Refusal =
+    refusal("storage-relock-failed", "마운트는 해제했지만 다시 잠그지 못했습니다. 장치를 빼지 말고 다시 잠그기를 누르세요.");
 const POWER_OFF_UNCONFIRMED: Refusal =
     refusal("storage-power-off-unconfirmed", "전원이 꺼졌는지 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
 
@@ -619,6 +635,7 @@ fn classify(name: &str, message: &str, unlocking: bool) -> &'static str {
         "Timedout" | "org.freedesktop.DBus.Error.NoReply" | "org.freedesktop.DBus.Error.Timeout" => "timeout",
         "DeviceBusy" | "AlreadyUnmounting" => "busy",
         "NotMounted" => "not-mounted",
+        "NotSupported" => "unsupported",
         "Failed" if says(&["already unlocked"]) => "already-unlocked",
         "Failed" if says(&["not unlocked", "already locked"]) => "already-locked",
         "Failed" if says(&["busy", "in use"]) => "busy",
@@ -685,6 +702,10 @@ fn settle(done: impl Fn(&Listing) -> bool) -> Option<Listing> {
 }
 
 fn finish(call: Result<(), Failure>, failed: Refusal, unconfirmed: Refusal, done: impl Fn(&Listing) -> bool) -> Reply<Value> {
+    settled(call, failed, unconfirmed, done).map(|after| after.value())
+}
+
+fn settled(call: Result<(), Failure>, failed: Refusal, unconfirmed: Refusal, done: impl Fn(&Listing) -> bool) -> Reply<Listing> {
     if let Err(Failure::Refused(kind)) = call {
         let refusal = refused(kind, failed);
         return Err(match kind {
@@ -693,7 +714,7 @@ fn finish(call: Result<(), Failure>, failed: Refusal, unconfirmed: Refusal, done
         });
     }
     match settle(done) {
-        Some(after) => Ok(after.value()),
+        Some(after) => Ok(after),
         None if call == Err(Failure::TimedOut) => Err(TIMED_OUT),
         None => Err(unconfirmed),
     }
@@ -722,7 +743,40 @@ pub(super) fn unlock(device: &str, token: &str) -> Reply<Value> {
     let identity = drive.identity.clone();
     let call = udisks_call(format!("{BLOCKS}{device}"), ENCRYPTED, "Unlock", Some(passphrase.as_str()), Instant::now() + INTERACTIVE_LIMIT);
     drop(passphrase);
-    finish(call, UNLOCK_FAILED, UNLOCK_UNCONFIRMED, |after| crypt_state(after, device, &identity, false))
+    let opened = settled(call, UNLOCK_FAILED, UNLOCK_UNCONFIRMED, |after| crypt_state(after, device, &identity, false))?;
+    mount_cleartext(opened, device)
+}
+
+/// Mount what an unlock opened, with the same defaults as a plain mount. A
+/// failure leaves the volume unlocked and listed, so it can be mounted or locked.
+fn mount_cleartext(opened: Listing, device: &str) -> Reply<Value> {
+    let cleartext = container(&opened, device).ok().and_then(|(_, crypt)| crypt.cleartext.clone());
+    let Some(row) = cleartext.as_deref().and_then(|name| opened.drive(name)) else {
+        return Err(with_listing(UNLOCKED_NOT_MOUNTED, Some(&opened)));
+    };
+    if row.mounted { return Ok(opened.value()); }
+    if row.mount.is_none() { return Err(with_listing(UNLOCKED_NOT_MOUNTED, Some(&opened))); }
+    let (name, identity) = (row.device.clone(), row.identity.clone());
+    let mounted = |listing: &Listing| listing.drive(&name).is_some_and(|row| row.identity == identity && row.mounted);
+    // An automounter may have mounted it first; the listing decides either way.
+    let after = match filesystem_call(&name, "Mount") {
+        Ok(()) => settle(&mounted),
+        Err(_) => external().ok().filter(|listing| mounted(listing)),
+    };
+    after.map(|after| after.value()).ok_or_else(|| with_listing(UNLOCKED_NOT_MOUNTED, external().ok().as_ref()))
+}
+
+/// Lock the container of a filesystem that was just unmounted. A failure
+/// returns the listing, where the volume can be locked again by hand.
+fn relock(after: Listing, backing: &str) -> Reply<Value> {
+    let Ok((drive, crypt)) = container(&after, backing) else { return Err(with_listing(RELOCK_FAILED, Some(&after))) };
+    if crypt.locked == Some(true) { return Ok(after.value()); }
+    let identity = drive.identity.clone();
+    let locked = match udisks_call(format!("{BLOCKS}{backing}"), ENCRYPTED, "Lock", None, Instant::now() + INTERACTIVE_LIMIT) {
+        Ok(()) | Err(Failure::Refused("already-locked")) => settle(|listing| crypt_state(listing, backing, &identity, true)),
+        Err(_) => None,
+    };
+    locked.map(|locked| locked.value()).ok_or_else(|| with_listing(RELOCK_FAILED, external().ok().as_ref()))
 }
 
 pub(super) fn lock(device: &str, token: &str) -> Reply<Value> {
@@ -761,8 +815,12 @@ pub(super) fn power_off(device: &str, token: &str) -> Reply<Value> {
     }
     let key = drive.removal.key.clone();
     let call = udisks_call(drive.removal.path.clone(), DRIVE, "PowerOff", None, Instant::now() + INTERACTIVE_LIMIT);
+    if call == Err(Failure::Refused("unsupported")) { return Err(POWER_OFF_UNSUPPORTED); }
     // A powered-off drive leaves UDisks' objects or stops reporting media.
-    finish(call, POWER_OFF_FAILED, POWER_OFF_UNCONFIRMED, |after| after.drives.iter().all(|row| row.removal.key != key))
+    let mut value = finish(call, POWER_OFF_FAILED, POWER_OFF_UNCONFIRMED, |after| after.drives.iter().all(|row| row.removal.key != key))?;
+    // Only this confirmed reply lets the shell say that the drive may be unplugged.
+    value["poweredOff"] = json!(true);
+    Ok(value)
 }
 
 #[cfg(test)]
