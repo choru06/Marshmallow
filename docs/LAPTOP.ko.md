@@ -156,6 +156,21 @@ tail -80 "${XDG_STATE_HOME:-$HOME/.local/state}/marshmallow/compositor.log"
 python3 -B laptop.py safe
 ```
 
+문제를 알릴 때는 공유용 진단 보고서를 만드세요. 그래픽 세션 없이 TTY에서도 실행할 수 있습니다.
+
+```sh
+python3 -B laptop.py report --output marshmallow-report.md
+# 또는: sh companion-shell/standalone/marshmallow-session.sh --report --output marshmallow-report.md
+```
+
+보고서는 맨 위에 **사용 불가 이유와 복구 방법**을 요약하고, 버전·운영체제·커널·GPU 드라이버,
+세션 종류(값 대신 설정 여부), `--native --check` 결과, 시작 복구 기록, 세션 진단, 설치 복구 상태,
+컴포지터 로그 끝부분을 한국어 제목과 JSON 블록으로 담습니다. 홈 폴더와 다른 사용자 경로, 사용자·호스트
+이름, 창·앱 제목, Wi-Fi·네트워크 이름, MAC·IP 주소, 이메일, 토큰·비밀번호·쿠키 같은 비밀값은
+가리고 몇 건을 가렸는지 맨 위에 적습니다. 메모·파일 내용, 창 목록, 클립보드는 수집하지 않습니다.
+읽기 전용이며 아무것도 업로드하지 않습니다. `--output` 파일은 본인만 읽을 수 있게(0600) 새로 만들고
+기존 파일은 덮어쓰지 않습니다. 로그 문장에 그대로 섞인 이름은 놓칠 수 있으니 공유 전에 직접 읽어 보세요.
+
 ## 4. 선택적인 로그인 메뉴
 
 TTY 확인 후에만 사용하세요. 배포 폴더에서 아래 두 파일을 관리자 권한으로 설치하면
