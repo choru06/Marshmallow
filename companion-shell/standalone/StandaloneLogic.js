@@ -329,6 +329,13 @@ function diagnosticRows(v, includeInputMethods = true) {
         if (typeof v.tools[tool]!=="boolean") return null;
         rows.push({label:"야간 모드 · "+tool,value:v.tools[tool]?"설치됨":"없음"});
     }
+    // CUPS client tools: optional. Without lpstat the printer card is hidden.
+    for (const tool of ["lpstat","cancel"]) {
+        if (!Object.prototype.hasOwnProperty.call(v.tools,tool)) continue;
+        if (typeof v.tools[tool]!=="boolean") return null;
+        rows.push({label:"인쇄 · "+tool,value:v.tools[tool]?"설치됨"
+            :tool==="lpstat"?"없음 · 프린터 항목 숨김":"없음 · 작업 취소 불가"});
+    }
     return rows;
 }
 // Ownership is a fixed status vocabulary, not a bus identity or arbitrary string.

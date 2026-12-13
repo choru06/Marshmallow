@@ -324,7 +324,7 @@ fn list_drives(objects: &Objects, user: &str) -> Option<Listing> {
     Some(Listing { drives, truncated })
 }
 
-fn user_name() -> Option<String> {
+pub(super) fn user_name() -> Option<String> {
     // SAFETY: the entry is copied before any other passwd call.
     unsafe {
         let entry = libc::getpwuid(libc::getuid());

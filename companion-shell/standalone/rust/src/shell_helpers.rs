@@ -2,7 +2,7 @@
 //! One-shot shell helpers: `--helper VERB ARGS...` prints one JSON reply.
 //! Verbs and replies match bridge.py (and recording_result.py, session_extras.py)
 //! which they replace in the standalone session. See BridgeRequestLogic.js.
-use super::{app_icons, desktop_apps, device_status, favorite_folders, file_preview, recent_files, session_actions, session_diagnostics, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
+use super::{app_icons, desktop_apps, device_status, favorite_folders, file_preview, printers, recent_files, session_actions, session_diagnostics, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
 use crate::{auto_lock::boottime, capture::{file_uri, hand_off, resolve, wait_child, which_in, Waited}};
 use serde_json::{json, Value};
 use std::{collections::{BTreeSet, HashMap}, env, fs::{self, File, OpenOptions}, future::Future, io::{self, Read},
@@ -69,10 +69,15 @@ fn collect_exit(child: &mut Child, deadline: Duration, mut clock: impl FnMut() -
 }
 
 /// The exit code and whole output, or None if it did not finish in time.
-pub(super) fn run_tool(mut command: Command, limit: Duration, max: usize) -> Option<(i32, Vec<u8>)> {
+pub(super) fn run_tool(command: Command, limit: Duration, max: usize) -> Option<(i32, Vec<u8>)> {
+    run_tool_in(command, limit, max, "C")
+}
+
+/// As run_tool, in another fixed locale (such as C.UTF-8 for UTF-8 text with C messages).
+pub(super) fn run_tool_in(mut command: Command, limit: Duration, max: usize, locale: &str) -> Option<(i32, Vec<u8>)> {
     if limit.is_zero() { return None; }
     let deadline = boottime() + limit;
-    let mut child = command.env("LC_ALL", "C").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut child = command.env("LC_ALL", locale).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let result = collect(&mut child, deadline, max).ok().flatten();
     if result.is_none() {
         let _ = child.kill();
@@ -795,6 +800,7 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["mic-volume", level] => set_mic_volume(percent(level)?),
         ["recent", ref rest @ ..] => return recent_files::dispatch(rest),
         ["folders", ref rest @ ..] => return favorite_folders::dispatch(rest),
+        ["printers", ref rest @ ..] => return printers::dispatch(rest),
         ["palette-pick"] => file_preview::palette_pick(),
         ["palette-file", uri] => file_preview::palette_file(uri),
         ["capabilities"] | ["session", ..] => return session_actions::dispatch(&args),

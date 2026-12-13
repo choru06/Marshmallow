@@ -482,6 +482,11 @@ test("diagnostics only renders known observation fields and never service identi
     assert.equal(night.length,20);
     assert.deepEqual(JSON.parse(JSON.stringify(night.slice(-2))),[{label:"야간 모드 · hyprsunset",value:"설치됨"},{label:"야간 모드 · gammastep",value:"없음"}]);
     assert.equal(context.diagnosticRows({...v,tools:{...v.tools,wlsunset:"yes"}}),null);
+    const print=context.diagnosticRows({...v,tools:{...v.tools,lpstat:false,cancel:false}});
+    assert.deepEqual(JSON.parse(JSON.stringify(print.slice(-2))),[{label:"인쇄 · lpstat",value:"없음 · 프린터 항목 숨김"},
+        {label:"인쇄 · cancel",value:"없음 · 작업 취소 불가"}]);
+    assert.equal(context.diagnosticRows({...v,tools:{...v.tools,lpstat:true}}).at(-1).value,"설치됨");
+    assert.equal(context.diagnosticRows({...v,tools:{...v.tools,cancel:1}}),null);
 });
 
 
