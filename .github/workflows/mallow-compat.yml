@@ -60,7 +60,7 @@ jobs:
           persist-credentials: false
       - name: Install Ubuntu image tools
         run: |
-          sudo apt-get update
+          bash .github/scripts/apt-update.sh
           sudo apt-get install -y --no-install-recommends qemu-utils
           command -v qemu-img
           command -v qemu-io
@@ -78,7 +78,7 @@ jobs:
           persist-credentials: false
       - name: Prepare native and ARM64 fixtures
         run: |
-          sudo apt-get update
+          bash .github/scripts/apt-update.sh
           sudo apt-get install -y --no-install-recommends qemu-user gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           temp=$(mktemp -d)
           echo "ELF_FIXTURE_DIR=$temp" >> "$GITHUB_ENV"

@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Install system libraries
         run: |
-          sudo apt-get update
+          bash .github/scripts/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
             libegl-mesa0 libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool x11-utils wev imagemagick \
@@ -88,7 +88,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Install nested test libraries
         run: |
-          sudo apt-get update
+          bash .github/scripts/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
             libgl1-mesa-dri libegl-mesa0 libxkbcommon-x11-0 xvfb xauth xdotool x11-utils
@@ -111,7 +111,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Install system libraries
         run: |
-          sudo apt-get update
+          bash .github/scripts/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
             libseat-dev libinput-dev libudev-dev libgbm-dev
@@ -131,7 +131,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Install system libraries and QEMU
         run: |
-          sudo apt-get update
+          bash .github/scripts/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
             libegl-mesa0 libgl1-mesa-dri libseat-dev libinput-dev libudev-dev libgbm-dev \

@@ -38,7 +38,7 @@ jobs:
           persist-credentials: false
       - name: Install Qt runtime
         run: |
-          sudo apt-get update -qq
+          bash .github/scripts/apt-update.sh -qq
           sudo apt-get install -y --no-install-recommends libgl1 libegl1
           python3 -m venv "$RUNNER_TEMP/mallow-qt"
           "$RUNNER_TEMP/mallow-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1

@@ -150,7 +150,7 @@ jobs:
         id: qt_runtime
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |
-          sudo apt-get update -qq
+          bash .github/scripts/apt-update.sh -qq
           sudo apt-get install -y --no-install-recommends libgl1 libegl1
           python3 -m venv "$RUNNER_TEMP/mallowkit-qt"
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
@@ -270,7 +270,7 @@ jobs:
           persist-credentials: false
       - name: Prepare Qt Essentials and optional PDF runtime
         run: |
-          sudo apt-get update -qq
+          bash .github/scripts/apt-update.sh -qq
           sudo apt-get install -y --no-install-recommends libgl1 libegl1
           python3 -m venv "$RUNNER_TEMP/mallowkit-pdf"
           "$RUNNER_TEMP/mallowkit-pdf/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1 pypdfium2==5.8.0 Pillow==12.3.0
@@ -291,7 +291,7 @@ jobs:
           persist-credentials: false
       - name: Prepare optional multimedia runtime
         run: |
-          sudo apt-get update -qq
+          bash .github/scripts/apt-update.sh -qq
           sudo apt-get install -y --no-install-recommends libgl1 libegl1 ffmpeg
           python3 -m venv "$RUNNER_TEMP/mallowkit-media-qt"
           "$RUNNER_TEMP/mallowkit-media-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Addons==6.12.1 mutagen==1.47.0 Pillow==12.3.0
@@ -313,7 +313,7 @@ jobs:
           persist-credentials: false
       - name: Prepare Qt Essentials and Pillow
         run: |
-          sudo apt-get update -qq
+          bash .github/scripts/apt-update.sh -qq
           sudo apt-get install -y --no-install-recommends libgl1 libegl1
           python3 -m venv "$RUNNER_TEMP/mallowkit-reference-qt"
           "$RUNNER_TEMP/mallowkit-reference-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1 Pillow==12.3.0
@@ -353,7 +353,7 @@ jobs:
       - name: Prepare Qt evidence runtime
         if: steps.scope.outputs.capture == 'true'
         run: |
-          sudo apt-get update -qq
+          bash .github/scripts/apt-update.sh -qq
           sudo apt-get install -y --no-install-recommends libgl1 libegl1 ffmpeg
           python3 -m venv "$RUNNER_TEMP/mallow-evidence-qt"
           "$RUNNER_TEMP/mallow-evidence-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1

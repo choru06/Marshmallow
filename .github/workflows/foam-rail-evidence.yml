@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
       - name: Install fixture runtime
         run: |
-          sudo apt-get update -qq
+          bash candidate/.github/scripts/apt-update.sh -qq
           sudo apt-get install -y --no-install-recommends libgl1 libegl1 ffmpeg
           python3 -m venv "$RUNNER_TEMP/foam-rail-qt"
           "$RUNNER_TEMP/foam-rail-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
