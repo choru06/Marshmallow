@@ -80,6 +80,10 @@ Item {
             verify(card.list === null && !findChild(card, "printerPoll").running);
         }
 
+        function laidOutBelow(card, upper, lower) {
+            return lower.mapToItem(card, 0, 0).y >= upper.mapToItem(card, 0, 0).y + upper.height;
+        }
+
         function test_cancel_needs_a_confirmation_and_the_same_row() {
             const card = createTemporaryObject(cardComponent, root);
             open(card);
@@ -102,7 +106,9 @@ Item {
             verify(!card.chooseCancel({id: 41, cancelToken: root.token}));
             verify(card.chooseCancel(card.list.jobs[0]));
             const confirm = findChild(card, "printerJobConfirm-0");
-            tryVerify(() => confirm.visible);
+            // The click must land on the laid-out button, not where the layout last left it.
+            tryVerify(() => confirm.visible && laidOutBelow(card, findChild(card, "printerJobKeep-0"), confirm)
+                && laidOutBelow(card, confirm, findChild(card, "printerRefresh")));
             verify(confirm.height >= 48);
             mouseClick(confirm);
             tryVerify(() => worker(card).running);
@@ -141,6 +147,8 @@ Item {
             tryVerify(() => card.list !== null);
             verify(findChild(card, "printerMessage").text.includes("실행 중이 아닙니다"));
             const manage = findChild(card, "printerManage");
+            tryVerify(() => laidOutBelow(card, findChild(card, "printerMessage"), manage)
+                && laidOutBelow(card, findChild(card, "printerRefresh"), manage));
             verify(manage.enabled && manage.height >= 48);
             mouseClick(manage);
             tryVerify(() => worker(card).running);
