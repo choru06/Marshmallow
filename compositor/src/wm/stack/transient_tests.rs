@@ -213,3 +213,51 @@ fn every_small_stack_permutation_preserves_ancestry_and_membership_through_edits
     }
     visit(&mut [1, 2, 3, 4, 5], 0);
 }
+
+#[test]
+fn modal_target_is_the_item_without_a_modal_child() {
+    let stack = stack(&[1, 2, 3], &[(2, 1)]);
+    // A plain transient (not modal) does not block its parent.
+    assert_eq!(stack.modal_target(&1, |_| false), 1);
+    assert_eq!(stack.modal_target(&3, |_| true), 3);
+    // Unknown windows resolve to themselves.
+    assert_eq!(stack.modal_target(&99, |_| true), 99);
+}
+
+#[test]
+fn modal_child_blocks_its_parent_and_nested_modals_chain() {
+    let stack = stack(&[1, 2, 3, 4], &[(2, 1), (3, 2), (4, 1)]);
+    let modal = |item: &u32| matches!(item, 2 | 3);
+    assert_eq!(stack.modal_target(&1, modal), 3);
+    assert_eq!(stack.modal_target(&2, modal), 3);
+    assert_eq!(stack.modal_target(&3, modal), 3);
+    // A non-modal sibling is not a target and is not blocked itself.
+    assert_eq!(stack.modal_target(&4, modal), 4);
+}
+
+#[test]
+fn modal_chain_stops_at_a_non_modal_dialog() {
+    let stack = stack(&[1, 2, 3], &[(2, 1), (3, 2)]);
+    let modal = |item: &u32| *item == 3;
+    // 2 is an ordinary dialog: 1 stays usable, while 2 is blocked by 3.
+    assert_eq!(stack.modal_target(&1, modal), 1);
+    assert_eq!(stack.modal_target(&2, modal), 3);
+}
+
+#[test]
+fn modal_target_prefers_the_topmost_modal_child() {
+    let mut stack = stack(&[1, 2, 3], &[(2, 1), (3, 1)]);
+    assert_eq!(stack.modal_target(&1, |_| true), 3);
+    assert!(stack.raise(&2));
+    assert_eq!(stack.modal_target(&1, |_| true), 2);
+}
+
+#[test]
+fn removing_or_minimizing_modal_child_updates_blocking() {
+    let mut stack = stack(&[1, 2], &[(2, 1)]);
+    assert!(stack.minimize(&2));
+    // A minimized modal still owns its parent's input.
+    assert_eq!(stack.modal_target(&1, |_| true), 2);
+    assert!(stack.remove(&2));
+    assert_eq!(stack.modal_target(&1, |_| true), 1);
+}

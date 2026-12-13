@@ -942,6 +942,8 @@ impl State {
             usable.loc
         } else if rule_effect.center == Some(true) {
             crate::window_rules::compute_centered_origin(usable, window.geometry().size)
+        } else if let Some(origin) = self.parent_dialog_origin(&window, parent.as_ref(), workspace, usable) {
+            origin
         } else if self.config.smart_placement {
             let size = window.geometry().size;
             let dialog_origin = parent.as_ref()
@@ -1150,11 +1152,13 @@ impl State {
     }
 
     /// Raises a window and gives it keyboard focus (click, activation).
+    /// A parent blocked by a modal dialog activates that dialog instead.
     pub fn activate_window(&mut self, window: &Window) {
         if self.lock.is_locked() {
             return;
         }
         self.reconcile_window_screens();
+        let window = &self.modal_target(window);
         let Some(workspace) = self.stack.workspace_of(window) else { return; };
         let screen = self.window_screen(window);
         let switched = workspace != self.stack.active_on(screen);
@@ -2188,7 +2192,13 @@ impl State {
         if preferred.is_none() {
             self.requested_window_focus = None;
         }
-        let top_window = preferred.as_ref().or(top)
+        // A blocked parent never holds keyboard focus while its modal
+        // dialog is shown. A hidden dialog is left to explicit activation.
+        let top_window = preferred.as_ref().or(top).map(|window| {
+            let target = self.modal_target(window);
+            if self.stack.is_visible(&target) { target } else { window.clone() }
+        });
+        let top_window = top_window.as_ref()
             .and_then(|window| window.wl_surface().map(|surface| surface.into_owned()));
         let target = choose_focus(&FocusInputs {
             locked: self.lock.is_locked(),
@@ -2437,6 +2447,21 @@ impl State {
         } else {
             self.space.map_element(window.clone(), location, false);
         }
+    }
+
+    /// A transient child opens centred on its parent with smart placement.
+    /// An xdg-dialog-v1 modal dialog always does, clamped into `usable`
+    /// (the parent's output, see `new_window_output`).
+    fn parent_dialog_origin(
+        &self, window: &Window, parent: Option<&Window>, workspace: u8, usable: Rectangle<i32, Logical>,
+    ) -> Option<Point<i32, Logical>> {
+        if !self.config.smart_placement && !transient::window_is_modal(window) {
+            return None;
+        }
+        let parent = parent.filter(|parent| self.stack.workspace_of(parent) == Some(workspace)
+            && !self.stack.is_minimized(parent))?;
+        let geometry = self.window_geometry_for_restore(parent)?;
+        smart_dialog_origin(usable, window.geometry().size, geometry)
     }
 
     fn window_geometry_for_restore(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
@@ -4747,6 +4772,9 @@ mod focus_isolation_tests;
 
 #[cfg(test)]
 mod transient_tests;
+
+#[cfg(test)]
+mod modal_dialog_tests;
 
 #[cfg(test)]
 mod multi_output_tests;

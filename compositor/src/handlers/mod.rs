@@ -26,7 +26,7 @@ use smithay::{
     delegate_keyboard_shortcuts_inhibit, delegate_output,
     delegate_presentation, delegate_primary_selection, delegate_relative_pointer, delegate_pointer_gestures, delegate_seat, delegate_security_context,
     delegate_single_pixel_buffer, delegate_text_input_manager, delegate_viewporter,
-    delegate_virtual_keyboard_manager, delegate_xdg_foreign, delegate_xdg_system_bell,
+    delegate_virtual_keyboard_manager, delegate_xdg_dialog, delegate_xdg_foreign, delegate_xdg_system_bell,
     delegate_xdg_toplevel_icon, delegate_xdg_toplevel_tag,
     backend::renderer::utils::RendererSurfaceStateUserData,
     desktop::{find_popup_root_surface, layer_map_for_output, utils::with_surfaces_surface_tree, PopupKind, PopupManager},
@@ -65,6 +65,7 @@ use smithay::{
             },
             SelectionHandler,
         },
+        shell::xdg::{dialog::XdgDialogHandler, ToplevelSurface},
         xdg_foreign::{XdgForeignHandler, XdgForeignState},
         xdg_system_bell::XdgSystemBellHandler,
         xdg_toplevel_icon::XdgToplevelIconHandler,
@@ -379,6 +380,16 @@ delegate_xdg_toplevel_icon!(State);
 
 impl XdgToplevelTagHandler for State {}
 delegate_xdg_toplevel_tag!(State);
+
+/// xdg-dialog-v1: Smithay stores the modal hint on the toplevel's role data,
+/// where `shell::transient` reads it. Focus is re-evaluated on each change.
+impl XdgDialogHandler for State {
+    fn modal_changed(&mut self, toplevel: ToplevelSurface, is_modal: bool) {
+        debug!(is_modal, "xdg dialog modal hint");
+        self.toplevel_modal_changed(&toplevel);
+    }
+}
+delegate_xdg_dialog!(State);
 
 impl SecurityContextHandler for State {
     fn context_created(&mut self, source: SecurityContextListenerSource, context: SecurityContext) {
