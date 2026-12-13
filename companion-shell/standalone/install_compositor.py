@@ -33,8 +33,10 @@ MIN_RUSTC = (1, 80, 1)  # compositor/Cargo.toml 의 rust-version
 SHARE_NAME = "marshmallow-compositor"
 MANIFEST_NAME = "install-manifest.json"
 DESKTOP_NAME = "marshmallow.desktop"
+SAFE_DESKTOP_NAME = "marshmallow-safe-mode.desktop"
 PORTALS_NAME = "marshmallow-portals.conf"
 WAYLAND_SESSION_DESKTOP = "/usr/share/wayland-sessions/marshmallow.desktop"
+WAYLAND_SESSION_SAFE_DESKTOP = "/usr/share/wayland-sessions/marshmallow-safe-mode.desktop"
 
 # (표시 이름, pkg-config 모듈)
 PKG_CONFIG_LIBS = (
@@ -431,8 +433,11 @@ IME_ENV = (
 )
 
 
-def session_entry_problems(text, prefix=None):
-    """Wayland 세션 desktop 항목의 필수 키를 검사하고 문제 목록을 돌려준다(빈 목록이면 유효)."""
+def session_entry_problems(text, prefix=None, safe_mode=False):
+    """Wayland 세션 desktop 항목의 필수 키를 검사하고 문제 목록을 돌려준다(빈 목록이면 유효).
+
+    safe_mode=True 이면 로그인 화면의 안전 모드 항목으로 보고 Exec 에 --safe-mode 도 요구한다.
+    """
     problems = []
     lines = [line.strip() for line in text.splitlines()]
     if "[Desktop Entry]" not in lines:
@@ -452,6 +457,8 @@ def session_entry_problems(text, prefix=None):
         problems.append("Exec must launch marshmallow-session")
     if exec_line and "--native" not in exec_line.split():
         problems.append("Exec must pass --native for a login session")
+    if safe_mode and exec_line and "--safe-mode" not in exec_line.split():
+        problems.append("Exec must pass --safe-mode for the safe mode entry")
     if keys.get("DesktopNames") not in (None, "marshmallow"):
         problems.append("DesktopNames must be marshmallow")
     if prefix is not None and exec_line and not exec_line.strip('"').startswith(
@@ -461,10 +468,7 @@ def session_entry_problems(text, prefix=None):
 
 
 def desktop_text(prefix):
-    exe = (Path(prefix) / "bin" / "marshmallow-session").as_posix()
-    comp = (Path(prefix) / "bin" / "marshmallow-compositor").as_posix()
-    if any(c in exe for c in " \t"):
-        exe = '"%s"' % exe
+    exe, comp = desktop_paths(prefix)
     return (
         "[Desktop Entry]\n"
         "Name=Marshmallow (Wayland)\n"
@@ -474,6 +478,32 @@ def desktop_text(prefix):
         "Type=Application\n"
         "DesktopNames=marshmallow\n"
     ) % (exe, comp)
+
+
+def safe_desktop_text(prefix):
+    """로그인 화면의 "Marshmallow (안전 모드)" 항목. 내장 기본 설정으로 시작한다."""
+    exe, comp = desktop_paths(prefix)
+    return (
+        "[Desktop Entry]\n"
+        "Name=Marshmallow (Safe Mode)\n"
+        "Name[ko]=Marshmallow (안전 모드)\n"
+        "Comment=Start the Marshmallow Wayland session with built-in default settings, "
+        "no XWayland and a software cursor\n"
+        "Comment[ko]=내장 기본 설정으로 Marshmallow Wayland 세션을 시작합니다. "
+        "XWayland를 끄고 소프트웨어 커서를 씁니다.\n"
+        "Exec=%s --native --safe-mode\n"
+        "TryExec=%s\n"
+        "Type=Application\n"
+        "DesktopNames=marshmallow\n"
+    ) % (exe, comp)
+
+
+def desktop_paths(prefix):
+    exe = (Path(prefix) / "bin" / "marshmallow-session").as_posix()
+    comp = (Path(prefix) / "bin" / "marshmallow-compositor").as_posix()
+    if any(c in exe for c in " \t"):
+        exe = '"%s"' % exe
+    return exe, comp
 
 
 PORTALS_CONFIG = """\
@@ -640,7 +670,8 @@ def cmd_install(args):
         compositor = resolve_binary(args.compositor_bin, build_dir, "compositor", "marshmallow-compositor", args.skip_build)
         daemon = resolve_binary(args.daemon_bin, build_dir, "daemon", "marshmallow-daemon", args.skip_build)
         session_text = session_script_text(prefix)
-        problems = session_entry_problems(desktop_text(prefix), prefix)
+        problems = (session_entry_problems(desktop_text(prefix), prefix)
+                    + session_entry_problems(safe_desktop_text(prefix), prefix, safe_mode=True))
         if problems:
             raise InstallError("세션 desktop 항목이 올바르지 않습니다: " + ", ".join(problems))
     except (InstallError, OSError) as error:
@@ -655,6 +686,7 @@ def cmd_install(args):
         bindir / "marshmallow-session": (session_text.encode(), 0o755),
         bindir / "marshmallow-msg": (msg_script_text(prefix).encode(), 0o755),
         sharedir / DESKTOP_NAME: (desktop_text(prefix).encode(), 0o644),
+        sharedir / SAFE_DESKTOP_NAME: (safe_desktop_text(prefix).encode(), 0o644),
         sharedir / PORTALS_NAME: (PORTALS_CONFIG.encode(), 0o644),
     }
     try:
@@ -685,6 +717,7 @@ def cmd_install(args):
 
     session = (prefix / "bin" / "marshmallow-session").as_posix()
     desktop = (sharedir / DESKTOP_NAME).as_posix()
+    safe_desktop = (sharedir / SAFE_DESKTOP_NAME).as_posix()
     print("\n설치 완료: %s" % prefix)
     for path in installed:
         print("  " + str(path))
@@ -704,6 +737,8 @@ def cmd_install(args):
     print("     (비상 종료: Super+Shift+E)")
     print("  3. 로그인 매니저(SDDM/GDM/greetd) 등록 - 자동 실행하지 않습니다. 직접 실행하세요:")
     print("       sudo install -Dm644 %s %s" % (desktop, WAYLAND_SESSION_DESKTOP))
+    print("     안전 모드 항목(내장 기본 설정으로 시작)도 함께 등록하세요:")
+    print("       sudo install -Dm644 %s %s" % (safe_desktop, WAYLAND_SESSION_SAFE_DESKTOP))
     return 0
 
 
@@ -769,6 +804,10 @@ def manifest_ownership(prefix, manifest):
                ("marshmallow-compositor", "marshmallow-daemon", "marshmallow-session", "marshmallow-msg")}
     allowed.add(Path("share") / SHARE_NAME / DESKTOP_NAME)
     allowed.add(Path("share") / SHARE_NAME / PORTALS_NAME)
+    safe_entry = Path("share") / SHARE_NAME / SAFE_DESKTOP_NAME
+    allowed.add(safe_entry)
+    # Installs made before the safe mode login entry existed own every other path.
+    earlier = allowed - {safe_entry}
     if not isinstance(manifest, dict) or manifest.get("prefix") != str(prefix):
         raise ValueError("설치 prefix 불일치")
     entries = manifest.get("files")
@@ -786,11 +825,11 @@ def manifest_ownership(prefix, manifest):
         targets.append(target)
     if "format" not in manifest:
         if (set(manifest) == {"files", "prefix", "timestamp", "version"}
-                and set(targets) in (allowed, allowed - {Path("bin/marshmallow-msg")})):
+                and set(targets) in (earlier, earlier - {Path("bin/marshmallow-msg")})):
             return dict.fromkeys(targets)  # legacy: paths only, no file identities
         raise ValueError("지원하지 않는 구버전 매니페스트")
     records = manifest.get("ownership")
-    if (manifest["format"] != 2 or set(targets) != allowed or not isinstance(records, dict)
+    if (manifest["format"] != 2 or set(targets) not in (allowed, earlier) or not isinstance(records, dict)
             or set(records) != {str(t) for t in targets}):
         raise ValueError("매니페스트 소유권 목록 오류")
     for identities in records.values():
@@ -1061,7 +1100,7 @@ def matches_legacy_file(prefix, target, directory, identity, args):
     if name == "marshmallow-session":
         return matches_legacy_session(prefix, data)
     templates = {"marshmallow-msg": msg_script_text(prefix), DESKTOP_NAME: desktop_text(prefix),
-                 PORTALS_NAME: PORTALS_CONFIG}
+                 SAFE_DESKTOP_NAME: safe_desktop_text(prefix), PORTALS_NAME: PORTALS_CONFIG}
     return data == templates[name].encode()
 
 
@@ -1123,11 +1162,12 @@ def cmd_uninstall(args):
     print("\n%d개 파일을 제거했습니다." % removed)
     print("사용자 설정은 그대로 둡니다: %s" % (config_dir() / "compositor.toml"))
     print("사용자 포털 설정도 그대로 둡니다: %s" % (portal_config_dir() / PORTALS_NAME))
-    if os.path.exists(WAYLAND_SESSION_DESKTOP):
-        print("참고: %s 는 직접 설치한 파일이라 남아 있습니다. 필요하면 직접 삭제하세요:" % WAYLAND_SESSION_DESKTOP)
-        print("       sudo rm %s" % WAYLAND_SESSION_DESKTOP)
-    else:
-        print("로그인 매니저에 %s 를 직접 등록했다면 그 파일은 별도로 삭제해야 합니다." % WAYLAND_SESSION_DESKTOP)
+    for session_desktop in (WAYLAND_SESSION_DESKTOP, WAYLAND_SESSION_SAFE_DESKTOP):
+        if os.path.exists(session_desktop):
+            print("참고: %s 는 직접 설치한 파일이라 남아 있습니다. 필요하면 직접 삭제하세요:" % session_desktop)
+            print("       sudo rm %s" % session_desktop)
+        else:
+            print("로그인 매니저에 %s 를 직접 등록했다면 그 파일은 별도로 삭제해야 합니다." % session_desktop)
     return 0
 
 

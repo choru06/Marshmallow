@@ -40,6 +40,22 @@ class MarshmallowProfileTests(unittest.TestCase):
         self.assertEqual(desktop["Type"], "Application")
         self.assertEqual(desktop["DesktopNames"], "marshmallow")
 
+    def test_display_manager_offers_a_safe_mode_entry(self):
+        entry = configparser.ConfigParser(interpolation=None)
+        entry.optionxform = str
+        entry.read(STANDALONE / "marshmallow-safe-mode.desktop", encoding="utf-8")
+        desktop = entry["Desktop Entry"]
+        self.assertEqual(desktop["Name"], "Marshmallow (Safe Mode)")
+        self.assertEqual(desktop["Name[ko]"], "Marshmallow (안전 모드)")
+        self.assertTrue(desktop["Comment"])
+        self.assertTrue(desktop["Comment[ko]"])
+        self.assertEqual(desktop["Exec"], "marshmallow-session --native --safe-mode")
+        self.assertEqual(desktop["Type"], "Application")
+        normal = configparser.ConfigParser(interpolation=None)
+        normal.read(STANDALONE / "marshmallow.desktop", encoding="utf-8")
+        for key in ("TryExec", "DesktopNames"):
+            self.assertEqual(desktop[key], normal["Desktop Entry"][key])
+
     @unittest.skipUnless(POSIX, "profile paths use POSIX grammar")
     def test_config_uses_compositor_schema_and_shell_actions(self):
         files = profile.configs("marshmallow", "/tmp/profile", "/tmp/profile/shell.sh",

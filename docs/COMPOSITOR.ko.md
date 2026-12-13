@@ -952,9 +952,15 @@ GPU를 선택하고, 같은 우선순위에서는 기본 GPU를 먼저 사용합
 직접 쓰는 옵션: `marshmallow-session --native --safe-mode`(TTY에서 안전 모드로 시작),
 `--recovery-status`(다음 시작 방식과 기록을 JSON으로 출력), `--reset-recovery`.
 
-아직 하지 않은 것: 로그인 화면 목록의 별도 "Marshmallow (안전 모드)" 항목, 셸이
-안전 모드임을 화면에 계속 표시하는 것, 그리고 네이티브 경로가 강제하는
-`--no-autostart` 때문에 `compositor.toml`의 `autostart`가 실제 로그인 세션에서
+로그인 화면 목록에는 평소 항목과 함께 "Marshmallow (안전 모드)" 항목
+(`companion-shell/standalone/marshmallow-safe-mode.desktop`)이 있어, 실패 기록이 없어도
+`marshmallow-session --native --safe-mode`로 내장 기본 설정 세션을 고를 수 있습니다.
+`install_compositor.py install`은 이 파일을 평소 항목 옆
+(`<prefix>/share/marshmallow-compositor/`)에 설치하고, 평소 항목처럼
+`/usr/share/wayland-sessions/`에 직접 복사하는 명령을 안내합니다.
+
+아직 하지 않은 것: 셸이 안전 모드임을 화면에 계속 표시하는 것, 그리고 네이티브
+경로가 강제하는 `--no-autostart` 때문에 `compositor.toml`의 `autostart`가 실제 로그인 세션에서
 실행되지 않는 문제(셸의 자동 시작으로 넘길지 결정이 필요합니다). 실기기에서
 실패를 일으켜 본 검증은 없고, 가짜 컴포지터로 만든 단위·통합 테스트
 (`tests/test_compositor_start_guard.py`)로만 확인했습니다.
