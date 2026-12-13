@@ -103,6 +103,8 @@ mod idle_frames;
 mod nested_render;
 #[path = "headless/event_latency.rs"]
 mod event_latency;
+#[path = "headless/fifo_commit_timing.rs"]
+mod fifo_commit_timing;
 
 const OUTPUT_SIZE: (i32, i32) = (1280, 800);
 const TIMEOUT: Duration = Duration::from_secs(10);
