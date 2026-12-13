@@ -51,6 +51,55 @@ function systemZoneLabel(zone) {
     const entry = systemZoneCity(zone);
     return entry ? entry.name + " · " + zone : zone;
 }
+// Korean (and a few English) country or city names for common zones, so that
+// "서울", "한국" or "미국" finds the exact identifier. Search terms only: labels
+// and the value written to the system stay the provider's identifier.
+var systemZoneAliases = {
+    "Asia/Seoul": "서울 한국 대한민국 korea",
+    "Asia/Pyongyang": "평양 북한",
+    "Asia/Tokyo": "도쿄 일본 japan",
+    "Asia/Shanghai": "상하이 중국 china",
+    "Asia/Hong_Kong": "홍콩",
+    "Asia/Taipei": "타이베이 대만 taiwan",
+    "Asia/Manila": "마닐라 필리핀",
+    "Asia/Ho_Chi_Minh": "호찌민 호치민 베트남 vietnam",
+    "Asia/Bangkok": "태국 thailand",
+    "Asia/Kuala_Lumpur": "쿠알라룸푸르 말레이시아",
+    "Asia/Jakarta": "자카르타 인도네시아",
+    "Asia/Kolkata": "인도 콜카타 뭄바이 india",
+    "Asia/Dubai": "아랍에미리트",
+    "Asia/Ulaanbaatar": "울란바토르 몽골",
+    "Asia/Vladivostok": "블라디보스토크 러시아",
+    "Europe/Moscow": "모스크바 러시아",
+    "Europe/London": "영국 uk",
+    "Europe/Paris": "프랑스 france",
+    "Europe/Berlin": "독일 germany",
+    "Europe/Rome": "로마 이탈리아",
+    "Europe/Madrid": "마드리드 스페인",
+    "Europe/Amsterdam": "암스테르담 네덜란드",
+    "Europe/Istanbul": "이스탄불 튀르키예 터키",
+    "America/New_York": "미국 동부 usa",
+    "America/Chicago": "미국 중부 usa",
+    "America/Denver": "덴버 미국 산악 usa",
+    "America/Los_Angeles": "엘에이 샌프란시스코 미국 서부 usa",
+    "America/Anchorage": "앵커리지 알래스카",
+    "America/Toronto": "토론토 캐나다",
+    "America/Vancouver": "밴쿠버 캐나다",
+    "America/Mexico_City": "멕시코시티 멕시코",
+    "America/Sao_Paulo": "브라질",
+    "America/Argentina/Buenos_Aires": "부에노스아이레스 아르헨티나",
+    "Pacific/Honolulu": "하와이",
+    "Pacific/Guam": "괌",
+    "Pacific/Auckland": "뉴질랜드",
+    "Australia/Sydney": "호주",
+    "Australia/Melbourne": "멜버른 호주",
+    "Australia/Perth": "퍼스 호주",
+    "Africa/Cairo": "카이로 이집트",
+    "Africa/Johannesburg": "요하네스버그 남아공 남아프리카",
+    "UTC": "협정 세계시 세계 표준시",
+    "Etc/UTC": "협정 세계시 세계 표준시"
+};
+
 // The provider snapshot is bounded to 1024 exact identifiers by SystemTimeCard.
 // Prepare comparison strings and display rows once per snapshot, not per
 // keystroke. Keep duplicates/order for callers outside that card as before.
@@ -60,7 +109,7 @@ function buildSystemZoneIndex(zones) {
     return zones.filter(zone => typeof zone === "string" && zone).map(zone => {
         const entry = aliasesByZone.get(zone);
         const canonical = zone.toLowerCase();
-        const aliases = zone === "Asia/Seoul" ? " 한국 대한민국" : zone === "Asia/Shanghai" ? " 상하이" : "";
+        const aliases = Object.prototype.hasOwnProperty.call(systemZoneAliases, zone) ? " " + systemZoneAliases[zone] : "";
         return {
             row: {id: zone, label: entry ? entry.name + " · " + zone : zone},
             canonical: canonical,
