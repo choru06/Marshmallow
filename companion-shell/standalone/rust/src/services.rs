@@ -36,6 +36,8 @@ pub use device_status::run as run_status;
 mod storage;
 #[path = "printers.rs"]
 mod printers;
+#[path = "disk_health.rs"]
+mod disk_health;
 #[path = "shell_helpers.rs"]
 mod shell_helpers;
 pub use shell_helpers::run as run_helper;

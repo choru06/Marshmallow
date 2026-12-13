@@ -883,6 +883,9 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         // The passphrase is one line on stdin, never an argument.
         ["unlock-external-storage", device, token] => storage::unlock(device, token),
         ["unmount-external-storage", device, token] => storage::unmount(device, token),
+        ["disk-health"] => disk_health::health(),
+        ["disk-space"] => disk_health::space_usage(),
+        ["disk-tools"] => Ok(disk_health::tools()),
         ["desktop-shortcut", id] => shortcut(id),
         ["sinks"] => sinks(),
         ["set-sink", id] => set_sink(id),
