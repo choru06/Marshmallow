@@ -4,8 +4,8 @@
 # guest gets one KMS node with two connectors, fbcon on the first, and a
 # matching virgl render node.
 #
-#   native-two-screens-vm.sh host TEST_BINARY OUT_DIR   boot the guest (virtme-ng) and run the test
-#   native-two-screens-vm.sh guest TEST_BINARY OUT_DIR  inside the guest: seatd, device discovery, test
+#   native-two-screens-vm.sh host TEST_BINARY OUT_DIR [TEST]   boot the guest (virtme-ng) and run TEST
+#   native-two-screens-vm.sh guest TEST_BINARY OUT_DIR [TEST]  inside the guest: seatd, device discovery, TEST
 #   native-two-screens-vm.sh vt-away|vt-back            switch away from the session's VT and back
 #   native-two-screens-vm.sh unplug|replug CONNECTOR    force a connector off / back on, with a uevent
 #   native-two-screens-vm.sh scanout CONNECTOR          wait until the compositor scans out there
@@ -14,12 +14,14 @@
 #
 # The host needs /dev/kvm, a readable /boot/vmlinuz-$(uname -r), virtme-ng,
 # QEMU with the OpenGL display modules and a render node for egl-headless.
-# The heads are virtio-gpu scanouts, not real panels: see
+# TEST is a test path in TEST_BINARY, by default the two-screen session test;
+# touch_pen::native_touch_and_pen_map_to_the_right_screen drives fake (uinput)
+# touch and pen devices. The heads are virtio-gpu scanouts, not real panels: see
 # compositor/NATIVE-TWO-SCREENS-VM.ko.md for what this does not cover.
 set -euo pipefail
 
 script=$(readlink -f "$0")
-test_name=native_two_screens_share_one_session
+default_test=native_two_screens_share_one_session
 
 # One line about CONNECTOR from the DRM debugfs state: its CRTC, whether the
 # CRTC is active, who allocated the framebuffers on that CRTC's planes, and
@@ -109,11 +111,13 @@ control() {
 }
 
 guest() {
-    local binary=$1 out=$2
+    local binary=$1 out=$2 test_name=${3:-$default_test}
     exec > "$out/guest.log" 2>&1
     set -x
     uname -r
     modprobe virtio_gpu || true
+    # The input test makes its devices through uinput.
+    [[ -e /dev/uinput ]] || modprobe uinput || true
     udevadm settle --timeout=30 || true
 
     local card="" path
@@ -174,13 +178,19 @@ guest() {
     XDG_CACHE_HOME=$(mktemp -d)
     export XDG_CACHE_HOME
     local rc=0
-    timeout 600 "$binary" "$test_name" --ignored --exact --nocapture --test-threads=1 || rc=$?
+    # --exact with a name that matches nothing runs nothing and passes.
+    if [[ $("$binary" "$test_name" --ignored --exact --list | grep -c ': test$') != 1 ]]; then
+        echo "no test named $test_name in $binary"
+        rc=1
+    else
+        timeout 600 "$binary" "$test_name" --ignored --exact --nocapture --test-threads=1 || rc=$?
+    fi
     cat "$state" > "$out/state-after.txt"
     echo "$rc" > "$out/result"
 }
 
 host() {
-    local binary out kernel
+    local binary out kernel test_name=${3:-$default_test}
     binary=$(readlink -f "$1")
     mkdir -p "$2"
     out=$(readlink -f "$2")
@@ -188,22 +198,22 @@ host() {
     rm -f "$out/result"
     timeout 720 vng --run "$kernel" --user root --rwdir "$out" --memory 2G --cpus 2 \
         --qemu-opts="-device virtio-vga-gl,max_outputs=2 -display egl-headless" \
-        --exec "$script guest $binary $out" || true
+        --exec "$script guest $binary $out $test_name" || true
     cat "$out/guest.log" || true
     echo "----- seatd log"
     cat "$out/seatd.log" || true
     [[ -f $out/result ]] || { echo "the guest did not record a test result"; return 1; }
     local rc
     rc=$(cat "$out/result")
-    echo "two-screen native-session test exit status: $rc"
+    echo "$test_name exit status: $rc"
     [[ $rc == 0 ]]
 }
 
 case "${1:-}" in
-    host) host "$2" "$3" ;;
-    guest) guest "$2" "$3" ;;
+    host) host "$2" "$3" "${4:-}" ;;
+    guest) guest "$2" "$3" "${4:-}" ;;
     vt-away|vt-back) control "$1" ;;
     unplug|replug|scanout|dark) control "$1" "$2" ;;
     mode) control "$1" "$2" "$3" ;;
-    *) echo "usage: $0 host|guest TEST_BINARY OUT_DIR | vt-away|vt-back | unplug|replug|scanout|dark CONNECTOR | mode CONNECTOR WxH" >&2; exit 2 ;;
+    *) echo "usage: $0 host|guest TEST_BINARY OUT_DIR [TEST] | vt-away|vt-back | unplug|replug|scanout|dark CONNECTOR | mode CONNECTOR WxH" >&2; exit 2 ;;
 esac
