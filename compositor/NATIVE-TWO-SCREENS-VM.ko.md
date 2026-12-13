@@ -52,6 +52,28 @@ bash compositor/tests/native-two-screens-vm.sh host compositor/target/debug/deps
 - **손을 떼지 않은 채 대응이 바뀌는 경우**(누른 채 출력 분리 등)는 단위 테스트에 맡겼습니다. 이 시험의 분리는 손을 뗀 상태에서만 합니다.
 - **화면 없는 펜 태블릿을 회전된 화면에 대응하는 경우:** 지금 구현은 태블릿에도 출력 변환을 그대로 적용합니다. 책상 위 태블릿에 그것이 맞는지는 정해지지 않았으므로 시험으로 굳히지 않았습니다.
 
+## explicit sync 시험
+
+같은 게스트에서 `tests/native_two_screens/explicit_sync.rs`의 `native_explicit_sync_acquire_and_release`를 따로 실행합니다(스크립트의 네 번째 인자가 시험 이름입니다). 컴포지터는 `--native-output /dev/dri/cardN auto --headless-gles --render-node … --native-gbm --native-single-output`으로 시작하므로 GBM 스캔아웃 버퍼와 render node의 GL 렌더러로 도는 세션입니다. 게스트의 virtio-gpu render node(virgl)는 timeline syncobj와 `DRM_IOCTL_SYNCOBJ_EVENTFD`를 지원하므로 로그에 `explicit sync (linux-drm-syncobj-v1) advertised`가 남습니다. 시험 클라이언트는 같은 render node에서 GBM으로 XRGB8888 버퍼를 만들어 `zwp_linux_dmabuf_v1.create_immed`로 넘기고, 같은 node에 timeline syncobj 둘(acquire, release)을 만들어 `wp_linux_drm_syncobj_manager_v1.import_timeline`으로 넘깁니다. 점의 신호와 대기는 시험이 CPU에서 ioctl로 합니다.
+
+확인하는 것:
+
+1. 전역이 광고되고 로그가 그렇게 말합니다.
+2. 아직 신호되지 않은 acquire 점을 단 커밋은 적용되지 않습니다. 그동안 다른 연결의 대조 surface는 같은 화면에서 세 번 presentation이 끝나지만, 막힌 커밋의 presentation feedback과 frame callback은 오지 않습니다.
+3. 시험이 acquire 점을 `DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL`로 신호하면 그 커밋이 적용되어 그 화면에서 표시되고 frame callback이 끝납니다.
+4. 버퍼 0이 화면에 있는 동안(대조 프레임 세 번) 버퍼 0의 release 점은 신호되지 않습니다. 버퍼 1이 그 자리를 대신해 표시되면 버퍼 0의 release 점이 신호되고(`DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT`, 20초 기한), 버퍼 1의 release 점은 신호되지 않은 채입니다.
+5. release 점 없이 acquire 점만 단 커밋은 `no_release_point`, shm 버퍼에 점을 단 커밋은 `unsupported_buffer` 프로토콜 오류로 끊기고, 세션은 계속 표시합니다.
+
+변이로 확인한 것: acquire 대기(`handlers/compositor.rs`의 acquire 점 blocker)를 끄면 2가, 커밋 때 release 점을 바로 신호하게 하면 4가 실패합니다.
+
+이 시험이 확인하지 못하는 것(실제 GPU 필요):
+
+- **GPU가 신호하는 점:** 여기서는 acquire 점을 CPU가 신호합니다. virgl의 fence는 호스트의 소프트웨어 렌더러(llvmpipe)에서 끝나므로, 실제 GPU 큐의 timeline이 늦게 끝나는 경우나 클라이언트가 GPU 작업을 제출하기 전에 커밋하는 경우(wait-for-submit)의 타이밍은 보지 않습니다.
+- **implicit sync가 없는 드라이버:** NVIDIA 독점 드라이버처럼 dmabuf에 implicit fence를 달지 않는 드라이버에서 acquire 점만으로 찢어짐 없이 표시되는지는 확인하지 않습니다.
+- **release 점과 GPU 읽기의 경합:** 컴포지터(Smithay)는 렌더러가 버퍼의 마지막 참조를 놓을 때 release 점을 신호합니다. 실제 GPU에서 렌더러가 아직 그 버퍼를 읽는 중일 때 신호되어 클라이언트가 덮어쓰는 경합이 없는지는 이 게스트에서 드러나지 않습니다.
+- **Vulkan·Mesa 실제 클라이언트:** 시험 클라이언트는 직접 만든 것입니다. Mesa(AMD·Intel)의 Vulkan WSI, NVIDIA의 EGL/Vulkan 같은 실제 클라이언트와의 동작은 실기기 체크리스트에 남습니다.
+- **직접 스캔아웃:** 클라이언트 버퍼는 합성되어 표시됩니다. 클라이언트 dmabuf가 plane에 직접 올라가는 경로의 acquire·release는 다루지 않습니다.
+
 ## 이 시험이 확인하지 못하는 것
 
 이것은 QEMU virtio-gpu 게스트이지 실제 GPU나 모니터가 아닙니다. 다음은 여전히 실기기에서 확인해야 합니다.
@@ -60,7 +82,7 @@ bash compositor/tests/native-two-screens-vm.sh host compositor/target/debug/deps
 - **추가 출력의 mode 유지:** main에서 추가 출력은 분리되면 `wl_output`째 제거되고, 다시 꽂으면 새 출력으로 추가되어 우선 mode로 켜집니다. 출력 관리로 고른 mode를 기억하지 않는 것이 현재 정의이므로 이 시험은 주 출력의 mode 유지만 봅니다.
 - **실제 모니터의 mode 목록:** 게스트의 첫 head는 재연결 때마다 같은 EDID 없는 목록을 냅니다. 모니터가 다시 연결되면서 목록이 바뀌어 원래 mode를 잃는 경우("원래 모드를 잃은 화면")는 단위 테스트에만 있습니다.
 - **표시 내용:** debugfs로 컴포지터의 framebuffer가 CRTC에 올라갔는지와 presentation 완료만 봅니다. 화면에 실제로 보이는 색, 방향, 찢어짐은 보지 않습니다. virgl은 호스트 Mesa가 그리므로 GPU 드라이버별 modifier, 대역폭·클럭 같은 공유 자원 제약, 두 화면의 서로 다른 주사율도 확인하지 않습니다.
-- **GBM 경로:** 이 시험은 기본 dumb buffer 직접 합성(`--native-output … auto`)만 씁니다. `--native-multi-output … --native-gbm`은 실기기 체크리스트에 남습니다.
+- **GBM 경로:** 두 화면 시험은 기본 dumb buffer 직접 합성(`--native-output … auto`)만 씁니다. explicit sync 시험은 `--native-gbm`으로 화면 하나만 씁니다. 두 화면의 `--native-multi-output … --native-gbm`은 실기기 체크리스트에 남습니다.
 - **VT 복귀 때 콘솔이 둘째 화면을 어떻게 두는지:** fbcon이 둘째 CRTC를 끄는지 복제하는지는 드라이버마다 다릅니다. 이 시험은 복귀 뒤 컴포지터가 두 화면을 다시 내보내는지만 봅니다.
 - **입력:** 키보드·포인터는 없어 창 이동을 IPC로 부릅니다. 포인터로 창을 끌어 화면 경계를 넘기는 이동과 단축키 자체는 확인하지 않습니다.
 - **실제 터치·펜:** 터치·펜 시험의 장치는 QEMU 게스트 안의 uinput 가짜입니다. 실제 패널의 보정(calibration) 오차와 장치별 quirk, 손바닥 무시(palm rejection), 실제 압력 곡선과 도구 id·일련번호·지우개 같은 도구 종류, 펌웨어·버스가 알려 주는 내장·외장 정보(`ID_INTEGRATION`), 입력 지연, 무선·USB 장치의 끊김과 재연결, 실제 펜과 손가락 사이의 arbitration 시간은 실기기에서 확인해야 합니다.
