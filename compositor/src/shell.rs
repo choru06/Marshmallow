@@ -1356,11 +1356,23 @@ impl State {
         with_extra(window, |extra| extra.foreign.as_ref().map(|handle| handle.identifier()))
     }
 
-    /// Frosted drop zone for the active drag-snap candidate, if any.
+    /// Frosted drop zone for the active drag-snap candidate, if any: the
+    /// rectangle the drop applies, configured gaps included.
     pub(crate) fn drop_preview_scene(&self) -> Option<(Window, Rectangle<i32, Logical>)> {
         if self.lock.is_locked() { return None; }
+        self.drag_snap_drop_rect()
+    }
+
+    /// The frame rectangle a drag drop places the dragged window at: the
+    /// candidate's side on the drop output, tiled by the same function and
+    /// on the same output as `snap_window_from_drag`, so configured gaps are
+    /// included. With zero gaps this is the candidate's own rectangle.
+    fn drag_snap_drop_rect(&self) -> Option<(Window, Rectangle<i32, Logical>)> {
         let drag = self.drag_snap.as_ref()?;
-        let (_, rect) = self.drag_snap_candidate(&drag.window)?;
+        let (side, _) = self.drag_snap_candidate(&drag.window)?;
+        let output = self.drag_snap_output();
+        let target = self.snap_placement_output(Some(&output), side).unwrap_or_else(|| self.layout_primary());
+        let rect = self.tiling_rect_on(&target, &drag.window, side)?;
         Some((drag.window.clone(), rect))
     }
 
@@ -2691,8 +2703,7 @@ impl State {
     }
 
     pub fn snap_preview_rect(&self) -> Option<Rectangle<i32, Logical>> {
-        let drag = self.drag_snap.as_ref()?;
-        self.drag_snap_candidate(&drag.window).map(|(_, rect)| rect)
+        self.drag_snap_drop_rect().map(|(_, rect)| rect)
     }
 
     pub fn floating_drag_geometry(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
@@ -3278,9 +3289,7 @@ impl State {
         {
             return false;
         }
-        let snap_output = output
-            .filter(|output| **output != self.layout_primary() && !matches!(side, SnapSide::Viewport(_)))
-            .cloned();
+        let snap_output = self.snap_placement_output(output, side);
         let target_output = snap_output.clone().unwrap_or_else(|| self.layout_primary());
         let previous = with_extra(window, |extra| extra.placement.side());
         let same_output = previous.is_none() || self.snap_output_of(window) == target_output;

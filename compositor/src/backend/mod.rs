@@ -1233,7 +1233,7 @@ impl State {
                 .map(|opacity| (&osd.kind, &self.osd_paint, opacity))
         });
         // A drag snap (edge or custom zone) on this output shows its outline
-        // and drop zone here, from the same candidate the drop applies.
+        // and drop zone here, at the rectangle the drop applies.
         let drop_preview = if locked { None } else {
             self.extra_outputs.get(index).and_then(|extra| self.drag_snap_scene_on(&extra.output))
         };
@@ -1354,6 +1354,11 @@ impl State {
         let Some(output) = self.extra_outputs.get(index).map(|extra| extra.output.clone()) else { return };
         let (switcher, osd) = overlays!(self, &output);
         let assist = self.virtual_snap_assist(index);
+        // Drag-snap previews, exactly as `render_virtual` draws them.
+        let drop_preview = if self.lock.is_locked() { None } else {
+            self.extra_outputs.get(index).and_then(|extra| self.drag_snap_scene_on(&extra.output))
+        };
+        let snap_preview = drop_preview.as_ref().map(|(_, rect)| (*rect, &self.snap_preview_paint));
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         let scene = Scene {
             ssd_titlebars: Some(&self.ssd_titlebars),
@@ -1440,6 +1445,10 @@ impl State {
         };
         let (switcher, osd) = overlays!(self, &output);
         let assist = self.virtual_snap_assist(output_index - 1);
+        // Drag-snap previews, exactly as `render_virtual` draws them.
+        let drop_preview = self.extra_outputs.get(output_index - 1)
+            .and_then(|extra| self.drag_snap_scene_on(&extra.output));
+        let snap_preview = drop_preview.as_ref().map(|(_, rect)| (*rect, &self.snap_preview_paint));
         let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
             return Err("unknown screencopy output index".into());
         };

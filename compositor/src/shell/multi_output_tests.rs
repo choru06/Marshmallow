@@ -858,6 +858,140 @@ fn auto_tiles_follow_their_output_out_of_the_layout_and_back() {
     assert_eq!(pending_size(&third), Some(usable.size));
 }
 
+/// Inner 12 px and outer 20 px tiling gaps.
+fn gaps(server: &mut TestServer) {
+    server.state.config.appearance.inner_gap = 12;
+    server.state.config.appearance.outer_gap = 20;
+}
+
+#[test]
+fn gapped_shift_drag_preview_is_the_drop_on_the_primary_output() {
+    use smithay::utils::Rectangle;
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let primary = server.state.output.clone();
+    let (main, _) = custom_zones(&mut server);
+    gaps(&mut server);
+    let window = server.window(&mut client, 200, 150);
+    place(&mut server, &window, 50, 50);
+    start_move(&mut server, &mut client, &window);
+
+    server.pointer_motion((200.0, 300.0).into());
+    shift(&mut server, true);
+    // The 560x600 zone inset by the outer gap and half the inner gap.
+    let landing = Rectangle::new((20, 20).into(), (526, 560).into());
+    assert_eq!(snap_target(&server, &window, &primary, main), landing);
+    assert_eq!(server.state.snap_preview_rect(), Some(landing));
+    assert_eq!(server.state.drop_preview_scene(), Some((window.window.clone(), landing)));
+    server.pointer_release(0x110);
+    shift(&mut server, false);
+    assert!(server.state.is_snapped(&window.window));
+    assert_eq!(location(&server, &window), landing.loc);
+    assert_eq!(pending_size(&window), Some(landing.size));
+    assert_eq!(server.state.snap_preview_rect(), None);
+}
+
+#[test]
+fn gapped_shift_drag_preview_is_the_drop_on_a_secondary_output() {
+    use smithay::utils::Rectangle;
+    let mut server = two_outputs();
+    let extra = extra_output(&server);
+    let primary = server.state.output.clone();
+    let (main, _) = custom_zones(&mut server);
+    gaps(&mut server);
+    let mut client = server.connect();
+    let window = server.window(&mut client, 200, 150);
+    place(&mut server, &window, 50, 50);
+    start_move(&mut server, &mut client, &window);
+    server.pointer_motion((1000.0, 240.0).into());
+    shift(&mut server, true);
+    let landing = Rectangle::new((820, 20).into(), (414, 440).into());
+    assert_eq!(snap_target(&server, &window, &extra, main), landing);
+    assert_eq!(server.state.snap_preview_rect(), Some(landing));
+    assert_eq!(server.state.drag_snap_scene_on(&extra), Some((window.window.clone(), landing)));
+    assert_eq!(server.state.drag_snap_scene_on(&primary), None);
+    server.pointer_release(0x110);
+    shift(&mut server, false);
+    assert!(server.state.is_snapped(&window.window));
+    assert_eq!(location(&server, &window), landing.loc);
+    assert_eq!(pending_size(&window), Some(landing.size));
+    assert_eq!(server.state.snap_output_of(&window.window), extra);
+}
+
+#[test]
+fn gapped_edge_drag_preview_is_the_drop_on_a_secondary_output() {
+    use crate::wm::geometry::SnapSide;
+    use smithay::utils::Rectangle;
+    let mut server = two_outputs();
+    let extra = extra_output(&server);
+    gaps(&mut server);
+    let mut client = server.connect();
+    // Grabbed 350 px from its left edge, dropped with the pointer on the
+    // secondary output's left edge.
+    let edge = server.window(&mut client, 400, 150);
+    place(&mut server, &edge, -250, 50);
+    start_move(&mut server, &mut client, &edge);
+    server.pointer_motion((1000.0, 240.0).into());
+    server.pointer_motion((805.0, 240.0).into());
+    let landing = Rectangle::new((820, 20).into(), (294, 440).into());
+    assert_eq!(snap_target(&server, &edge, &extra, SnapSide::Left), landing);
+    assert_eq!(server.state.snap_preview_rect(), Some(landing));
+    assert_eq!(server.state.drag_snap_scene_on(&extra), Some((edge.window.clone(), landing)));
+    server.pointer_release(0x110);
+    assert!(server.state.is_snapped(&edge.window));
+    assert_eq!(location(&server, &edge), landing.loc);
+    assert_eq!(pending_size(&edge), Some(landing.size));
+}
+
+/// RGBA pixels of secondary output `index`, as a screencopy client reads them.
+fn screencopy_pixels(server: &mut TestServer, index: usize) -> Vec<u8> {
+    let output_index = index + 1;
+    let mut cache = crate::backend::ScreencopyCapture::default();
+    server.state.refresh_screencopy(output_index, false, &mut cache).expect("screencopy refresh");
+    server.state.deliver_screencopy(output_index, &mut cache, crate::backend::ScreencopyDelivery::ReadBack)
+        .expect("screencopy read-back");
+    cache.pixels().and_then(|pixels| pixels.frame()).expect("screencopy frame").rgba.clone()
+}
+
+/// RGB at (`x`, `y`) of a 640 px wide RGBA frame.
+fn rgb(pixels: &[u8], x: usize, y: usize) -> [u8; 3] {
+    let at = (y * 640 + x) * 4;
+    [pixels[at], pixels[at + 1], pixels[at + 2]]
+}
+
+#[test]
+fn secondary_output_captures_include_the_drag_snap_preview() {
+    use smithay::utils::Rectangle;
+    const WHITE: [u8; 3] = [255, 255, 255];
+    let mut server = two_outputs();
+    custom_zones(&mut server);
+    gaps(&mut server);
+    let mut client = server.connect();
+    let window = server.window(&mut client, 200, 150);
+    place(&mut server, &window, 50, 50);
+    start_move(&mut server, &mut client, &window);
+    server.pointer_motion((1000.0, 240.0).into());
+    assert_eq!(server.state.snap_preview_rect(), None);
+    let before = [server.virtual_screenshot_pixels(0), screencopy_pixels(&mut server, 0)];
+
+    shift(&mut server, true);
+    let landing = Rectangle::new((820, 20).into(), (414, 440).into());
+    assert_eq!(server.state.snap_preview_rect(), Some(landing));
+    let after = [server.virtual_screenshot_pixels(0), screencopy_pixels(&mut server, 0)];
+    // The preview's white outline lies 2 px inside its black one, at the
+    // gapped rectangle (20, 20) on the output, not at the bare zone's corner.
+    for (name, before, after) in [("screenshot", &before[0], &after[0]), ("screencopy", &before[1], &after[1])] {
+        assert_eq!(before.len(), 640 * 480 * 4, "{name}");
+        assert_eq!(after.len(), 640 * 480 * 4, "{name}");
+        assert_ne!(rgb(before, 22, 22), WHITE, "{name}: no preview before Shift");
+        assert_eq!(rgb(after, 22, 22), WHITE, "{name}: preview outline");
+        assert_eq!(rgb(after, 20, 20), [0, 0, 0], "{name}: preview border");
+        assert_ne!(rgb(after, 2, 2), WHITE, "{name}: not at the bare zone");
+    }
+    server.pointer_release(0x110);
+    shift(&mut server, false);
+}
+
 mod layer_output {
     use smithay::{
         desktop::{layer_map_for_output, WindowSurfaceType},

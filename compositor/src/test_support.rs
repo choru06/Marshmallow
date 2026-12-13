@@ -9,7 +9,7 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     os::{fd::AsFd, unix::{fs::PermissionsExt, net::UnixStream}},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{atomic::{AtomicU32, Ordering}, Arc},
     time::{Duration, Instant},
 };
@@ -356,6 +356,16 @@ fn decode_rgba(path: PathBuf) -> Vec<u8> {
 }
 
 fn read_rgba_png(path: &std::path::Path) -> Vec<u8> {
+    let mut reader = png::Decoder::new(File::open(path).expect("capture PNG"))
+        .read_info().expect("capture header");
+    let mut pixels = vec![0; reader.output_buffer_size()];
+    let frame = reader.next_frame(&mut pixels).expect("capture pixels");
+    assert_eq!(frame.color_type, png::ColorType::Rgba);
+    pixels.truncate(frame.buffer_size());
+    pixels
+}
+
+fn decode_capture(path: &Path) -> Vec<u8> {
     let mut reader = png::Decoder::new(File::open(path).expect("capture PNG"))
         .read_info().expect("capture header");
     let mut pixels = vec![0; reader.output_buffer_size()];
