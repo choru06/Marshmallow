@@ -376,7 +376,7 @@ pub(super) async fn start(conn: &Connection, request: &StartRequest) -> Result<V
     let radio = &view.radios[index];
     if !view.enabled || radio.state < DEVICE_DISCONNECTED { return Err("wifi-off"); }
     let band = (radio.caps & CAP_FREQ_2GHZ != 0).then_some("bg");
-    let settings = Proxy::new(conn, &owner, SETTINGS_PATH, SETTINGS).await.map_err(|_| "unavailable")?;
+    let settings = Proxy::new(conn, owner.as_str(), SETTINGS_PATH, SETTINGS).await.map_err(|_| "unavailable")?;
     let path = match &view.profile {
         None => {
             let password = request.password.as_ref().ok_or("password-required")?;
@@ -394,7 +394,7 @@ pub(super) async fn start(conn: &Connection, request: &StartRequest) -> Result<V
                     Some(password) => password,
                     None => { kept = read_secret(conn, &owner, path).await?; &kept }
                 };
-                let profile = Proxy::new(conn, &owner, path.as_str(), PROFILE).await.map_err(|_| "unavailable")?;
+                let profile = Proxy::new(conn, owner.as_str(), path.as_str(), PROFILE).await.map_err(|_| "unavailable")?;
                 let body = (profile_settings(&request.name, password.as_str(), band),);
                 match tokio::time::timeout(WRITE_LIMIT, profile.call::<_, _, ()>("Update", &body)).await {
                     Ok(Ok(())) => (),
@@ -408,7 +408,7 @@ pub(super) async fn start(conn: &Connection, request: &StartRequest) -> Result<V
             path.clone()
         }
     };
-    let nm = Proxy::new(conn, &owner, NM_PATH, NM).await.map_err(|_| "unavailable")?;
+    let nm = Proxy::new(conn, owner.as_str(), NM_PATH, NM).await.map_err(|_| "unavailable")?;
     let any = OwnedObjectPath::try_from("/").map_err(|_| "unavailable")?;
     let body = (&path, &radio.path, &any);
     let active = match tokio::time::timeout(WRITE_LIMIT, nm.call::<_, _, OwnedObjectPath>("ActivateConnection", &body)).await {
@@ -425,7 +425,7 @@ pub(super) async fn stop(conn: &Connection) -> Result<Value, &'static str> {
     let owner = nm_owner(conn).await?;
     let view = observe(conn, &owner).await?;
     let Some((_, active, _)) = &view.sharing else { return present(conn, &owner, &view, false).await; };
-    let nm = Proxy::new(conn, &owner, NM_PATH, NM).await.map_err(|_| "unavailable")?;
+    let nm = Proxy::new(conn, owner.as_str(), NM_PATH, NM).await.map_err(|_| "unavailable")?;
     match tokio::time::timeout(WRITE_LIMIT, nm.call::<_, _, ()>("DeactivateConnection", &(active,))).await {
         Ok(Ok(())) => (),
         Ok(Err(error)) => return Err(write_error(&error)),

@@ -38,11 +38,18 @@ ColumnLayout {
     spacing: 6
     visible: available && active
 
+    // Initial properties can arrive in any order (active before daemon), so
+    // nothing is asked until the card is complete.
+    property bool completed: false
     onActiveChanged: {
+        if (!completed) return;
         if (active) refresh();
         else reset();
     }
-    Component.onCompleted: if (active) refresh()
+    Component.onCompleted: {
+        completed = true;
+        if (active) refresh();
+    }
 
     function reset() {
         closeForm(false);
