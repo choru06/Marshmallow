@@ -85,6 +85,8 @@ pub enum IpcRequest {
     Outputs,
     Windows,
     Workspaces,
+    /// The live keybindings, as `binds.rs` describes them.
+    Binds,
     Reload,
     Subscribe,
     /// Per-output frame timing since the last reset.
@@ -102,6 +104,7 @@ pub fn parse_request(line: &str) -> Result<IpcRequest, String> {
         "outputs" => Ok(IpcRequest::Outputs),
         "windows" => Ok(IpcRequest::Windows),
         "workspaces" => Ok(IpcRequest::Workspaces),
+        "binds" => Ok(IpcRequest::Binds),
         "reload" => Ok(IpcRequest::Reload),
         "subscribe" => Ok(IpcRequest::Subscribe),
         "stats" => Ok(IpcRequest::Stats),
@@ -116,7 +119,7 @@ pub fn parse_request(line: &str) -> Result<IpcRequest, String> {
                 }
                 Ok(IpcRequest::Action(name.to_owned()))
             } else {
-                Err("unknown request: expected status, outputs, windows, workspaces, reload, subscribe, stats, stats reset or action <name>".into())
+                Err("unknown request: expected status, outputs, windows, workspaces, binds, reload, subscribe, stats, stats reset or action <name>".into())
             }
         }
     }
@@ -129,6 +132,7 @@ pub fn format_request(req: &IpcRequest) -> String {
         IpcRequest::Outputs => "outputs".into(),
         IpcRequest::Windows => "windows".into(),
         IpcRequest::Workspaces => "workspaces".into(),
+        IpcRequest::Binds => "binds".into(),
         IpcRequest::Reload => "reload".into(),
         IpcRequest::Subscribe => "subscribe".into(),
         IpcRequest::Stats => "stats".into(),
@@ -768,6 +772,7 @@ mod tests {
             ("outputs", IpcRequest::Outputs),
             ("windows", IpcRequest::Windows),
             ("workspaces", IpcRequest::Workspaces),
+            ("binds", IpcRequest::Binds),
             ("reload", IpcRequest::Reload),
             ("subscribe", IpcRequest::Subscribe),
             ("stats", IpcRequest::Stats),
@@ -788,6 +793,8 @@ mod tests {
             "unknown",
             "STATUS",
             "status extra",
+            "binds extra",
+            "BINDS",
             "stats extra",
             "stats  reset",
             "STATS",

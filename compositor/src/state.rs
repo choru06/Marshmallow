@@ -1236,6 +1236,7 @@ impl State {
                     .collect();
                 workspaces_to_json(&workspaces)
             }
+            IpcRequest::Binds => crate::binds::BindsSnapshot::of(&self.config).to_json(),
             IpcRequest::Stats => {
                 let outputs: Vec<(String, i32)> = self
                     .outputs()

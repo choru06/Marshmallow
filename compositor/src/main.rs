@@ -8,6 +8,7 @@ mod a11y_dbus;
 mod a11y_keyboard;
 mod activation;
 mod backend;
+mod binds;
 mod cli;
 mod config;
 mod cursor_config;

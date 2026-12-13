@@ -247,6 +247,7 @@ Smithay 0.7의 `xwayland` 기능(`XWayland` 실행, `X11Wm`)과 anvil `shell/x11
 - **Explicit sync:** 아래 [explicit sync](#explicit-sync-linux-drm-syncobj-v1) 절 참고.
 - **IPC:** 사용자 런타임 디렉터리의 JSON 요청/응답 소켓(`status`·`outputs`·`windows`·`workspaces`·`reload`·`action`)과 줄 단위 JSON(NDJSON) `subscribe` 스트림.
 - **프레임 시간 계측:** IPC `stats`가 출력별 렌더 시간, 표시 지연, 표시된 프레임 사이 간격의 p50·p95·p99·최댓값과 놓친 vblank 수를 돌려주고 `stats reset`이 새 측정 구간을 시작합니다. 출력마다 최근 8192개 표본만 고정 크기로 보관합니다. 사용법과 한계는 [COMPOSITOR-EVALUATION.ko.md](COMPOSITOR-EVALUATION.ko.md#전용-컴포지터-프레임-시간)에 있습니다.
+- **현재 단축키 조회:** IPC `binds`(`marshmallow-compositor msg binds`)가 지금 적용된 키 바인딩을 JSON 한 줄로 돌려줍니다. 기본 바인딩과 `[[binding]]`을 합친 실제 목록이라 `reload` 뒤에는 새 설정을 따르고, `status`처럼 잠금 중에도 응답합니다. 형식은 `{"ok":true,"binds":[{"keys":"Super+Q","action":"close","default":true}, …],"super_tap":null}`이며 순서는 설정이 합쳐진 순서(기본 바인딩, 그다음 사용자 바인딩)입니다. `keys`와 `action`은 설정 파일에 그대로 다시 쓸 수 있는 표기로 `--list-bindings`와 같습니다(키 이름은 xkbcommon 표기라 Page Up은 `Prior`, Page Down은 `Next`). `default`는 기본 바인딩과 같은지를 뜻합니다. 명령을 실행하는 바인딩은 `"action":"spawn"`만 알려 주고 명령줄은 내보내지 않습니다. 명령이 정확히 마시멜로 셸 호출(`qs ipc [--path 파일] call marshmallow 함수 [인자]`)일 때만 함수 이름과 짧은 인자 하나를 `shell`(예: `"toggleApps"`, `"capture region"`)로 덧붙입니다. `super_tap`은 `super_tap_command`가 없으면 `null`, 있으면 `{"action":"spawn"}`이고 셸 호출이면 `shell`이 붙습니다. 셸의 [단축키 안내](../companion-shell/ShortcutGuide.qml)가 이 응답으로 실제 키를 보여 줍니다.
 - **입력기:** `text-input-v3`·`input-method-v2`·가상 키보드와 세션 검증. Chrome·Electron이 쓰는 `text-input-v1`은 `input-method-v2`(fcitx5)에 연결합니다([동작과 확인 방법](COMPOSITOR-TEXT-INPUT-V1.ko.md)).
 
 ### 핫 코너와 화면 확대
