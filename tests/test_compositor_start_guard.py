@@ -427,6 +427,17 @@ class SessionLauncherTests(unittest.TestCase):
         self.assertEqual(refused.returncode, 2)
         self.assertIn("--safe-mode requires --native", refused.stderr)
 
+    def test_safe_mode_login_entry_arguments_reach_the_guard(self):
+        entry = (STANDALONE / "marshmallow-safe-mode.desktop").read_text(encoding="utf-8")
+        exec_line = next(line for line in entry.splitlines() if line.startswith("Exec="))
+        argv = shlex.split(exec_line.removeprefix("Exec="))
+        self.assertEqual(argv, ["marshmallow-session", "--native", "--safe-mode"])
+        result = self.launch(*argv[1:], "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("mode=native", result.stdout)
+        self.assertIn("safe_mode=requested", result.stdout)
+        self.assertIn("recovery=%s" % (self.shell / "standalone" / MODULE.name), result.stdout)
+
     def test_native_start_falls_back_to_safe_mode_and_records_it(self):
         result = self.launch("--native", "--no-xwayland")
         self.assertEqual(result.returncode, 0, result.stderr)

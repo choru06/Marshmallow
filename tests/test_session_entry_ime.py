@@ -50,6 +50,27 @@ class SessionEntryTests(unittest.TestCase):
         text = (STANDALONE / "marshmallow.desktop").read_text(encoding="utf-8")
         self.assertEqual(ic.session_entry_problems(text), [])
 
+    def test_shipped_safe_mode_entry_matches_the_login_session_contract(self):
+        text = (STANDALONE / "marshmallow-safe-mode.desktop").read_text(encoding="utf-8")
+        self.assertEqual(ic.session_entry_problems(text, safe_mode=True), [])
+        self.assertIn("Name[ko]=Marshmallow (안전 모드)", text)
+
+    def test_generated_safe_mode_entry_is_valid_and_requires_the_flag(self):
+        for prefix in ("/opt/mm", "/opt/my mm"):
+            with self.subTest(prefix=prefix):
+                text = ic.safe_desktop_text(prefix)
+                self.assertEqual(ic.session_entry_problems(text, prefix, safe_mode=True), [])
+                session = (Path(prefix) / "bin" / "marshmallow-session").as_posix()
+                if " " in session:
+                    session = '"%s"' % session
+                self.assertIn("Exec=%s --native --safe-mode\n" % session, text)
+                self.assertIn("Name=Marshmallow (Safe Mode)\n", text)
+                self.assertIn("Name[ko]=Marshmallow (안전 모드)\n", text)
+                self.assertIn("DesktopNames=marshmallow\n", text)
+        # The normal entry is not a safe mode entry.
+        problems = ic.session_entry_problems(ic.desktop_text("/opt/mm"), "/opt/mm", safe_mode=True)
+        self.assertTrue(any("--safe-mode" in problem for problem in problems), problems)
+
     def test_ime_constants_match_fcitx(self):
         self.assertEqual(dict(ic.IME_ENV), {
             "GTK_IM_MODULE": "fcitx", "QT_IM_MODULE": "fcitx", "XMODIFIERS": "@im=fcitx"})

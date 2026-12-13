@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Prototype login/session launcher for marshmallow-compositor.
 # Display managers run it via companion-shell/standalone/marshmallow.desktop
-# (Exec=marshmallow-session --native, so install it on PATH under that name).
+# (Exec=marshmallow-session --native, so install it on PATH under that name)
+# and marshmallow-safe-mode.desktop (Exec=marshmallow-session --native --safe-mode).
 set -eu
 base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 

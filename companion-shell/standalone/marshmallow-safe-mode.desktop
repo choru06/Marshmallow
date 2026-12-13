@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+[Desktop Entry]
+Name=Marshmallow (Safe Mode)
+Name[ko]=Marshmallow (안전 모드)
+Comment=Start the Marshmallow Wayland session with built-in default settings, no XWayland and a software cursor
+Comment[ko]=내장 기본 설정으로 Marshmallow Wayland 세션을 시작합니다. XWayland를 끄고 소프트웨어 커서를 씁니다.
+Exec=marshmallow-session --native --safe-mode
+TryExec=marshmallow-compositor
+Type=Application
+DesktopNames=marshmallow
