@@ -6,7 +6,7 @@ use crate::{
     backend::headless,
     config::Action,
     handlers::output_power::PowerMode,
-    test_support::{TestServer, TestWindow},
+    test_support::{TestClient, TestServer, TestWindow},
 };
 
 fn two_outputs() -> TestServer {
@@ -1145,6 +1145,157 @@ fn arrangements_with_one_output_divide_the_primary_output() {
     assert_eq!(location(&server, &first), (400, 0).into());
     assert_eq!(pending_size(&first), Some((400, 600).into()));
     assert_eq!(server.state.snap_output_of(&second.window), primary);
+}
+
+/// Two windows on each output: `a`, `b` on the primary, `c`, `d` on the
+/// second output.
+fn isolation_windows(server: &mut TestServer, client: &mut TestClient) -> [TestWindow; 4] {
+    let windows = [(100, 100), (300, 200), (900, 100), (1000, 200)].map(|(x, y)| {
+        let window = server.window(&mut *client, 200, 150);
+        place(&mut *server, &window, x, y);
+        window
+    });
+    assert_eq!(server.state.window_output(&windows[2].window), extra_output(server));
+    windows
+}
+
+fn hidden(server: &TestServer, window: &TestWindow) -> bool {
+    server.state.stack.is_minimized(&window.window) && server.state.space.element_location(&window.window).is_none()
+}
+
+#[test]
+fn focus_isolation_on_the_primary_hides_only_primary_windows() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let [a, b, c, d] = isolation_windows(&mut server, &mut client);
+    server.state.activate_window(&a.window);
+    assert!(server.state.can_toggle_focus_isolation());
+
+    server.state.run_action(Action::ToggleFocusIsolation);
+    assert!(hidden(&server, &b));
+    assert_eq!(location(&server, &a), (100, 100).into());
+    assert_eq!(location(&server, &c), (900, 100).into());
+    assert_eq!(location(&server, &d), (1000, 200).into());
+    assert_eq!(server.state.focused_window().as_ref(), Some(&a.window));
+
+    server.state.run_action(Action::ToggleFocusIsolation);
+    assert_eq!(location(&server, &b), (300, 200).into());
+    assert_eq!(location(&server, &d), (1000, 200).into());
+    assert_eq!(server.state.focused_window().as_ref(), Some(&a.window));
+}
+
+#[test]
+fn focus_isolation_on_the_second_output_hides_only_its_windows() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let [a, b, c, d] = isolation_windows(&mut server, &mut client);
+    server.state.activate_window(&c.window);
+
+    server.state.run_action(Action::ToggleFocusIsolation);
+    assert!(hidden(&server, &d));
+    assert_eq!(location(&server, &a), (100, 100).into());
+    assert_eq!(location(&server, &b), (300, 200).into());
+    assert_eq!(location(&server, &c), (900, 100).into());
+    assert_eq!(server.state.focused_window().as_ref(), Some(&c.window));
+
+    server.state.run_action(Action::ToggleFocusIsolation);
+    assert_eq!(location(&server, &d), (1000, 200).into());
+    assert_eq!(server.state.window_output(&d.window), extra_output(&server));
+    assert_eq!(location(&server, &a), (100, 100).into());
+}
+
+#[test]
+fn focus_isolation_needs_another_window_on_the_focused_output() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let a = server.window(&mut client, 200, 150);
+    let c = server.window(&mut client, 200, 150);
+    place(&mut server, &a, 100, 100);
+    place(&mut server, &c, 900, 100);
+    server.state.activate_window(&a.window);
+    // The only other window is on the other output: nothing to isolate.
+    assert!(!server.state.can_toggle_focus_isolation());
+    server.state.toggle_focus_isolation();
+    assert_eq!(location(&server, &c), (900, 100).into());
+}
+
+#[test]
+fn focus_isolation_restores_each_output_batch_to_its_own_positions() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let [a, b, c, d] = isolation_windows(&mut server, &mut client);
+    server.state.activate_window(&a.window);
+    server.state.toggle_focus_isolation();
+    server.state.activate_window(&c.window);
+    server.state.toggle_focus_isolation();
+    assert!(hidden(&server, &b));
+    assert!(hidden(&server, &d));
+
+    // Restoring the primary leaves the second output isolated.
+    server.state.activate_window(&a.window);
+    server.state.toggle_focus_isolation();
+    assert_eq!(location(&server, &b), (300, 200).into());
+    assert!(hidden(&server, &d));
+
+    // The second batch comes back on its own output, not the primary.
+    server.state.activate_window(&c.window);
+    server.state.toggle_focus_isolation();
+    assert_eq!(location(&server, &d), (1000, 200).into());
+    assert_eq!(location(&server, &c), (900, 100).into());
+    assert_eq!(location(&server, &a), (100, 100).into());
+    assert_eq!(location(&server, &b), (300, 200).into());
+}
+
+#[test]
+fn focus_isolation_batch_follows_its_output_away_and_back() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let extra = extra_output(&server);
+    let [a, b, c, d] = isolation_windows(&mut server, &mut client);
+    server.state.activate_window(&c.window);
+    server.state.toggle_focus_isolation();
+    assert!(hidden(&server, &d));
+
+    server.state.take_output_out_of_layout(&extra);
+    server.state.output_layout_changed();
+    // The hidden batch moved with its output and stays hidden.
+    assert!(hidden(&server, &d));
+    assert_eq!(server.state.window_output(&d.window), server.state.output);
+    assert_eq!(location(&server, &a), (100, 100).into());
+    assert_eq!(location(&server, &b), (300, 200).into());
+
+    server.state.return_output_to_layout(&extra);
+    server.state.output_layout_changed();
+    assert!(hidden(&server, &d));
+    assert_eq!(server.state.window_output(&d.window), extra);
+    server.state.activate_window(&c.window);
+    server.state.toggle_focus_isolation();
+    assert_eq!(location(&server, &c), (900, 100).into());
+    assert_eq!(location(&server, &d), (1000, 200).into());
+    assert_eq!(location(&server, &a), (100, 100).into());
+}
+
+#[test]
+fn focus_isolation_batch_of_a_removed_output_restores_on_the_remaining_one() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let extra = extra_output(&server);
+    let [a, b, c, d] = isolation_windows(&mut server, &mut client);
+    server.state.activate_window(&c.window);
+    server.state.toggle_focus_isolation();
+
+    server.state.take_output_out_of_layout(&extra);
+    server.state.output_layout_changed();
+    server.state.activate_window(&c.window);
+    assert!(server.state.can_toggle_focus_isolation());
+    server.state.toggle_focus_isolation();
+    // The restore brings back the hidden window, onto the remaining output,
+    // and does not isolate the windows that were already there.
+    assert!(!server.state.stack.is_minimized(&d.window));
+    let primary = server.state.output_geometry();
+    assert!(contained(primary, window_rect(&server, &d)), "{:?}", window_rect(&server, &d));
+    assert_eq!(location(&server, &a), (100, 100).into());
+    assert_eq!(location(&server, &b), (300, 200).into());
 }
 
 mod layer_output {

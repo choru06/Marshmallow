@@ -783,7 +783,8 @@ impl<T: Clone + PartialEq> Stack<T> {
 
     /// Hide visible entries in bottom-to-top order with a single stack pass.
     /// Like explicit minimize(), retire any superseded visibility ownership.
-    fn hide_visible(&mut self, keep: Option<&T>) -> Vec<T>
+    /// Only windows `scope` accepts are hidden; the rest stay as they are.
+    fn hide_visible(&mut self, keep: Option<&T>, scope: impl Fn(&T) -> bool) -> Vec<T>
     where T: Eq + Hash
     {
         let mut batch = Vec::new();
@@ -816,7 +817,7 @@ impl<T: Clone + PartialEq> Stack<T> {
             self.restore_hidden(&batch, false);
             DesktopChange::Restored(batch)
         } else {
-            let batch = self.hide_visible(None);
+            let batch = self.hide_visible(None, |_| true);
             self.desktop_hidden.extend(batch.iter().cloned());
             DesktopChange::Hidden(batch)
         }
@@ -824,7 +825,17 @@ impl<T: Clone + PartialEq> Stack<T> {
 
     /// Only a previous local batch or at least two visible windows can
     /// consume the isolation chord. A closed anchor does not strand a batch.
+    #[cfg(test)]
     pub fn can_toggle_isolation(&self, keep: Option<&T>) -> bool
+    where T: Eq + Hash
+    {
+        self.can_toggle_isolation_in(keep, |_| true)
+    }
+
+    /// `can_toggle_isolation` limited to the windows `scope` accepts, such as
+    /// the windows on one output. Windows outside it neither form a batch nor
+    /// count as another visible window.
+    pub fn can_toggle_isolation_in(&self, keep: Option<&T>, scope: impl Fn(&T) -> bool) -> bool
     where T: Eq + Hash
     {
         let local = if self.isolation_hidden.len() <= 4 {
@@ -835,16 +846,27 @@ impl<T: Clone + PartialEq> Stack<T> {
                 && hidden.contains(&entry.item))
         };
         local || keep.is_some_and(|item| self.is_visible(item)
-                && self.visible_bottom_to_top().any(|other| other != item))
+                && self.visible_bottom_to_top().any(|other| other != item && scope(other)))
     }
 
     /// Minimize the other currently visible windows or restore only the
     /// remaining windows from the local isolation batch. Keep stack order.
     /// Later windows, individual actions and show-desktop batches are not owned.
+    #[cfg(test)]
     pub fn toggle_isolation(&mut self, keep: Option<&T>) -> DesktopChange<T>
     where T: Eq + Hash
     {
-        let batch = self.local_hidden(&self.isolation_hidden);
+        self.toggle_isolation_in(keep, |_| true)
+    }
+
+    /// `toggle_isolation` limited to the windows `scope` accepts: restore
+    /// only the part of the local batch inside it, or hide only the visible
+    /// windows inside it. Batches outside the scope stay hidden.
+    pub fn toggle_isolation_in(&mut self, keep: Option<&T>, scope: impl Fn(&T) -> bool) -> DesktopChange<T>
+    where T: Eq + Hash
+    {
+        let mut batch = self.local_hidden(&self.isolation_hidden);
+        batch.retain(|item| scope(item));
         if !batch.is_empty() {
             self.restore_hidden(&batch, true);
             return DesktopChange::Restored(batch);
@@ -852,7 +874,7 @@ impl<T: Clone + PartialEq> Stack<T> {
         let Some(keep) = keep.filter(|item| self.is_visible(item)) else {
             return DesktopChange::Hidden(Vec::new());
         };
-        let batch = self.hide_visible(Some(keep));
+        let batch = self.hide_visible(Some(keep), scope);
         self.isolation_hidden.extend(batch.iter().cloned());
         DesktopChange::Hidden(batch)
     }
@@ -1944,6 +1966,31 @@ mod tests {
         assert_eq!(visible(&stack), vec![5, 6, 1, 4]);
         assert!(stack.is_minimized(&2));
         assert!(stack.is_minimized(&3));
+    }
+
+    #[test]
+    fn scoped_isolation_hides_and_restores_only_inside_its_scope() {
+        // Odd windows on one output, even windows on another.
+        let odd = |item: &u32| item % 2 == 1;
+        let even = |item: &u32| item % 2 == 0;
+        let mut stack = stack_of(&[1, 2, 3, 4, 5, 6]);
+        assert!(stack.can_toggle_isolation_in(Some(&5), odd));
+        assert_eq!(stack.toggle_isolation_in(Some(&5), odd), DesktopChange::Hidden(vec![1, 3]));
+        assert_eq!(visible(&stack), vec![2, 4, 5, 6]);
+        // The other scope has no batch of its own, so it isolates its anchor.
+        assert_eq!(stack.toggle_isolation_in(Some(&6), even), DesktopChange::Hidden(vec![2, 4]));
+        assert_eq!(visible(&stack), vec![5, 6]);
+        // Restoring one scope leaves the other scope's batch hidden.
+        assert_eq!(stack.toggle_isolation_in(Some(&5), odd), DesktopChange::Restored(vec![1, 3]));
+        assert_eq!(visible(&stack), vec![1, 3, 5, 6]);
+        assert!(stack.can_toggle_isolation_in(None, even));
+        assert_eq!(stack.toggle_isolation_in(None, even), DesktopChange::Restored(vec![2, 4]));
+        assert_eq!(visible(&stack), vec![1, 2, 3, 4, 5, 6]);
+        // An anchor alone in its scope cannot isolate anything.
+        let mut stack = stack_of(&[1, 2, 4]);
+        assert!(!stack.can_toggle_isolation_in(Some(&1), odd));
+        assert_eq!(stack.toggle_isolation_in(Some(&1), odd), DesktopChange::Hidden(Vec::new()));
+        assert_eq!(visible(&stack), vec![1, 2, 4]);
     }
 
     #[test]
