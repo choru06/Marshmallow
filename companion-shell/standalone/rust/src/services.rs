@@ -77,6 +77,10 @@ mod printers;
 mod flatpak;
 #[path = "session_diagnostics.rs"]
 mod session_diagnostics;
+#[path = "accounts.rs"]
+mod accounts;
+#[path = "keyring.rs"]
+mod keyring;
 const LOGIN: &str = "org.freedesktop.login1";
 const LOGIN_PATH: &str = "/org/freedesktop/login1";
 const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";

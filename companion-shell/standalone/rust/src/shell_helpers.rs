@@ -928,6 +928,12 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["time-settings", kind, target, expected] => time_settings(Some((kind, target, expected))),
         ["recording", kind @ ("inspect" | "play"), path] => recording(kind, path),
         ["paste-key", key, issued] => paste(key, issued),
+        // Read-only lists; account changes stay with the host tools that `account-tools` names.
+        ["accounts"] => accounts::accounts(),
+        ["account-tools"] => Ok(accounts::account_tools()),
+        ["keyring-status"] => keyring::keyring_status(),
+        // Lock only, never unlock: unlocking stays with the service's own prompt.
+        ["keyring-lock", id, "--confirm"] => keyring::keyring_lock(id),
         _ => return None,
     })
 }
