@@ -2604,10 +2604,12 @@ impl State {
         self.refresh_workspace_pointer();
     }
 
-    fn batch_input_available(&self) -> bool {
+    /// Batch actions work on `output`, so only a fullscreen window shown on
+    /// that output blocks them; one on another output does not.
+    fn batch_input_available_on(&self, output: &smithay::output::Output) -> bool {
         self.can_toggle_desktop() && !self.seat.keyboard_shortcuts_inhibited()
             && self.overview.is_none() && self.overview_exit.is_none()
-            && self.top_fullscreen_window().is_none()
+            && self.fullscreen_window_on(output).is_none()
             && !self.touch_input.has_contacts()
             && !self.seat.get_touch().is_some_and(|touch| touch.is_grabbed())
             && !self.assist_pointer.active()
@@ -2629,11 +2631,11 @@ impl State {
     /// neither candidates nor moved. The focused window leads when it is on
     /// that output; otherwise the topmost window there does.
     fn batch_layout_plan_on(&self, layout: BatchLayout) -> Option<(smithay::output::Output, Vec<(Window, SnapSide)>)> {
-        if !self.batch_input_available() {
+        let output = self.focused_output();
+        if !self.batch_input_available_on(&output) {
             return None;
         }
         let focused = self.focused_window()?;
-        let output = self.focused_output();
         let mut windows = self.arrangement_candidates(&output, MAX_BATCH_WINDOWS + 1);
         let area = self.output_usable_area(&output);
         match windows.iter().position(|window| window == &focused) {
@@ -2679,16 +2681,26 @@ impl State {
         self.refresh_workspace_pointer();
     }
 
-    pub(crate) fn can_restore_arranged_windows(&self) -> bool {
-        self.batch_input_available() && self.stack.visible_bottom_to_top().any(Self::batch_owns)
+    /// Visible windows a batch layout arranged on `output`, bottom to top.
+    /// With one output these are all the arranged windows of the workspace.
+    fn arranged_windows_on(&self, output: &smithay::output::Output) -> Vec<Window> {
+        self.stack.visible_bottom_to_top()
+            .filter(|window| Self::batch_owns(window) && self.auto_tile_output_of(window) == *output)
+            .cloned().collect()
     }
 
+    pub(crate) fn can_restore_arranged_windows(&self) -> bool {
+        let output = self.focused_output();
+        self.batch_input_available_on(&output) && !self.arranged_windows_on(&output).is_empty()
+    }
+
+    /// Restores the windows arranged on the output the user is working on.
+    /// Arrangements on other outputs stay in place.
     pub(crate) fn restore_arranged_windows(&mut self) {
         if !self.can_restore_arranged_windows() {
             return;
         }
-        let windows: Vec<_> = self.stack.visible_bottom_to_top()
-            .filter(|window| Self::batch_owns(window)).cloned().collect();
+        let windows = self.arranged_windows_on(&self.focused_output());
         self.clear_snap_assist();
         self.clear_drag_snap();
         for window in windows {
@@ -2788,6 +2800,13 @@ impl State {
     }
 
     pub fn can_toggle_auto_layout(&self) -> bool {
+        self.workspace_controls_available() && self.top_fullscreen_window().is_none()
+    }
+
+    /// Everything auto layout toggles and workspace arrangements require,
+    /// apart from the fullscreen check: auto layout is a workspace-wide mode,
+    /// while an arrangement only cares about the output it lays out.
+    fn workspace_controls_available(&self) -> bool {
         self.can_toggle_desktop()
             && self.overview.is_none() && self.overview_exit.is_none()
             && self.snap_assist.is_none() && !self.assist_pointer.active()
@@ -2795,7 +2814,6 @@ impl State {
             && !self.seat.get_touch().is_some_and(|touch| touch.is_grabbed())
             && !self.seat.keyboard_shortcuts_inhibited()
             && !matches!(&self.focus, Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)))
-            && self.top_fullscreen_window().is_none()
     }
 
     /// Turning the mode off preserves current placements. Explicit manual
@@ -3312,6 +3330,15 @@ impl State {
             && self.top_fullscreen_window().is_none()
     }
 
+    /// A workspace arrangement on `output` has the requirements of
+    /// `can_arrange_workspace`, except that only a fullscreen window shown on
+    /// that output blocks it. With one output the two are the same.
+    fn can_arrange_output(&self, output: &smithay::output::Output) -> bool {
+        self.workspace_controls_available()
+            && self.focused_window().is_some()
+            && self.fullscreen_window_on(output).is_none()
+    }
+
     pub fn workspace_tile_targets(&self, mode: TileMode) -> Option<Vec<(Window, SnapSide)>> {
         self.workspace_tile_targets_on(mode).map(|(_, targets)| targets)
     }
@@ -3320,10 +3347,10 @@ impl State {
     /// user is working on, within that output's usable area. Windows on
     /// other outputs are neither candidates nor moved.
     fn workspace_tile_targets_on(&self, mode: TileMode) -> Option<(smithay::output::Output, Vec<(Window, SnapSide)>)> {
-        if !self.can_arrange_workspace() {
+        let output = self.focused_output();
+        if !self.can_arrange_output(&output) {
             return None;
         }
-        let output = self.focused_output();
         let windows = self.arrangement_candidates(&output, 5);
         if windows.iter().any(|window| window.toplevel().map_or(true, |toplevel| toplevel.parent().is_some())
             || self.space.element_geometry(window).is_none()
@@ -3350,18 +3377,29 @@ impl State {
         }
     }
 
-    pub fn can_restore_snapped(&self) -> bool {
-        self.can_arrange_workspace()
-            && self.stack.visible_bottom_to_top().any(|window| self.is_snapped(window))
+    /// Visible snapped windows that tile on `output`, bottom to top. With one
+    /// output these are all the snapped windows of the workspace.
+    fn snapped_windows_on(&self, output: &smithay::output::Output) -> Vec<Window> {
+        self.stack.visible_bottom_to_top()
+            .filter(|window| self.is_snapped(window) && self.auto_tile_output_of(window) == *output)
+            .cloned().collect()
     }
 
+    pub fn can_restore_snapped(&self) -> bool {
+        let output = self.focused_output();
+        self.can_arrange_output(&output) && !self.snapped_windows_on(&output).is_empty()
+    }
+
+    /// Restores the snapped windows of the output the user is working on.
+    /// Tiles on other outputs stay in place; auto layout is still turned off
+    /// for the whole workspace.
     pub fn restore_snapped_workspace(&mut self) {
         if !self.can_restore_snapped() {
             return;
         }
+        let output = self.focused_output();
         self.disable_auto_layout();
-        let windows: Vec<_> = self.stack.visible_bottom_to_top()
-            .filter(|window| self.is_snapped(window)).cloned().collect();
+        let windows = self.snapped_windows_on(&output);
         for window in windows {
             self.unsnap_window(&window);
         }

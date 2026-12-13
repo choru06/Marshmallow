@@ -1298,6 +1298,208 @@ fn focus_isolation_batch_of_a_removed_output_restores_on_the_remaining_one() {
     assert_eq!(location(&server, &b), (300, 200).into());
 }
 
+#[test]
+fn a_fullscreen_window_on_another_output_does_not_block_arranging() {
+    use crate::wm::{
+        batch_layout::{assign_zones, BatchLayout},
+        geometry::TileMode,
+    };
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let primary = server.state.output.clone();
+    let extra = extra_output(&server);
+    let [first, second, third, _fourth] = floating_on_two_outputs(&mut server, &mut client);
+    // The fullscreen window on the other output is the topmost window of the
+    // workspace and keeps keyboard focus; the pointer is over the primary output.
+    server.state.activate_window(&third.window);
+    server.state.set_fullscreen(&third.window, true);
+    server.state.activate_window(&third.window);
+    server.pointer_motion((400.0, 400.0).into());
+    assert_eq!(server.state.top_fullscreen_window(), Some(third.window.clone()));
+    assert_eq!(server.state.fullscreen_window_on(&extra), Some(third.window.clone()));
+    assert_eq!(server.state.fullscreen_window_on(&primary), None);
+    let fullscreen = server.state.output_rect(&extra);
+
+    let windows = [&second, &first];
+    let sides = assign_zones(BatchLayout::Columns, server.state.output_usable_area(&primary), &frame_limits(&windows))
+        .expect("zones fit");
+    let tiles = tiles_for(&server, &primary, &windows, sides);
+    assert!(server.state.batch_layout_plan(BatchLayout::Columns).is_some());
+    server.state.arrange_windows(BatchLayout::Columns);
+    assert_tiled(&server, &windows, &tiles);
+    assert!(server.state.can_restore_arranged_windows());
+    server.state.restore_arranged_windows();
+    assert_eq!(location(&server, &first), (100, 100).into());
+    assert_eq!(location(&server, &second), (300, 100).into());
+
+    assert!(server.state.workspace_tile_targets(TileMode::Balanced).is_some());
+    server.state.tile_workspace(TileMode::Balanced);
+    assert_eq!(location(&server, &second), (0, 0).into());
+    assert_eq!(pending_size(&second), Some((400, 600).into()));
+    assert_eq!(location(&server, &first), (400, 0).into());
+    assert_eq!(pending_size(&first), Some((400, 600).into()));
+    assert!(server.state.can_restore_snapped());
+    server.state.restore_snapped_workspace();
+    assert_eq!(location(&server, &first), (100, 100).into());
+    assert_eq!(location(&server, &second), (300, 100).into());
+
+    // The fullscreen window and its focus are left alone.
+    assert_eq!(location(&server, &third), fullscreen.loc);
+    assert_eq!(pending_size(&third), Some(fullscreen.size));
+    assert_eq!(server.state.fullscreen_window_on(&extra), Some(third.window.clone()));
+    assert_eq!(server.state.focused_window().as_ref(), Some(&third.window));
+}
+
+#[test]
+fn a_fullscreen_window_on_the_focused_output_blocks_arranging_and_restoring() {
+    use crate::wm::{
+        batch_layout::{assign_zones, BatchLayout},
+        geometry::TileMode,
+    };
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let extra = extra_output(&server);
+    let [_first, _second, third, fourth] = floating_on_two_outputs(&mut server, &mut client);
+    let windows = [&fourth, &third];
+    let sides = assign_zones(BatchLayout::Columns, server.state.output_usable_area(&extra), &frame_limits(&windows))
+        .expect("zones fit");
+    let tiles = tiles_for(&server, &extra, &windows, sides);
+    server.state.arrange_windows(BatchLayout::Columns);
+    assert_tiled(&server, &windows, &tiles);
+
+    let fifth = server.window(&mut client, 160, 120);
+    place(&mut server, &fifth, 950, 300);
+    server.state.activate_window(&fifth.window);
+    server.state.set_fullscreen(&fifth.window, true);
+    server.state.activate_window(&fifth.window);
+    server.pointer_motion((1000.0, 400.0).into());
+    assert_eq!(server.state.fullscreen_window_on(&extra), Some(fifth.window.clone()));
+
+    assert!(server.state.batch_layout_plan(BatchLayout::Rows).is_none());
+    assert!(server.state.workspace_tile_targets(TileMode::Balanced).is_none());
+    assert!(!server.state.can_restore_arranged_windows());
+    assert!(!server.state.can_restore_snapped());
+    server.state.arrange_windows(BatchLayout::Rows);
+    server.state.tile_workspace(TileMode::Balanced);
+    server.state.restore_arranged_windows();
+    server.state.restore_snapped_workspace();
+    assert_tiled(&server, &windows, &tiles);
+    let fullscreen = server.state.output_rect(&extra);
+    assert_eq!(location(&server, &fifth), fullscreen.loc);
+    assert_eq!(pending_size(&fifth), Some(fullscreen.size));
+
+    // The primary output can still be arranged meanwhile.
+    server.pointer_motion((400.0, 400.0).into());
+    assert!(server.state.batch_layout_plan(BatchLayout::Rows).is_some());
+    assert!(server.state.workspace_tile_targets(TileMode::Balanced).is_some());
+
+    // Leaving fullscreen lets the arrangement be restored again.
+    server.pointer_motion((1000.0, 400.0).into());
+    server.state.set_fullscreen(&fifth.window, false);
+    assert_eq!(server.state.fullscreen_window_on(&extra), None);
+    assert!(server.state.can_restore_arranged_windows());
+    server.state.restore_arranged_windows();
+    assert_eq!(location(&server, &third), (900, 100).into());
+    assert_eq!(location(&server, &fourth), (1100, 200).into());
+}
+
+#[test]
+fn a_fullscreen_window_with_one_output_still_blocks_arranging_and_restoring() {
+    use crate::wm::{batch_layout::BatchLayout, geometry::TileMode};
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let first = server.window(&mut client, 160, 120);
+    let second = server.window(&mut client, 160, 120);
+    place(&mut server, &first, 100, 100);
+    place(&mut server, &second, 300, 100);
+    server.state.activate_window(&second.window);
+    server.state.arrange_windows(BatchLayout::Rows);
+    assert_eq!(location(&server, &second), (0, 0).into());
+    assert_eq!(location(&server, &first), (0, 300).into());
+
+    let third = server.window(&mut client, 160, 120);
+    place(&mut server, &third, 200, 200);
+    server.state.activate_window(&third.window);
+    server.state.set_fullscreen(&third.window, true);
+    server.state.activate_window(&third.window);
+    assert_eq!(server.state.top_fullscreen_window(), Some(third.window.clone()));
+    assert!(server.state.batch_layout_plan(BatchLayout::Rows).is_none());
+    assert!(server.state.workspace_tile_targets(TileMode::Balanced).is_none());
+    assert!(!server.state.can_restore_arranged_windows());
+    assert!(!server.state.can_restore_snapped());
+    server.state.restore_arranged_windows();
+    server.state.restore_snapped_workspace();
+    assert_eq!(location(&server, &second), (0, 0).into());
+    assert_eq!(location(&server, &first), (0, 300).into());
+}
+
+#[test]
+fn restoring_on_one_output_leaves_the_other_outputs_arrangement_in_place() {
+    use crate::wm::{
+        batch_layout::{assign_zones, BatchLayout},
+        geometry::{tile_plan, TileMode},
+    };
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let primary = server.state.output.clone();
+    let extra = extra_output(&server);
+    let [first, second, third, fourth] = floating_on_two_outputs(&mut server, &mut client);
+    let extra_windows = [&fourth, &third];
+    let primary_windows = [&second, &first];
+
+    // Batch layouts on both outputs; restoring one keeps the other.
+    let sides = assign_zones(BatchLayout::Columns, server.state.output_usable_area(&extra), &frame_limits(&extra_windows))
+        .expect("zones fit");
+    let extra_tiles = tiles_for(&server, &extra, &extra_windows, sides);
+    server.state.arrange_windows(BatchLayout::Columns);
+    server.pointer_motion((400.0, 400.0).into());
+    let sides = assign_zones(BatchLayout::Rows, server.state.output_usable_area(&primary), &frame_limits(&primary_windows))
+        .expect("zones fit");
+    let primary_tiles = tiles_for(&server, &primary, &primary_windows, sides);
+    server.state.arrange_windows(BatchLayout::Rows);
+    assert_tiled(&server, &primary_windows, &primary_tiles);
+    assert_tiled(&server, &extra_windows, &extra_tiles);
+
+    assert!(server.state.can_restore_arranged_windows());
+    server.state.restore_arranged_windows();
+    assert_eq!(location(&server, &first), (100, 100).into());
+    assert_eq!(location(&server, &second), (300, 100).into());
+    assert_tiled(&server, &extra_windows, &extra_tiles);
+    assert!(server.state.is_snapped(&third.window));
+    assert!(server.state.is_snapped(&fourth.window));
+    // Nothing is left to restore on this output.
+    assert!(!server.state.can_restore_arranged_windows());
+    server.pointer_motion((1000.0, 400.0).into());
+    assert!(server.state.can_restore_arranged_windows());
+    server.state.restore_arranged_windows();
+    assert_eq!(location(&server, &third), (900, 100).into());
+    assert_eq!(location(&server, &fourth), (1100, 200).into());
+
+    // Tiling both outputs; restoring snapped windows on one keeps the other.
+    let sides = tile_plan(server.state.output_usable_area(&extra), &frame_limits(&extra_windows), TileMode::Balanced)
+        .expect("tiles fit");
+    let extra_tiles = tiles_for(&server, &extra, &extra_windows, sides);
+    server.state.tile_workspace(TileMode::Balanced);
+    server.pointer_motion((400.0, 400.0).into());
+    server.state.tile_workspace(TileMode::Balanced);
+    assert_eq!(location(&server, &second), (0, 0).into());
+    assert_eq!(location(&server, &first), (400, 0).into());
+    assert_tiled(&server, &extra_windows, &extra_tiles);
+
+    assert!(server.state.can_restore_snapped());
+    server.state.restore_snapped_workspace();
+    assert_eq!(location(&server, &first), (100, 100).into());
+    assert_eq!(location(&server, &second), (300, 100).into());
+    assert_tiled(&server, &extra_windows, &extra_tiles);
+    assert_eq!(server.state.snap_output_of(&third.window), extra);
+    assert!(!server.state.can_restore_snapped());
+    server.pointer_motion((1000.0, 400.0).into());
+    assert!(server.state.can_restore_snapped());
+    server.state.restore_snapped_workspace();
+    assert_eq!(location(&server, &third), (900, 100).into());
+    assert_eq!(location(&server, &fourth), (1100, 200).into());
+}
+
 mod layer_output {
     use smithay::{
         desktop::{layer_map_for_output, WindowSurfaceType},
