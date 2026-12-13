@@ -142,12 +142,25 @@ jobs:
           sudo chmod a+r "/boot/vmlinuz-$(uname -r)"
           sudo modprobe vgem
           sudo chmod a+rw /dev/dri/renderD*
-      - name: Build the native-session test binary
+      - name: Build the native-session test binaries
+        id: native-build
         run: >-
           cargo test --locked --features native-session --manifest-path compositor/Cargo.toml
-          --test multi_output --no-run --message-format=json
-          | jq -r 'select(.reason == "compiler-artifact" and .target.name == "multi_output" and .executable != null) | .executable'
-          > "$RUNNER_TEMP/native-test-binary"
+          --test multi_output --test native_two_screens --no-run --message-format=json
+          | jq -r 'select(.reason == "compiler-artifact" and .executable != null)
+          | select(.target.name == "multi_output" or .target.name == "native_two_screens")
+          | "\(.target.name) \(.executable)"'
+          > "$RUNNER_TEMP/native-test-binaries"
       - name: Verify start-up over an active CRTC, VT round trips, lock across VT switches and unplug/replug
         timeout-minutes: 15
-        run: bash compositor/tests/native-session-vm.sh host "$(cat "$RUNNER_TEMP/native-test-binary")" "$RUNNER_TEMP/native-session-vm"
+        run: >-
+          bash compositor/tests/native-session-vm.sh host
+          "$(awk '$1 == "multi_output" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/native-session-vm"
+      # A second guest with two heads on one virtio-gpu device; see
+      # compositor/NATIVE-TWO-SCREENS-VM.ko.md.
+      - name: Verify two screens, window moves, primary handover, mode restore and one-time autostart
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: >-
+          bash compositor/tests/native-two-screens-vm.sh host
+          "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/native-two-screens-vm"
