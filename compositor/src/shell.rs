@@ -1454,9 +1454,30 @@ impl State {
         if !self.stack.auto_layout_enabled() || !self.can_arrange_workspace() {
             return None;
         }
-        let target = self.stack.layout_neighbor(&self.focused_window()?, next)?;
+        let focused = self.focused_window()?;
+        let target = if self.stack.viewport_enabled() {
+            self.stack.layout_neighbor(&focused, next)?
+        } else {
+            // Each output tiles on its own, so ordered focus steps only among
+            // the tiles of the focused window's output and stops at its ends,
+            // as it does with one output.
+            let (_, windows) = self.auto_tiles_on_output_of(&focused)?;
+            let index = windows.iter().position(|window| *window == focused)?;
+            let target = if next { index.checked_add(1)? } else { index.checked_sub(1)? };
+            windows.get(target)?.clone()
+        };
         self.space.element_location(&target)?;
         Some(target)
+    }
+
+    /// The output whose auto-tiling `window` joins, and the layout
+    /// candidates of that output in layout order.
+    fn auto_tiles_on_output_of(&self, window: &Window) -> Option<(smithay::output::Output, Vec<Window>)> {
+        let output = self.auto_tile_output_of(window);
+        let windows: Vec<_> = self.stack.layout_candidates()?.into_iter()
+            .filter(|candidate| self.auto_tile_output_of(candidate) == output)
+            .collect();
+        Some((output, windows))
     }
 
     /// Select the same column on the neighboring *actual* page. Never
@@ -1692,10 +1713,7 @@ impl State {
         }
         let focused = self.focused_window()?;
         // Each output tiles on its own, so a swap stays on the focused tile's output.
-        let output = self.auto_tile_output_of(&focused);
-        let windows: Vec<_> = self.stack.layout_candidates()?.into_iter()
-            .filter(|window| self.auto_tile_output_of(window) == output)
-            .collect();
+        let (output, windows) = self.auto_tiles_on_output_of(&focused)?;
         let source = windows.iter().position(|window| window == &focused)?;
         if windows.iter().any(|window| window.toplevel().is_none()
             || self.space.element_location(window).is_none()

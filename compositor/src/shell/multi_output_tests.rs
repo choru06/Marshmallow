@@ -610,6 +610,135 @@ fn auto_tiles_follow_their_output_out_of_the_layout_and_back() {
     assert_eq!(pending_size(&third), Some(usable.size));
 }
 
+/// Four 160x120 windows auto-tiled two to an output. Their layout order
+/// alternates between the outputs (primary, other, primary, other), so the
+/// workspace's layout order runs across both outputs. Returned in layout
+/// order.
+fn interleaved_auto_tiles(server: &mut TestServer, client: &mut crate::test_support::TestClient)
+    -> (TestWindow, TestWindow, TestWindow, TestWindow)
+{
+    let first = server.window(client, 160, 120);
+    let other_first = server.window(client, 160, 120);
+    let second = server.window(client, 160, 120);
+    let other_second = server.window(client, 160, 120);
+    place(server, &first, 100, 100);
+    place(server, &other_first, 900, 100);
+    place(server, &second, 300, 100);
+    place(server, &other_second, 1100, 100);
+    server.state.toggle_auto_layout();
+    server.state.refresh_auto_layout();
+    (first, other_first, second, other_second)
+}
+
+#[test]
+fn tile_focus_with_one_output_stops_at_the_ends() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let first = server.window(&mut client, 160, 120);
+    let second = server.window(&mut client, 160, 120);
+    server.state.toggle_auto_layout();
+    server.state.refresh_auto_layout();
+
+    server.state.activate_window(&first.window);
+    assert_eq!(server.state.ordered_tile_focus_target(false), None);
+    assert_eq!(server.state.ordered_tile_focus_target(true), Some(second.window.clone()));
+    server.state.activate_window(&second.window);
+    assert_eq!(server.state.ordered_tile_focus_target(true), None);
+    assert_eq!(server.state.ordered_tile_focus_target(false), Some(first.window.clone()));
+}
+
+#[test]
+fn next_tile_focus_stays_on_the_focused_output() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let primary = server.state.output.clone();
+    let extra = extra_output(&server);
+    let (first, other_first, second, other_second) = interleaved_auto_tiles(&mut server, &mut client);
+    assert_eq!(server.state.snap_output_of(&first.window), primary);
+    assert_eq!(server.state.snap_output_of(&second.window), primary);
+    assert_eq!(server.state.snap_output_of(&other_first.window), extra);
+    assert_eq!(server.state.snap_output_of(&other_second.window), extra);
+    assert_eq!(server.state.stack.layout_candidates(), Some(vec![
+        first.window.clone(), other_first.window.clone(), second.window.clone(), other_second.window.clone(),
+    ]));
+
+    // The next tile of the second output is on the second output, not the
+    // primary output's tile between them in the layout order.
+    server.state.activate_window(&other_first.window);
+    assert_eq!(server.state.ordered_tile_focus_target(true), Some(other_second.window.clone()));
+    server.state.run_action(Action::FocusTile { next: true });
+    assert_eq!(server.state.focused_window().as_ref(), Some(&other_second.window));
+    server.state.activate_window(&other_second.window);
+    assert_eq!(server.state.ordered_tile_focus_target(false), Some(other_first.window.clone()));
+
+    // The primary output steps among its own tiles the same way.
+    server.state.activate_window(&first.window);
+    assert_eq!(server.state.ordered_tile_focus_target(true), Some(second.window.clone()));
+    server.state.activate_window(&second.window);
+    assert_eq!(server.state.ordered_tile_focus_target(false), Some(first.window.clone()));
+}
+
+#[test]
+fn tile_focus_stops_at_the_ends_of_its_output() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let (first, other_first, second, other_second) = interleaved_auto_tiles(&mut server, &mut client);
+
+    // Ordered focus stops at the ends as it does with one output; it never
+    // carries on into the other output's tiles.
+    server.state.activate_window(&other_first.window);
+    assert_eq!(server.state.ordered_tile_focus_target(false), None);
+    server.state.activate_window(&other_second.window);
+    assert_eq!(server.state.ordered_tile_focus_target(true), None);
+    server.state.activate_window(&first.window);
+    assert_eq!(server.state.ordered_tile_focus_target(false), None);
+    server.state.activate_window(&second.window);
+    assert_eq!(server.state.ordered_tile_focus_target(true), None);
+    server.state.run_action(Action::FocusTile { next: true });
+    assert_eq!(server.state.focused_window().as_ref(), Some(&second.window));
+}
+
+#[test]
+fn swapping_tiles_only_swaps_within_an_output() {
+    use crate::wm::focus::FocusDirection;
+    let mut server = two_outputs();
+    server.state.config.window_animation_ms = 0;
+    let mut client = server.connect();
+    let (first, other_first, second, other_second) = interleaved_auto_tiles(&mut server, &mut client);
+    let first_rect = (location(&server, &first), pending_size(&first));
+    let second_rect = (location(&server, &second), pending_size(&second));
+    let other_first_rect = (location(&server, &other_first), pending_size(&other_first));
+    let other_second_rect = (location(&server, &other_second), pending_size(&other_second));
+
+    // The primary output's right-hand tile has no neighbor to its right, even
+    // though the other output is there.
+    server.state.activate_window(&second.window);
+    assert!(!server.state.can_swap_tile(FocusDirection::Right));
+    // The other output's left-hand tile does not swap with the primary output.
+    server.state.activate_window(&other_first.window);
+    assert!(!server.state.can_swap_tile(FocusDirection::Left));
+
+    // Swapping on the other output exchanges only its own two tiles.
+    assert!(server.state.can_swap_tile(FocusDirection::Right));
+    server.state.swap_tile(FocusDirection::Right);
+    assert_eq!(server.state.stack.layout_candidates(), Some(vec![
+        first.window.clone(), other_second.window.clone(), second.window.clone(), other_first.window.clone(),
+    ]));
+    assert_eq!((location(&server, &other_first), pending_size(&other_first)), other_second_rect);
+    assert_eq!((location(&server, &other_second), pending_size(&other_second)), other_first_rect);
+    assert_eq!((location(&server, &first), pending_size(&first)), first_rect);
+    assert_eq!((location(&server, &second), pending_size(&second)), second_rect);
+    assert_eq!(server.state.focused_window().as_ref(), Some(&other_first.window));
+
+    // A later pass keeps the swapped tiles on their output.
+    server.state.request_auto_layout();
+    server.state.refresh_auto_layout();
+    assert_eq!((location(&server, &other_first), pending_size(&other_first)), other_second_rect);
+    assert_eq!((location(&server, &other_second), pending_size(&other_second)), other_first_rect);
+    assert_eq!((location(&server, &first), pending_size(&first)), first_rect);
+    assert_eq!((location(&server, &second), pending_size(&second)), second_rect);
+}
+
 mod layer_output {
     use smithay::{
         desktop::{layer_map_for_output, WindowSurfaceType},
