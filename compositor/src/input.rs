@@ -713,8 +713,14 @@ impl State {
             self.drain_physical_touch();
             return None;
         }
-        // Winit has already placed host samples in logical coordinates.
-        let location = host.unwrap_or_else(|| mapping.location::<B, _>(event));
+        // A tap hits what the magnifier shows under the finger. The pointer
+        // stays the focal point; touch never moves the magnified view.
+        let location = match host {
+            // Winit has already placed host samples on the layout primary
+            // (its one output), as seen in the possibly magnified window.
+            Some(screen) => self.screen_to_scene(&self.layout_primary(), screen),
+            None => self.screen_to_scene(mapping.output(), mapping.location::<B, _>(event)),
+        };
         if fresh { self.direct_input.touch_mappings.insert(device.to_owned(), mapping); }
         Some(location)
     }

@@ -1306,6 +1306,105 @@ fn output_change_on_unrelated_display_preserves_touch_until_release() {
     assert!(!client.data.touch_events.iter().any(|e| matches!(e, wl_touch::Event::Cancel)));
 }
 
+/// A window filled with one colour at a fixed layout position. The buffer is
+/// returned so it outlives the test's captures.
+fn solid_window(server: &mut TestServer, client: &mut TestClient, at: (i32, i32), size: (i32, i32), argb: u32)
+    -> (crate::test_support::TestWindow, WlBuffer) {
+    let window = server.window(client, size.0, size.1);
+    let buffer = server.buffer_color(client, size.0, size.1, argb);
+    window.surface.attach(Some(&buffer), 0, 0);
+    window.surface.damage_buffer(0, 0, size.0, size.1);
+    window.surface.commit();
+    server.roundtrip(client);
+    server.state.space.map_element(window.window.clone(), at, false);
+    (window, buffer)
+}
+
+fn touch_down_at(client: &TestClient, surface: &WlSurface) -> Option<(f64, f64)> {
+    client.data.touch_events.iter().find_map(|event| match event {
+        wl_touch::Event::Down { surface: target, x, y, .. } if target == surface => Some((*x, *y)),
+        _ => None,
+    })
+}
+
+#[test]
+fn touch_on_a_zoomed_output_hits_the_window_drawn_under_the_finger() {
+    let mut server = TestServer::new();
+    server.state.config.window_animation_ms = 0;
+    let mut app = server.connect();
+    // At 100% screen (100, 100) shows the blue decoy. At 200% around the
+    // pointer (400, 300) it shows scene (250, 200), inside the green target.
+    let (decoy, _decoy_buffer) = solid_window(&mut server, &mut app, (20, 20), (160, 120), 0xff00_00ff);
+    let (target, _target_buffer) = solid_window(&mut server, &mut app, (220, 170), (120, 80), 0xff00_ff00);
+    server.pointer_motion((400.0, 300.0).into());
+    let pixel = |pixels: &[u8], x: usize, y: usize| {
+        let i = (y * 800 + x) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+    };
+    let (blue, green) = ([0, 0, 255, 255], [0, 255, 0, 255]);
+
+    assert_eq!(pixel(&server.screenshot_pixels(), 100, 100), blue);
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 100.0, 100.0, 1) });
+    frame(&mut server);
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 2) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert_eq!(touch_down_at(&app, &decoy.surface), Some((80.0, 80.0)), "100% input is unchanged");
+    app.data.touch_events.clear();
+
+    server.state.zoom_factor = 2.0;
+    assert_eq!(pixel(&server.screenshot_pixels(), 100, 100), green, "the target is drawn under the finger");
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 100.0, 100.0, 3) });
+    frame(&mut server);
+    // Motion uses the same inverse: screen (140, 120) shows scene (270, 210).
+    send(&mut server, InputEvent::TouchMotion { event: sample(0, 140.0, 120.0, 4) });
+    frame(&mut server);
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 5) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert_eq!(touch_down_at(&app, &target.surface), Some((30.0, 30.0)), "the tap hits the magnified target");
+    assert!(touch_down_at(&app, &decoy.surface).is_none(), "nothing reaches the window drawn there at 100%");
+    assert!(app.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Motion { x, y, .. } if (*x, *y) == (50.0, 40.0))));
+    // Touch maps coordinates only; the pointer remains the focal point.
+    let (_, focus) = server.state.zoom_scene_on(&server.state.output).expect("still zoomed");
+    assert_eq!((focus.x, focus.y), (400.0, 300.0));
+}
+
+#[test]
+fn touch_follows_the_zoom_to_the_output_under_the_pointer_and_nowhere_else() {
+    let mut server = TestServer::new();
+    let output = second_output(&mut server);
+    map_touch_to(&mut server, &output.name());
+    let mut app = server.connect();
+    let target = server.window(&mut app, 300, 200);
+    server.state.space.map_element(target.window.clone(), (900, 100), true);
+    server.state.zoom_factor = 2.0;
+    // The pointer magnifies the primary output: the touch panel's output is
+    // drawn at 100%, so output-local (110, 160) is global (910, 160).
+    server.pointer_motion((400.0, 300.0).into());
+    assert!(server.state.zoom_scene_on(&output).is_none());
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 137.5, 200.0, 1) });
+    frame(&mut server);
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 2) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert_eq!(touch_down_at(&app, &target.surface), Some((10.0, 60.0)), "an unzoomed output maps as before");
+    app.data.touch_events.clear();
+
+    // With the pointer at output-local (300, 350) the same spot shows scene
+    // (300 + (110 - 300) / 2, 350 + (160 - 350) / 2) = (205, 255), i.e.
+    // global (1005, 255): surface-local (105, 155).
+    server.pointer_motion((1100.0, 350.0).into());
+    assert!(server.state.zoom_scene_on(&output).is_some());
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 137.5, 200.0, 3) });
+    frame(&mut server);
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 4) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert_eq!(touch_down_at(&app, &target.surface), Some((105.0, 155.0)), "the zoomed output maps through the zoom");
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct TouchDevice(&'static str);
 
