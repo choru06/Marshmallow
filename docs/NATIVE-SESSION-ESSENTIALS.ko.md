@@ -156,8 +156,8 @@
 | 번호 | 우선 | 사용자 기능 | 상태와 근거 | 완료 기준 |
 | --- | --- | --- | --- | --- |
 | 62 | P0 | 관리자 인증 | 조건부 · [Polkit 에이전트](../companion-shell/standalone/PolkitAgentHost.qml) 등록과 모듈 필요 | 요청 주체와 작업 표시. 거절·시간 초과·서비스 부재 시 원래 화면으로 복귀 |
-| 63 | P1 | 계정·암호 변경·사용자 전환 | 공백 · [로그인 메뉴](LAPTOP.ko.md)는 세션 선택 담당. 계정 관리 통합은 [OS-04](MODERN-OS-FOUNDATION.ko.md) 계획 | 호스트 인증·계정 서비스에 위임하고 마지막 관리자와 다른 사용자의 실행 중 세션 보호 |
-| 64 | P1 | 자격 증명 보관 | 부분 · [원격 접속](../companion-shell/remote.py)에 secret-tool 연동. 전체 키 저장소 준비 상태 미확인 | 서비스 없음과 잠김을 구분. 동의한 항목만 저장하고 삭제·잠금 후 재인증 확인 |
+| 63 | P1 | 계정·암호 변경·사용자 전환 | 부분 · [계정 helper](../companion-shell/standalone/rust/src/accounts.rs)(`accounts`, `account-tools`)가 AccountsService와 logind를 읽기 전용으로 조회해 관리자 여부·잠김·마지막 관리자·사용자별 실행 중 세션 수를 표시하고, 암호 변경·사용자 관리는 호스트 도구 목록으로만 넘김. 사용자 전환 경로는 [세션 동작](../companion-shell/standalone/rust/src/session_actions.rs)에 없음. 셸 연결은 남음. [OS-04](MODERN-OS-FOUNDATION.ko.md) 계획 | 호스트 인증·계정 서비스에 위임하고 마지막 관리자와 다른 사용자의 실행 중 세션 보호 |
+| 64 | P1 | 자격 증명 보관 | 부분 · [원격 접속](../companion-shell/remote.py)에 secret-tool 연동. [키 저장소 helper](../companion-shell/standalone/rust/src/keyring.rs)(`keyring-status`, `keyring-lock ID --confirm`)가 서비스 없음·잠김·열림을 구분하고 잠근 뒤 다시 읽어 확인. 비밀값은 읽지 않으며 잠금 해제·항목 저장·삭제는 없음. 셸 연결은 남음 | 서비스 없음과 잠김을 구분. 동의한 항목만 저장하고 삭제·잠금 후 재인증 확인 |
 | 65 | P0 | 앱 권한·사용 중 표시 | 부분 · [오디오 입력 관찰](../companion-shell/AudioPrivacyLogic.js)과 [포털 진단](../companion-shell/standalone/rust/src/session_diagnostics.rs) 존재 | 마이크·카메라·공유 사용과 확인 불가를 구분. 식별 가능한 앱과 철회 가능한 권한만 정확히 표시 |
 | 66 | P0 | 캡처 접근과 잠금 경계 | 부분 · [클라이언트 구분](../compositor/src/state.rs)과 [잠금 처리](../compositor/src/handlers/lock.rs) 구현. 포털과 직접 요청의 정책은 별도 | 잠금·출력 변경 시 대기 중 캡처를 취소하고 보호된 프레임과 이전 화면이 새로 노출되지 않음 |
 | 67 | P0 | 브라우저·회의 화면 공유 | 조건부 · [wlr 포털 설정](../companion-shell/standalone/install_compositor.py)과 [screencopy](../compositor/src/handlers/screencopy.rs) 구현. 실제 앱의 창 선택 지원 미확인 | 제공 가능한 대상만 나열. 공유 승인·거부·중지·잠금 후 수신 측 영상과 표시 상태 확인 |

@@ -324,6 +324,17 @@ Wi-Fi가 연결되어도 NetworkManager의 기존 호스트 전체 연결성 관
 
 독립 세션의 제어 센터 → 저장된 Wi-Fi에서 현재 연결된 네트워크의 **연결 해제**를 누르면 선택한 연결만 해제합니다. Wi-Fi 스위치나 저장된 프로필(암호 포함)은 변경하지 않습니다. 다른 저장 네트워크로 연결하거나 같은 항목을 눌러 다시 연결할 수 있습니다. NetworkManager가 다른 연결을 자동으로 선택할 수 있습니다. 활성 프로필을 정확히 구분할 수 없으면 버튼을 표시하지 않으며, 요청 전후 프로필 UUID와 현재 활성 연결 경로를 확인합니다. 같은 프로필이 새로 연결된 경우 이전 요청을 거절하며, 해제 후 다시 연결되어 있다면 완료로 표시하지 않습니다. 활성 경로는 NetworkManager 실행 중에만 유효하므로 서비스 재시작과 실기기 경합은 별도 검증 대상입니다. 실행 중인 기기 작업 뒤에 연결 해제를 예약하거나 실패 시 자동 재시도하지 않습니다.
 
+### 계정 목록과 키 저장소 상태 helper
+
+Rust 데몬의 `--helper`에 계정·키 저장소 관측 동사를 추가했습니다. 모두 `{"ok":true,"value":{...}}` 또는 `{"ok":false,"error":코드,"message":...}` 한 줄을 출력합니다. 셸 연결은 남아 있습니다.
+
+- `accounts`: system bus의 AccountsService(`org.freedesktop.Accounts`)에서 일반 사용자의 `uid`, 이름(`name`), 실명(`realName`), 아이콘 경로(`icon`, 실제 파일일 때만), 관리자 여부(`admin`), 잠김(`locked`), 현재 사용자 여부(`current`), `lastAdmin`을 읽습니다. 관리자가 한 명이거나 잠기지 않은 관리자가 한 명뿐이면 그 관리자를 `lastAdmin`으로 표시합니다. logind에서 사용자별로 닫히는 중이 아닌 사용자 세션 수(`sessions`)를 붙이며, logind를 읽지 못하면 0이 아닌 `null`과 `sessionsKnown: false`를 돌려줍니다. `currentUser`, `adminCount`도 함께 줍니다. 시스템 계정은 제외합니다. 서비스가 실행 중이 아니면 시작시키지 않고 `accounts-unavailable`(값의 `activatable`은 요청 시 시작 가능 여부)를, 형식이 어긋나거나 이름·uid가 중복되면 `accounts-unconfirmed`를 돌려줍니다.
+- `account-tools`: 암호 변경·사용자 관리를 맡길 호스트 도구(`gnome-control-center user-accounts`, `systemsettings kcm_users`, `kcmshell6 kcm_users`, `lxqt-admin-user`, 터미널용 `passwd`)의 설치 여부와 고정 실행 인자, 맡는 작업(`password`, `users`)만 알려 줍니다. 아무것도 실행하지 않습니다.
+- `keyring-status`: session bus의 Secret Service(`org.freedesktop.secrets`)가 없으면 `state: "absent"`(시작시키지 않음, `activatable` 포함), 있으면 컬렉션별 ID·표시 이름·`locked`와 `default` 별칭을 읽어 기본 컬렉션 기준 `locked`, `unlocked`, `no-default`를 돌려줍니다. 항목·속성·비밀값은 나열하거나 읽지 않습니다.
+- `keyring-lock ID --confirm`: 표시된 컬렉션 하나만 잠그고 같은 서비스 소유자에서 다시 읽어 잠김을 확인합니다. 서비스가 확인 창을 요구하면 그 창을 닫고 `keyring-lock-prompt`로 거절하며, 결과를 확인하지 못하면 `keyring-lock-unconfirmed`, 여전히 열려 있으면 `keyring-lock-failed`입니다. `--confirm`이 없으면 요청으로 받지 않습니다. 잠금 해제는 만들지 않으며 서비스 자체의 암호 창에 맡깁니다.
+
+이 helper는 암호를 받거나 바꾸지 않고, 사용자를 만들거나 지우거나 관리자 권한을 바꾸지 않습니다. 인증은 호스트 도구와 AccountsService·polkit, 키 저장소 서비스가 직접 묻습니다. 사용자 전환은 현재 [세션 동작](../companion-shell/standalone/rust/src/session_actions.rs)에 없어 추가하지 않았습니다. 파싱과 판정은 단위 테스트로 검사했으며, 실제 AccountsService·logind·gnome-keyring·KeePassXC와 GNOME 46 이후 설정 패널 이름은 실기기에서 확인하지 않았습니다.
+
 ### 네이티브 작업 관리자 배포
 
 독립 설치 번들은 네이티브 앱 코드·QML·디자인 토큰을 포함합니다. 배포판 시스템 Python(/usr/bin/python3)의 PySide6 Qt Quick/Controls2 런타임은 별도 준비해야 합니다. `python3 touch_session.py install --standalone --task-manager --apply`로 관리 런처를 선택적으로 설치하고, 기존 update/remove/recover로 관리합니다. 기존 독립 설치는 update 후 해당 install 옵션을 추가하세요. 수동 등록 및 수정된 런처는 보존되며 Plasma 번들은 변경하지 않습니다. 실행 중인 네이티브 앱은 종료 후 설치 변경을 적용하세요. 자세한 의존성과 제한: [네이티브 앱 README](../apps/native/README.ko.md).

@@ -152,7 +152,9 @@ fn a_shortcut_links_the_first_matching_entry_and_never_overwrites() {
 
 #[test]
 fn only_exact_requests_are_dispatched() {
-    for bad in [&[][..], &["storage", "x"], &["lock"], &["volume", "101"], &["mic", "off"], &["recording", "delete", "/x"], &["time-settings", "zone"], &["file-place"]] {
+    for bad in [&[][..], &["storage", "x"], &["lock"], &["volume", "101"], &["mic", "off"], &["recording", "delete", "/x"], &["time-settings", "zone"], &["file-place"],
+                &["accounts", "x"], &["account-tools", "passwd"], &["keyring-status", "login"], &["keyring-lock", "login"],
+                &["keyring-lock", "login", "--yes"], &["keyring-unlock", "login", "--confirm"]] {
         assert!(dispatch(&bad.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()).is_none(), "{bad:?}");
     }
 }

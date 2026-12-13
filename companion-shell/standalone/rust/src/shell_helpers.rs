@@ -2,7 +2,7 @@
 //! One-shot shell helpers: `--helper VERB ARGS...` prints one JSON reply.
 //! Verbs and replies match bridge.py (and recording_result.py, session_extras.py)
 //! which they replace in the standalone session. See BridgeRequestLogic.js.
-use super::{app_icons, desktop_apps, device_status, favorite_folders, file_preview, recent_files, session_actions, session_diagnostics, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
+use super::{accounts, app_icons, desktop_apps, device_status, favorite_folders, file_preview, keyring, recent_files, session_actions, session_diagnostics, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
 use crate::{auto_lock::boottime, capture::{file_uri, hand_off, resolve, wait_child, which_in, Waited}};
 use serde_json::{json, Value};
 use std::{collections::{BTreeSet, HashMap}, env, fs::{self, File, OpenOptions}, future::Future, io::{self, Read},
@@ -812,6 +812,12 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["time-settings", kind, target, expected] => time_settings(Some((kind, target, expected))),
         ["recording", kind @ ("inspect" | "play"), path] => recording(kind, path),
         ["paste-key", key, issued] => paste(key, issued),
+        // Read-only lists; account changes stay with the host tools that `account-tools` names.
+        ["accounts"] => accounts::accounts(),
+        ["account-tools"] => Ok(accounts::account_tools()),
+        ["keyring-status"] => keyring::keyring_status(),
+        // Lock only, never unlock: unlocking stays with the service's own prompt.
+        ["keyring-lock", id, "--confirm"] => keyring::keyring_lock(id),
         _ => return None,
     })
 }
