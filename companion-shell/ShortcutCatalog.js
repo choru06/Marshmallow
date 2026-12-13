@@ -99,9 +99,14 @@ function spokenChord(chord) {
     return chord.map(function (key) { return spokenKeys[key] || key; }).join(" + ");
 }
 
-// "앱 보관함 열기, Super 또는 Super + A 키"
+// "앱 보관함 열기, Super 또는 Super + A 키". An entry the session's live keys
+// (ShortcutBinds.js) left without a key, or with a warning, says that too.
 function accessibleName(entry) {
-    return entry.label + ", " + entry.keys.map(spokenChord).join(" 또는 ") + " 키";
+    var name = entry.label;
+    if (entry.keys.length > 0) name += ", " + entry.keys.map(spokenChord).join(" 또는 ") + " 키";
+    var note = entry.spokenNote || entry.note;
+    if (typeof note === "string" && note) name += (entry.keys.length > 0 ? ". " : ", ") + note;
+    return name;
 }
 
 // The entries this session actually has. context: {standalone, profileShortcuts}.
@@ -178,6 +183,9 @@ function filterGroups(visible, text) {
     for (const group of visible) {
         const entries = group.entries.filter(entry => {
             const names = searchNormalized(group.title + " " + entry.label);
+            // An action that has no key now is found by its name only.
+            if (entry.keys.length === 0)
+                return !exactChord && words.every(word => !/^[a-z0-9]$/.test(word) && names.includes(word));
             return entry.keys.some(chord => {
                 const keys = chord.map(canonicalKey);
                 if (exactChord) return chordQuery.length === keys.length

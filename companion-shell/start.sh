@@ -74,6 +74,7 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml HabitProgress.js Shortcut
             AppearanceSettings.qml InteractionPreview.qml MotionSettings.qml MotionPreview.qml MotionGesturePreview.qml MotionStyle.qml MotionTransition.qml ConfirmationMotion.qml DisclosureMotion.qml DisclosureHeaderGeometry.js InlineDetails.qml KineticDriver.qml Launcher.qml Windows.qml TouchButton.qml SemanticKeys.js PointerPull.qml PointerPullLogic.js ShellGlyph.qml GlyphCache.js PressSurface.qml Config.qml \
             MaterialSurface.qml MaterialFinishPolicy.js MaterialDecoration.qml CrystalFinish.js ShadowLighting.js ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js ThemeDraft.js ThemeReadability.qml SettingsSchema.js JsonValueEqual.js \
             SquircleSurface.qml StartupReveal.qml ShortcutCatalog.js ShortcutGuide.qml \
+            ShortcutBinds.js ShortcutLiveKeys.qml \
             ThemeEffectsSettings.qml ThemeRoleSettings.qml \
             AccentPreview.qml AppearanceColors.js CalendarInteraction.js CalendarWidget.qml TasksWidget.qml TasksState.qml TasksLogic.js \
             TimerState.qml DesktopWidgets.qml WidgetBoard.qml WidgetLayout.js WidgetLayoutMap.qml ShortcutsNavigation.js WidgetSettings.qml IslandSettings.qml PresetSettings.qml \
