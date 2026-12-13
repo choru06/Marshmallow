@@ -29,7 +29,7 @@ ColumnLayout {
     // The confirmation is a card-local choice, never a queued command.
     property int confirmId: 0
     property string confirmToken: ""
-    readonly property int pollInterval: 5000
+    property int pollInterval: 5000
     spacing: 8
     Layout.fillWidth: true
 

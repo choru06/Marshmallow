@@ -10,7 +10,7 @@ Item {
     Shell.Config { id: config }
     Component {
         id: cardComponent
-        Shell.PrinterCard { width: 340; theme: config }
+        Shell.PrinterCard { width: 340; theme: config; pollInterval: 600000 }
     }
     readonly property string token: "0a".repeat(32)
     readonly property var listing: ({scheduler: "running", printersTruncated: false, skippedPrinters: 0,
