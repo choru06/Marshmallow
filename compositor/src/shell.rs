@@ -2589,16 +2589,31 @@ impl State {
     /// Preflight every visible window before changing any state. The action
     /// is rejected instead of covering an unrelated fixed or transient window.
     pub(crate) fn batch_layout_plan(&self, layout: BatchLayout) -> Option<Vec<(Window, SnapSide)>> {
+        self.batch_layout_plan_on(layout).map(|(_, plan)| plan)
+    }
+
+    /// A batch layout arranges the windows of the output the user is working
+    /// on, within that output's usable area. Windows on other outputs are
+    /// neither candidates nor moved. The focused window leads when it is on
+    /// that output; otherwise the topmost window there does.
+    fn batch_layout_plan_on(&self, layout: BatchLayout) -> Option<(smithay::output::Output, Vec<(Window, SnapSide)>)> {
         if !self.batch_input_available() {
             return None;
         }
         let focused = self.focused_window()?;
-        let mut windows: Vec<_> = self.stack.visible_bottom_to_top().rev()
-            .take(MAX_BATCH_WINDOWS + 1).cloned().collect();
-        let area = self.usable_area();
-        let index = windows.iter().position(|window| window == &focused)?;
-        let focused = windows.remove(index);
-        windows.insert(0, focused);
+        let output = self.focused_output();
+        let mut windows = self.arrangement_candidates(&output, MAX_BATCH_WINDOWS + 1);
+        let area = self.output_usable_area(&output);
+        match windows.iter().position(|window| window == &focused) {
+            Some(index) => {
+                let focused = windows.remove(index);
+                windows.insert(0, focused);
+            }
+            // A focused window on this output that is not a candidate is
+            // beyond the bound, so the action is rejected as before.
+            None if self.auto_tile_output_of(&focused) == output => return None,
+            None => {}
+        }
 
         for window in &windows {
             let toplevel = window.toplevel()?;
@@ -2613,11 +2628,11 @@ impl State {
         }
         let limits: Vec<_> = windows.iter().map(window_frame_limits).collect();
         let sides = assign_zones(layout, area, &limits)?;
-        Some(windows.into_iter().zip(sides).collect())
+        Some((output, windows.into_iter().zip(sides).collect()))
     }
 
     pub(crate) fn arrange_windows(&mut self, layout: BatchLayout) {
-        let Some(plan) = self.batch_layout_plan(layout) else { return; };
+        let Some((output, plan)) = self.batch_layout_plan_on(layout) else { return; };
         self.clear_snap_assist();
         self.clear_drag_snap();
         self.disable_auto_layout();
@@ -2625,7 +2640,7 @@ impl State {
             // Explicit batch layouts are idempotent and detach group ownership
             // even when a window already occupies its requested zone.
             self.snap_groups.detach(&window);
-            self.apply_snap_placement(&window, side, None, false);
+            self.apply_snap_placement_on(&window, side, None, false, Some(&output));
             with_extra(&window, |extra| extra.batch_arranged = true);
         }
         self.sync_space();
@@ -3167,10 +3182,18 @@ impl State {
     }
 
     pub fn workspace_tile_targets(&self, mode: TileMode) -> Option<Vec<(Window, SnapSide)>> {
+        self.workspace_tile_targets_on(mode).map(|(_, targets)| targets)
+    }
+
+    /// Tiling the workspace lays out the topmost windows of the output the
+    /// user is working on, within that output's usable area. Windows on
+    /// other outputs are neither candidates nor moved.
+    fn workspace_tile_targets_on(&self, mode: TileMode) -> Option<(smithay::output::Output, Vec<(Window, SnapSide)>)> {
         if !self.can_arrange_workspace() {
             return None;
         }
-        let windows: Vec<_> = self.stack.visible_bottom_to_top().rev().take(5).cloned().collect();
+        let output = self.focused_output();
+        let windows = self.arrangement_candidates(&output, 5);
         if windows.iter().any(|window| window.toplevel().map_or(true, |toplevel| toplevel.parent().is_some())
             || self.space.element_geometry(window).is_none()
             || has_state(window, xdg_toplevel::State::Fullscreen))
@@ -3178,17 +3201,17 @@ impl State {
             return None;
         }
         let limits: Vec<_> = windows.iter().map(window_frame_limits).collect();
-        let sides = tile_plan(self.usable_area(), &limits, mode)?;
-        Some(windows.into_iter().zip(sides).collect())
+        let sides = tile_plan(self.output_usable_area(&output), &limits, mode)?;
+        Some((output, windows.into_iter().zip(sides).collect()))
     }
 
     pub fn tile_workspace(&mut self, mode: TileMode) {
-        let Some(targets) = self.workspace_tile_targets(mode) else { return; };
+        let Some((output, targets)) = self.workspace_tile_targets_on(mode) else { return; };
         self.disable_auto_layout();
         let mut changed = false;
         for (window, side) in targets {
             // Repeating the layout must not unsnap windows already in place.
-            changed |= self.apply_snap_placement(&window, side, None, false);
+            changed |= self.apply_snap_placement_on(&window, side, None, false, Some(&output));
         }
         if changed {
             self.sync_space();
@@ -3279,8 +3302,8 @@ impl State {
         self.apply_snap_placement_on(window, side, original, toggle_same, None)
     }
 
-    /// `output` is where a keyboard or drag snap or an auto-tile goes; `None`
-    /// keeps the primary output used by workspace arrangements.
+    /// `output` is where a keyboard or drag snap, an auto-tile or a workspace
+    /// arrangement goes; `None` keeps the primary output.
     fn apply_snap_placement_on(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>,
         toggle_same: bool, output: Option<&smithay::output::Output>) -> bool
     {

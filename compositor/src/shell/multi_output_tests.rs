@@ -992,6 +992,161 @@ fn secondary_output_captures_include_the_drag_snap_preview() {
     shift(&mut server, false);
 }
 
+/// Two 160x120 windows on each output. The last window on the other output
+/// is focused and the pointer is over that output, away from every window.
+fn floating_on_two_outputs(server: &mut TestServer, client: &mut crate::test_support::TestClient)
+    -> [TestWindow; 4]
+{
+    let first = server.window(client, 160, 120);
+    let second = server.window(client, 160, 120);
+    let third = server.window(client, 160, 120);
+    let fourth = server.window(client, 160, 120);
+    place(server, &first, 100, 100);
+    place(server, &second, 300, 100);
+    place(server, &third, 900, 100);
+    place(server, &fourth, 1100, 200);
+    server.state.activate_window(&fourth.window);
+    server.pointer_motion((1000.0, 400.0).into());
+    [first, second, third, fourth]
+}
+
+/// Expected tiles of `windows` on `output` for the given sides, in order.
+fn tiles_for(
+    server: &TestServer,
+    output: &smithay::output::Output,
+    windows: &[&TestWindow],
+    sides: Vec<crate::wm::geometry::SnapSide>,
+) -> Vec<smithay::utils::Rectangle<i32, Logical>> {
+    assert_eq!(windows.len(), sides.len());
+    windows.iter().zip(sides).map(|(window, side)| snap_target(server, window, output, side)).collect()
+}
+
+fn frame_limits(windows: &[&TestWindow]) -> Vec<crate::wm::geometry::SizeLimits> {
+    windows.iter().map(|window| crate::shell::window_frame_limits(&window.window)).collect()
+}
+
+#[test]
+fn arranging_lays_out_only_the_windows_of_the_focused_output() {
+    use crate::wm::batch_layout::{assign_zones, BatchLayout};
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let primary = server.state.output.clone();
+    let extra = extra_output(&server);
+    let [first, second, third, fourth] = floating_on_two_outputs(&mut server, &mut client);
+    let primary_before = [window_rect(&server, &first), window_rect(&server, &second)];
+    let primary_sizes = [pending_size(&first), pending_size(&second)];
+
+    // The focused window leads, then the other window on that output.
+    let windows = [&fourth, &third];
+    let usable = server.state.output_usable_area(&extra);
+    let sides = assign_zones(BatchLayout::Columns, usable, &frame_limits(&windows)).expect("zones fit");
+    let tiles = tiles_for(&server, &extra, &windows, sides);
+    assert!(server.state.batch_layout_plan(BatchLayout::Columns).is_some());
+    server.state.arrange_windows(BatchLayout::Columns);
+    assert_tiled(&server, &windows, &tiles);
+    assert!(tiles.iter().all(|tile| contained(usable, *tile)), "{tiles:?} inside {usable:?}");
+    assert_eq!(server.state.snap_output_of(&third.window), extra);
+    assert_eq!(server.state.snap_output_of(&fourth.window), extra);
+    // The primary output's windows are neither arranged nor moved.
+    assert_eq!([window_rect(&server, &first), window_rect(&server, &second)], primary_before);
+    assert_eq!([pending_size(&first), pending_size(&second)], primary_sizes);
+    assert!(!server.state.is_snapped(&first.window));
+    assert!(!server.state.is_snapped(&second.window));
+    // Layout passes keep the arrangement on its output.
+    server.state.output_layout_changed();
+    assert_tiled(&server, &windows, &tiles);
+
+    server.state.restore_arranged_windows();
+    assert_eq!(location(&server, &third), (900, 100).into());
+    assert_eq!(location(&server, &fourth), (1100, 200).into());
+
+    // With the pointer over the primary output the arrangement lays out
+    // its windows, topmost first, even though focus stays on the other
+    // output; the other output's windows stay where they are.
+    server.pointer_motion((400.0, 400.0).into());
+    assert_eq!(server.state.focused_window().as_ref(), Some(&fourth.window));
+    let windows = [&second, &first];
+    let sides = assign_zones(BatchLayout::Columns, server.state.output_usable_area(&primary), &frame_limits(&windows))
+        .expect("zones fit");
+    let tiles = tiles_for(&server, &primary, &windows, sides);
+    server.state.arrange_windows(BatchLayout::Columns);
+    assert_tiled(&server, &windows, &tiles);
+    assert_eq!(location(&server, &first), (400, 0).into());
+    assert_eq!(location(&server, &second), (0, 0).into());
+    assert_eq!(location(&server, &third), (900, 100).into());
+    assert_eq!(location(&server, &fourth), (1100, 200).into());
+    assert!(!server.state.is_snapped(&third.window));
+    assert!(!server.state.is_snapped(&fourth.window));
+}
+
+#[test]
+fn tiling_the_workspace_tiles_only_the_focused_output() {
+    use crate::wm::geometry::{tile_plan, TileMode};
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let primary = server.state.output.clone();
+    let extra = extra_output(&server);
+    let [first, second, third, fourth] = floating_on_two_outputs(&mut server, &mut client);
+    let primary_before = [window_rect(&server, &first), window_rect(&server, &second)];
+
+    let windows = [&fourth, &third];
+    let usable = server.state.output_usable_area(&extra);
+    let sides = tile_plan(usable, &frame_limits(&windows), TileMode::Balanced).expect("tiles fit");
+    let extra_tiles = tiles_for(&server, &extra, &windows, sides);
+    assert!(server.state.workspace_tile_targets(TileMode::Balanced).is_some());
+    server.state.tile_workspace(TileMode::Balanced);
+    assert_tiled(&server, &windows, &extra_tiles);
+    assert!(extra_tiles.iter().all(|tile| contained(usable, *tile)), "{extra_tiles:?} inside {usable:?}");
+    assert_eq!(server.state.snap_output_of(&fourth.window), extra);
+    assert_eq!([window_rect(&server, &first), window_rect(&server, &second)], primary_before);
+    assert!(!server.state.is_snapped(&first.window));
+    assert!(!server.state.is_snapped(&second.window));
+
+    // Tiling the primary output leaves the other output's tiles in place.
+    server.pointer_motion((400.0, 400.0).into());
+    server.state.activate_window(&second.window);
+    let windows = [&second, &first];
+    let sides = tile_plan(server.state.output_usable_area(&primary), &frame_limits(&windows), TileMode::Balanced)
+        .expect("tiles fit");
+    let primary_tiles = tiles_for(&server, &primary, &windows, sides);
+    server.state.tile_workspace(TileMode::Balanced);
+    assert_tiled(&server, &windows, &primary_tiles);
+    assert_eq!(location(&server, &second), (0, 0).into());
+    assert_eq!(pending_size(&second), Some((400, 600).into()));
+    assert_eq!(server.state.snap_output_of(&second.window), primary);
+    assert_tiled(&server, &[&fourth, &third], &extra_tiles);
+}
+
+#[test]
+fn arrangements_with_one_output_divide_the_primary_output() {
+    use crate::wm::{batch_layout::BatchLayout, geometry::TileMode};
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let primary = server.state.output.clone();
+    let first = server.window(&mut client, 160, 120);
+    let second = server.window(&mut client, 160, 120);
+    place(&mut server, &first, 100, 100);
+    place(&mut server, &second, 300, 100);
+    server.state.activate_window(&second.window);
+
+    server.state.arrange_windows(BatchLayout::Rows);
+    assert_eq!(location(&server, &second), (0, 0).into());
+    assert_eq!(pending_size(&second), Some((800, 300).into()));
+    assert_eq!(location(&server, &first), (0, 300).into());
+    assert_eq!(pending_size(&first), Some((800, 300).into()));
+    assert_eq!(server.state.snap_output_of(&first.window), primary);
+    server.state.restore_arranged_windows();
+    assert_eq!(location(&server, &first), (100, 100).into());
+    assert_eq!(location(&server, &second), (300, 100).into());
+
+    server.state.tile_workspace(TileMode::Balanced);
+    assert_eq!(location(&server, &second), (0, 0).into());
+    assert_eq!(pending_size(&second), Some((400, 600).into()));
+    assert_eq!(location(&server, &first), (400, 0).into());
+    assert_eq!(pending_size(&first), Some((400, 600).into()));
+    assert_eq!(server.state.snap_output_of(&second.window), primary);
+}
+
 mod layer_output {
     use smithay::{
         desktop::{layer_map_for_output, WindowSurfaceType},

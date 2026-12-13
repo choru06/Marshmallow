@@ -212,9 +212,9 @@ impl State {
         self.extra_outputs.iter().map(|extra| self.output_usable_area(&extra.output)).collect()
     }
 
-    /// The output a snapped window tiles on. Workspace arrangements and the
-    /// scrolling layout use the primary output; auto-tiling and a keyboard
-    /// or drag snap keep the output they were made on, or follow the window
+    /// The output a snapped window tiles on. The scrolling layout uses the
+    /// primary output; auto-tiling, workspace arrangements and a keyboard or
+    /// drag snap keep the output they were made on, or follow the window
     /// when that output is gone.
     pub(crate) fn snap_output_of(&self, window: &Window) -> Output {
         match with_extra(window, |extra| extra.snap_output.clone()) {
@@ -224,15 +224,29 @@ impl State {
         }
     }
 
-    /// The output whose auto-tiling a window joins: the output its tile is
-    /// on while it is tiled, else the output the window is on. A tile's
-    /// remembered output does not flip while its client is still resizing.
+    /// The output whose auto-tiling or workspace arrangement a window joins:
+    /// the output its tile is on while it is tiled, else the output the
+    /// window is on. A tile's remembered output does not flip while its
+    /// client is still resizing.
     pub(crate) fn auto_tile_output_of(&self, window: &Window) -> Output {
         if self.is_snapped(window) {
             self.snap_output_of(window)
         } else {
             self.window_output(window)
         }
+    }
+
+    /// Visible windows a workspace arrangement on `output` lays out, topmost
+    /// first, at most `limit`. With one output these are the topmost
+    /// visible windows of the workspace.
+    pub(crate) fn arrangement_candidates(&self, output: &Output, limit: usize) -> Vec<Window> {
+        self.stack
+            .visible_bottom_to_top()
+            .rev()
+            .filter(|window| self.auto_tile_output_of(window) == *output)
+            .take(limit)
+            .cloned()
+            .collect()
     }
 
     /// Area a snap on `output` divides. The scrolling layout is laid out on
