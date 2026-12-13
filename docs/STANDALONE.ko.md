@@ -333,6 +333,16 @@ Wi-Fi가 연결되어도 NetworkManager의 기존 호스트 전체 연결성 관
 
 독립 세션의 제어 센터 → 저장된 Wi-Fi에서 현재 연결된 네트워크의 **연결 해제**를 누르면 선택한 연결만 해제합니다. Wi-Fi 스위치나 저장된 프로필(암호 포함)은 변경하지 않습니다. 다른 저장 네트워크로 연결하거나 같은 항목을 눌러 다시 연결할 수 있습니다. NetworkManager가 다른 연결을 자동으로 선택할 수 있습니다. 활성 프로필을 정확히 구분할 수 없으면 버튼을 표시하지 않으며, 요청 전후 프로필 UUID와 현재 활성 연결 경로를 확인합니다. 같은 프로필이 새로 연결된 경우 이전 요청을 거절하며, 해제 후 다시 연결되어 있다면 완료로 표시하지 않습니다. 활성 경로는 NetworkManager 실행 중에만 유효하므로 서비스 재시작과 실기기 경합은 별도 검증 대상입니다. 실행 중인 기기 작업 뒤에 연결 해제를 예약하거나 실패 시 자동 재시도하지 않습니다.
 
+### VPN 프로필 (데몬)
+
+Rust 데몬의 [`--helper vpn-*`](../companion-shell/standalone/rust/src/vpn.rs)가 NetworkManager의 OpenVPN 등 VPN 플러그인 프로필(`vpn`)과 WireGuard 프로필을 다룹니다. 셸 화면은 아직 연결하지 않았습니다. 응답은 다른 helper와 같이 `{"ok":true,"value":…}` 또는 `{"ok":false,"error":코드,"message":안내,"value":…}`이며 `value`에 `schemaVersion: 1`이 있습니다.
+
+- `vpn-profiles`: UUID, 이름, 종류(`openvpn`·`wireguard` 등), 플러그인 설치 여부(`installed`·`missing`·`unknown`, WireGuard는 `builtin`), 자동 연결, 활성 상태(`activating`·`activated`·`deactivating`·`inactive`), VPN 단계(`need-auth` 등), 연결된 경우 기본 경로 소유 여부(`defaultRoute.ipv4/ipv6`)를 반환합니다. `secretAgent`는 알려진 암호 도우미(nm-applet, GNOME Shell, Plasma kded, nm-tray)가 같은 사용자로 실행 중인지 나타내는 추정값입니다.
+- `vpn-connect UUID` / `vpn-disconnect UUID`: VPN·WireGuard 프로필만 활성화·해제합니다. 활성화는 최대 90초, 해제는 15초 동안 실제 상태를 다시 읽어 확인합니다. 실패 사유는 NetworkManager의 상태 변경 신호에서 읽어 `secrets-required`, `no-secret-agent`, `login-failed`, `plugin-missing`, `service-missing`, `service-failed`, `timeout`, `permission-denied`, `ip-config-failed`, `no-network` 등 고정 코드로 바꿉니다. 시간 초과는 연결 실패가 아니며 NetworkManager가 계속 연결 중일 수 있습니다.
+- `vpn-import openvpn|wireguard 절대경로`: 셸을 거치지 않고 `nmcli connection import`를 고정 인자로 실행합니다. 1 MiB 이하의 일반 파일만 받으며 WireGuard는 `인터페이스이름.conf`(15자 이하)여야 합니다. 가져온 프로필은 자동 연결을 끄고, NetworkManager가 그 사이 연결을 시작했다면 해제한 뒤 `stoppedActivation`으로 알립니다.
+- 암호는 데몬을 거치지 않습니다. 인증이 필요하면 NetworkManager가 등록된 비밀 에이전트에 묻고, 데몬은 GetSecrets를 호출하지 않습니다. 프로필 이름은 사용자 데이터로 응답에만 담고 기록하지 않습니다.
+- 검증: [`vpn_tests.rs`](../companion-shell/standalone/rust/src/vpn_tests.rs)가 프로필 판별, 이름 정리, 플러그인 파일, 상태·실패 사유·D-Bus 오류 매핑, 가져오기 파일 이름과 nmcli 출력 해석을 확인합니다. 실제 NetworkManager·VPN 서버·비밀 에이전트와의 동작은 미검증입니다.
+
 ### 네이티브 작업 관리자 배포
 
 독립 설치 번들은 네이티브 앱 코드·QML·디자인 토큰을 포함합니다. 배포판 시스템 Python(/usr/bin/python3)의 PySide6 Qt Quick/Controls2 런타임은 별도 준비해야 합니다. `python3 touch_session.py install --standalone --task-manager --apply`로 관리 런처를 선택적으로 설치하고, 기존 update/remove/recover로 관리합니다. 기존 독립 설치는 update 후 해당 install 옵션을 추가하세요. 수동 등록 및 수정된 런처는 보존되며 Plasma 번들은 변경하지 않습니다. 실행 중인 네이티브 앱은 종료 후 설치 변경을 적용하세요. 자세한 의존성과 제한: [네이티브 앱 README](../apps/native/README.ko.md).

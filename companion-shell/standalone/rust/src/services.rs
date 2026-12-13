@@ -57,6 +57,8 @@ mod app_icons;
 mod wifi_nearby;
 #[path = "system_updates.rs"]
 mod system_updates;
+#[path = "vpn.rs"]
+mod vpn;
 #[path = "desktop_apps.rs"]
 mod desktop_apps;
 #[path = "session_diagnostics.rs"]
