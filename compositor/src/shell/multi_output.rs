@@ -213,14 +213,25 @@ impl State {
     }
 
     /// The output a snapped window tiles on. Workspace arrangements and the
-    /// scrolling layout use the primary output; a keyboard or drag snap
-    /// keeps the output it was made on, or follows the window when that
-    /// output is gone.
+    /// scrolling layout use the primary output; auto-tiling and a keyboard
+    /// or drag snap keep the output they were made on, or follow the window
+    /// when that output is gone.
     pub(crate) fn snap_output_of(&self, window: &Window) -> Output {
         match with_extra(window, |extra| extra.snap_output.clone()) {
             None => self.layout_primary(),
             Some(output) if self.is_mapped_output(&output) => output,
             Some(_) => self.window_output(window),
+        }
+    }
+
+    /// The output whose auto-tiling a window joins: the output its tile is
+    /// on while it is tiled, else the output the window is on. A tile's
+    /// remembered output does not flip while its client is still resizing.
+    pub(crate) fn auto_tile_output_of(&self, window: &Window) -> Output {
+        if self.is_snapped(window) {
+            self.snap_output_of(window)
+        } else {
+            self.window_output(window)
         }
     }
 
@@ -411,8 +422,12 @@ impl State {
             return;
         }
         let Some(window) = self.focused_window() else { return };
-        // Snapped, maximized and fullscreen windows are laid out against the
-        // primary output; leave them to their own placement logic.
+        if self.is_auto_tile(&window) {
+            self.move_auto_tile_to_output(window, next);
+            return;
+        }
+        // Other snapped, maximized and fullscreen windows keep their own
+        // placement logic.
         if !self.can_move_floating(&window) {
             return;
         }
@@ -442,6 +457,60 @@ impl State {
         if let Some(point) = pointer_inside {
             let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
             self.on_pointer_motion(point + delta.to_f64(), time);
+        } else {
+            self.refresh_workspace_pointer();
+        }
+        // A floating window of an auto-tiled workspace joins the tiling of
+        // the output it moved to.
+        self.request_auto_layout();
+        self.needs_redraw = true;
+    }
+
+    /// A window that auto-tiling placed: tiled on a workspace whose
+    /// automatic layout tiles each output on its own.
+    fn is_auto_tile(&self, window: &Window) -> bool {
+        self.stack.auto_layout_enabled()
+            && !self.stack.viewport_enabled()
+            && self.stack.is_visible(window)
+            && self.is_snapped(window)
+            && !with_extra(window, |extra| extra.rule_floating)
+            && window.toplevel().is_some_and(|toplevel| toplevel.parent().is_none())
+    }
+
+    /// Move an auto-tiled window to the next/previous output. It leaves the
+    /// tiling of its output and joins the tiling of the other one, and both
+    /// outputs are tiled again.
+    fn move_auto_tile_to_output(&mut self, window: Window, next: bool) {
+        if !self.can_arrange_workspace() {
+            return;
+        }
+        let outputs = self.ordered_outputs();
+        let from = self.auto_tile_output_of(&window);
+        let Some(current) = outputs.iter().position(|(output, _)| *output == from) else { return };
+        let len = outputs.len();
+        let target = if next { (current + 1) % len } else { (current + len - 1) % len };
+        let (output, rect) = outputs[target].clone();
+        let pointer_inside = self.space.element_geometry(&window).and_then(|frame| {
+            let frame = visual_frame_rect(frame, window_has_ssd(&window, false));
+            self.seat.get_pointer().map(|pointer| pointer.current_location()).filter(|point| contains(&frame, *point))
+        });
+        // Fill the target output until the next plan gives the window its
+        // place among the tiles there.
+        if !self.apply_snap_placement_on(&window, SnapSide::Fill, None, false, Some(&output)) {
+            return;
+        }
+        // The floating geometry to restore travels with the window.
+        let by = rect.loc - outputs[current].1.loc;
+        with_extra(&window, |extra| extra.placement.shift_original(by));
+        self.sync_space();
+        self.refresh_toplevel_bounds();
+        self.request_auto_layout();
+        self.refresh_auto_layout();
+        let moved = pointer_inside.and_then(|_| self.space.element_geometry(&window));
+        if let Some(frame) = moved {
+            let frame = visual_frame_rect(frame, window_has_ssd(&window, false));
+            let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+            self.on_pointer_motion(center_of(frame).to_f64(), time);
         } else {
             self.refresh_workspace_pointer();
         }

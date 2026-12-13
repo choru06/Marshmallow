@@ -1738,7 +1738,11 @@ impl State {
             return None;
         }
         let focused = self.focused_window()?;
-        let windows = self.stack.layout_candidates()?;
+        // Each output tiles on its own, so a swap stays on the focused tile's output.
+        let output = self.auto_tile_output_of(&focused);
+        let windows: Vec<_> = self.stack.layout_candidates()?.into_iter()
+            .filter(|window| self.auto_tile_output_of(window) == output)
+            .collect();
         let source = windows.iter().position(|window| window == &focused)?;
         if windows.iter().any(|window| window.toplevel().is_none()
             || self.space.element_location(window).is_none()
@@ -1751,7 +1755,7 @@ impl State {
         let sides: Vec<_> = windows.iter()
             .map(|window| with_extra(window, |extra| extra.placement.side()))
             .collect::<Option<Vec<_>>>()?;
-        let target = tile_swap_target(self.usable_area(), &limits, &sides, source, direction)?;
+        let target = tile_swap_target(self.output_usable_area(&output), &limits, &sides, source, direction)?;
         Some((focused, sides[target], windows[target].clone(), sides[source]))
     }
 
@@ -2019,13 +2023,14 @@ impl State {
             return;
         }
         let Some((first, first_side, second, second_side)) = self.tile_swap_targets(direction) else { return; };
+        let output = self.auto_tile_output_of(&first);
         if !self.stack.swap_layout_order(&first, &second) {
             return;
         }
         // No event dispatch occurs between preflight and these two applies.
         // The floating restore memories remain attached to their own clients.
-        self.apply_snap_placement(&first, first_side, None, false);
-        self.apply_snap_placement(&second, second_side, None, false);
+        self.apply_snap_placement_on(&first, first_side, None, false, Some(&output));
+        self.apply_snap_placement_on(&second, second_side, None, false, Some(&output));
         self.sync_space();
         self.refresh_workspace_pointer();
     }
@@ -3020,28 +3025,19 @@ impl State {
         if windows.is_empty() {
             return;
         }
-        if windows.iter().any(|window| window.toplevel().map_or(true, |toplevel| toplevel.parent().is_some())
-            || self.space.element_geometry(window).is_none()
-            || has_state(window, xdg_toplevel::State::Fullscreen)
-            || has_state(window, xdg_toplevel::State::Maximized))
-        {
-            // A fixed window's eventual state change schedules a new attempt.
-            // Viewport parking must never strand other windows in that case.
-            if self.stack.viewport_enabled() { self.disable_auto_layout(); self.refresh_workspace_pointer(); }
+        if !self.stack.viewport_enabled() {
+            self.refresh_auto_tiles(windows, animate, interrupted_swipe || interrupted_settle);
             return;
         }
-        let mut limits: Vec<_> = windows.iter().map(|window| {
-            let limits = window_frame_limits(window);
-            with_extra(window, |extra| extra.auto_layout_limits = Some(limits));
-            limits
-        }).collect();
-        if self.config.appearance.inner_gap > 0 || self.config.appearance.outer_gap > 0 {
-            for limits in &mut limits {
-                limits.min.w = limits.min.w.max(64);
-                limits.min.h = limits.min.h.max(64);
-            }
+        if windows.iter().any(|window| self.holds_auto_layout(window)) {
+            // A fixed window's eventual state change schedules a new attempt.
+            // Viewport parking must never strand other windows in that case.
+            self.disable_auto_layout();
+            self.refresh_workspace_pointer();
+            return;
         }
-        let plan = if self.stack.viewport_enabled() {
+        let limits = self.auto_layout_limits(&windows);
+        let plan = {
             let focus = self.focused_window().and_then(|focused| windows.iter().position(|window| window == &focused)).unwrap_or(0);
             let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
             if self.stack.strip_enabled() {
@@ -3050,8 +3046,6 @@ impl State {
             } else {
                 viewport_weighted_plan(self.usable_area(), &limits, &weights, focus, self.stack.viewport_columns())
             }
-        } else {
-            auto_tile_plan(self.usable_area(), &limits)
         };
         let Some(sides) = plan else {
             if self.stack.viewport_enabled() { self.disable_auto_layout(); self.refresh_workspace_pointer(); }
@@ -3075,6 +3069,80 @@ impl State {
         }
         if changed { self.sync_space(); }
         if changed || interrupted_swipe || interrupted_settle || previous_offset != self.viewport_offset() {
+            self.refresh_workspace_pointer();
+        }
+    }
+
+    /// A window the automatic layout must not move: a dialog, a window that
+    /// is not on screen yet, or a maximized or fullscreen window.
+    fn holds_auto_layout(&self, window: &Window) -> bool {
+        window.toplevel().map_or(true, |toplevel| toplevel.parent().is_some())
+            || self.space.element_geometry(window).is_none()
+            || has_state(window, xdg_toplevel::State::Fullscreen)
+            || has_state(window, xdg_toplevel::State::Maximized)
+    }
+
+    /// Size hints the automatic layout plans with. Remember them so a later
+    /// hint change requests a new plan.
+    fn auto_layout_limits(&self, windows: &[Window]) -> Vec<SizeLimits> {
+        let mut limits: Vec<_> = windows.iter().map(|window| {
+            let limits = window_frame_limits(window);
+            with_extra(window, |extra| extra.auto_layout_limits = Some(limits));
+            limits
+        }).collect();
+        if self.config.appearance.inner_gap > 0 || self.config.appearance.outer_gap > 0 {
+            for limits in &mut limits {
+                limits.min.w = limits.min.w.max(64);
+                limits.min.h = limits.min.h.max(64);
+            }
+        }
+        limits
+    }
+
+    /// Auto-tiling divides each output on its own: windows tile within the
+    /// usable area of the output they belong to. A held window, or a plan
+    /// that does not fit, leaves only its own output as it is.
+    fn refresh_auto_tiles(&mut self, windows: Vec<Window>, animate: bool, interrupted: bool) {
+        let mut groups: Vec<(smithay::output::Output, Vec<Window>)> = Vec::new();
+        for window in windows {
+            let output = self.auto_tile_output_of(&window);
+            match groups.iter().position(|(candidate, _)| *candidate == output) {
+                Some(index) => groups[index].1.push(window),
+                None => groups.push((output, vec![window])),
+            }
+        }
+        let mut placements: Vec<(Window, SnapSide, smithay::output::Output)> = Vec::new();
+        for (output, windows) in groups {
+            // A fixed window's eventual state change schedules a new attempt.
+            if windows.iter().any(|window| self.holds_auto_layout(window)) {
+                continue;
+            }
+            let limits = self.auto_layout_limits(&windows);
+            let Some(sides) = auto_tile_plan(self.output_usable_area(&output), &limits) else {
+                continue;
+            };
+            placements.extend(windows.into_iter().zip(sides).map(|(window, side)| (window, side, output.clone())));
+        }
+        if placements.is_empty() {
+            return;
+        }
+        let previous_offset = self.viewport_offset();
+        let unchanged = placements.iter()
+            .all(|(window, side, _)| with_extra(window, |extra| extra.placement.side()) == Some(*side));
+        if !unchanged || !animate {
+            self.cancel_viewport_slide();
+        }
+        let mut changed = false;
+        for (window, side, output) in placements {
+            changed |= self.apply_snap_placement_on(&window, side, None, false, Some(&output));
+            // Remember the screen itself, not the primary role, so the tile
+            // stays on its screen when the primary role moves elsewhere.
+            if with_extra(&window, |extra| extra.placement.side()) == Some(side) {
+                with_extra(&window, |extra| extra.snap_output = Some(output));
+            }
+        }
+        if changed { self.sync_space(); }
+        if changed || interrupted || previous_offset != self.viewport_offset() {
             self.refresh_workspace_pointer();
         }
     }
@@ -3200,8 +3268,8 @@ impl State {
         self.apply_snap_placement_on(window, side, original, toggle_same, None)
     }
 
-    /// `output` is where a keyboard or drag snap tiles; `None` keeps the
-    /// primary output used by workspace arrangements.
+    /// `output` is where a keyboard or drag snap or an auto-tile goes; `None`
+    /// keeps the primary output used by workspace arrangements.
     fn apply_snap_placement_on(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>,
         toggle_same: bool, output: Option<&smithay::output::Output>) -> bool
     {

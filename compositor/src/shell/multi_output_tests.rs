@@ -693,6 +693,171 @@ fn snap_assist_ends_when_its_output_goes_away() {
     assert!(!server.state.is_snapped(&candidate.window));
 }
 
+/// Expected auto-tiles of `windows` on `output`, in layout order.
+fn auto_tiles(
+    server: &TestServer,
+    output: &smithay::output::Output,
+    windows: &[&TestWindow],
+) -> Vec<smithay::utils::Rectangle<i32, Logical>> {
+    let limits: Vec<_> = windows.iter().map(|window| crate::shell::window_frame_limits(&window.window)).collect();
+    let sides = crate::wm::geometry::auto_tile_plan(server.state.output_usable_area(output), &limits)
+        .expect("tiles fit");
+    windows.iter().zip(sides).map(|(window, side)| snap_target(server, window, output, side)).collect()
+}
+
+fn assert_tiled(server: &TestServer, windows: &[&TestWindow], tiles: &[smithay::utils::Rectangle<i32, Logical>]) {
+    assert_eq!(windows.len(), tiles.len());
+    for (window, tile) in windows.iter().zip(tiles) {
+        assert_eq!(location(server, window), tile.loc);
+        assert_eq!(pending_size(window), Some(tile.size));
+    }
+}
+
+/// Two 160x120 windows on the primary output and one on the other output,
+/// auto-tiled.
+fn auto_tiled_on_two_outputs(server: &mut TestServer, client: &mut crate::test_support::TestClient)
+    -> (TestWindow, TestWindow, TestWindow)
+{
+    let first = server.window(client, 160, 120);
+    let second = server.window(client, 160, 120);
+    let third = server.window(client, 160, 120);
+    place(server, &first, 100, 100);
+    place(server, &second, 300, 100);
+    place(server, &third, 1000, 100);
+    server.state.toggle_auto_layout();
+    server.state.refresh_auto_layout();
+    (first, second, third)
+}
+
+#[test]
+fn auto_tiling_with_one_output_divides_the_primary_output() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let first = server.window(&mut client, 160, 120);
+    let second = server.window(&mut client, 160, 120);
+    server.state.toggle_auto_layout();
+    server.state.refresh_auto_layout();
+    assert_eq!(location(&server, &first), (0, 0).into());
+    assert_eq!(pending_size(&first), Some((400, 600).into()));
+    assert_eq!(location(&server, &second), (400, 0).into());
+    assert_eq!(pending_size(&second), Some((400, 600).into()));
+    let primary = server.state.output.clone();
+    assert_eq!(server.state.snap_output_of(&first.window), primary);
+    assert_eq!(server.state.snap_output_of(&second.window), primary);
+}
+
+#[test]
+fn auto_tiling_divides_each_output_on_its_own() {
+    use crate::wm::focus::FocusDirection;
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let primary = server.state.output.clone();
+    let extra = extra_output(&server);
+    let (first, second, third) = auto_tiled_on_two_outputs(&mut server, &mut client);
+
+    // The primary output tiles exactly as it would alone.
+    assert_eq!(location(&server, &first), (0, 0).into());
+    assert_eq!(pending_size(&first), Some((400, 600).into()));
+    assert_eq!(location(&server, &second), (400, 0).into());
+    assert_eq!(pending_size(&second), Some((400, 600).into()));
+    assert_eq!(server.state.snap_output_of(&first.window), primary);
+    // The window on the other output fills that output's usable area.
+    let usable = server.state.output_usable_area(&extra);
+    assert_eq!(location(&server, &third), usable.loc);
+    assert_eq!(pending_size(&third), Some(usable.size));
+    assert_eq!(server.state.snap_output_of(&third.window), extra);
+    assert_eq!(server.state.window_output(&third.window), extra);
+
+    // A later pass keeps every tile where it is.
+    server.state.output_layout_changed();
+    server.state.refresh_auto_layout();
+    assert_eq!(location(&server, &first), (0, 0).into());
+    assert_eq!(location(&server, &second), (400, 0).into());
+    assert_eq!(location(&server, &third), usable.loc);
+    assert_eq!(pending_size(&third), Some(usable.size));
+
+    // Tile swaps stay among the tiles of one output.
+    server.state.activate_window(&first.window);
+    assert!(server.state.can_swap_tile(FocusDirection::Right));
+    server.state.activate_window(&third.window);
+    assert!(!server.state.can_swap_tile(FocusDirection::Left));
+}
+
+#[test]
+fn moving_an_auto_tile_to_another_output_retiles_both_outputs() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let primary = server.state.output.clone();
+    let extra = extra_output(&server);
+    let (first, second, third) = auto_tiled_on_two_outputs(&mut server, &mut client);
+    server.state.activate_window(&second.window);
+    server.pointer_motion((450.0, 50.0).into());
+
+    server.state.run_action(Action::MoveToOutput { next: true });
+    // The window left on the primary output fills it.
+    assert_tiled(&server, &[&first], &auto_tiles(&server, &primary, &[&first]));
+    assert_eq!(location(&server, &first), (0, 0).into());
+    assert_eq!(pending_size(&first), Some((800, 600).into()));
+    // The moved window joins the other output's tiling in layout order.
+    let tiles = auto_tiles(&server, &extra, &[&second, &third]);
+    assert_tiled(&server, &[&second, &third], &tiles);
+    let usable = server.state.output_usable_area(&extra);
+    assert!(tiles.iter().all(|tile| contained(usable, *tile)), "{tiles:?} inside {usable:?}");
+    assert_eq!(server.state.window_output(&second.window), extra);
+    assert_eq!(server.state.focused_window().as_ref(), Some(&second.window));
+    let pointer = server.state.seat.get_pointer().unwrap().current_location();
+    assert!(pointer.x >= 800.0, "the pointer follows the window: {pointer:?}");
+
+    server.state.run_action(Action::MoveToOutput { next: false });
+    assert_eq!(location(&server, &first), (0, 0).into());
+    assert_eq!(pending_size(&first), Some((400, 600).into()));
+    assert_eq!(location(&server, &second), (400, 0).into());
+    assert_eq!(pending_size(&second), Some((400, 600).into()));
+    assert_eq!(location(&server, &third), usable.loc);
+    assert_eq!(pending_size(&third), Some(usable.size));
+}
+
+#[test]
+fn removing_an_output_retiles_its_auto_tiles_on_the_remaining_output() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let primary = server.state.output.clone();
+    let extra = extra_output(&server);
+    let (first, second, third) = auto_tiled_on_two_outputs(&mut server, &mut client);
+
+    server.state.handle_output_removed(&extra);
+    server.state.refresh_auto_layout();
+    let windows = [&first, &second, &third];
+    assert_tiled(&server, &windows, &auto_tiles(&server, &primary, &windows));
+    assert_eq!(server.state.window_output(&third.window), primary);
+}
+
+#[test]
+fn auto_tiles_follow_their_output_out_of_the_layout_and_back() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let primary = server.state.output.clone();
+    let extra = extra_output(&server);
+    let (first, second, third) = auto_tiled_on_two_outputs(&mut server, &mut client);
+
+    server.state.take_output_out_of_layout(&extra);
+    server.state.output_layout_changed();
+    server.state.refresh_auto_layout();
+    let windows = [&first, &second, &third];
+    assert_tiled(&server, &windows, &auto_tiles(&server, &primary, &windows));
+
+    server.state.return_output_to_layout(&extra);
+    server.state.output_layout_changed();
+    server.state.refresh_auto_layout();
+    assert_eq!(location(&server, &first), (0, 0).into());
+    assert_eq!(pending_size(&first), Some((400, 600).into()));
+    assert_eq!(location(&server, &second), (400, 0).into());
+    assert_eq!(pending_size(&second), Some((400, 600).into()));
+    let usable = server.state.output_usable_area(&extra);
+    assert_eq!(location(&server, &third), usable.loc);
+    assert_eq!(pending_size(&third), Some(usable.size));
+}
+
 mod layer_output {
     use smithay::{
         desktop::{layer_map_for_output, WindowSurfaceType},
