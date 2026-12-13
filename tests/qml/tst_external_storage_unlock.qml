@@ -20,7 +20,8 @@ Item {
         property int textureStrength: 45
     }
 
-    readonly property string secret: "correct horse 비밀 7"
+    // QtTest types ASCII only; Korean is inserted where a test needs it.
+    readonly property string secret: "correct horse 7"
     readonly property string unlockToken: "1".repeat(64)
     readonly property var lockedRow: ({device: "sdc1", label: "보관함", mounted: false, url: "", encrypted: true,
                                        locked: true, unlockToken: unlockToken})
@@ -103,6 +104,7 @@ Item {
         function test_enter_sends_the_line_on_stdin_only_and_clears_the_field() {
             opened();
             type(root.secret);
+            field().insert(field().text.length, " 비밀");
             keyClick(Qt.Key_Return);
             const process = worker();
             compare(field().text, "", "cleared before the helper even starts");
@@ -113,7 +115,7 @@ Item {
             verify(process.stdinEnabled);
             compare(process.writes.length, 0, "nothing is written before the helper runs");
             process.started();
-            compare(process.writes, [root.secret + "\n"]);
+            compare(process.writes, [root.secret + " 비밀\n"]);
             verify(!process.stdinEnabled, "stdin is closed after the one line");
             compare(form.pending, "", "nothing of it is held after the write");
             verify(!part("externalUnlockSubmit").enabled && !part("externalUnlockCancel").enabled, "one request at a time");
@@ -155,6 +157,7 @@ Item {
             answer({ok: false, error: "storage-auth-cancelled", message: "인증을 취소해 작업하지 않았습니다."});
             tryVerify(() => form.error.indexOf("인증을 취소했습니다") === 0);
             verify(form.visible);
+            tryVerify(() => field().activeFocus, 1000, "the field takes focus back for a second, deliberate try");
             type(root.secret);
             keyClick(Qt.Key_Return);
             worker().started();
