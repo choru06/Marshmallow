@@ -316,6 +316,14 @@ Plasma의 `org.marshmallow.lockscreen` 디자인(팔레트 그림, 시계·날�
 
 제어 센터의 기기 정보에서 USB·이동식 파일시스템의 **폴더 열기**는 현재 표시된 장치의 식별 정보와 자동 마운트 경로를 함께 검증합니다. USB를 교체하거나 같은 장치 이름에 다른 파일시스템이 연결된 경우 오래된 요청은 거절되고 다시 확인하도록 안내합니다. 식별 정보를 얻을 수 없는 장치는 파일 관리자에서 직접 열 수 있습니다. 식별 토큰은 로컬 요청에만 사용하며 기존 마운트·해제 토큰을 재사용하지 않습니다. UDisks 재조회와 파일 관리자 전달 사이의 물리적 연결 변경까지 원자적으로 막을 수는 없습니다. 마운트 해제는 단일 파일시스템 해제이며 전체 장치의 안전 제거를 보장하지 않습니다. 장치를 빼기 전 파일 관리자에서 안전하게 제거하세요.
 
+### 기본 앱 범주와 폴더 열기 (데몬 helper)
+
+`marshmallow-daemon --helper`에 다음 동사가 있습니다. 응답은 다른 helper와 같은 `{"ok":true,"value":{...}}` / `{"ok":false,"error":코드,"message":안내}` 형식입니다. 셸 연결(설정 화면, Super+E, `BridgeRequestLogic.js` 경로)은 남아 있습니다.
+
+- `default-apps`: 웹(`x-scheme-handler/http`·`https`), 메일(`mailto`), 폴더(`inode/directory`), PDF, 이미지(JPEG·PNG), 음악(MP3), 동영상(MP4), 텍스트의 현재 기본 앱과 후보를 범주마다 돌려줍니다. 목록은 XDG MIME 연결 명세 순서(`$XDG_CONFIG_HOME`, `$XDG_CONFIG_DIRS`, `$XDG_DATA_HOME/applications`, `$XDG_DATA_DIRS/applications`, 각 폴더의 `데스크톱-mimeapps.list` 먼저)로 읽습니다. 가장 앞선 목록의 설치된 기본 앱을 쓰고, 없으면 추가 연결과 앱의 MimeType에서 제거된 연결을 뺀 첫 앱을 `fallback`으로 표시합니다. 주소 형식은 주소를 받을 수 있는 앱만 인정합니다. 형식별 현재 앱(`byType`)과 목록에 적힌 첫 기본 앱(`configured`)을 함께 주며, 범주 안의 형식끼리 기본 앱이 다르면(예: http와 https) `mismatch`가 참입니다. 후보는 범주의 모든 형식에 연결되고 메뉴에 보이는 앱입니다.
+- `set-default-app 범주 앱ID --confirm`: `--confirm`이 없으면 바꾸지 않습니다. 후보에 있는 앱만 받고, 사용자 `$XDG_CONFIG_HOME/mimeapps.list`의 `[Default Applications]`에서 범주의 모든 형식을 한 번에 바꿉니다. 다른 그룹·주석·줄은 그대로 둡니다. 링크이거나 다른 사용자 소유, 그룹·기타 쓰기 권한이 있는 파일은 거절합니다. 임시 파일에 쓰고 동기화한 뒤 이름을 바꾸며, 읽은 뒤 다른 프로그램이 파일을 바꿨으면 거절합니다. 같은 폴더의 데스크톱 전용 목록이 먼저 결정하면 쓰지 않고 `association-shadowed`로 그 파일을 알립니다. 쓴 뒤 다시 읽어 모든 형식이 새 앱으로 확인될 때만 성공입니다. 기존 단일 형식 `set-default-app 형식 앱 이전앱`(GIO)은 그대로입니다.
+- `open-folder 경로`: 절대 경로나 `~` 경로의 읽을 수 있는 폴더를 실제 경로로 바꾼 뒤 한 번만 요청합니다. 폴더 기본 앱이 있고 `gio`가 있으면 `gio launch`로 그 앱을 쓰고(`route: default`), 기본 앱이 없거나 설치·실행할 수 없으면 현재 데스크톱의 파일 관리자를 앞에 둔 nautilus·dolphin·nemo·thunar·caja·pcmanfm-qt·pcmanfm·io.elementary.files·cosmic-files 중 설치된 첫 프로그램(`file-manager`), 그것도 없으면 등록된 `org.marshmallow.files.desktop` 또는 데몬과 함께 있는 번들의 `python3 -m apps.native files`(`marshmallow`)를 씁니다. 결과의 `default.skipped`가 기본 앱을 건너뛴 이유입니다. 요청이 실패해도 다른 프로그램으로 다시 열지 않습니다. 요청 접수가 앱의 실제 창 표시를 보장하지는 않습니다.
+
 ### 인터넷 연결 문제 안내
 
 Wi-Fi가 연결되어도 NetworkManager의 기존 호스트 전체 연결성 관측값이 로그인 필요(portal), 제한(limited), 인터넷 없음(none)을 나타내면 제어 센터에서 각 상태를 구분합니다. Wi-Fi 타일을 누르면 무선을 끄지 않고 네트워크 목록과 해결 안내를 표시합니다. 목록의 Wi-Fi 끄기로 직접 끌 수 있습니다. 로그인 필요 시 브라우저의 네트워크 로그인 안내를 확인하도록 안내하되 주소를 추측하거나 자동으로 열지 않습니다. 이 값은 개별 Wi-Fi 접속점의 인터넷 연결 검사가 아니며 유선/VPN 등 다른 연결의 영향을 받을 수 있습니다. 값이 없거나 미확인이면 기존 연결 표시를 유지하고 장애를 단정하지 않습니다. 별도 인터넷 검사, 추가 외부 요청, 자동 재연결은 하지 않습니다.

@@ -141,7 +141,7 @@
 | 번호 | 우선 | 사용자 기능 | 상태와 근거 | 완료 기준 |
 | --- | --- | --- | --- | --- |
 | 52 | P0 | 내장 앱 등록·실행 | 부분 · [번들 복사](../touch_session.py)와 [메뉴 등록](../apps/native/launcher.py)은 분리됨. [노트북 설치](../laptop.py)만으로 런처에 자동 등록되지 않음 | 빈 계정의 앱 목록에서 기본 도구를 실행하고 누락된 [앱별 의존성](../apps/native/app_catalog.py)을 안내. 갱신·제거 시 개인 항목 보존 |
-| 53 | P0 | 파일 관리자와 기본 앱 | 부분 · [Super+E](../companion-shell/shell.qml)는 홈 폴더를 기본 처리기에 위임. [GIO 연결](../companion-shell/standalone/rust/src/desktop_apps.rs)은 지정된 형식만 지원 | 기존 파일 관리자가 없어도 폴더 열기 가능. 웹·메일·PDF·미디어 기본 앱 선택과 실제 열기 일치 |
+| 53 | P0 | 파일 관리자와 기본 앱 | 부분 · [데몬 helper](../companion-shell/standalone/rust/src/default_apps.rs)가 mimeapps.list 명세 순서로 웹·메일·폴더·PDF·이미지·음악·동영상·텍스트의 기본 앱과 후보를 읽고(http·https 불일치 표시), 확인 인자가 있을 때만 사용자 목록의 기본 앱 항목을 원자적으로 바꿈. `open-folder`는 기본 앱이 없거나 실행할 수 없으면 설치된 파일 관리자, 다음으로 내장 파일 앱으로 엶. [Super+E](../companion-shell/shell.qml)와 설정 화면의 셸 연결은 남음 | 기존 파일 관리자가 없어도 폴더 열기 가능. 웹·메일·PDF·미디어 기본 앱 선택과 실제 열기 일치 |
 | 54 | P0 | 파일 복사·이동·삭제·복원 | 연결 · 자체 앱에 [복사](../apps/native/files_copy.py), [이동](../apps/native/files_move.py), [휴지통](../apps/native/files_standard_trash.py), [진행 표시](../apps/native/files_progress.py) 구현 | 이름 충돌·취소·용량 부족·외장 디스크 분리 시 원본 보존. 휴지통에서 원위치 복구 |
 | 55 | P1 | 앱 설치·업데이트·제거 | 공백 · [설치된 앱 목록](../companion-shell/launcher-catalog/LauncherCatalog.qml)과 별도로 일반 패키지 관리 경로 필요 | 우선 지원 배포판의 앱 관리자나 Flatpak과 연결. 출처·권한·예상 용량·취소·제거 후 데이터 처리 안내 |
 | 56 | P1 | 응답 없는 앱 종료 | 부분 · [작업 관리자](../apps/native/process_host.py)와 [종료 대상 확인](../apps/native/process_stop.py) 구현. 노트북 설치에서 전용 등록 옵션 생략 | 메뉴·단축키로 열고 CPU·메모리·프로세스 확인. 대상이 바뀌면 중단하고 종료 전 확인 |

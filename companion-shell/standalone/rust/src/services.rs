@@ -57,6 +57,8 @@ mod app_icons;
 mod wifi_nearby;
 #[path = "desktop_apps.rs"]
 mod desktop_apps;
+#[path = "default_apps.rs"]
+mod default_apps;
 #[path = "session_diagnostics.rs"]
 mod session_diagnostics;
 const LOGIN: &str = "org.freedesktop.login1";
