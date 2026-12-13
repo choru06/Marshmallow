@@ -97,7 +97,7 @@
 | 25 | P1 | 움직임 줄이기·입력 보조 | 부분 · [셸 설정](../companion-shell/Config.qml)과 컴포지터 애니메이션이 분리. 고정 키·느린 키·반복 입력 필터 통합 미확인 | 한 번의 설정으로 주요 동작 감소. 보조 키 동작을 시험한 뒤 쉽게 취소 가능 |
 | 26 | P1 | 마우스·터치패드·제스처 | 부분 · [libinput 설정](../compositor/src/input_config.rs)과 [다중 손가락 동작](../compositor/src/wm/gesture.rs) 구현 | 장치별 속도·왼손·스크롤·탭·제스처 변경과 기본값 복원. 오입력 시 취소 가능 |
 | 27 | P1 | 태블릿 전환·자동 회전·펜 | 부분 · [회전 좌표](../compositor/src/input_mapping.rs)와 [펜 필압·기울기](../compositor/src/tablet_input.rs) 구현. 자세 센서 연동 미확인 | 접힘·키보드 분리·회전 잠금에 맞춰 화면과 입력 전환. 그리기 중 손바닥 오입력 방지 |
-| 28 | P1 | 단축키 편집·도움말 | 부분 · [노트북 기본값](../laptop.py)은 Super+D와 Super+V를 셸에 재배정하지 않음. [관리형 키맵](../companion-shell/standalone/session_profile.py)과 다름 | 실제 활성 키로 안내하고 충돌 시 경고. 한영 전환과 XKB 배열 전환 구분 |
+| 28 | P1 | 단축키 편집·도움말 | 부분 · [단축키 안내](../companion-shell/ShortcutGuide.qml)가 컴포지터의 [현재 바인딩](../compositor/src/binds.rs)(`msg binds`)을 읽어 실제 키로 보여 주고, 키가 없는 동작과 전역 키에 가려지는 패널 키를 행에 표시(실기기 미검증). 편집 화면은 없음. [노트북 기본값](../laptop.py)은 Super+D와 Super+V를 셸에 재배정하지 않음. [관리형 키맵](../companion-shell/standalone/session_profile.py)과 다름 | 실제 활성 키로 안내하고 충돌 시 경고. 한영 전환과 XKB 배열 전환 구분 |
 
 ### 창·앱 전환·데이터 교환
 

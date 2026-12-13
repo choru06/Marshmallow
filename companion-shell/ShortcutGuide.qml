@@ -3,15 +3,20 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "ShortcutCatalog.js" as Catalog
+import "ShortcutBinds.js" as Binds
 
 // The built-in keyboard controls, grouped by where they work. Read-only:
 // every row can take keyboard focus so a screen reader can walk the list.
+// In the Marshmallow session the global keys are the ones the compositor
+// matches right now (ShortcutLiveKeys.qml): a key the user changed is shown
+// as it is, an action without a key says so, and a panel key that a global
+// key takes first carries a warning.
 Item {
     id: guide
     required property var stateModel
     readonly property var theme: stateModel.theme
     readonly property bool mirroredLayout: LayoutMirroring.enabled
-    readonly property var groups: Catalog.visibleGroups({
+    readonly property var catalogGroups: Catalog.visibleGroups({
         standalone: stateModel.standaloneMode !== false,
         profileShortcuts: stateModel.profileShortcuts === true,
         profileKeymap: stateModel.profileKeymap,
@@ -19,6 +24,16 @@ Item {
         taskManagerShortcut: stateModel.taskManagerShortcut === true,
         magnifierAvailable: stateModel.magnifierAvailable === true
     })
+    // What the compositor answered, or null: then the built-in list stands.
+    readonly property var liveKeys: liveSource.live
+    readonly property var groups: liveKeys
+        ? Binds.merge(Catalog.groups, catalogGroups, liveKeys, Catalog.spokenChord) : catalogGroups
+    // Listed actions that have no key, or whose key a global key takes first.
+    readonly property int issueCount: liveKeys ? Binds.issueCount(groups) : 0
+    readonly property string liveStatus: liveKeys
+        ? (issueCount > 0 ? "지금 실제로 동작하는 키예요. 키가 없거나 겹치는 동작이 " + issueCount + "개 있어요."
+                          : "지금 실제로 동작하는 키예요.")
+        : liveSource.phase === "unavailable" ? "지금 쓰는 키를 읽지 못해서 기본 단축키를 보여 줘요." : ""
     readonly property var shownGroups: Catalog.filterGroups(groups, search.text)
     readonly property int resultCount: shownGroups.reduce((count, group) => count + group.entries.length, 0)
     implicitHeight: Math.min(560, searchBar.implicitHeight + 8 + column.implicitHeight)
@@ -78,6 +93,13 @@ Item {
     }
     Keys.onEscapePressed: event => guide.handleEscape(event)
 
+    ShortcutLiveKeys {
+        id: liveSource
+        objectName: "shortcutLiveKeys"
+        backend: guide.stateModel.standaloneMode !== false ? String(guide.stateModel.profileBackend || "") : ""
+        wanted: guide.visible
+    }
+
     RowLayout {
         id: searchBar
         anchors.top: parent.top
@@ -133,6 +155,13 @@ Item {
                 text: guide.resultCount ? "단축키 " + guide.resultCount + "개"
                     : "검색 결과가 없어요. 다른 동작이나 키로 찾아 보세요."
             }
+            ToolLabel {
+                objectName: "shortcutLiveStatus"
+                theme: guide.theme
+                visible: text.length > 0 && search.text.trim().length === 0
+                Layout.fillWidth: true
+                text: guide.liveStatus
+            }
             Repeater {
                 id: sections
                 model: guide.shownGroups
@@ -187,10 +216,13 @@ Item {
                                 }
                                 // Narrow screens and large text put the keys under the action.
                                 readonly property bool stacked: label.implicitWidth + 16 + keysNatural > inner
+                                // A row with a note is taller by the note; the action and
+                                // its keys keep their place in the part above it.
+                                readonly property real noteSpace: note.visible ? note.height + 6 : 0
                                 objectName: "shortcut_" + section.modelData.id + "_" + modelData.id
                                 Layout.fillWidth: true
                                 implicitHeight: Math.max(48, (stacked ? label.height + 8 + keys.height
-                                                                      : Math.max(label.height, keys.height)) + 20)
+                                                                      : Math.max(label.height, keys.height)) + 20) + noteSpace
                                 activeFocusOnTab: true
                                 Accessible.role: Accessible.StaticText
                                 Accessible.name: Catalog.accessibleName(modelData)
@@ -245,7 +277,7 @@ Item {
                                 Text {
                                     id: label
                                     x: !row.stacked && guide.mirroredLayout ? 16 + keys.width + 16 : 16
-                                    y: row.stacked ? 10 : (row.height - height) / 2
+                                    y: row.stacked ? 10 : (row.height - row.noteSpace - height) / 2
                                     width: row.stacked ? row.inner : Math.max(0, row.inner - keys.width - 16)
                                     text: row.modelData.label
                                     wrapMode: Text.WrapAtWordBoundaryOrAnywhere
@@ -255,11 +287,28 @@ Item {
                                     font.pixelSize: guide.theme.typeScale.control
                                     Accessible.ignored: true
                                 }
+                                // Why the row has no key, or which global key takes its key.
+                                Text {
+                                    id: note
+                                    objectName: "shortcutNote"
+                                    visible: text.length > 0
+                                    x: 16
+                                    y: row.height - 10 - height
+                                    width: row.inner
+                                    text: typeof row.modelData.note === "string" ? row.modelData.note : ""
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                                    color: guide.theme.secondary
+                                    font.family: guide.theme.fontFamily
+                                    font.variableAxes: guide.theme.fontAxes(Font.Normal)
+                                    font.pixelSize: guide.theme.typeScale.caption
+                                    Accessible.ignored: true
+                                }
                                 Flow {
                                     id: keys
                                     objectName: "shortcutKeys"
                                     x: row.stacked || guide.mirroredLayout ? 16 : 16 + row.inner - width
-                                    y: row.stacked ? label.y + label.height + 8 : (row.height - height) / 2
+                                    y: row.stacked ? label.y + label.height + 8 : (row.height - row.noteSpace - height) / 2
                                     width: Math.min(row.inner, row.keysNatural)
                                     spacing: 6
                                     layoutDirection: guide.mirroredLayout ? Qt.RightToLeft : Qt.LeftToRight

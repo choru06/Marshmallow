@@ -2402,6 +2402,15 @@ fn ipc_msg_queries_live_state_and_runs_actions() {
     let workspaces = run_msg(&["workspaces"]);
     assert!(workspaces.contains("\"number\":2,\"active\":true"), "workspaces={workspaces}");
 
+    // The test config adds no bindings, so the live ones are the built-in ones.
+    let binds = run_msg(&["binds"]);
+    assert!(
+        binds.starts_with("{\"ok\":true,\"binds\":[{\"keys\":\"Super+Q\",\"action\":\"close\",\"default\":true},"),
+        "binds={binds}"
+    );
+    assert!(binds.contains("{\"keys\":\"Super+Return\",\"action\":\"spawn\",\"default\":true}"), "binds={binds}");
+    assert!(binds.trim_end().ends_with("],\"super_tap\":null}"), "binds={binds}");
+
     let bad = run_msg(&["action", "no-such-action-xyz"]);
     assert!(bad.contains("\"ok\":false"), "bad={bad}");
 }

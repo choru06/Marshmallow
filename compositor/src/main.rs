@@ -10,6 +10,7 @@ mod a11y_keys;
 mod activation;
 mod app_icons;
 mod backend;
+mod binds;
 mod cli;
 mod config;
 mod cursor_config;

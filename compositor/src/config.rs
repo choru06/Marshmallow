@@ -138,7 +138,7 @@ pub enum Action {
 
 impl Action {
     /// The public TOML action identifier, never the spawn argv.
-    fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         let name = match self {
             Action::Screenshot => "screenshot",
             Action::ConfirmRecording => "confirm-recording",
