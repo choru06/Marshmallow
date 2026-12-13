@@ -172,6 +172,7 @@ fn window_outputs(state: &State, window: &Window, usable: Rectangle<i32, Logical
     if !visible { return Vec::new(); }
     // Advertise committed placement rather than transient Overview thumbnails,
     // fades or viewport slide offsets. Parked viewport cells are clipped.
+    let usable = state.viewport_tile_area(window).unwrap_or(usable);
     let clip = crate::shell::viewport_clip(window, usable, 0);
     if clip == ViewportClip::Hidden { return Vec::new(); }
     let Some(bounds) = state.space.element_bbox(window) else { return Vec::new(); };

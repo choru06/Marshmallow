@@ -7,7 +7,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Size},
 };
 
-use super::{has_state, ssd_client_rect, with_extra, Window};
+use super::{has_state, is_viewport_tile, ssd_client_rect, with_extra, Window};
 use crate::wm::geometry::SnapSide;
 use crate::ssd::{titlebar_rect, visual_frame_rect, window_has_ssd};
 use crate::state::State;
@@ -116,8 +116,13 @@ impl State {
     }
 
     /// The output a window is on, was hidden on, or was assigned when it was
-    /// created. Never consults the pointer or other windows.
+    /// created. Never consults the pointer or other windows. A tile of a
+    /// scrolling layout belongs to the output whose layout it is in, even
+    /// while it is parked outside that output.
     fn known_window_output(&self, window: &Window) -> Option<Output> {
+        if is_viewport_tile(window) {
+            return Some(self.snap_output_of(window));
+        }
         let rect = self.space.element_geometry(window).or_else(|| {
             with_extra(window, |extra| extra.minimized_at)
                 .map(|location| Rectangle::new(location, window.geometry().size))
@@ -212,26 +217,97 @@ impl State {
         self.extra_outputs.iter().map(|extra| self.output_usable_area(&extra.output)).collect()
     }
 
-    /// The output a snapped window tiles on. Workspace arrangements and the
-    /// scrolling layout use the primary output; a keyboard or drag snap
-    /// keeps the output it was made on, or follows the window when that
-    /// output is gone.
+    /// The output a snapped window tiles on. Workspace arrangements use the
+    /// primary output; a keyboard or drag snap keeps the output it was made
+    /// on, or follows the window when that output is gone. A scrolling
+    /// layout tile stays in the layout of its output, and joins the primary
+    /// output's layout when its output is gone.
     pub(crate) fn snap_output_of(&self, window: &Window) -> Output {
         match with_extra(window, |extra| extra.snap_output.clone()) {
             None => self.layout_primary(),
             Some(output) if self.is_mapped_output(&output) => output,
+            Some(_) if is_viewport_tile(window) => self.layout_primary(),
             Some(_) => self.window_output(window),
         }
     }
 
-    /// Area a snap on `output` divides. The scrolling layout is laid out on
-    /// the primary output only.
-    pub(crate) fn snap_area_on(&self, output: &Output, side: SnapSide) -> Rectangle<i32, Logical> {
-        if matches!(side, SnapSide::Viewport(_)) {
-            self.usable_area()
-        } else {
-            self.output_usable_area(output)
+    /// Area a snap on `output` divides. Each output lays out its own
+    /// scrolling layout in its own usable area too.
+    pub(crate) fn snap_area_on(&self, output: &Output, _side: SnapSide) -> Rectangle<i32, Logical> {
+        self.output_usable_area(output)
+    }
+
+    /// The output whose scrolling layout keyboard, gesture and pointer
+    /// actions move: the output of the focused window, else the primary
+    /// output. With one output this is always the primary output.
+    pub(crate) fn viewport_output(&self) -> Output {
+        self.focused_window()
+            .map_or_else(|| self.layout_primary(), |window| self.window_output(&window))
+    }
+
+    /// Usable area of the scrolling layout `viewport_output` names.
+    pub(crate) fn viewport_area(&self) -> Rectangle<i32, Logical> {
+        self.output_usable_area(&self.viewport_output())
+    }
+
+    /// Layout candidates of the active workspace that are on `output`, in
+    /// layout order. `None` when the workspace has too many windows.
+    pub(crate) fn layout_candidates_on(&self, output: &Output) -> Option<Vec<Window>> {
+        let windows = self.stack.layout_candidates()?;
+        Some(windows.into_iter().filter(|window| self.window_output(window) == *output).collect())
+    }
+
+    /// Transient scroll offset of `output`'s scrolling layout. A slide,
+    /// swipe or reorder drag moves only the layout it was started on; every
+    /// other output's layout is at rest.
+    pub(crate) fn viewport_offset_on(&self, output: &Output) -> i32 {
+        let moving = match &self.viewport_motion_output {
+            Some(moving) => moving == output,
+            None => *output == self.layout_primary(),
+        };
+        if moving { self.viewport_offset() } else { 0 }
+    }
+
+    /// Usable area of the scrolling layout `window` is a tile of, if any.
+    pub(crate) fn viewport_tile_area(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        is_viewport_tile(window).then(|| self.output_usable_area(&self.snap_output_of(window)))
+    }
+
+    /// Visible tiles of the scrolling layouts of outputs other than the
+    /// primary one, with the usable area and transient offset of their
+    /// layout. Rendering and hit testing clip and move these tiles with
+    /// their own layout; everything else uses the primary values. Empty
+    /// with one output.
+    pub(crate) fn secondary_strips(&self) -> Vec<(Window, Rectangle<i32, Logical>, i32)> {
+        let primary = self.layout_primary();
+        self.stack
+            .visible_bottom_to_top()
+            .filter(|window| is_viewport_tile(window))
+            .filter_map(|window| {
+                let output = self.snap_output_of(window);
+                (output != primary)
+                    .then(|| (window.clone(), self.output_usable_area(&output), self.viewport_offset_on(&output)))
+            })
+            .collect()
+    }
+
+    /// Move a scrolling layout tile into `output`'s scrolling layout. Its
+    /// old layout closes the gap and the new one shows it.
+    fn move_tile_to_output(&mut self, window: &Window, output: &Output) {
+        if !self.stack.viewport_enabled() || !self.can_toggle_auto_layout() {
+            return;
         }
+        self.cancel_viewport_slide();
+        // The next layout pass puts the tile into `output`'s layout and
+        // records that output; the move lasts only for this pass.
+        self.viewport_tile_move = Some((window.clone(), output.clone()));
+        self.request_auto_layout();
+        self.refresh_auto_layout();
+        self.viewport_tile_move = None;
+        // The window now belongs to another output with its own bounds.
+        self.refresh_toplevel_bounds();
+        self.refresh_workspace_pointer();
+        self.needs_redraw = true;
     }
 
     /// The output a drag snap lands on: the one under the pointer, else the
@@ -374,11 +450,16 @@ impl State {
         let len = outputs.len();
         let target = if next { (current + 1) % len } else { (current + len - 1) % len };
         let target_rect = outputs[target].1;
+        let target_output = &outputs[target].0;
         let candidate = self
             .stack
             .visible_bottom_to_top()
             .rev()
             .find(|window| {
+                // A parked scrolling layout tile may lie over another output.
+                if is_viewport_tile(window) {
+                    return self.window_output(window) == *target_output;
+                }
                 self.space
                     .element_geometry(window)
                     .is_some_and(|rect| contains(&target_rect, center_of(rect).to_f64()))
@@ -403,6 +484,16 @@ impl State {
             return;
         }
         let Some(window) = self.focused_window() else { return };
+        if is_viewport_tile(&window) {
+            let outputs = self.ordered_outputs();
+            let current = self.window_output(&window);
+            let Some(index) = outputs.iter().position(|(output, _)| *output == current) else { return };
+            let len = outputs.len();
+            let target = if next { (index + 1) % len } else { (index + len - 1) % len };
+            let target = outputs[target].0.clone();
+            self.move_tile_to_output(&window, &target);
+            return;
+        }
         // Snapped, maximized and fullscreen windows are laid out against the
         // primary output; leave them to their own placement logic.
         if !self.can_move_floating(&window) {

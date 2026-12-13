@@ -100,8 +100,14 @@ pub(crate) struct ModalDimScene {
 pub struct Scene<'a> {
     pub output: &'a Output,
     pub space: &'a Space<Window>,
+    /// Primary output area left after exclusive zones; the primary
+    /// output's scrolling layout is laid out in it.
     pub usable: Rectangle<i32, Logical>,
+    /// Transient offset of the primary output's scrolling layout.
     pub viewport_offset: i32,
+    /// Tiles of other outputs' scrolling layouts with the usable area and
+    /// transient offset of their own layout.
+    pub(crate) secondary_strips: Vec<(Window, Rectangle<i32, Logical>, i32)>,
     pub(crate) strip_settle_offsets: Vec<(Window, i32)>,
     pub(crate) window_fades: WindowFadeScene,
     pub(crate) close_frames: Vec<crate::snapshot::CloseFrame>,
@@ -445,12 +451,23 @@ where
     window.render_elements::<Element<R>>(renderer, render_location, scale, alpha)
 }
 
+/// Usable area and transient offset of the scrolling layout `window` is
+/// laid out in. Windows outside a scrolling layout ignore both.
+fn scene_strip(scene: &Scene<'_>, window: &Window) -> (Rectangle<i32, Logical>, i32) {
+    scene.secondary_strips.iter().find(|(candidate, _, _)| candidate == window)
+        .map_or((scene.usable, scene.viewport_offset), |(_, area, offset)| (*area, *offset))
+}
+
+fn scene_strip_area(scene: &Scene<'_>, window: &Window) -> Rectangle<i32, Logical> {
+    scene_strip(scene, window).0
+}
+
 fn scene_window_offset(scene: &Scene<'_>, window: &Window) -> Option<i32> {
     let extra = scene.strip_preview.as_ref().and_then(|(preview, _, _)| {
         preview.offsets.iter().find(|(candidate, _)| candidate == window).map(|(_, offset)| *offset)
     }).unwrap_or_else(|| scene.strip_settle_offsets.iter()
         .find(|(candidate, _)| candidate == window).map_or(0, |(_, offset)| *offset));
-    scene.viewport_offset.checked_add(extra)
+    scene_strip(scene, window).1.checked_add(extra)
 }
 
 /// Displacement and opacity of a window on the workspace being entered.
@@ -476,7 +493,7 @@ fn scene_opening_pose(scene: &Scene<'_>, window: &Window, location: Point<i32, L
     -> Option<(Point<i32, Physical>, f64)>
 {
     let offset = scene_window_offset(scene, window)?;
-    if crate::shell::viewport_clip(window, scene.usable, offset) != crate::wm::geometry::ViewportClip::Unrestricted {
+    if crate::shell::viewport_clip(window, scene_strip_area(scene, window), offset) != crate::wm::geometry::ViewportClip::Unrestricted {
         return None;
     }
     let factor = scene.window_fades.entering.iter().find(|(candidate, _)| candidate == window)
@@ -496,7 +513,7 @@ where
 {
     use crate::wm::geometry::ViewportClip;
     let Some(offset) = scene_window_offset(scene, window) else { return Vec::new(); };
-    let clip = crate::shell::viewport_clip(window, scene.usable, offset);
+    let clip = crate::shell::viewport_clip(window, scene_strip_area(scene, window), offset);
     if clip == ViewportClip::Hidden { return Vec::new(); }
     let Some(mut location) = scene.space.element_location(window) else { return Vec::new(); };
     let (glide_dx, glide_alpha) = incoming_glide(scene, window);
@@ -1679,7 +1696,7 @@ fn append_live_titlebar<R>(renderer: &mut R, elements: &mut Vec<SceneElement<R>>
 where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
     use crate::wm::geometry::ViewportClip;
     let Some(offset) = scene_window_offset(scene, window) else { return; };
-    let clip = crate::shell::viewport_clip(window, scene.usable, offset);
+    let clip = crate::shell::viewport_clip(window, scene_strip_area(scene, window), offset);
     if clip == ViewportClip::Hidden { return; }
     let Some(mut location) = scene.space.element_location(window) else { return; };
     let (dx, glide_alpha) = incoming_glide(scene, window);
@@ -1793,7 +1810,7 @@ fn append_native_scene<R>(
                         let wants_shadow = crate::window_effects::shadow_applies(appearance, false, maximized, tiled);
                         if !tiled || wants_shadow {
                             if let (Some(offset), Some(mut location)) = (scene_window_offset(scene, window), scene.space.element_location(window)) {
-                                if matches!(crate::shell::viewport_clip(window, scene.usable, offset), crate::wm::geometry::ViewportClip::Unrestricted) {
+                                if matches!(crate::shell::viewport_clip(window, scene_strip_area(scene, window), offset), crate::wm::geometry::ViewportClip::Unrestricted) {
                                     let (glide_dx, glide_alpha) = incoming_glide(scene, window);
                                     if let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset))
                                         .and_then(|x| x.checked_add(glide_dx)) {
@@ -1957,7 +1974,7 @@ fn window_visible_in_scene(scene: &Scene<'_>, window: &Window) -> bool {
         && (scene.overview.is_some() || scene.overview_exit.is_some()
             || scene.strip_preview.as_ref().is_some_and(|(preview, _, _)| &preview.dragged == window)
             || scene_window_offset(scene, window).is_some_and(|offset|
-                crate::shell::viewport_clip(window, scene.usable, offset) != crate::wm::geometry::ViewportClip::Hidden))
+                crate::shell::viewport_clip(window, scene_strip_area(scene, window), offset) != crate::wm::geometry::ViewportClip::Hidden))
 }
 
 fn layer_visible_in_scene(scene: &Scene<'_>, layer: Layer) -> bool {
@@ -2305,7 +2322,7 @@ mod tests {
         let paint = crate::focus_ring::FocusRingPaint::default();
         let appearance = crate::focus_ring::AppearanceConfig::default();
         let mut scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space,
             windows: vec![&csd.window, &ssd.window], fullscreen: vec![],
@@ -2419,7 +2436,7 @@ mod tests {
         let thumbnails = ThumbnailPaint::default();
         let titlebars = crate::ssd::Titlebars::default();
         let scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space,
             windows: vec![&csd.window, &ssd.window], fullscreen: vec![],
@@ -2450,7 +2467,7 @@ mod tests {
         let appearance = crate::focus_ring::AppearanceConfig::default();
         let rect = Rectangle::new((100, 100).into(), (100, 80).into());
         let mut scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space, windows: vec![], fullscreen: vec![],
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24, cursor_theme: None,
@@ -2523,7 +2540,7 @@ mod tests {
         let thumbnails = ThumbnailPaint::default();
         let titlebars = crate::ssd::Titlebars::default();
         let scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space, windows: windows.to_vec(), fullscreen,
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24, cursor_theme: None,
@@ -2704,7 +2721,7 @@ mod tests {
         let cursor_paint = CursorPaint::default();
         let thumbnails = ThumbnailPaint::default();
         let scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &output, space: &server.state.space, windows: vec![&window.window], fullscreen: vec![],
             lock: None, cursor: Some((&cursor, (870, -80).into())), named_cursor: None,
@@ -2741,7 +2758,7 @@ mod tests {
         let cursor_paint = CursorPaint::default();
         let thumbnails = ThumbnailPaint::default();
         let mut scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space, windows: vec![], fullscreen: vec![],
             lock: Some(Some(lock_surface)), cursor: None, named_cursor: Some((CursorIcon::Default, (50.0, 50.0).into())),
@@ -2778,7 +2795,7 @@ mod tests {
         let cursor_paint = CursorPaint::default();
         let thumbnail_paint = ThumbnailPaint::default();
         let mut scene = Scene {
-            usable: Rectangle::from_size((64, 64).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((64, 64).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &output, space: &space, windows: vec![], fullscreen: vec![],
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor_paint, cursor_size: 32, cursor_theme: None,
@@ -3327,7 +3344,7 @@ mod tests {
         let paint = crate::focus_ring::FocusRingPaint::default();
         let appearance = rounded_appearance(radius);
         let scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space, windows: vec![window], fullscreen: vec![],
             lock: lock.then_some(None), cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24,
@@ -3378,7 +3395,7 @@ mod tests {
         let cursor = CursorPaint::default();
         let thumbnails = ThumbnailPaint::default();
         let mut scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space, windows: vec![], fullscreen: vec![],
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24,
@@ -3416,7 +3433,7 @@ mod tests {
         let paint = crate::focus_ring::FocusRingPaint::default();
         let appearance = crate::focus_ring::AppearanceConfig::default();
         let mut scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space, windows: vec![&ssd.window], fullscreen: vec![],
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24, cursor_theme: None,

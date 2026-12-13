@@ -777,3 +777,168 @@ mod layer_output {
         assert_eq!(server.state.usable_area().size.h, 450);
     }
 }
+
+/// Each output has its own scrolling layout over the windows on it. With
+/// two columns a tile is 400 wide on the 800-wide primary output and 320
+/// wide on the 640-wide second output at (800, 0).
+mod scrolling_layout {
+    use super::{extra_output, location, pending_size, place, two_outputs};
+    use crate::{
+        shell::is_offscreen_tile,
+        test_support::{TestServer, TestWindow},
+    };
+
+    fn tile_x(server: &TestServer, window: &TestWindow) -> i32 {
+        location(server, window).x
+    }
+
+    #[test]
+    fn a_second_output_scrolls_its_own_strip_without_moving_the_primary_one() {
+        let mut server = two_outputs();
+        let mut client = server.connect();
+        let a = server.window(&mut client, 200, 150);
+        let b = server.window(&mut client, 200, 150);
+        let c = server.window(&mut client, 200, 150);
+        let d = server.window(&mut client, 200, 150);
+        let e = server.window(&mut client, 200, 150);
+        place(&mut server, &a, 100, 100);
+        place(&mut server, &b, 300, 100);
+        place(&mut server, &c, 850, 100);
+        place(&mut server, &d, 900, 150);
+        place(&mut server, &e, 950, 200);
+        let primary = server.state.output.clone();
+        let extra = extra_output(&server);
+        server.state.activate_window(&a.window);
+        server.state.toggle_strip();
+        server.state.refresh_auto_layout();
+
+        // The primary strip holds only the primary output's windows.
+        assert_eq!((tile_x(&server, &a), tile_x(&server, &b)), (0, 400));
+        assert!(!is_offscreen_tile(&a.window) && !is_offscreen_tile(&b.window));
+        // The second strip keeps its last used tile (e) in view; c is parked
+        // left of it, over the primary output, yet stays in its own strip.
+        assert_eq!((tile_x(&server, &c), tile_x(&server, &d), tile_x(&server, &e)), (480, 800, 1120));
+        assert!(is_offscreen_tile(&c.window));
+        assert_eq!(location(&server, &d).y, 0);
+        assert_eq!(pending_size(&d).map(|size| size.w), Some(320));
+        assert_eq!(server.state.window_output(&c.window), extra);
+        assert_eq!(server.state.window_output(&a.window), primary);
+        assert_eq!(server.state.viewport_output(), primary);
+        let strips = server.state.secondary_strips();
+        let area = server.state.output_usable_area(&extra);
+        assert_eq!(strips.len(), 3);
+        assert!(strips.iter().all(|(window, strip_area, _)| *strip_area == area
+            && [&c.window, &d.window, &e.window].contains(&window)));
+
+        // Scroll the second strip back to its first tile.
+        server.state.activate_window(&d.window);
+        assert_eq!(server.state.viewport_output(), extra);
+        server.state.focus_tile(false);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&c.window));
+        assert_eq!((tile_x(&server, &c), tile_x(&server, &d), tile_x(&server, &e)), (800, 1120, 1440));
+        assert!(is_offscreen_tile(&e.window) && !is_offscreen_tile(&c.window));
+        assert_eq!((tile_x(&server, &a), tile_x(&server, &b)), (0, 400));
+        // Only the second strip slides.
+        assert_eq!(server.state.viewport_offset_on(&primary), 0);
+        assert_eq!(server.state.viewport_offset_on(&extra), server.state.viewport_offset());
+
+        // Ordered focus stops at the edge of the second strip instead of
+        // jumping into the primary one.
+        assert!(server.state.ordered_tile_focus_target(false).is_none());
+    }
+
+    #[test]
+    fn moving_a_tile_to_another_output_moves_it_between_strips() {
+        let mut server = two_outputs();
+        server.state.config.viewport_animation_ms = 0;
+        let mut client = server.connect();
+        let a = server.window(&mut client, 200, 150);
+        let b = server.window(&mut client, 200, 150);
+        let c = server.window(&mut client, 200, 150);
+        place(&mut server, &a, 100, 100);
+        place(&mut server, &b, 300, 100);
+        place(&mut server, &c, 900, 100);
+        let primary = server.state.output.clone();
+        let extra = extra_output(&server);
+        server.state.activate_window(&b.window);
+        server.state.toggle_strip();
+        server.state.refresh_auto_layout();
+        assert_eq!((tile_x(&server, &a), tile_x(&server, &b), tile_x(&server, &c)), (0, 400, 800));
+
+        server.state.move_focused_to_output(true);
+        assert_eq!(server.state.window_output(&b.window), extra);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&b.window));
+        assert_eq!((tile_x(&server, &b), tile_x(&server, &c)), (800, 1120));
+        assert_eq!(pending_size(&b).map(|size| size.w), Some(320));
+        assert_eq!(tile_x(&server, &a), 0);
+        assert!(!is_offscreen_tile(&b.window) && !is_offscreen_tile(&c.window));
+
+        server.state.move_focused_to_output(true);
+        assert_eq!(server.state.window_output(&b.window), primary);
+        assert_eq!((tile_x(&server, &a), tile_x(&server, &b), tile_x(&server, &c)), (0, 400, 800));
+        assert_eq!(pending_size(&b).map(|size| size.w), Some(400));
+    }
+
+    #[test]
+    fn a_strip_of_a_leaving_output_joins_the_remaining_one_and_goes_back() {
+        let mut server = two_outputs();
+        server.state.config.viewport_animation_ms = 0;
+        let mut client = server.connect();
+        let a = server.window(&mut client, 200, 150);
+        let c = server.window(&mut client, 200, 150);
+        let d = server.window(&mut client, 200, 150);
+        place(&mut server, &a, 100, 100);
+        place(&mut server, &c, 850, 100);
+        place(&mut server, &d, 900, 150);
+        let primary = server.state.output.clone();
+        let extra = extra_output(&server);
+        server.state.activate_window(&a.window);
+        server.state.toggle_strip();
+        server.state.refresh_auto_layout();
+        assert_eq!((tile_x(&server, &c), tile_x(&server, &d)), (800, 1120));
+
+        server.state.take_output_out_of_layout(&extra);
+        server.state.output_layout_changed();
+        server.state.refresh_auto_layout();
+        for window in [&a, &c, &d] {
+            assert_eq!(server.state.window_output(&window.window), primary);
+        }
+        assert_eq!((tile_x(&server, &a), tile_x(&server, &c)), (0, 400));
+        assert!(server.state.secondary_strips().is_empty());
+
+        server.state.return_output_to_layout(&extra);
+        server.state.output_layout_changed();
+        server.state.refresh_auto_layout();
+        assert_eq!(server.state.window_output(&c.window), extra);
+        assert_eq!(server.state.window_output(&d.window), extra);
+        assert_eq!(server.state.window_output(&a.window), primary);
+        assert_eq!((tile_x(&server, &a), tile_x(&server, &c), tile_x(&server, &d)), (0, 800, 1120));
+    }
+
+    #[test]
+    fn a_single_output_keeps_one_strip() {
+        let mut server = TestServer::new();
+        server.state.config.viewport_animation_ms = 0;
+        let mut client = server.connect();
+        let a = server.window(&mut client, 200, 150);
+        let b = server.window(&mut client, 200, 150);
+        let c = server.window(&mut client, 200, 150);
+        let primary = server.state.output.clone();
+        server.state.activate_window(&c.window);
+        server.state.toggle_strip();
+        server.state.refresh_auto_layout();
+        assert_eq!((tile_x(&server, &a), tile_x(&server, &b), tile_x(&server, &c)), (-400, 0, 400));
+        assert!(is_offscreen_tile(&a.window));
+        assert_eq!(server.state.window_output(&a.window), primary);
+        assert_eq!(server.state.viewport_output(), primary);
+        assert!(server.state.secondary_strips().is_empty());
+        assert_eq!(server.state.viewport_offset_on(&primary), server.state.viewport_offset());
+
+        server.state.move_focused_to_output(true);
+        assert_eq!((tile_x(&server, &a), tile_x(&server, &b), tile_x(&server, &c)), (-400, 0, 400));
+        server.state.focus_tile(false);
+        server.state.focus_tile(false);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&a.window));
+        assert_eq!((tile_x(&server, &a), tile_x(&server, &b), tile_x(&server, &c)), (0, 400, 800));
+    }
+}

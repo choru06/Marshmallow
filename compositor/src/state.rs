@@ -169,6 +169,12 @@ pub struct State {
     pub desktop_swipe: Option<crate::wm::gesture::DesktopSwipe>,
     pub viewport_slide: Option<crate::wm::animation::ViewportSlide>,
     pub(crate) viewport_slide_clock: crate::wm::animation::AnimationClock,
+    /// Output whose scrolling layout the slide, swipe or reorder drag above
+    /// moves; `None` is the primary output.
+    pub(crate) viewport_motion_output: Option<smithay::output::Output>,
+    /// A scrolling layout tile on its way to another output's layout,
+    /// honoured by the layout pass that `move_focused_to_output` runs.
+    pub(crate) viewport_tile_move: Option<(Window, smithay::output::Output)>,
     pub workspace_subscribers: Vec<crate::handlers::workspace::Subscription>,
     pub(crate) background_effect_global: Option<smithay::reexports::wayland_server::backend::GlobalId>,
     pub(crate) background_effect_managers: Vec<crate::handlers::background_effect::Manager>,
@@ -577,6 +583,8 @@ impl State {
             desktop_swipe: None,
             viewport_slide: None,
             viewport_slide_clock: crate::wm::animation::AnimationClock::new(std::time::Instant::now()),
+            viewport_motion_output: None,
+            viewport_tile_move: None,
             workspace_subscribers: Vec::new(),
             background_effect_global,
             background_effect_managers: Vec::new(),
