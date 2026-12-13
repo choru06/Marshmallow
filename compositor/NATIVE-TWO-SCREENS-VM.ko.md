@@ -29,6 +29,29 @@ cargo test --locked --features native-session --manifest-path compositor/Cargo.t
 bash compositor/tests/native-two-screens-vm.sh host compositor/target/debug/deps/native_two_screens-<hash> /tmp/two-screens
 ```
 
+## 터치·펜 시험 (가짜 uinput 장치)
+
+같은 작업의 다음 단계는 같은 바이너리와 같은 게스트로 `touch_pen::native_touch_and_pen_map_to_the_right_screen`을 실행합니다(스크립트의 네 번째 인자가 시험 경로이고, 그 이름의 시험이 정확히 하나가 아니면 실패로 끝납니다). 시험은 `tests/native_two_screens/touch_pen.rs`에 있습니다. 컴포지터는 로그인 세션과 같은 `--input-auto`로 시작해 libinput이 seat의 장치를 udev로 찾습니다. 장치는 `tests/uinput-devices.py`(Python 표준 라이브러리만 씀)가 `/dev/uinput`으로 만드는 가짜입니다.
+
+- `Marshmallow Test Touchscreen`: 직접 터치 화면(`INPUT_PROP_DIRECT`, 슬롯 10개)
+- `Marshmallow Test Pen Display`: 화면 위 펜(직접 태블릿)
+- `Marshmallow Test Pen Tablet`: 화면 없는 펜 태블릿(`INPUT_PROP_POINTER`)
+
+시험 클라이언트는 화면마다 네 변에 붙인 overlay layer surface 하나로 화면 전체를 덮습니다. 그래서 surface 좌표가 곧 그 화면의 논리 좌표이고, 기대 좌표는 장치 위치(0..1)에 논리 크기를 곱한 값입니다. 허용 오차는 1 논리 px입니다(장치 축의 정수화와 `wl_fixed`). 장치가 준비됐는지는 udev가 아니라 컴포지터 로그의 `direct input device mapped … name=<장치 이름> … output=<출력>`으로 기다립니다(장치를 만든 뒤 libinput이 받기까지 1초쯤 걸립니다).
+
+1. **기본 대응:** 세 장치 모두 로그에 주 출력(`NATIVE-1`)으로 대응됩니다. 터치 하나의 `wl_touch.down`·`motion`·`up`이 주 화면 surface의 기대 좌표에 오고, 첫 손가락을 누른 채 둘째 슬롯을 누르면 다른 id로 같은 surface에 옵니다.
+2. **누른 채 장치 제거:** 두 번째 helper가 같은 이름의 터치 화면을 만들고 한 손가락을 누른 채 끝나면(uinput 장치 파괴), 그 접촉은 `wl_touch.cancel` 또는 그 id의 `up`으로 끝나고 다음 터치는 정상으로 옵니다.
+3. **`map_to_output`:** 설정에 `[[input_device]] name = "Marshmallow Test Touchscreen"`, `map_to_output = "Virtual-2"`를 쓰고 IPC `reload`하면 같은 위치의 터치가 둘째 화면 surface에 옵니다.
+4. **회전·배율:** 같은 설정에 `[[output]] name = "Virtual-2"`, `transform = "90"`, `scale = 2.0`을 더해 다시 불러오면 덮은 surface가 (mode 높이/2, mode 너비/2)로 다시 configure됩니다. 터치 (u, v)는 ((1 − v)·너비, u·높이)에 와야 합니다. `wl_output` 변환 90은 내용을 패널 위에서 반시계로 돌리므로 패널의 왼쪽 위에는 논리 좌표의 오른쪽 위가 보이고, 패널에 붙은 터치도 같은 곳을 가리켜야 하기 때문입니다(`input_mapping`의 역변환과 같은 식입니다).
+5. **분리·재연결:** 터치가 대응된 둘째 화면을 분리하면(`connector disconnected; removing output`, `wl_output` 제거) 터치는 주 화면으로 갑니다. 다시 꽂으면 새 `wl_output`에 회전·배율이 다시 적용되고 터치가 회전된 좌표로 돌아옵니다.
+6. **펜:** libinput은 가짜 펜과 터치 화면을 한 쌍으로 묶어 펜이 가까이 있는 동안과 떠난 직후 터치를 버리므로, 펜은 모든 터치 확인이 끝난 뒤에 씁니다. 펜마다 근접 들어옴·나감을 한 번 거친 뒤(`prime`), 근접 들어옴(태블릿 이름과 surface), 위치, 펜 끝 누름과 압력(0.8, 허용 오차 0.03), 압력을 바꾼 이동(0.4), 첫 버튼(`BTN_STYLUS`) 누름·뗌, 펜 끝 뗌, 근접 나감을 차례로 봅니다. 펜 디스플레이는 `map_to_output`으로 회전된 둘째 화면에, 화면 없는 펜 태블릿은 기본값대로 주 화면 전체에 비례해 대응됩니다. libinput은 태블릿 위치를 최근 보고 몇 개로 평활화하므로 한 번 크게 옮긴 위치는 일부만 반영됩니다(이 장치에서는 4분의 1). 시험은 멈춰 있는 펜처럼 같은 위치를 몇 번 더 보고하고(커널이 같은 값을 버리므로 장치 1단위만 흔듦) 위치가 기대 좌표에 자리 잡는지 봅니다.
+
+이 시험이 다루지 않는 것과 이유:
+
+- **내장·외장 판별에 따른 자동 대응:** uinput 장치는 USB·I2C 같은 버스 부모가 없어 `Unknown`으로 분류되고, 게스트 커넥터 이름(`Virtual-N`)은 내장 패널(eDP·LVDS·DSI)이 아니므로 내장 터치는 내장 패널로, 외장 터치는 내장이 아닌 화면으로 가는 규칙을 구별할 수 없습니다. 이 결정은 `input_mapping`의 단위 테스트에만 있습니다.
+- **손을 떼지 않은 채 대응이 바뀌는 경우**(누른 채 출력 분리 등)는 단위 테스트에 맡겼습니다. 이 시험의 분리는 손을 뗀 상태에서만 합니다.
+- **화면 없는 펜 태블릿을 회전된 화면에 대응하는 경우:** 지금 구현은 태블릿에도 출력 변환을 그대로 적용합니다. 책상 위 태블릿에 그것이 맞는지는 정해지지 않았으므로 시험으로 굳히지 않았습니다.
+
 ## 이 시험이 확인하지 못하는 것
 
 이것은 QEMU virtio-gpu 게스트이지 실제 GPU나 모니터가 아닙니다. 다음은 여전히 실기기에서 확인해야 합니다.
@@ -39,7 +62,8 @@ bash compositor/tests/native-two-screens-vm.sh host compositor/target/debug/deps
 - **표시 내용:** debugfs로 컴포지터의 framebuffer가 CRTC에 올라갔는지와 presentation 완료만 봅니다. 화면에 실제로 보이는 색, 방향, 찢어짐은 보지 않습니다. virgl은 호스트 Mesa가 그리므로 GPU 드라이버별 modifier, 대역폭·클럭 같은 공유 자원 제약, 두 화면의 서로 다른 주사율도 확인하지 않습니다.
 - **GBM 경로:** 이 시험은 기본 dumb buffer 직접 합성(`--native-output … auto`)만 씁니다. `--native-multi-output … --native-gbm`은 실기기 체크리스트에 남습니다.
 - **VT 복귀 때 콘솔이 둘째 화면을 어떻게 두는지:** fbcon이 둘째 CRTC를 끄는지 복제하는지는 드라이버마다 다릅니다. 이 시험은 복귀 뒤 컴포지터가 두 화면을 다시 내보내는지만 봅니다.
-- **입력:** 게스트에 키보드·포인터가 없어 창 이동을 IPC로 부릅니다. 포인터로 창을 끌어 화면 경계를 넘기는 이동과 단축키 자체는 확인하지 않습니다.
+- **입력:** 키보드·포인터는 없어 창 이동을 IPC로 부릅니다. 포인터로 창을 끌어 화면 경계를 넘기는 이동과 단축키 자체는 확인하지 않습니다.
+- **실제 터치·펜:** 터치·펜 시험의 장치는 QEMU 게스트 안의 uinput 가짜입니다. 실제 패널의 보정(calibration) 오차와 장치별 quirk, 손바닥 무시(palm rejection), 실제 압력 곡선과 도구 id·일련번호·지우개 같은 도구 종류, 펌웨어·버스가 알려 주는 내장·외장 정보(`ID_INTEGRATION`), 입력 지연, 무선·USB 장치의 끊김과 재연결, 실제 펜과 손가락 사이의 arbitration 시간은 실기기에서 확인해야 합니다.
 - **노트북 덮개:** 내장 패널(`eDP`) 이름을 쓰지 않으므로 덮개 정책은 다루지 않습니다.
 
 ## 다음 단계

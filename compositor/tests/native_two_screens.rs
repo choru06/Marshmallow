@@ -68,6 +68,9 @@ use wayland_protocols_wlr::output_management::v1::client::{
     zwlr_output_mode_v1::{self, ZwlrOutputModeV1},
 };
 
+#[path = "native_two_screens/touch_pen.rs"]
+mod touch_pen;
+
 /// Hotplug, VT switches and modesets on a software GPU in a guest are slower
 /// than headless frames.
 const TIMEOUT: Duration = Duration::from_secs(20);

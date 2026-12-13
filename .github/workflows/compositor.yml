@@ -165,3 +165,12 @@ jobs:
         run: >-
           bash compositor/tests/native-two-screens-vm.sh host
           "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/native-two-screens-vm"
+      # The same guest with fake (uinput) touch and pen devices; see
+      # compositor/NATIVE-TWO-SCREENS-VM.ko.md for what needs real hardware.
+      - name: Verify touch and pen mapping to the right screen with fake uinput devices
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: >-
+          bash compositor/tests/native-two-screens-vm.sh host
+          "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/native-touch-pen-vm"
+          touch_pen::native_touch_and_pen_map_to_the_right_screen
