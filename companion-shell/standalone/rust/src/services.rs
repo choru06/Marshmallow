@@ -34,6 +34,8 @@ mod device_status;
 pub use device_status::run as run_status;
 #[path = "storage.rs"]
 mod storage;
+#[path = "disk_health.rs"]
+mod disk_health;
 #[path = "shell_helpers.rs"]
 mod shell_helpers;
 pub use shell_helpers::run as run_helper;

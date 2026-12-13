@@ -2,7 +2,7 @@
 //! One-shot shell helpers: `--helper VERB ARGS...` prints one JSON reply.
 //! Verbs and replies match bridge.py (and recording_result.py, session_extras.py)
 //! which they replace in the standalone session. See BridgeRequestLogic.js.
-use super::{app_icons, desktop_apps, device_status, favorite_folders, file_preview, recent_files, session_actions, session_diagnostics, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
+use super::{app_icons, desktop_apps, device_status, disk_health, favorite_folders, file_preview, recent_files, session_actions, session_diagnostics, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
 use crate::{auto_lock::boottime, capture::{file_uri, hand_off, resolve, wait_child, which_in, Waited}};
 use serde_json::{json, Value};
 use std::{collections::{BTreeSet, HashMap}, env, fs::{self, File, OpenOptions}, future::Future, io::{self, Read},
@@ -783,6 +783,9 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["open-external-storage", device, token] => storage::open_external(device, token),
         ["mount-external-storage", device, token] => storage::mount(device, token),
         ["unmount-external-storage", device, token] => storage::unmount(device, token),
+        ["disk-health"] => disk_health::health(),
+        ["disk-space"] => disk_health::space_usage(),
+        ["disk-tools"] => Ok(disk_health::tools()),
         ["desktop-shortcut", id] => shortcut(id),
         ["sinks"] => sinks(),
         ["set-sink", id] => set_sink(id),
