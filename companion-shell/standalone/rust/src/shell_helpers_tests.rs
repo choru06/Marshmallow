@@ -157,46 +157,135 @@ fn only_exact_requests_are_dispatched() {
     }
 }
 
-struct TimeService { zone: String, stuck: bool }
+#[test]
+fn time_auth_errors_and_session_locale_are_explicit() {
+    let code = |name: &str| auth_refusal(name).map(|refusal| refusal.code);
+    assert_eq!(code("org.freedesktop.DBus.Error.InteractiveAuthorizationRequired"), Some("time-auth-required"));
+    assert_eq!(code("org.freedesktop.PolicyKit1.Error.Cancelled"), Some("time-auth-cancelled"));
+    assert_eq!(code("org.freedesktop.DBus.Error.AccessDenied"), Some("time-auth-denied"));
+    assert_eq!(code("org.freedesktop.PolicyKit1.Error.NotAuthorized"), Some("time-auth-denied"));
+    for other in ["org.freedesktop.DBus.Error.Failed", "org.freedesktop.timedate1.Error", ""] { assert_eq!(code(other), None, "{other}"); }
+    assert!(auth_refusal("org.freedesktop.DBus.Error.InteractiveAuthorizationRequired").unwrap().message.contains("관리자 인증이 필요합니다"));
+    assert!(auth_refusal("org.freedesktop.PolicyKit1.Error.Cancelled").unwrap().message.contains("취소"));
+    assert!(auth_refusal("org.freedesktop.DBus.Error.AccessDenied").unwrap().message.contains("거부"));
+    assert_eq!(session_locale(Some("ko_KR.UTF-8"), None, None), json!({"lang":"ko_KR.UTF-8","time":"ko_KR.UTF-8"}));
+    assert_eq!(session_locale(Some("ko_KR.UTF-8"), None, Some("en_GB.UTF-8")), json!({"lang":"ko_KR.UTF-8","time":"en_GB.UTF-8"}));
+    assert_eq!(session_locale(Some("ko_KR.UTF-8"), Some("C"), Some("en_GB.UTF-8")), json!({"lang":"ko_KR.UTF-8","time":"C"}));
+    assert_eq!(session_locale(Some("sr_RS@latin"), Some(""), None), json!({"lang":"sr_RS@latin","time":"sr_RS@latin"}));
+    assert_eq!(session_locale(None, None, None), json!({"lang":null,"time":null}));
+    for bad in ["ko KR", "a\nb", "<b>", "ko_KR\u{202e}", &"a".repeat(65)] {
+        assert_eq!(session_locale(Some(bad), None, Some(bad)), json!({"lang":null,"time":null}), "{bad:?}");
+    }
+}
+
+#[derive(zbus::DBusError, Debug)]
+#[zbus(prefix = "org.freedesktop.DBus.Error")]
+enum BusRefusal { #[zbus(error)] ZBus(zbus::Error), InteractiveAuthorizationRequired(String), AccessDenied(String) }
+
+#[derive(zbus::DBusError, Debug)]
+#[zbus(prefix = "org.freedesktop.PolicyKit1.Error")]
+enum PolkitRefusal { #[zbus(error)] ZBus(zbus::Error), Cancelled(String) }
+
+/// How the next write is answered, as polkit would decide through timedated.
+#[derive(Clone, Copy, PartialEq)]
+enum Answer { Allow, Stuck, NoAgent, Denied, Cancelled }
+
+struct TimeService { zone: String, ntp: bool, local_rtc: bool, answer: Answer, writes: std::sync::Arc<std::sync::Mutex<Vec<bool>>> }
+impl TimeService {
+    fn new(answer: Answer) -> Self {
+        Self { zone: "UTC".into(), ntp: false, local_rtc: true, answer, writes: Default::default() }
+    }
+}
 #[zbus::interface(name = "org.freedesktop.timedate1")]
 impl TimeService {
     #[zbus(property)]
     fn timezone(&self) -> String { self.zone.clone() }
+    #[zbus(property, name = "LocalRTC")]
+    fn local_rtc(&self) -> bool { self.local_rtc }
     #[zbus(property, name = "CanNTP")]
-    fn can_ntp(&self) -> bool { false }
+    fn can_ntp(&self) -> bool { true }
     #[zbus(property, name = "NTP")]
-    fn ntp(&self) -> bool { false }
+    fn ntp(&self) -> bool { self.ntp }
     #[zbus(property, name = "NTPSynchronized")]
-    fn synchronized(&self) -> bool { false }
+    fn synchronized(&self) -> bool { self.ntp }
     fn list_timezones(&self) -> Vec<String> { vec!["UTC".into(), "Asia/Seoul".into()] }
-    fn set_timezone(&mut self, zone: String, interactive: bool) -> zbus::fdo::Result<()> {
-        if interactive { return Err(zbus::fdo::Error::Failed("prompt".into())); }
-        if zone == "Asia/Seoul" && !self.stuck { self.zone = zone; }
+    fn set_timezone(&mut self, zone: String, interactive: bool) -> Result<(), BusRefusal> {
+        self.writes.lock().unwrap().push(interactive);
+        match self.answer {
+            Answer::NoAgent => return Err(BusRefusal::InteractiveAuthorizationRequired("Interactive authentication required.".into())),
+            Answer::Denied => return Err(BusRefusal::AccessDenied("Access denied".into())),
+            Answer::Allow if zone == "Asia/Seoul" => self.zone = zone,
+            _ => (),
+        }
         Ok(())
+    }
+    #[zbus(name = "SetNTP")]
+    fn set_ntp(&mut self, enabled: bool, interactive: bool) -> Result<(), PolkitRefusal> {
+        self.writes.lock().unwrap().push(interactive);
+        match self.answer {
+            Answer::Cancelled => Err(PolkitRefusal::Cancelled("dismissed".into())),
+            Answer::Allow => { self.ntp = enabled; Ok(()) }
+            _ => Ok(()),
+        }
     }
 }
 
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires a private dbus-daemon executable; explicitly run in CI"]
 async fn private_bus_time_changes_are_confirmed() {
-    for stuck in [false, true] {
+    for answer in [Answer::Allow, Answer::Stuck] {
         let bus = super::super::tests::PrivateBus::start();
         let client = bus.client().await;
-        assert_eq!(clock_soon(&client).await, None, "no service");
+        assert_eq!(read_clock(&client).await.unwrap_err().code, "time-missing", "no service");
+        assert_eq!(set_clock(&client, "zone", "Asia/Seoul", "UTC").await.unwrap_err().code, "time-missing");
         let server = bus.client().await;
-        server.object_server().at(TIMEDATE_PATH, TimeService { zone: "UTC".into(), stuck }).await.unwrap();
+        let service = TimeService::new(answer);
+        let writes = service.writes.clone();
+        server.object_server().at(TIMEDATE_PATH, service).await.unwrap();
         server.request_name(TIMEDATE).await.unwrap();
+        let read = read_clock(&client).await.unwrap();
+        assert_eq!((read.local_rtc, read.can_ntp, read.ntp, read.synchronized), (Some(true), true, false, false));
         assert_eq!(set_clock(&client, "zone", "Asia/Seoul", "Europe/Paris").await.unwrap_err().code, "time-changed");
         assert_eq!(set_clock(&client, "zone", "Europe/Paris", "UTC").await.unwrap_err().code, "time-choice");
-        assert_eq!(set_clock(&client, "ntp", "on", "off").await.unwrap_err().code, "time-choice");
+        assert!(writes.lock().unwrap().is_empty(), "a stale or unlisted choice never reaches timedated");
         let result = set_clock(&client, "zone", "Asia/Seoul", "UTC").await;
-        if stuck {
+        assert_eq!(*writes.lock().unwrap(), [true], "one interactive request, never retried");
+        if answer == Answer::Stuck {
             let error = result.unwrap_err();
             assert_eq!((error.code, error.value.unwrap()["zone"].as_str()), ("time-unconfirmed", Some("UTC")));
         } else {
-            assert_eq!(result.unwrap(),
-                json!({"zone":"Asia/Seoul","canNtp":false,"ntp":false,"synchronized":false,"zones":["Asia/Seoul","UTC"]}));
+            let mut value = result.unwrap();
+            assert!(value.as_object_mut().unwrap().remove("locale").is_some_and(|locale| locale.is_object()));
+            assert_eq!(value, json!({"zone":"Asia/Seoul","canNtp":true,"ntp":false,"synchronized":false,
+                "localRtc":true,"zones":["Asia/Seoul","UTC"]}));
+            let value = set_clock(&client, "ntp", "on", "off").await.unwrap();
+            assert_eq!((value["ntp"].as_bool(), value["synchronized"].as_bool()), (Some(true), Some(true)));
+            assert_eq!(*writes.lock().unwrap(), [true, true]);
         }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires a private dbus-daemon executable; explicitly run in CI"]
+async fn private_bus_time_authorization_refusals_are_reported_once() {
+    for (answer, kind, target, expected, code) in [
+        (Answer::NoAgent, "zone", "Asia/Seoul", "UTC", "time-auth-required"),
+        (Answer::Denied, "zone", "Asia/Seoul", "UTC", "time-auth-denied"),
+        (Answer::Cancelled, "ntp", "on", "off", "time-auth-cancelled"),
+    ] {
+        let bus = super::super::tests::PrivateBus::start();
+        let client = bus.client().await;
+        let server = bus.client().await;
+        let service = TimeService::new(answer);
+        let writes = service.writes.clone();
+        server.object_server().at(TIMEDATE_PATH, service).await.unwrap();
+        server.request_name(TIMEDATE).await.unwrap();
+        let error = set_clock(&client, kind, target, expected).await.unwrap_err();
+        assert_eq!(error.code, code);
+        // The observed state still comes back, so the card keeps showing the truth.
+        let value = error.value.unwrap();
+        assert_eq!((value["zone"].as_str(), value["ntp"].as_bool()), (Some("UTC"), Some(false)));
+        assert_eq!(*writes.lock().unwrap(), [true], "no automatic retry after a refusal");
     }
 }
 

@@ -358,6 +358,11 @@ const TIMEDATE: &str = "org.freedesktop.timedate1";
 const TIMEDATE_PATH: &str = "/org/freedesktop/timedate1";
 const TIME_CHOICE: Refusal = refusal("time-choice", "이 시간 설정을 사용할 수 없습니다.");
 const NO_TIME: Refusal = refusal("time-unavailable", "시간 설정을 확인하지 못했습니다. 시스템 서비스와 권한을 확인한 뒤 새로 고침하세요.");
+const NO_TIMEDATED: Refusal = refusal("time-missing",
+    "이 시스템에는 날짜·시간 서비스(systemd-timedated)가 없어 여기서 바꿀 수 없습니다.");
+/// Long enough for a person to type a password into the session's polkit agent.
+const TIME_AUTH_LIMIT: Duration = Duration::from_secs(120);
+const TIME_READ_LIMIT: Duration = Duration::from_secs(4);
 
 fn valid_zone(zone: &str) -> bool {
     let first = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
@@ -366,16 +371,69 @@ fn valid_zone(zone: &str) -> bool {
     })
 }
 
+/// A locale name such as `ko_KR.UTF-8` or `C`; anything else is not shown.
+fn locale_name(value: Option<&str>) -> Option<&str> {
+    value.filter(|name| !name.is_empty() && name.len() <= 64
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_.@-".contains(&byte)))
+}
+
+/// The session's language and time format, read-only and as the shell inherited them.
+fn session_locale(lang: Option<&str>, all: Option<&str>, time: Option<&str>) -> Value {
+    let lang = locale_name(lang);
+    // LC_ALL overrides LC_TIME, which overrides LANG (POSIX precedence).
+    let time = locale_name(all).or(locale_name(time)).or(lang);
+    json!({"lang": lang, "time": time})
+}
+
+fn environment_locale() -> Value {
+    let read = |name: &str| env::var(name).ok();
+    let (lang, all, time) = (read("LANG"), read("LC_ALL"), read("LC_TIME"));
+    session_locale(lang.as_deref(), all.as_deref(), time.as_deref())
+}
+
 #[derive(Clone, Debug, PartialEq)]
-struct Clock { zone: String, can_ntp: bool, ntp: bool, synchronized: bool, zones: Vec<String> }
+struct Clock { zone: String, can_ntp: bool, ntp: bool, synchronized: bool, local_rtc: Option<bool>, zones: Vec<String> }
 
 impl Clock {
     fn value(&self) -> Value {
-        json!({"zone": self.zone, "canNtp": self.can_ntp, "ntp": self.ntp, "synchronized": self.synchronized, "zones": self.zones})
+        json!({"zone": self.zone, "canNtp": self.can_ntp, "ntp": self.ntp, "synchronized": self.synchronized,
+               "localRtc": self.local_rtc, "zones": self.zones, "locale": environment_locale()})
     }
     fn current(&self, kind: &str) -> &str {
         if kind == "zone" { &self.zone } else if self.ntp { "on" } else { "off" }
     }
+}
+
+fn error_name(error: &zbus::Error) -> Option<&str> {
+    match error {
+        zbus::Error::MethodError(name, _, _) => Some(name.as_str()),
+        zbus::Error::FDO(error) => match **error {
+            zbus::fdo::Error::ServiceUnknown(_) => Some("org.freedesktop.DBus.Error.ServiceUnknown"),
+            zbus::fdo::Error::NameHasNoOwner(_) => Some("org.freedesktop.DBus.Error.NameHasNoOwner"),
+            zbus::fdo::Error::AccessDenied(_) => Some("org.freedesktop.DBus.Error.AccessDenied"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// No timedate1 owner and none activatable: the controls cannot work here.
+fn missing_service(error: &zbus::Error) -> bool {
+    matches!(error_name(error), Some("org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner"))
+}
+
+/// What polkit decided, as timedated reports it. A cancelled dialog usually
+/// reaches the caller as AccessDenied, so that message names both outcomes.
+fn auth_refusal(name: &str) -> Option<Refusal> {
+    Some(match name {
+        "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired" => refusal("time-auth-required",
+            "관리자 인증이 필요합니다. 인증 창을 열 수 없어 변경하지 않았습니다. 인증 에이전트를 확인하세요."),
+        "org.freedesktop.PolicyKit1.Error.Cancelled" => refusal("time-auth-cancelled",
+            "관리자 인증이 취소되어 변경하지 않았습니다."),
+        "org.freedesktop.DBus.Error.AccessDenied" | "org.freedesktop.PolicyKit1.Error.NotAuthorized" => refusal("time-auth-denied",
+            "관리자 인증이 거부되었거나 취소되어 변경하지 않았습니다."),
+        _ => return None,
+    })
 }
 
 async fn clock(conn: &Connection) -> zbus::Result<Clock> {
@@ -388,17 +446,27 @@ async fn clock(conn: &Connection) -> zbus::Result<Clock> {
     let invalid = || zbus::Error::Failure("invalid timedate state".into());
     let mut flag = |key: &str| fields.remove(key).and_then(|value| bool::try_from(value).ok()).ok_or_else(invalid);
     let (can_ntp, ntp, synchronized) = (flag("CanNTP")?, flag("NTP")?, flag("NTPSynchronized")?);
+    // Only a warning is derived from it, so an old service without it still works.
+    let local_rtc = fields.remove("LocalRTC").and_then(|value| bool::try_from(value).ok());
     let zone = fields.remove("Timezone").and_then(|value| String::try_from(value).ok())
         .filter(|zone| valid_zone(zone)).ok_or_else(invalid)?;
     if zones.is_empty() || zones.len() > 1024 || !zones.iter().all(|zone| valid_zone(zone)) { return Err(invalid()); }
     let zones = zones.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
-    Ok(Clock { zone, can_ntp, ntp, synchronized, zones })
+    Ok(Clock { zone, can_ntp, ntp, synchronized, local_rtc, zones })
 }
 
-async fn clock_soon(conn: &Connection) -> Option<Clock> { timeout(Duration::from_secs(4), clock(conn)).await.ok()?.ok() }
+async fn read_clock(conn: &Connection) -> Reply<Clock> {
+    match timeout(TIME_READ_LIMIT, clock(conn)).await {
+        Ok(Ok(clock)) => Ok(clock),
+        Ok(Err(error)) if missing_service(&error) => Err(NO_TIMEDATED),
+        _ => Err(NO_TIME),
+    }
+}
+
+async fn clock_soon(conn: &Connection) -> Option<Clock> { read_clock(conn).await.ok() }
 
 async fn set_clock(conn: &Connection, kind: &str, target: &str, expected: &str) -> Reply<Value> {
-    let before = clock_soon(conn).await.ok_or(NO_TIME)?;
+    let before = read_clock(conn).await?;
     if before.current(kind) != expected {
         return Err(Refusal { value: Some(before.value()), ..refusal("time-changed", "시간 설정이 바뀌었습니다. 다시 선택하세요.") });
     }
@@ -407,15 +475,21 @@ async fn set_clock(conn: &Connection, kind: &str, target: &str, expected: &str) 
     if target == expected { return Ok(before.value()); }
     let write = async {
         let service = Proxy::new(conn, TIMEDATE, TIMEDATE_PATH, TIMEDATE).await?;
-        // The last argument refuses an interactive password prompt.
-        if kind == "zone" { service.call::<_, _, ()>("SetTimezone", &(target, false)).await }
-        else { service.call::<_, _, ()>("SetNTP", &(target == "on", false)).await }
+        // interactive=true: polkit may ask through the session's own agent.
+        // One request per explicit press; a refusal is never retried here.
+        if kind == "zone" { service.call::<_, _, ()>("SetTimezone", &(target, true)).await }
+        else { service.call::<_, _, ()>("SetNTP", &(target == "on", true)).await }
     };
-    let written = matches!(timeout(Duration::from_secs(8), write).await, Ok(Ok(())));
+    let written = timeout(TIME_AUTH_LIMIT, write).await;
     let after = clock_soon(conn).await;
-    if !written {
-        return Err(Refusal { value: after.map(|clock| clock.value()),
-            ..refusal("time-write", "시간 설정을 변경하지 못했습니다. 시스템 권한과 서비스 상태를 확인하세요.") });
+    let failure = match written {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(error_name(&error).and_then(auth_refusal)
+            .unwrap_or(refusal("time-write", "시간 설정을 변경하지 못했습니다. 시스템 권한과 서비스 상태를 확인하세요."))),
+        Err(_) => Some(refusal("time-write-timeout", "관리자 인증 또는 변경 응답을 기다리다 중단했습니다. 새로 고침해 결과를 확인하세요.")),
+    };
+    if let Some(failure) = failure {
+        return Err(Refusal { value: after.map(|clock| clock.value()), ..failure });
     }
     let after = after.ok_or(NO_TIME)?;
     if after.current(kind) != target {
@@ -451,11 +525,13 @@ fn time_settings(change: Option<(&str, &str, &str)>) -> Reply<Value> {
         }
     }
     let _lock = match change { Some(_) => Some(time_lock().ok_or(NO_TIME)?), None => None };
-    on_bus(Duration::from_secs(25), async {
+    // A write may wait for the person at the authentication dialog.
+    let limit = if change.is_some() { TIME_AUTH_LIMIT + Duration::from_secs(15) } else { Duration::from_secs(25) };
+    on_bus(limit, async {
         let conn = Connection::system().await?;
         Ok(match change {
             Some((kind, target, expected)) => set_clock(&conn, kind, target, expected).await,
-            None => clock_soon(&conn).await.map(|clock| clock.value()).ok_or(NO_TIME),
+            None => read_clock(&conn).await.map(|clock| clock.value()),
         })
     }).unwrap_or(Err(NO_TIME))
 }

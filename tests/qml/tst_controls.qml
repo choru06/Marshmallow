@@ -3376,9 +3376,76 @@ Item {
             tryVerify(() => request.running && request.generation === card.generation);
             compare(card.snapshot,null);
             finishRequest(request,Object.assign({},changed,{canNtp:false,ntp:false}));
-            verify(!button("systemTimeNtp").enabled);
+            const unusableNtp = findChild(controls,"systemTimeNtp");
+            verify(!unusableNtp.enabled);
+            verify(!unusableNtp.visible, "a control this system cannot use is hidden");
+            verify(findChild(controls,"systemTimeNtpStatus").text.includes("쓸 수 없습니다"));
             activate("systemTimeRefresh");
             finishRequest(request,Object.assign({},changed,{zones:["UTC","UTC"]}));
+            compare(card.snapshot,null);
+            controls.systemTimeExpanded = false;
+        }
+        function test_system_time_reports_authentication_rtc_locale_and_missing_service() {
+            scene.standaloneMode = true;
+            const state = {zone:"UTC",canNtp:true,ntp:false,synchronized:false,localRtc:true,
+                locale:{lang:"ko_KR.UTF-8",time:"en_GB.UTF-8"},zones:["UTC","Asia/Seoul"]};
+            activate("systemTimeToggle");
+            const {card, request, worker} = loadedDisclosure("systemTimeCard", "systemTimeRequest");
+            tryVerify(() => request.running);
+            finishRequest(request, state);
+            const warning = findChild(controls,"systemTimeRtcWarning");
+            verify(warning.visible);
+            verify(warning.text.includes("현지 시간"));
+            const locale = findChild(controls,"systemTimeLocale");
+            verify(locale.visible);
+            verify(locale.text.includes("ko_KR.UTF-8") && locale.text.includes("en_GB.UTF-8"));
+            verify(locale.text.includes("바꿀 수 없습니다"));
+            compare(findChild(controls,"systemTimeSyncStatus").text,"시계 동기화: 안 됨");
+            // A refused authentication keeps the observed state and is never retried.
+            activate("systemTimeNtp");
+            compare(worker.command.slice(-4),["time-settings","ntp","on","off"]);
+            verify(card.message.includes("관리자 인증"));
+            const refuse = (code, message, value) => {
+                worker.stdout.text = JSON.stringify(value ? {ok:false,error:code,message:message,value:value}
+                    : {ok:false,error:code,message:message});
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(1,0);
+                tryVerify(() => !request.running);
+                wait(0);
+            };
+            refuse("time-auth-denied","관리자 인증이 거부되었거나 취소되어 변경하지 않았습니다.",state);
+            compare(card.snapshot.ntp,false);
+            verify(findChild(controls,"systemTimeMessage").text.includes("거부"));
+            wait(50);
+            verify(!request.running, "no automatic retry");
+            activate("systemTimeNtp");
+            refuse("time-auth-required","관리자 인증이 필요합니다. 인증 창을 열 수 없어 변경하지 않았습니다.",state);
+            verify(card.message.includes("관리자 인증이 필요합니다"));
+            verify(!card.serviceMissing);
+            // Without timedate1 every control is hidden and only the reason stays.
+            activate("systemTimeRefresh");
+            refuse("time-missing","이 시스템에는 날짜·시간 서비스(systemd-timedated)가 없어 여기서 바꿀 수 없습니다.");
+            verify(card.serviceMissing);
+            verify(!findChild(controls,"systemTimeControls").visible);
+            verify(!findChild(controls,"systemTimeApply").visible);
+            const reason = findChild(controls,"systemTimeUnavailable");
+            verify(reason.visible);
+            verify(reason.text.includes("systemd-timedated"));
+            compare(card.message,"");
+            verify(button("systemTimeRefresh").enabled, "the person can check again");
+            activate("systemTimeRefresh");
+            finishRequest(request, Object.assign({},state,{localRtc:false,locale:null,ntp:true,synchronized:false}));
+            verify(!card.serviceMissing);
+            verify(findChild(controls,"systemTimeControls").visible);
+            verify(!findChild(controls,"systemTimeRtcWarning").visible);
+            verify(!findChild(controls,"systemTimeLocale").visible);
+            verify(findChild(controls,"systemTimeSyncStatus").text.includes("대기"));
+            activate("systemTimeRefresh");
+            finishRequest(request, Object.assign({},state,{locale:{lang:"<b>",time:null}}));
+            compare(card.snapshot,null);
+            activate("systemTimeRefresh");
+            finishRequest(request, Object.assign({},state,{localRtc:"yes"}));
             compare(card.snapshot,null);
             controls.systemTimeExpanded = false;
         }

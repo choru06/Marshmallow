@@ -120,7 +120,7 @@
 | 39 | P1 | 알림 센터·앱별 정책 | 부분 · [알림 서버](../companion-shell/NotifierState.qml)와 [검색·음소거](../companion-shell/NotifyCenter.qml) 지원. 앱별 음소거는 세션 한정 | 앱별 허용·차단과 보존 기간을 선택. 재시작 후 정책 유지, 잠금 중 본문 보호 |
 | 40 | P1 | 집중·방해 금지 | 연결 · [타이머](../companion-shell/TimerState.qml)와 [긴급 알림 예외](../companion-shell/NotificationPolicy.js) 구현 | 회의·집중 종료 후 수동 변경 보존. 배터리 등 긴급 경고 전달 |
 | 41 | P1 | 상태 표시줄·트레이·위젯 | 조건부 · [트레이 모듈](../companion-shell/TrayCollection.qml)과 [위젯 보드](../companion-shell/WidgetBoard.qml) 사용 | 모듈 누락 시 복구 안내. 가로·세로에서 한글이 잘리지 않고 주요 터치 영역 48×48 논리 px 이상 |
-| 42 | P1 | 날짜·시간·언어·지역 | 부분 · [시간대·NTP](../companion-shell/bridge.py) 경로 존재. 시스템 언어와 지역 형식 통합 변경은 미확인 | 시각 동기화 여부, 표준 시간대, 언어·날짜 형식, 재로그인 필요 여부 구분 |
+| 42 | P1 | 날짜·시간·언어·지역 | 부분 · [날짜와 시간 카드](../companion-shell/SystemTimeCard.qml)가 [Rust 데몬](../companion-shell/standalone/rust/src/shell_helpers.rs)으로 `org.freedesktop.timedate1`을 직접 호출. 시간대(한글 검색)·자동 동기화 변경은 polkit 대화형 인증, 시계 동기화 여부·RTC 현지 시간 경고·세션 언어/시간 형식(보기 전용) 표시. 수동 시각 설정과 언어·지역 형식 변경은 미구현 | 시각 동기화 여부, 표준 시간대, 언어·날짜 형식, 재로그인 필요 여부 구분 |
 | 43 | P1 | 테마·바탕화면·설정 복구 | 연결 · [셸 테마](../companion-shell/ThemeCatalog.js), [벽지](../companion-shell/standalone/NativeWallpaper.qml), [설정 스냅샷](../companion-shell/standalone/settings_snapshots.py) 구현 | 출력·잠금 화면 적용 범위 명시. 잘못된 설정이나 쓰기 중단 후 마지막 정상본 복원 |
 
 ### 네트워크·주변 기기
