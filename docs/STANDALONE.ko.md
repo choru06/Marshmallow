@@ -289,6 +289,18 @@ Plasma의 `org.marshmallow.lockscreen` 디자인(팔레트 그림, 시계·날�
 
 제어 센터의 재부팅·종료 버튼은 더 이상 열릴 때마다 Python `power-actions` 프로세스를 실행하지 않는다. Rust 시스템 서비스가 logind 고유 소유자와 현재 PID의 실제 로그인 세션을 대조하고 Active/Remote 및 PreparingForSleep/PreparingForShutdown을 확인한 뒤 `Can*`의 `yes`만 허용 가능한 관측으로 전달한다. `challenge`는 대화형 권한이므로 표시하지 않는다. 세션 변경·절전·복귀·서비스 소유자 변경 신호에서 이전 관측을 폐기하고 갱신하며 주기 조회도 유지한다. 데몬 연결이 끊기거나 새 검증 필드가 없는 구버전 데몬이면 버튼을 숨긴다. 이는 표시용 관측이며 실제 쓰기는 기존 Python bridge가 사용자 확인 이후 세션·권한을 독립 재검증한다. 외부 절전 잠금이나 PAM 검증을 대체하지 않는다.
 
+### 세션 종료 전 앱 확인과 비관리형 로그아웃
+
+Rust `--helper`에 로그아웃·재시작·종료 전에 쓸 동사를 추가했습니다([session_end.rs](../companion-shell/standalone/rust/src/session_end.rs)). 응답은 다른 helper와 같은 `{"ok":true,"value":...}` / `{"ok":false,"error":코드,"message":문구}` 봉투입니다. KWin 세션은 기존처럼 bridge.py가 담당합니다.
+
+- `session-inhibitors logout|reboot|poweroff|suspend`: 읽기 전용입니다. logind `ListInhibitors`에서 재시작·전원 끄기는 `shutdown`, 절전은 `sleep` 항목 중 막는(`block`, `block-weak`) 것과 늦추는(`delay`) 것을 보고합니다. 로그아웃은 logind가 막지 않으므로(`enforced:false`) 현재 사용자의 `shutdown` 항목만 저장 중일 수 있는 앱으로 보여 줍니다. `value`는 `action`, `enforced`, `blocked`, `delayed`, `truncated`, `inhibitors`이며 각 항목은 `who`, `why`, `mode`, `holder`(`self`/`system`/`other-user`), `origin`(`daemon`/`shell`/`app`), `uid`, `pid`, `app`입니다. 로그아웃은 실제로 쓸 경로 `logoutPath`(`managed`/`logind`/`none`)를 덧붙입니다.
+- 공개 범위: UID 1000~60000 중 현재 사용자가 아닌 항목은 다른 사용자로 보고 앱이 밝힌 이름(`who`)과 `mode`만 남깁니다. 이유·UID·PID·실행 이름은 숨깁니다. 실행 이름(`app`)은 `/proc/PID/comm`에서 읽으며, PID 재사용을 피하려고 같은 UID의 프로세스일 때만 표시합니다. 다른 프로세스가 정한 문자열은 제어·방향 문자를 빼고 길이를 제한합니다. 최대 64개를 막는 항목부터 보여 주며 넘치면 `truncated`입니다.
+- 출처 구분: `/proc/PID/exe`가 이 데몬 실행 파일과 같은 현재 사용자 프로세스는 `daemon`(잠금 전 절전 지연, 화면 켜 두기)입니다. 이 항목은 표시만 하고 `blocked`/`delayed`에는 세지 않습니다. `Marshmallow`라는 이름의 다른 현재 사용자 항목은 `shell`로 표시하지만 이름은 자기 신고이므로 앱과 똑같이 셉니다.
+- `session reboot --check`, `session poweroff --check`: 앱의 막는 항목이 하나라도 있으면 요청하지 않고 `power-inhibited`와 같은 목록(`value`)을 돌려줍니다. 목록을 읽지 못하면 `power-unchecked`로 거절합니다. 없을 때만 기존 `session reboot|poweroff`와 같은 경로(로컬 활성 세션과 `Can*` 재확인, 비대화형 요청)로 요청하고 성공하면 목록을 돌려줍니다. 늦추는 항목은 logind가 정한 시간만큼만 기다립니다. 점검과 요청 사이에 새로 생긴 항목은 logind 정책에 맡깁니다. `--check`가 없는 기존 동사는 바뀌지 않았습니다.
+- `session logout --confirm`: `MARSHMALLOW_SESSION_CONTROL`이 설정된 관리 세션은 기존 관리 경로만 사용하며 준비되지 않았으면 logind로 우회하지 않고 거절합니다. 비관리형 세션은 이 프로세스의 `GetSessionByPID` 세션이 활성·로컬이고, 현재 UID 소유의 `user` 세션이며, `XDG_SESSION_ID`가 있으면 그 값과 같을 때만 요청 직전에 같은 logind 소유자와 세션 객체를 다시 확인한 뒤 그 세션의 `Terminate`를 비대화형으로 호출합니다. 다른 세션과 다른 사용자 세션은 대상으로 삼지 않으며 권한 판단은 logind·polkit에 맡깁니다. 세션이 끝나며 helper가 먼저 종료될 수 있어 응답이 없으면 `logout-unconfirmed`입니다. `--confirm` 없는 `session logout`과 `capabilities`의 `session` 목록(비관리형에는 `logout`을 제공하지 않음)은 그대로입니다.
+
+셸 연결은 남음: 확인 창에서 목록을 보여 주고 취소하거나 확정하는 UI, 비관리형 로그아웃 표시가 필요합니다. 앱이 inhibitor를 걸지 않으면 저장하지 않은 문서를 알 수 없습니다. 컴포지터의 Super+Shift+E 종료는 확인 없이 바로 끝나며 컴포지터 몫입니다. 판단 로직은 `session_end_tests.rs`의 단위 시험으로 고정했고, 실제 logind·polkit·로그인 관리자 복귀는 실기기에서 확인해야 합니다.
+
 ## 공용 실행기의 독립 세션 경계
 
 `MARSHMALLOW_STANDALONE=1`은 `XDG_CURRENT_DESKTOP`의 KDE/Plasma 문자열보다 우선한다. 독립 KWin이나 이전 데스크톱 환경 변수가 남은 세션에서도 Plasma 연동용 `org.marshmallow.Shell` D-Bus 호환 sidecar(`--shell-bus`)를 실행하지 않는다. 독립 프로필의 `qs ipc --path ...` 경로와 Rust 창·기기 스트림은 유지한다. 공용 `start.sh --check`/`--dry-run`은 독립 모드에서 필수 파일/명령과 Rust 데몬 존재만 확인하며 Plasma용 capabilities 조회를 실행하지 않는다. 실제 연결 확인은 `standalone/start.sh --probe`를 사용한다. 공용 `--restart`는 경로가 같은 다른 로그인 세션의 셸을 종료할 수 있으므로 독립 모드에서는 거절한다. 현재 관리 세션을 안전하게 종료한 뒤 다시 시작한다. Plasma 모드의 점검/재시작/호환 sidecar 동작은 유지한다. 이 경계는 사용자 D-Bus 전체나 다른 외부 서비스의 격리를 보장하지 않는다.

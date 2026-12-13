@@ -2,12 +2,17 @@
 //! Session verbs of `--helper`: lock, lock and suspend, log out, restart and
 //! power off, and what the control center may offer. KWin keeps bridge.py.
 //! Nothing suspends unless the lock is confirmed, immediately before the request.
+//! Inhibitors, the confirmed unmanaged logout and `--check` are in session_end.rs.
 use super::{shell_helpers::{on_bus, refusal, which, Refusal, Reply}, LOGIN_MANAGER, LOGIN_PATH};
 use crate::{auto_lock::{boottime, configured_locker_plan, local_session, managed_endpoint, managed_ready, managed_request, swaylock, timed, Context, Plan}, capture};
 use serde_json::{json, Value};
 use std::{env, ffi::CString, fs::{File, OpenOptions}, io, os::{fd::{AsRawFd, FromRawFd}, unix::{fs::{FileExt, MetadataExt, OpenOptionsExt},
           process::CommandExt}}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, thread, time::{Duration, Instant}};
 use zbus::{Connection, Proxy};
+
+#[path = "session_end.rs"]
+mod session_end;
+use session_end::Action;
 
 const NO_LOCKER: Refusal = refusal("lock-unavailable", "이 세션에서 사용할 수 있는 잠금 도구를 찾지 못했습니다.");
 const NO_LOCK: Refusal = refusal("lock-unconfirmed", "잠금 요청을 확인하지 못했습니다. 컴포지터 및 잠금 도구를 확인하세요.");
@@ -228,8 +233,15 @@ pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {
         ["session", "suspend", background, ring] => lock_and_suspend(background, ring),
         ["session", "suspend-locked", shell] => suspend_locked(Path::new(shell)),
         ["session", "logout"] => logout(),
+        ["session", "logout", "--confirm"] => session_end::confirmed_logout(),
         ["session", "reboot"] => power("Reboot"),
+        ["session", "reboot", "--check"] => session_end::checked_power(Action::Reboot, "Reboot"),
         ["session", "poweroff"] => power("PowerOff"),
+        ["session", "poweroff", "--check"] => session_end::checked_power(Action::PowerOff, "PowerOff"),
+        ["session-inhibitors", "logout"] => session_end::inhibitors(Action::Logout),
+        ["session-inhibitors", "reboot"] => session_end::inhibitors(Action::Reboot),
+        ["session-inhibitors", "poweroff"] => session_end::inhibitors(Action::PowerOff),
+        ["session-inhibitors", "suspend"] => session_end::inhibitors(Action::Suspend),
         _ => return None,
     })
 }
@@ -249,6 +261,19 @@ mod tests {
         assert_eq!((&native["session"], &native["nativeSuspend"]), (&json!(["logout"]), &json!(true)));
         let unmanaged = offer(false, false, [true; 3], true);
         assert_eq!((&unmanaged["session"], &unmanaged["nativeSuspend"]), (&json!(["lock", "reboot", "poweroff"]), &json!(false)));
+    }
+
+    /// The confirmed logout of an unmanaged session is a separate request:
+    /// the offer and its keys stay as they were.
+    #[test]
+    fn the_offer_keeps_its_keys_and_unmanaged_logout_is_not_offered() {
+        let offered = offer(false, false, [true; 3], true);
+        let mut keys: Vec<&str> = offered.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        let mut expected = ["shortcuts", "homeAction", "session", "nativeSuspend", "capture", "modules", "pairing", "notifications", "windowState", "pending"];
+        expected.sort_unstable();
+        assert_eq!(keys, expected);
+        assert_eq!(offer(false, true, [false; 3], false)["session"], json!([]));
     }
 
     #[test]
