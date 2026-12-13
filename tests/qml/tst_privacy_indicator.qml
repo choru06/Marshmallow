@@ -73,7 +73,8 @@ Item {
             keyClick(Qt.Key_Space);
             compare(indicator.expanded, true);
             keyClick(Qt.Key_Tab);
-            verify(mic.activeFocus, "Tab reaches the first app");
+            // The list rows are made anew each time it opens.
+            verify(findChild(indicator, "privacyRow-microphone").activeFocus, "Tab reaches the first app");
             keyClick(Qt.Key_Escape);
             compare(indicator.expanded, false);
         }
