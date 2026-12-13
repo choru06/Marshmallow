@@ -578,6 +578,9 @@ DockState {
     // error code ("wrong-password", …) lets it keep the password form open.
     signal wifiSecureJoinFinished(bool ok, string error, string message)
     readonly property bool wifiSecureJoinReady: standaloneMonitor && taskMonitor.canRadio("wifi-join-secure")
+    // A hidden network named by hand; same error codes plus "not-found".
+    signal wifiHiddenJoinFinished(bool ok, string error, string message)
+    readonly property bool wifiHiddenJoinReady: standaloneMonitor && taskMonitor.canRadio("wifi-join-hidden")
     readonly property string helper: Quickshell.shellPath("bridge.py")
     property bool standaloneMode: false
     readonly property bool startupAppsAvailable: standaloneMode && Quickshell.env("MARSHMALLOW_STARTUP_APPS") === "1"
@@ -1037,7 +1040,7 @@ DockState {
         if (nativeAudio(verb)) return "audio";
         if (!nativeRadio(verb)) return "";
         if (verb === "brightness") return "backlight";
-        if (["wifi","wifi-connect","wifi-join-secure"].includes(verb)) return "network";
+        if (["wifi","wifi-connect","wifi-join-secure","wifi-join-hidden"].includes(verb)) return "network";
         if (["bluetooth","bt-connect","bt-disconnect"].includes(verb)) return "bluetooth";
         return verb === "power-profile" ? "power-profiles" : "";
     }
@@ -1101,10 +1104,12 @@ DockState {
             runAction("wifi-list", "");
         if (verb === "wifi-join-secure")
             wifiSecureJoinFinished(result.ok === true,result.error || "",result.message || "");
+        else if (verb === "wifi-join-hidden")
+            wifiHiddenJoinFinished(result.ok === true,result.error || "",result.message || "");
         else if (verb === "power-profile")
             deviceState.powerProfileMessage = result.ok ? "전원 모드를 변경했습니다."
                 : (result.message && result.message.includes("전원") ? result.message : "전원 모드를 변경하지 못했습니다. 다시 시도하세요.");
-        if (!result.ok && verb !== "wifi-join-secure") {
+        if (!result.ok && verb !== "wifi-join-secure" && verb !== "wifi-join-hidden") {
             actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
             actionMessage = result.message || "무선 제어를 완료하지 못했습니다.";
         }
@@ -1130,6 +1135,22 @@ DockState {
             const token = nativeRadioTokens["wifi-join-secure"];
             const next = Object.assign({},nativeRadioTokens);
             delete next["wifi-join-secure"];
+            nativeRadioTokens = next;
+            deviceState.finishMutation(token,{ok:false,message:""});
+            Qt.callLater(nextAction);
+            return false;
+        }
+        return true;
+    }
+    // A hidden network: {name, security}; the password is "" for "open".
+    function joinHiddenWifi(network, password) {
+        if (!wifiHiddenJoinReady || action.running || action.mutationToken || actionQueue.length > 0
+                || !acquireRadioSlot("wifi-join-hidden","network")) return false;
+        actionMessage = "";
+        if (!taskMonitor.sendWifiHiddenJoin(network,password,scene)) {
+            const token = nativeRadioTokens["wifi-join-hidden"];
+            const next = Object.assign({},nativeRadioTokens);
+            delete next["wifi-join-hidden"];
             nativeRadioTokens = next;
             deviceState.finishMutation(token,{ok:false,message:""});
             Qt.callLater(nextAction);

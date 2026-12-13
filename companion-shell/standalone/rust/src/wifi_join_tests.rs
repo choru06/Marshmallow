@@ -5,7 +5,7 @@
 use super::*;
 use super::tests::{path, text, PrivateBus, FAKE_PROFILE, FAKE_WIFI};
 use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
-use super::wifi_join::{failure, key_management, valid_passphrase, valid_ssid_name, CLEANUP_RESERVE};
+use super::wifi_join::{failure, hidden_key_management, key_management, valid_passphrase, valid_ssid_name, HiddenSecurity, CLEANUP_RESERVE};
 use std::sync::Mutex;
 
 const PASSWORD: &str = "correct horse 7";
@@ -31,6 +31,15 @@ fn join_request(name: &str, bssid: &str, password: &str) -> Value {
            "setting":{"name":name,"bssid":bssid,"password":password}})
 }
 fn join(name: &str, bssid: &str) -> RadioRequest { RadioRequest::parse(&join_request(name, bssid, PASSWORD)).unwrap() }
+fn hidden_request(name: &str, security: &str, password: Option<&str>) -> Value {
+    let mut setting = json!({"name":name,"security":security});
+    if let Some(password) = password { setting["password"] = json!(password); }
+    json!({"version":1,"kind":"device-action","requestId":8,"verb":"wifi-join-hidden","setting":setting})
+}
+fn hidden(name: &str, security: &str) -> RadioRequest {
+    RadioRequest::parse(&hidden_request(name, security, (security != "open").then_some(PASSWORD))).unwrap()
+}
+const SECOND_WIFI: &str = "/org/freedesktop/NetworkManager/Devices/2";
 
 #[test]
 fn join_request_validates_passphrase_name_and_shape() {
@@ -88,6 +97,75 @@ fn only_personal_networks_are_joined() {
     assert_eq!(failure(None), "join-failed");
 }
 
+#[test]
+fn hidden_join_request_validates_name_security_and_password() {
+    for (security, kind) in [("personal", HiddenSecurity::Personal), ("wpa3", HiddenSecurity::Wpa3), ("open", HiddenSecurity::Open)] {
+        let req = hidden("숨은 연구실", security);
+        assert_eq!(req.service, NM);
+        assert_eq!(req.target.as_deref(), Some("숨은 연구실"));
+        let target = req.join.as_ref().unwrap();
+        assert_eq!(target.hidden, Some(kind));
+        assert_eq!(target.bssid, "", "a hidden network has no scanned access point");
+        assert_eq!(target.password(), if security == "open" { "" } else { PASSWORD });
+    }
+    assert!(RadioRequest::parse(&hidden_request("x".repeat(32).as_str(), "open", None)).is_some());
+    for request in [
+        hidden_request("Lab", "open", Some(PASSWORD)),
+        hidden_request("Lab", "personal", None),
+        hidden_request("Lab", "wpa3", None),
+        hidden_request("Lab", "personal", Some("short")),
+        hidden_request("Lab", "wpa3", Some("tab\tinside")),
+        hidden_request("Lab", "wep", Some(PASSWORD)),
+        hidden_request("Lab", "enterprise", Some(PASSWORD)),
+        hidden_request("Lab", "", None),
+        hidden_request("", "open", None),
+        hidden_request("가".repeat(11).as_str(), "open", None),
+        hidden_request("x".repeat(33).as_str(), "personal", Some(PASSWORD)),
+        hidden_request("bad\nname", "open", None),
+    ] {
+        assert!(RadioRequest::parse(&request).is_none(), "{}", request["setting"]);
+    }
+    let mut extra = hidden_request("Lab", "open", None);
+    extra["setting"]["bssid"] = json!(HOME);
+    assert!(RadioRequest::parse(&extra).is_none());
+    let mut flat = hidden_request("Lab", "open", None);
+    flat["setting"] = json!("Lab");
+    assert!(RadioRequest::parse(&flat).is_none());
+    let short = hidden_request("Lab", "personal", Some("short"));
+    let reply = invalid_radio(&short).to_string();
+    assert!(!reply.contains("short") && reply.contains("\"network\"") && reply.contains("invalid-action"));
+    let req = hidden("Lab", "personal");
+    let debug = format!("{req:?}");
+    assert!(!debug.contains(PASSWORD) && debug.contains("redacted"), "{debug}");
+    assert!(!req.reply(false, "not-found", None).to_string().contains(PASSWORD));
+}
+
+#[test]
+fn hidden_networks_take_key_management_from_the_choice() {
+    use super::wifi_join::HiddenSecurity::{Open, Personal, Wpa3};
+    // Usually NetworkManager sees no access point under a hidden name yet.
+    assert_eq!(hidden_key_management(Personal, &[]), Ok(Some("wpa-psk")));
+    assert_eq!(hidden_key_management(Wpa3, &[]), Ok(Some("sae")));
+    assert_eq!(hidden_key_management(Open, &[]), Ok(None));
+    // When it does, the scanned-network rule applies and must agree.
+    assert_eq!(hidden_key_management(Personal, &[(1, 0, 0x400)]), Ok(Some("sae")), "WPA3-only");
+    assert_eq!(hidden_key_management(Personal, &[(1, 0, 0x500)]), Ok(Some("wpa-psk")), "WPA2/WPA3 transition");
+    assert_eq!(hidden_key_management(Personal, &[(1, 0, 0x400), (1, 0, 0x100)]), Ok(Some("wpa-psk")));
+    assert_eq!(hidden_key_management(Personal, &[(1, 0, 0x100), (1, 0, 0x400)]), Ok(Some("wpa-psk")));
+    assert_eq!(hidden_key_management(Wpa3, &[(1, 0, 0x500)]), Ok(Some("sae")));
+    assert_eq!(hidden_key_management(Wpa3, &[(1, 0, 0x100)]), Err("security-mismatch"));
+    assert_eq!(hidden_key_management(Open, &[(0, 0, 0)]), Ok(None));
+    assert_eq!(hidden_key_management(Open, &[(1, 0, 0x100)]), Err("security-mismatch"));
+    assert_eq!(hidden_key_management(Personal, &[(0, 0, 0)]), Err("security-mismatch"));
+    for security in [Open, Personal, Wpa3] {
+        for seen in [(1, 0, 0), (1, 0, 0x200), (1, 0x200, 0x100), (1, 0, 0x2000)] {
+            assert_eq!(hidden_key_management(security, &[seen]), Err("unsupported-security"), "{security:?} {seen:?}");
+        }
+    }
+    assert_eq!(hidden_key_management(Personal, &[(1, 0, 0x800)]), Err("unsupported-security"), "OWE");
+    assert_eq!(failure(Some(53)), "not-found", "SSID_NOT_FOUND");
+}
+
 #[derive(Default)]
 struct JoinState {
     mode: Mutex<&'static str>,
@@ -105,6 +183,9 @@ struct JoinState {
     missing_profile: AtomicBool,
     ap_reads: ReadMeter,
     profile_reads: ReadMeter,
+    /// (802-11-wireless.hidden, security group present, connection.autoconnect)
+    shape: Mutex<Option<(Option<bool>, bool, Option<bool>)>>,
+    second_device: AtomicBool,
 }
 impl JoinState {
     fn mode(&self) -> &'static str { *self.mode.lock().unwrap() }
@@ -143,7 +224,9 @@ impl FakeJoinNm {
     #[zbus(property)] fn active_connections(&self) -> Vec<OwnedObjectPath> {
         if self.0.active.load(Ordering::SeqCst) { vec![path(NEW_ACTIVE)] } else { vec![] }
     }
-    fn get_devices(&self) -> Vec<OwnedObjectPath> { vec![path(FAKE_WIFI)] }
+    fn get_devices(&self) -> Vec<OwnedObjectPath> {
+        if self.0.second_device.load(Ordering::SeqCst) { vec![path(FAKE_WIFI), path(SECOND_WIFI)] } else { vec![path(FAKE_WIFI)] }
+    }
     #[zbus(out_args("path", "active_connection"))]
     async fn add_and_activate_connection(&self, #[zbus(connection)] conn: &zbus::Connection, settings: Settings,
                                          device: OwnedObjectPath, specific: OwnedObjectPath)
@@ -156,6 +239,12 @@ impl FakeJoinNm {
         }).unwrap_or_default();
         *self.0.received.lock().unwrap() = Some((text("802-11-wireless-security", "key-mgmt"),
             text("802-11-wireless-security", "psk"), ssid, device.to_string(), specific.to_string()));
+        let flag = |group: &str, key: &str| field(group, key).and_then(|v| match &**v {
+            zbus::zvariant::Value::Bool(b) => Some(*b),
+            _ => None,
+        });
+        *self.0.shape.lock().unwrap() = Some((flag("802-11-wireless", "hidden"),
+            settings.contains_key("802-11-wireless-security"), flag("connection", "autoconnect")));
         self.0.adds.fetch_add(1, Ordering::SeqCst);
         let uuid = text("connection","uuid");
         assert_eq!(uuid.len(),36);
@@ -176,10 +265,13 @@ impl FakeJoinNm {
             return Err(zbus::fdo::Error::Failed("reply lost after creating profile".into()));
         }
         match self.0.mode() {
-            "ok" => self.0.active.store(true, Ordering::SeqCst),
+            "ok" | "hidden-ok" => self.0.active.store(true, Ordering::SeqCst),
             // The handshake fails: the device reports FAILED / NO_SECRETS.
             "wrong" => conn.emit_signal(None::<zbus::names::BusName<'_>>, FAKE_WIFI, "org.freedesktop.NetworkManager.Device",
                                         "StateChanged", &(120u32, 50u32, 7u32)).await.map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?,
+            // No access point answers the probe: FAILED / SSID_NOT_FOUND.
+            "missing" => conn.emit_signal(None::<zbus::names::BusName<'_>>, FAKE_WIFI, "org.freedesktop.NetworkManager.Device",
+                                          "StateChanged", &(120u32, 50u32, 53u32)).await.map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?,
             _ => (),
         }
         Ok((path(NEW_PROFILE), path(NEW_ACTIVE)))
@@ -282,7 +374,10 @@ struct FakeJoinActive(Arc<JoinState>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Connection.Active")]
 impl FakeJoinActive {
     #[zbus(property)] fn connection(&self) -> OwnedObjectPath { path(NEW_PROFILE) }
-    #[zbus(property)] fn id(&self) -> String { "Home".into() }
+    #[zbus(property)] fn id(&self) -> String {
+        // A hidden join activates under the name the user typed.
+        if self.0.mode() == "hidden-ok" { self.0.attempt.lock().unwrap().0.clone() } else { "Home".into() }
+    }
     #[zbus(property)] async fn state(&self) -> zbus::fdo::Result<u32> {
         // A NetworkManager that accepted the call but never answers this read.
         if self.0.mode() == "stall" { std::future::pending::<()>().await; }
@@ -304,6 +399,7 @@ async fn serve(bus: &PrivateBus, state: &Arc<JoinState>) -> zbus::Connection {
         .serve_at(FOREIGN_PROFILE, FakeForeignProfile(state.clone())).unwrap()
         .serve_at(FAKE_WIFI, FakeJoinDevice(state.clone())).unwrap()
         .serve_at(FAKE_WIFI, FakeWireless(state.clone())).unwrap()
+        .serve_at(SECOND_WIFI, FakeJoinDevice(state.clone())).unwrap()
         .serve_at(NEW_ACTIVE, FakeJoinActive(state.clone())).unwrap();
     for (p, ssid, hw, flags, wpa, rsn) in POINTS {
         builder = builder.serve_at(p, FakePoint(ssid, hw, flags, wpa, rsn, state.clone())).unwrap();
@@ -521,5 +617,112 @@ async fn private_bus_wifi_join_cleanup_never_deletes_concurrent_same_name_profil
         assert_eq!(state.foreign_deletes.load(Ordering::SeqCst),0,"{mode}");
         assert_eq!(state.deletes.load(Ordering::SeqCst),deletes,"{mode}");
         assert!(!state.created.load(Ordering::SeqCst),"{mode}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires private dbus-daemon"]
+async fn private_bus_wifi_join_hidden_marks_the_profile_hidden_with_the_chosen_security() {
+    let bus = PrivateBus::start();
+    let state = Arc::new(JoinState::default());
+    *state.mode.lock().unwrap() = "hidden-ok";
+    let _server = serve(&bus, &state).await;
+    let client = bus.client().await;
+    let reset = || {
+        state.active.store(false, Ordering::SeqCst);
+        state.created.store(false, Ordering::SeqCst);
+        *state.shape.lock().unwrap() = None;
+    };
+
+    let req = hidden("숨은 연구실", "personal");
+    let (value, error) = join_action(&client, &req).await;
+    assert_eq!(error, "");
+    let value_ref = value.as_ref().unwrap();
+    assert_eq!(value_ref["wifi"]["name"], "숨은 연구실");
+    assert_eq!(value_ref["hiddenJoinControl"], true);
+    let (mgmt, psk, ssid, device, point) = state.received.lock().unwrap().clone().unwrap();
+    assert_eq!((mgmt.as_str(), psk.as_str(), ssid.as_slice()), ("wpa-psk", PASSWORD, "숨은 연구실".as_bytes()));
+    assert_eq!((device.as_str(), point.as_str()), (FAKE_WIFI, "/"), "NetworkManager probes; no scanned access point");
+    assert_eq!(*state.shape.lock().unwrap(), Some((Some(true), true, None)), "hidden, secured, default autoconnect");
+    assert_eq!(state.deletes.load(Ordering::SeqCst), 0, "a joined network keeps its profile");
+    assert!(!published(&req, &value, error).contains(PASSWORD));
+
+    // WPA3 forces SAE; a WPA3-only network NetworkManager already sees by
+    // this name gets SAE from the scanned-network rule.
+    reset();
+    assert_eq!(join_action(&client, &hidden("Lab", "wpa3")).await.1, "");
+    assert_eq!(state.received.lock().unwrap().as_ref().unwrap().0, "sae");
+    reset();
+    assert_eq!(join_action(&client, &hidden("Modern", "personal")).await.1, "");
+    assert_eq!(state.received.lock().unwrap().as_ref().unwrap().0, "sae");
+
+    // No password: no security group, and no automatic reconnection.
+    reset();
+    assert_eq!(join_action(&client, &hidden("Cafe", "open")).await.1, "");
+    let (mgmt, psk, ..) = state.received.lock().unwrap().clone().unwrap();
+    assert_eq!((mgmt.as_str(), psk.as_str()), ("", ""));
+    assert_eq!(*state.shape.lock().unwrap(), Some((Some(true), false, Some(false))));
+
+    // Refusals before anything is added.
+    reset();
+    let adds = state.adds.load(Ordering::SeqCst);
+    for (name, security, expected) in [
+        ("Saved WiFi", "personal", "profile-exists"),
+        ("Saved WiFi", "open", "profile-exists"),
+        ("Home", "wpa3", "security-mismatch"),
+        ("Home", "open", "security-mismatch"),
+        ("Corp", "personal", "unsupported-security"),
+        ("Old", "open", "unsupported-security"),
+    ] {
+        assert_eq!(join_action(&client, &hidden(name, security)).await.1, expected, "{name} {security}");
+    }
+    state.second_device.store(true, Ordering::SeqCst);
+    assert_eq!(join_action(&client, &hidden("Lab", "personal")).await.1, "ambiguous-device");
+    state.second_device.store(false, Ordering::SeqCst);
+    assert_eq!(state.adds.load(Ordering::SeqCst), adds);
+    assert_eq!(state.deletes.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires private dbus-daemon"]
+async fn private_bus_wifi_join_hidden_failure_removes_only_its_own_profile() {
+    let bus = PrivateBus::start();
+    let state = Arc::new(JoinState::default());
+    let _server = serve(&bus, &state).await;
+    let client = bus.client().await;
+    for (mode, security, expected, deletes) in [
+        ("missing", "personal", "not-found", 1),
+        ("missing", "open", "not-found", 2),
+        ("wrong", "wpa3", "wrong-password", 3),
+    ] {
+        *state.mode.lock().unwrap() = mode;
+        let req = hidden("Lab", security);
+        let (value, error) = join_action(&client, &req).await;
+        assert_eq!(error, expected, "{mode} {security}");
+        assert_eq!(state.deletes.load(Ordering::SeqCst), deletes, "{mode} {security}");
+        assert!(!state.created.load(Ordering::SeqCst), "no broken profile is left behind");
+        assert!(!published(&req, &value, error).contains(PASSWORD));
+    }
+    assert_eq!(state.adds.load(Ordering::SeqCst), 3, "no automatic retry");
+
+    // An unfinished activation is removed before the request expires.
+    *state.mode.lock().unwrap() = "hang";
+    let mut req = hidden("Lab", "personal");
+    req.expires = Instant::now() + CLEANUP_RESERVE + Duration::from_millis(800);
+    assert_eq!(join_action(&client, &req).await.1, "timeout");
+    assert_eq!(state.deletes.load(Ordering::SeqCst), 4);
+
+    // A same-name profile that someone else adds meanwhile is never deleted.
+    for (mode, expected, deletes) in [("reject-race", "rejected", 4), ("lost-race", "rejected", 5)] {
+        state.foreign_created.store(false, Ordering::SeqCst);
+        state.created.store(false, Ordering::SeqCst);
+        *state.mode.lock().unwrap() = mode;
+        let mut req = hidden("Home", "personal");
+        req.expires = Instant::now() + CLEANUP_RESERVE + Duration::from_millis(800);
+        assert_eq!(join_action(&client, &req).await.1, expected, "{mode}");
+        assert!(state.foreign_created.load(Ordering::SeqCst), "{mode}");
+        assert_eq!(state.foreign_deletes.load(Ordering::SeqCst), 0, "{mode}");
+        assert_eq!(state.deletes.load(Ordering::SeqCst), deletes, "{mode}");
+        assert!(!state.created.load(Ordering::SeqCst), "{mode}");
     }
 }

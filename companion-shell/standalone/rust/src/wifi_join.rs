@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Join one scanned WPA/WPA2/WPA3-Personal network that has no saved profile.
+//! Join one scanned WPA/WPA2/WPA3-Personal network that has no saved profile,
+//! or one hidden network (open or personal) named by the user.
 //!
 //! The passphrase arrives on the shell's private stdin pipe and leaves this
 //! process only inside one NetworkManager AddAndActivateConnection call. It is
@@ -41,11 +42,19 @@ impl Drop for Secret {
     }
 }
 
+/// The security the user picked for a hidden network. A hidden network
+/// cannot be inspected before it answers a directed probe, so the choice
+/// names the key management unless NetworkManager already sees the SSID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HiddenSecurity { Open, Personal, Wpa3 }
+
 #[derive(Debug)]
 pub(super) struct JoinTarget {
     pub(super) name: String,
+    /// Empty for a hidden network, which is joined by name alone.
     pub(super) bssid: String,
-    secret: Secret,
+    pub(super) hidden: Option<HiddenSecurity>,
+    secret: Option<Secret>,
 }
 
 /// An SSID is at most 32 bytes; it must also be a usable profile name.
@@ -65,10 +74,34 @@ impl JoinTarget {
         let bssid = fields.get("bssid")?.as_str()?;
         let password = fields.get("password")?.as_str()?;
         if !valid_ssid_name(name) || !valid_mac(bssid) || !valid_passphrase(password) { return None; }
-        Some(Self { name: name.to_owned(), bssid: bssid.to_ascii_uppercase(), secret: Secret(password.as_bytes().to_vec()) })
+        Some(Self { name: name.to_owned(), bssid: bssid.to_ascii_uppercase(), hidden: None,
+                    secret: Some(Secret(password.as_bytes().to_vec())) })
+    }
+    /// A hidden network: `{name, security:"open"}` or
+    /// `{name, security:"personal"|"wpa3", password}`; nothing else.
+    pub(super) fn parse_hidden(setting: &Value) -> Option<Self> {
+        let fields = setting.as_object()?;
+        let name = fields.get("name")?.as_str()?;
+        if !valid_ssid_name(name) { return None; }
+        let security = match fields.get("security")?.as_str()? {
+            "open" => HiddenSecurity::Open,
+            "personal" => HiddenSecurity::Personal,
+            "wpa3" => HiddenSecurity::Wpa3,
+            _ => return None,
+        };
+        let secret = if security == HiddenSecurity::Open {
+            if fields.len() != 2 { return None; }
+            None
+        } else {
+            if fields.len() != 3 { return None; }
+            let password = fields.get("password")?.as_str()?;
+            if !valid_passphrase(password) { return None; }
+            Some(Secret(password.as_bytes().to_vec()))
+        };
+        Some(Self { name: name.to_owned(), bssid: String::new(), hidden: Some(security), secret })
     }
     #[cfg(test)]
-    pub(super) fn password(&self) -> &str { self.secret.as_str() }
+    pub(super) fn password(&self) -> &str { self.secret.as_ref().map_or("", Secret::as_str) }
 }
 
 // NM 802.11 access point security flags (NM80211ApSecurityFlags).
@@ -87,6 +120,44 @@ pub(super) fn key_management(wpa: u32, rsn: u32) -> Result<&'static str, &'stati
     Err("unsupported-security")
 }
 
+// NM 802.11 access point flags (NM80211ApFlags): privacy without WPA/RSN is WEP.
+const AP_PRIVACY: u32 = 0x1;
+
+/// Key management for a hidden network. `seen` holds (Flags, WpaFlags,
+/// RsnFlags) of access points NetworkManager already reports under this
+/// SSID, usually none. When it sees some, they must agree with the choice;
+/// otherwise the choice alone decides. Ok(None) means no security section.
+pub(super) fn hidden_key_management(security: HiddenSecurity, seen: &[(u32, u32, u32)])
+    -> Result<Option<&'static str>, &'static str> {
+    let mut chosen = None;
+    for &(flags, wpa, rsn) in seen {
+        let suites = wpa | rsn;
+        if suites & (KEY_MGMT_802_1X | KEY_MGMT_EAP_SUITE_B_192) != 0 { return Err("unsupported-security"); }
+        if wpa == 0 && rsn == 0 {
+            // Open, or WEP when only the privacy bit is set.
+            if flags & AP_PRIVACY != 0 { return Err("unsupported-security"); }
+            if security != HiddenSecurity::Open { return Err("security-mismatch"); }
+            continue;
+        }
+        // The scanned-network rule: PSK (also WPA2/WPA3 transition) or SAE
+        // only; OWE and anything else stays unsupported.
+        let scanned = key_management(wpa, rsn)?;
+        let key = match security {
+            HiddenSecurity::Open => return Err("security-mismatch"),
+            HiddenSecurity::Wpa3 if suites & KEY_MGMT_SAE == 0 => return Err("security-mismatch"),
+            HiddenSecurity::Wpa3 => "sae",
+            HiddenSecurity::Personal => scanned,
+        };
+        // Access points of one SSID that disagree: PSK reaches the PSK ones.
+        if chosen != Some("wpa-psk") { chosen = Some(key); }
+    }
+    Ok(match security {
+        HiddenSecurity::Open => None,
+        HiddenSecurity::Personal => Some(chosen.unwrap_or("wpa-psk")),
+        HiddenSecurity::Wpa3 => Some("sae"),
+    })
+}
+
 /// NMDeviceStateReason of a failed activation.
 pub(super) fn failure(reason: Option<u32>) -> &'static str {
     match reason {
@@ -94,6 +165,8 @@ pub(super) fn failure(reason: Option<u32>) -> &'static str {
         // SUPPLICANT_DISCONNECT: the access point dropped us during the handshake.
         Some(7 | 8) => "wrong-password",
         Some(11) => "auth-timeout",
+        // SSID_NOT_FOUND: no access point answered for this name.
+        Some(53) => "not-found",
         _ => "join-failed",
     }
 }
@@ -154,6 +227,44 @@ async fn find_access_point_with_limit(conn: &Connection, owner: &str, target: &J
     }
 }
 
+/// The one Wi-Fi device a hidden network is activated on.
+async fn wifi_device(conn: &Connection, owner: &str) -> Result<OwnedObjectPath, &'static str> {
+    let nm = Proxy::new(conn, owner, NM_PATH, NM).await.map_err(|_| "unavailable")?;
+    let devices: Vec<OwnedObjectPath> = nm.call("GetDevices", &()).await.map_err(|_| "unavailable")?;
+    let mut found = Vec::new();
+    for device in devices.iter().take(128) {
+        if get_u32(conn, owner, device.as_str(), DEVICE, "DeviceType").await? == 2 { found.push(device.clone()); }
+    }
+    match found.len() {
+        0 => Err("no-device"),
+        1 => Ok(found.remove(0)),
+        // Never guess which adapter the user meant.
+        _ => Err("ambiguous-device"),
+    }
+}
+
+/// Security flags of access points the device already reports under this
+/// SSID. A hidden access point normally reports an empty SSID.
+async fn named_points(conn: &Connection, owner: &str, device: &OwnedObjectPath, name: &str)
+    -> Result<Vec<(u32, u32, u32)>, &'static str> {
+    let points: Vec<OwnedObjectPath> = Vec::try_from(get(conn, owner, device.as_str(), WIRELESS, "AccessPoints").await?)
+        .map_err(|_| "unavailable")?;
+    let reads = futures_util::stream::iter(points.iter().take(512).map(|point| async move {
+        let ssid = get(conn, owner, point.as_str(), ACCESS_POINT, "Ssid").await.ok()?;
+        if bytes(&ssid).as_deref() != Some(name.as_bytes()) { return None; }
+        let flags = get_u32(conn, owner, point.as_str(), ACCESS_POINT, "Flags").await.ok()?;
+        let wpa = get_u32(conn, owner, point.as_str(), ACCESS_POINT, "WpaFlags").await.ok()?;
+        let rsn = get_u32(conn, owner, point.as_str(), ACCESS_POINT, "RsnFlags").await.ok()?;
+        Some((flags, wpa, rsn))
+    })).buffered(JOIN_READS);
+    futures_util::pin_mut!(reads);
+    let mut seen = Vec::new();
+    while let Some(result) = reads.next().await {
+        if let Some(point) = result { seen.push(point); }
+    }
+    Ok(seen)
+}
+
 /// Wi-Fi profiles for this SSID or name, and every profile path seen.
 async fn profiles(conn: &Connection, owner: &str, target: &JoinTarget) -> Result<(Vec<OwnedObjectPath>, HashSet<OwnedObjectPath>), &'static str> {
     profiles_with_limit(conn, owner, target, JOIN_READS).await
@@ -194,21 +305,40 @@ pub(super) async fn inspect_for_test(conn: &Connection, owner: &str, target: &Jo
     Ok((point.device.to_string(), point.access_point.to_string(), point.key_management?, matching, known.len()))
 }
 
-struct Prepared { point: Point, key_management: &'static str, known: HashSet<OwnedObjectPath>, changes: MessageStream }
+/// What AddAndActivateConnection is called with. `specific` is the scanned
+/// access point, or "/" for a hidden network that NetworkManager probes.
+struct Prepared {
+    device: OwnedObjectPath,
+    specific: OwnedObjectPath,
+    key_management: Option<&'static str>,
+    known: HashSet<OwnedObjectPath>,
+    changes: MessageStream,
+}
 
 async fn prepare(conn: &Connection, owner: &str, target: &JoinTarget) -> Result<Prepared, &'static str> {
     let current = network(conn, owner).await.map_err(|_| "unavailable")?;
     if current["wifi"]["enabled"] != true { return Err("blocked"); }
-    let point = find_access_point(conn, owner, target).await?;
-    let key_management = point.key_management?;
-    let (existing, known) = profiles(conn, owner, target).await?;
-    // A saved profile is activated by name instead; never add a second one.
-    if !existing.is_empty() { return Err("profile-exists"); }
+    let (device, specific, key_management, known) = if let Some(security) = target.hidden {
+        let device = wifi_device(conn, owner).await?;
+        let (existing, known) = profiles(conn, owner, target).await?;
+        // A saved profile is activated from the saved list; never add a second one.
+        if !existing.is_empty() { return Err("profile-exists"); }
+        let seen = named_points(conn, owner, &device, &target.name).await?;
+        let key_management = hidden_key_management(security, &seen)?;
+        (device, OwnedObjectPath::try_from("/").map_err(|_| "unavailable")?, key_management, known)
+    } else {
+        let point = find_access_point(conn, owner, target).await?;
+        let key_management = point.key_management?;
+        let (existing, known) = profiles(conn, owner, target).await?;
+        // A saved profile is activated by name instead; never add a second one.
+        if !existing.is_empty() { return Err("profile-exists"); }
+        (point.device, point.access_point, Some(key_management), known)
+    };
     // Subscribe before activating, so a quick failure reason is not missed.
-    let rule = MatchRule::builder().msg_type(Type::Signal).sender(owner).and_then(|r| r.path(point.device.as_str()))
+    let rule = MatchRule::builder().msg_type(Type::Signal).sender(owner).and_then(|r| r.path(device.as_str()))
         .and_then(|r| r.interface(DEVICE)).and_then(|r| r.member("StateChanged")).map_err(|_| "unavailable")?.build();
     let changes = MessageStream::for_match_rule(rule, conn, Some(64)).await.map_err(|_| "unavailable")?;
-    Ok(Prepared { point, key_management, known, changes })
+    Ok(Prepared { device, specific, key_management, known, changes })
 }
 
 async fn wait_activation(conn: &Connection, owner: &str, created: &OwnedObjectPath, active: &OwnedObjectPath,
@@ -329,16 +459,24 @@ pub(super) async fn join(conn: &Connection, owner: &str, target: &JoinTarget, de
         connection.insert("id", Variant::from(target.name.as_str()));
         connection.insert("uuid", Variant::from(uuid.as_str()));
         connection.insert("type", Variant::from("802-11-wireless"));
+        // Like the open nearby join, a network without a password is not
+        // joined again by itself.
+        if prepared.key_management.is_none() { connection.insert("autoconnect", Variant::from(false)); }
         let mut wireless = HashMap::new();
         wireless.insert("ssid", Variant::from(target.name.as_bytes().to_vec()));
         wireless.insert("mode", Variant::from("infrastructure"));
-        let mut security = HashMap::new();
-        security.insert("key-mgmt", Variant::from(prepared.key_management));
-        security.insert("psk", Variant::from(target.secret.as_str()));
-        let settings: HashMap<&str, HashMap<&str, Variant<'_>>> = HashMap::from([
-            ("connection", connection), ("802-11-wireless", wireless), ("802-11-wireless-security", security)]);
+        if target.hidden.is_some() { wireless.insert("hidden", Variant::from(true)); }
+        let mut settings: HashMap<&str, HashMap<&str, Variant<'_>>> = HashMap::from([
+            ("connection", connection), ("802-11-wireless", wireless)]);
+        if let Some(key_management) = prepared.key_management {
+            let Some(secret) = target.secret.as_ref() else { return Err("invalid-action"); };
+            let mut security = HashMap::new();
+            security.insert("key-mgmt", Variant::from(key_management));
+            security.insert("psk", Variant::from(secret.as_str()));
+            settings.insert("802-11-wireless-security", security);
+        }
         tokio::time::timeout_at(deadline.into(), nm.call::<_, _, (OwnedObjectPath, OwnedObjectPath)>(
-            "AddAndActivateConnection", &(settings, &prepared.point.device, &prepared.point.access_point))).await
+            "AddAndActivateConnection", &(settings, &prepared.device, &prepared.specific))).await
     };
     let (created, active) = match call {
         Ok(Ok(paths)) => paths,
@@ -350,7 +488,7 @@ pub(super) async fn join(conn: &Connection, owner: &str, target: &JoinTarget, de
     // Each read inside the wait may itself go unanswered; bound the whole wait
     // so the cleanup reserve is always reached.
     let activation = tokio::time::timeout_at(deadline.into(),
-        wait_activation(conn, owner, &created, &active, &prepared.point.device, &mut prepared.changes, deadline)).await;
+        wait_activation(conn, owner, &created, &active, &prepared.device, &mut prepared.changes, deadline)).await;
     match activation.unwrap_or(Err("timeout")) {
         Ok(()) => Ok(()),
         Err(error) => Err(cleanup(conn, owner, target, &uuid, &prepared.known, Some(&created), error, false).await),

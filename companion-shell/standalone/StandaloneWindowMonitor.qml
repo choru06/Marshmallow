@@ -326,8 +326,9 @@ QtObject {
         controls[service] = !!record && !!record.value && (value.value.radioControl === true || (service === "power-profiles" && value.value.profileControl === true));
         controls[service + "Connection"] = !!record && !!record.value && value.value.connectionControl === true;
         controls[service + "Join"] = service === "network" && !!record && !!record.value && value.value.joinControl === true;
+        controls[service + "HiddenJoin"] = service === "network" && !!record && !!record.value && value.value.hiddenJoinControl === true;
         if (service === "bluetooth") controls.bluetoothPairing = !!record && !!record.value && value.value.pairingControl === true;
-        if ([service, service + "Connection", service + "Join"].some(key => radioControls[key] === true && controls[key] !== true))
+        if ([service, service + "Connection", service + "Join", service + "HiddenJoin"].some(key => radioControls[key] === true && controls[key] !== true))
             retireRadioService(service);
         radioControls = controls;
     }
@@ -335,7 +336,7 @@ QtObject {
         if (windowRecoveryPending) return false;
         if (verb === "brightness") return nativeFields.brightnessControl === true && helper.running && !terminating;
         const service = Logic.radioService(verb);
-        const kind = verb === "wifi-join-secure" ? "Join" : ["wifi-connect","bt-connect","bt-disconnect"].includes(verb) ? "Connection" : "";
+        const kind = verb === "wifi-join-secure" ? "Join" : verb === "wifi-join-hidden" ? "HiddenJoin" : ["wifi-connect","bt-connect","bt-disconnect"].includes(verb) ? "Connection" : "";
         return !!service && radioControls[service + kind] === true && helper.running && !terminating;
     }
     // Join a scanned secured network. The password goes into this one
@@ -347,6 +348,22 @@ QtObject {
         if (!requestId) return false;
         try { helper.write(JSON.stringify({version:1,kind:"device-action",requestId:requestId,verb:"wifi-join-secure",
                                            setting:{name:setting.name,bssid:setting.bssid,password:password}}) + "\n"); }
+        catch (_) { stopUnresponsive("Wi-Fi 연결 요청을 전달하지 못했습니다."); }
+        // A failed write might have reached the daemon. Never replay it.
+        return true;
+    }
+    // Join a hidden network by name. As above, a password travels only in
+    // this one request line; the pending setting holds name and security.
+    function sendWifiHiddenJoin(network, password, owner) {
+        const setting = network ? Logic.hiddenWifiSetting(network.name, network.security) : null;
+        if (!setting || !canRadio("wifi-join-hidden")) return false;
+        const open = setting.security === "open";
+        if (open ? password !== "" : !Logic.validWifiPassword(password)) return false;
+        const requestId = registerRadio("network", "wifi-join-hidden", setting, owner);
+        if (!requestId) return false;
+        const sent = open ? {name:setting.name,security:setting.security}
+            : {name:setting.name,security:setting.security,password:password};
+        try { helper.write(JSON.stringify({version:1,kind:"device-action",requestId:requestId,verb:"wifi-join-hidden",setting:sent}) + "\n"); }
         catch (_) { stopUnresponsive("Wi-Fi 연결 요청을 전달하지 못했습니다."); }
         // A failed write might have reached the daemon. Never replay it.
         return true;

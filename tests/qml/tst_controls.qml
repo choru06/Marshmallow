@@ -89,6 +89,14 @@ Item {
             secureJoins = secureJoins.concat([{network: network, password: password}]);
             return secureJoinAccepts;
         }
+        signal wifiHiddenJoinFinished(bool ok, string error, string message)
+        property bool wifiHiddenJoinReady: false
+        property bool hiddenJoinAccepts: true
+        property var hiddenJoins: []
+        function joinHiddenWifi(network, password) {
+            hiddenJoins = hiddenJoins.concat([{network: network, password: password}]);
+            return hiddenJoinAccepts;
+        }
         // Standalone Bluetooth pairing stand-in: records screen intents.
         property int btReleases: 0
         property bool btPairingAvailable: false
@@ -780,9 +788,13 @@ Item {
             controls.finishWifiConnect();
             controls.nearbyJoining = "";
             controls.closeSecureJoin(false);
+            controls.closeHiddenJoin(false);
             scene.wifiSecureJoinReady = false;
             scene.secureJoinAccepts = true;
             scene.secureJoins = [];
+            scene.wifiHiddenJoinReady = false;
+            scene.hiddenJoinAccepts = true;
+            scene.hiddenJoins = [];
             scene.notify = null;
             scene.page = "controls";
             scene.actionMessage = "";
@@ -1920,6 +1932,138 @@ Item {
             activate("wifiNearby_" + personal.bssid);
             tryVerify(() => findChild(controls, "wifiSecureJoinForm").visible);
             compare(controls.secureJoinTarget.bssid, personal.bssid);
+        }
+        function test_standalone_hidden_wifi_form_validates_and_keeps_the_password_out_of_actions() {
+            const home = {name: "Home", bssid: "00:11:22:33:44:66", signal: 81, open: false, security: "personal", active: false};
+            scene.standaloneMode = true;
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: [{name: "Saved", active: false}]};
+            activate("wifiSettings");
+            scanNearby([home]);
+            verify(!findChild(controls, "wifiHiddenJoin").visible, "an older daemon offers no hidden join");
+            scene.wifiHiddenJoinReady = true;
+            const entry = button("wifiHiddenJoin");
+            verify(entry.visible && entry.enabled);
+            compare(entry.text, "숨겨진 네트워크에 연결");
+
+            const form = findChild(controls, "wifiHiddenJoinForm");
+            const name = findChild(controls, "wifiHiddenName");
+            const password = findChild(controls, "wifiHiddenPassword");
+            const error = findChild(controls, "wifiHiddenJoinError");
+            const track = findChild(controls, "wifiHiddenSecurity");
+            verify(!form.visible);
+            activate("wifiHiddenJoin");
+            tryVerify(() => form.visible && name.activeFocus, 1000, "the form opens with the name focused");
+            verify(!entry.enabled, "one form at a time");
+            verify(name.height >= 48 && password.height >= 48);
+            verify(track.height >= 48 && track.width >= 3 * 48);
+            compare(track.current, "personal");
+            compare(password.echoMode, TextInput.Password);
+            for (const id of ["wifiHiddenPasswordToggle", "wifiHiddenJoinCancel", "wifiHiddenJoinSubmit"]) button(id);
+            verify(!button("wifiHiddenJoinSubmit").enabled, "nothing to submit yet");
+            verify(findChild(controls, "wifiHiddenSecurityHint").text.includes("802.1X"));
+
+            // Name rules: 1 to 32 UTF-8 bytes, no control characters, not saved.
+            name.text = "가".repeat(11);
+            password.text = "correct horse";
+            keyClick(Qt.Key_Return);
+            compare(scene.hiddenJoins.length, 0);
+            verify(error.text.includes("32바이트"), error.text);
+            verify(name.activeFocus);
+            name.text = "Saved";
+            keyClick(Qt.Key_Return);
+            compare(scene.hiddenJoins.length, 0);
+            verify(error.text.includes("저장된 네트워크 목록"), error.text);
+            name.text = "";
+            keyClick(Qt.Key_Return);
+            compare(error.text, "네트워크 이름을 입력하세요.");
+
+            // Password rules are the scanned form's.
+            name.text = "연구실 Lab";
+            password.text = "1234567";
+            keyClick(Qt.Key_Return);
+            compare(scene.hiddenJoins.length, 0);
+            compare(error.text, "암호는 8자 이상이어야 합니다.");
+            verify(password.activeFocus);
+
+            // WPA3 by keyboard on the security track.
+            const wpa3 = radioNamed(track, "WPA3 전용");
+            verify(wpa3 !== null);
+            wpa3.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(controls.hiddenJoinSecurity, "wpa3");
+            verify(findChild(controls, "wifiHiddenSecurityHint").text.includes("SAE"));
+            password.text = "12345678";
+            password.forceActiveFocus();
+            keyClick(Qt.Key_Return);
+            compare(scene.hiddenJoins.length, 1);
+            compare(JSON.parse(JSON.stringify(scene.hiddenJoins[0])), {network: {name: "연구실 Lab", security: "wpa3"}, password: "12345678"});
+            compare(entry.status, "연결 중…");
+            verify(!name.enabled && !password.enabled && !track.enabled && !button("wifiHiddenJoinSubmit").enabled
+                   && !button("wifiHiddenJoinCancel").enabled);
+            verify(!button("wifiNearby_" + home.bssid).enabled && !button("wifiNearbyScan").enabled);
+            verify(!JSON.stringify(scene.actions).includes("12345678"), "a password never enters the action queue");
+            keyClick(Qt.Key_Escape);
+            verify(form.visible, "a running join is not hidden");
+
+            // Fixable outcomes keep the form; a wrong password selects it again.
+            scene.wifiHiddenJoinFinished(false, "wrong-password", "암호가 맞지 않습니다. 확인하고 다시 입력하세요.");
+            compare(controls.nearbyJoining, "");
+            verify(form.visible);
+            compare(error.text, "암호가 맞지 않습니다. 확인하고 다시 입력하세요.");
+            tryVerify(() => password.activeFocus && password.selectedText === "12345678");
+            scene.hiddenJoins = [];
+            keyClick(Qt.Key_Return);
+            scene.wifiHiddenJoinFinished(false, "not-found", "이 이름의 네트워크를 찾지 못했습니다. 이름과 보안 방식을 확인하세요.");
+            verify(form.visible);
+            tryVerify(() => name.activeFocus && name.selectedText === "연구실 Lab");
+            compare(scene.hiddenJoins.length, 1, "no automatic retry");
+
+            // Choosing no password drops the typed one and sends none.
+            track.chosen("open");
+            compare(controls.hiddenJoinSecurity, "open");
+            compare(password.text, "");
+            verify(!password.visible);
+            verify(button("wifiHiddenJoinSubmit").enabled);
+            name.forceActiveFocus();
+            keyClick(Qt.Key_Return);
+            compare(JSON.parse(JSON.stringify(scene.hiddenJoins[1])), {network: {name: "연구실 Lab", security: "open"}, password: ""});
+            scene.wifiHiddenJoinFinished(true, "", "");
+            verify(!form.visible);
+            compare(name.text, "");
+            compare(findChild(controls, "wifiNearbyMessage").text, "‘연구실 Lab’에 연결했습니다.");
+
+            // Other outcomes close the form and say why; Escape returns focus.
+            activate("wifiHiddenJoin");
+            tryVerify(() => name.activeFocus);
+            compare(track.current, "personal", "each form starts from the default choice");
+            name.text = "Lab";
+            password.text = "correct horse";
+            keyClick(Qt.Key_Return);
+            scene.wifiHiddenJoinFinished(false, "profile-exists", "이미 저장된 네트워크입니다. 저장된 네트워크 목록에서 연결하세요.");
+            verify(!form.visible);
+            compare(password.text, "", "the password does not outlive the form");
+            verify(findChild(controls, "wifiNearbyMessage").text.includes("저장된 네트워크 목록"));
+            activate("wifiHiddenJoin");
+            tryVerify(() => name.activeFocus);
+            name.text = "Lab";
+            keyClick(Qt.Key_Escape);
+            verify(!form.visible);
+            compare(name.text, "");
+            verify(entry.activeFocus);
+
+            // A refused start keeps the form and says so; the drawer closes it.
+            scene.hiddenJoinAccepts = false;
+            activate("wifiHiddenJoin");
+            tryVerify(() => name.activeFocus);
+            name.text = "Lab";
+            password.text = "correct horse";
+            keyClick(Qt.Key_Return);
+            compare(controls.nearbyJoining, "");
+            verify(error.text.includes("시작할 수 없습니다"));
+            activate("wifiSettings");
+            verify(!controls.hiddenJoinOpen);
+            compare(password.text, "");
+            compare(name.text, "");
         }
         function test_secured_wifi_form_closes_with_the_drawer() {
             const home = {name: "Home", bssid: "00:11:22:33:44:66", signal: 81, open: false, security: "personal", active: false};

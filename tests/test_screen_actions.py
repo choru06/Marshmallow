@@ -108,7 +108,7 @@ def screen_fixture(source):
              for name in ("nativeAudio", "audioAuthority", "audioAuthorityCurrent", "startNativeAudio",
                           "finishNativeAudio", "nativeRadio", "nativeMutationScope", "deviceActionBlocked",
                           "finishNativeRadio", "acquireRadioSlot", "finishRadioSlot", "startRadioSlot",
-                          "joinSecureWifi", "runAction", "startAction", "releaseActionMutation",
+                          "joinSecureWifi", "joinHiddenWifi", "runAction", "startAction", "releaseActionMutation",
                           "completeAction", "nextAction", "cancelDisplayIdentification", "discardPendingMicLevels",
                           "cancelFilePlace", "releaseFilePlaceBusy", "hasFavoriteFolder", "filePlaceCurrent",
                           "validatePendingFavorite", "startFilePlace", "openFavoriteFolder", "openFilePlace")]
@@ -127,10 +127,10 @@ def screen_fixture(source):
     declarations = []
     for name in ("deviceVerbs", "actionQueue", "actionDispatchGate", "nativeRadioTokens", "nativeRadioBusy", "sinkSelectionBusy", "volumeTarget", "device", "displayedPage", "pendingSettingTarget",
                  "wallpaperPicking", "wallpaperPickerMessage", "filePlacePending",
-                 "filePlaceFavorite", "filePlaceMessage", "filePlaceReserved", "filePlaceGate", "filePlaceBusy", "wifiSecureJoinReady",
+                 "filePlaceFavorite", "filePlaceMessage", "filePlaceReserved", "filePlaceGate", "filePlaceBusy", "wifiSecureJoinReady", "wifiHiddenJoinReady",
                  "microphoneSelectionBusy", "microphoneTarget", "wifiDisconnecting"):
         declarations.append(production_property(source, name))
-    for name in ("wifiSecureJoinFinished", "wifiOpenJoinFinished", "btPairingReplied"):
+    for name in ("wifiSecureJoinFinished", "wifiHiddenJoinFinished", "wifiOpenJoinFinished", "btPairingReplied"):
         signals = re.findall(r"^    signal " + name + r"\([^\n]+", source, re.MULTILINE)
         if len(signals) != 1:
             raise AssertionError(f"Expected the production {name} signal")
@@ -1011,6 +1011,45 @@ QtObject {
         self.assertNotIn(secret, json.dumps(finished))
         self.assertEqual(self.a.property("actionMessage"), "", "the form shows its own message")
         self.assertEqual(len([w for w in value(self.daemon,"writes") if "wifi-join-secure" in w]), 1, "no automatic retry")
+
+    def test_hidden_wifi_join_is_never_queued_and_reports_to_its_screen(self):
+        secret = "correct horse 7"
+        finished = []
+        QObject.connect(self.a, SIGNAL("wifiHiddenJoinFinished(bool,QString,QString)"),
+                        lambda ok, error, message: finished.append((ok, error, message)))
+        self.enable_native_radios()
+        hidden = {"name": "Lab", "security": "personal"}
+        self.assertFalse(self.a.property("wifiHiddenJoinReady"), "the daemon has not offered hidden joins")
+        self.assertFalse(call(self.a, "joinHiddenWifi", hidden, secret))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device","service":"network","ok":True,
+            "value":{"wifi":{"enabled":True,"name":""},"radioControl":True,"radioSetting":True,"joinControl":True,
+                     "hiddenJoinControl":True}}))
+        QTest.qWait(10)
+        self.assertTrue(self.a.property("wifiHiddenJoinReady"))
+        for network, password in (({"name": "", "security": "personal"}, secret), ({"name": "가" * 11, "security": "personal"}, secret),
+                                  ({"name": "Lab", "security": "wep"}, secret), (hidden, "short"),
+                                  ({"name": "Lab", "security": "open"}, secret)):
+            self.assertFalse(call(self.a, "joinHiddenWifi", network, password), (network, password))
+        self.assertFalse(self.state.property("mutationBusy"), "a refused join releases the device lease")
+        self.assertTrue(call(self.a, "joinHiddenWifi", hidden, secret))
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertEqual(self.worker_a.property("starts"), 0, "no helper process sees the password")
+        call(self.b,"runAction","wifi","off")
+        self.assertNotIn(secret, json.dumps(value(self.b, "actionQueue")))
+        request = json.loads(value(self.daemon,"writes")[-1])
+        self.assertEqual((request["verb"], request["setting"]),
+                         ("wifi-join-hidden", {"name": "Lab", "security": "personal", "password": secret}))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":"network",
+             "requestId":request["requestId"],"ok":False,"error":"not-found",
+             "value":{"wifi":{"enabled":True,"name":""},"radioControl":True,"radioSetting":True,"joinControl":True,
+                      "hiddenJoinControl":True}}))
+        QTest.qWait(10)
+        self.assertEqual(len(finished), 1)
+        self.assertEqual(finished[0][:2], (False, "not-found"))
+        self.assertIn("이 이름의 네트워크를 찾지 못했습니다", finished[0][2])
+        self.assertNotIn(secret, json.dumps(finished))
+        self.assertEqual(self.a.property("actionMessage"), "", "the form shows its own message")
+        self.assertEqual(len([w for w in value(self.daemon,"writes") if "wifi-join-hidden" in w]), 1, "no automatic retry")
 
     def test_queued_volume_keeps_priority_over_later_close(self):
         call(self.a, "runAction", "brightness", "80")

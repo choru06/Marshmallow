@@ -196,7 +196,7 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 
 무선 제어 CI에는 새 private dbus-daemon을 시작하는 모의 NetworkManager 왕복 테스트를 포함한다. 실제 사용자 system bus나 하드웨어를 건드리지 않는다. 차단/거부/만료/이미 적용된 상태 및 소프트웨어 스위치와 하드웨어 상태의 차이를 검증한다.
 
-저장된 Wi-Fi 프로필 활성화 및 페어링된 BlueZ 장치 연결/해제를 native D-Bus로 수행한다. 중복 이름/주소는 거절하며, GetSecrets를 수행하지 않는다. 새 블루투스 기기 페어링은 아래 별도 작업자가 맡는다. 신규 연결 저장은 아래의 암호 Wi-Fi 연결 한 경우뿐이다. UI는 connectionControl capability를 확인한다. 실제 활성화 상태를 확인하고 실패 시 CLI로 자동 재시도하지 않는다. Wi-Fi 프로필 목록은 현재 기존 bridge를 유지한다. 다중 Wi-Fi 환경에서 다른 연결이 대표 상태가 되면 보수적으로 미확인 처리한다.
+저장된 Wi-Fi 프로필 활성화 및 페어링된 BlueZ 장치 연결/해제를 native D-Bus로 수행한다. 중복 이름/주소는 거절하며, GetSecrets를 수행하지 않는다. 새 블루투스 기기 페어링은 아래 별도 작업자가 맡는다. 신규 연결 저장은 아래의 암호 Wi-Fi 연결과 숨겨진 Wi-Fi 연결뿐이다. UI는 connectionControl capability를 확인한다. 실제 활성화 상태를 확인하고 실패 시 CLI로 자동 재시도하지 않는다. Wi-Fi 프로필 목록은 현재 기존 bridge를 유지한다. 다중 Wi-Fi 환경에서 다른 연결이 대표 상태가 되면 보수적으로 미확인 처리한다.
 
 독립 모드의 밝기 조회는 sysfs의 backlight metadata를 직접 읽고 firmware/platform/raw 우선순위를 적용한다. logind Session.SetBrightness는 호출 프로세스의 세션에만 요청하며 5% 하한과 실제 커널 값 확인을 유지한다. 권한 거절/미확인 후 다른 도구로 재실행하지 않는다. sysfs가 없을 때 기존 brightnessctl 경로를 유지한다. 데몬의 백라이트 요청도 같은 logind 경로를 쓰며, 0보다 큰 밝기 요청은 반올림 결과가 0이어도 원시값 1 이상으로 보내 단계가 적은 패널(max_brightness 7~15 등)에서 작은 값이 화면을 끄지 않게 한다. 명시적인 0은 그대로 전달한다. Plasma의 DND 조회는 독립 모드에서 제거했다.
 
@@ -214,6 +214,15 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 - 연결: 데몬은 BSSID와 SSID가 모두 일치하는 AP를 NetworkManager에서 다시 찾고, AP의 WpaFlags/RsnFlags로 `wpa-psk`(PSK, WPA2/WPA3 전환 모드 포함) 또는 `sae`(WPA3 전용)를 정한다. 같은 SSID나 이름의 Wi-Fi 프로필이 이미 있으면 새로 만들지 않는다(`profile-exists`). 장치 StateChanged를 먼저 구독한 뒤 `AddAndActivateConnection`을 한 번 호출한다. 암호는 NetworkManager가 프로필과 함께 저장하며(psk-flags 0), Marshmallow는 어디에도 쓰지 않는다. 새 프로필의 자동 연결은 NetworkManager 기본값(켜짐)을 따른다 — 암호를 직접 입력해 저장한 네트워크는 다시 자동 연결되는 것이 일반적인 기대이기 때문이며, 암호 없는 네트워크 연결이 자동 연결을 끄는 것과는 다르다.
 - 결과: 성공은 활성 연결 State가 activated이고 그 연결이 방금 만든 프로필이며 갱신된 Wi-Fi 이름이 일치할 때만이다. 장치가 FAILED로 바뀌면 사유로 `wrong-password`(NO_SECRETS·SUPPLICANT_DISCONNECT), `auth-timeout`(SUPPLICANT_TIMEOUT), 그 밖은 `join-failed`를 보고한다. 전체 요청은 45초이며 활성화는 그중 35초까지 기다린다(`timeout`). 실패·시간 초과이거나 activated된 연결이 방금 만든 프로필이 아니면 그 프로필을 삭제한다(활성화는 확인됐지만 갱신된 이름만 다른 `unconfirmed`는 연결을 유지한다). 응답이 유실된 경우에는 시작 전에 없던 같은 네트워크 프로필만 찾아 지운다. 삭제하지 못하면 `cleanup-failed`로 따로 알린다. 자동 재시도는 없다. 잘못된 암호·시간 초과는 입력 칸을 유지해 사용자가 직접 다시 시도할 수 있고, 다른 결과는 칸을 닫고 이유를 표시한다.
 - 검증: `wifi_join_tests.rs`의 private dbus-daemon 모의 NetworkManager로 성공, SAE 선택, 저장된 프로필 거절, 잘못된 암호 후 프로필 삭제, 사유 fallback, 삭제 실패, 거부, 미지원 보안, BSSID/이름 불일치, 시간 초과 후 삭제, 그리고 게시되는 레코드·ACK·Debug 출력에 암호가 없음을 확인한다. 실제 AP·드라이버·wpa_supplicant에서 잘못된 암호가 어떤 사유로 보고되는지, SAE 전용 AP 연결은 실기기에서 확인이 필요하다.
+
+#### 숨겨진 Wi-Fi 연결
+
+이름(SSID)을 알리지 않는 숨겨진 네트워크는 검색 목록에 나오지 않으므로, **주변 Wi-Fi 찾기** 결과 아래의 **숨겨진 네트워크에 연결**에서 직접 이름을 입력한다. 데몬이 network 레코드에 `hiddenJoinControl`을 광고할 때만 보이며(이전 데몬·Plasma 경로는 변경 없음), 폼은 네트워크 이름, 보안 방식(**개인용 암호** = WPA·WPA2·WPA3 개인용, **WPA3 전용**, **암호 없음**), 필요할 때의 암호 칸으로 이루어진다. 이름은 UTF-8 1~32바이트이고 제어 문자가 없어야 하며, 앞뒤 공백도 이름의 일부로 그대로 보낸다. 암호 규칙·보기/숨김·Enter/Escape·포커스 복귀는 위의 암호 Wi-Fi 연결과 같고, "암호 없음"을 고르면 입력했던 암호를 지운다. 회사·학교용(802.1X), WEP, OWE는 지원하지 않는다.
+
+- 전달 경로: QML의 `joinHiddenWifi` → `StandaloneWindowMonitor.sendWifiHiddenJoin` → 데몬 stdin의 `device-action` `wifi-join-hidden` 한 줄(`{name, security}`, 개인용·WPA3는 `password` 추가). pending 설정에는 이름과 보안 방식만 남고, 암호 처리 규칙은 위와 같다.
+- 연결: Wi-Fi 장치가 정확히 하나일 때만 진행한다(없음 `no-device`, 여럿 `ambiguous-device`). 같은 SSID나 이름의 저장된 프로필이 있으면 만들지 않고 저장된 목록으로 안내한다(`profile-exists`). NetworkManager가 이미 같은 이름의 AP를 보고 있으면 그 AP의 보안 플래그가 선택과 맞아야 하며(다르면 `security-mismatch`, 기업용·WEP·OWE는 `unsupported-security`), 개인용 선택에는 기존 규칙(PSK·전환 모드는 `wpa-psk`, WPA3 전용 AP는 `sae`)을 적용한다. 보이는 AP가 없으면 개인용은 `wpa-psk`, WPA3 전용은 `sae`, 암호 없음은 보안 설정 없이 보낸다. 프로필은 `802-11-wireless.hidden=true`로 만들고, 특정 AP 대신 `/`를 넘겨 NetworkManager가 그 이름으로 직접 탐색하게 한다. 암호 없는 숨겨진 네트워크는 주변 개방망 연결과 같이 자동 연결을 끈다.
+- 결과: 성공 판정, 45초/35초 시간 제한, 실패·시간 초과 시 방금 만든 UUID의 프로필만 지우는 정리, `cleanup-failed`는 위와 같다. 장치 실패 사유 SSID_NOT_FOUND(53)는 `not-found`("이 이름의 네트워크를 찾지 못했습니다. 이름과 보안 방식을 확인하세요.")로 보고한다(검색한 네트워크 연결에서도 같은 코드를 쓴다). 잘못된 암호·인증 시간 초과·시간 초과·찾지 못함·보안 불일치·연결 실패는 폼을 유지해 사용자가 직접 고쳐 다시 시도하게 하고, 다른 결과는 폼을 닫고 이유를 표시한다. 자동 재시도는 없다.
+- 검증: `wifi_join_tests.rs`의 private dbus-daemon 모의 NetworkManager로 hidden 플래그·key-mgmt(`wpa-psk`/`sae`/없음)·자동 연결 끔, 저장된 프로필·보안 불일치·미지원 보안·장치 여러 개 거절, 찾지 못함/잘못된 암호/시간 초과 후 자기 프로필만 삭제, 동시에 생긴 같은 이름 프로필 보존, 요청 형식(이름 바이트·보안 값·암호 유무) 검증을 확인한다. QML·JS·모니터 테스트는 폼 검증·키보드 동작·요청 형식을 검사한다. 실제 숨겨진 AP·드라이버에서 SSID_NOT_FOUND와 잘못된 암호가 어떤 사유로 보고되는지, 숨겨진 SAE 전용 AP 연결은 실기기에서 확인이 필요하다.
 
 격리된 D-Bus 회귀 테스트를 저장된 Wi-Fi 연결, 페어링된 BlueZ 기기 및 전원 프로필까지 확대했다. 실제 서비스 대신 메모리의 fixture만 변경하며 중복 대상/미등록 기기/미지원 전원 프로필은 호출하지 않는지 검증한다.
 

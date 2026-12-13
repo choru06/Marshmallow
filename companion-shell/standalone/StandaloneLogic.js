@@ -738,7 +738,7 @@ function actionResult(value, count) {
 }
 
 function radioService(verb) {
-    return ["wifi","wifi-connect","wifi-join-secure"].includes(verb) ? "network" : ["bluetooth","bt-connect","bt-disconnect"].includes(verb) ? "bluetooth" : verb === "power-profile" ? "power-profiles" : "";
+    return ["wifi","wifi-connect","wifi-join-secure","wifi-join-hidden"].includes(verb) ? "network" : ["bluetooth","bt-connect","bt-disconnect"].includes(verb) ? "bluetooth" : verb === "power-profile" ? "power-profiles" : "";
 }
 // Secured Wi-Fi join. The passphrase is checked here and in the daemon, and
 // travels only in the daemon request: it is never part of a pending setting,
@@ -798,7 +798,23 @@ function wifiJoinSetting(row) {
             || !/^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(row.bssid)) return null;
     return {name: row.name, bssid: row.bssid.toUpperCase()};
 }
+// A hidden network the user names: SSID (1 to 32 UTF-8 bytes, no control
+// characters) and the security they chose. No password field.
+const hiddenWifiSecurities = ["personal", "wpa3", "open"];
+function hiddenWifiNameProblem(name) {
+    if (typeof name !== "string" || name === "") return "empty";
+    if (/[\x00-\x1f\x7f-\x9f]/.test(name)) return "invalid";
+    return utf8Length(name) > 32 ? "long" : "";
+}
+function hiddenWifiSetting(name, security) {
+    if (hiddenWifiNameProblem(name) !== "" || !hiddenWifiSecurities.includes(security)) return null;
+    return {name: name, security: security};
+}
 function validDeviceSetting(verb, setting) {
+    if (verb === "wifi-join-hidden") {
+        const valid = !!setting && typeof setting === "object" && hiddenWifiSetting(setting.name, setting.security);
+        return !!valid && Object.keys(setting).length === 2;
+    }
     if (verb === "wifi-join-secure") {
         const valid = wifiJoinSetting(setting);
         return !!valid && Object.keys(setting).length === 2 && valid.bssid === setting.bssid;
@@ -821,7 +837,19 @@ const wifiJoinMessages = {
     "ambiguous-target": "선택한 Wi-Fi를 하나로 특정할 수 없습니다. 다시 검색하세요.",
     rejected: "NetworkManager가 연결 요청을 거부했습니다. 권한을 확인하세요.",
     unconfirmed: "연결 결과를 확인하지 못했습니다. 잠시 뒤 목록을 확인하세요.",
-    "invalid-action": "Wi-Fi 이름이나 암호 형식이 올바르지 않습니다."
+    "invalid-action": "Wi-Fi 이름이나 암호 형식이 올바르지 않습니다.",
+    "not-found": "네트워크를 찾지 못했습니다. 새로 만든 설정은 지웠습니다. 다시 검색하세요."
+};
+// A hidden network has no scanned row: the same reasons, worded for a name.
+const hiddenWifiJoinMessages = {
+    "not-found": "이 이름의 네트워크를 찾지 못했습니다. 이름과 보안 방식을 확인하세요. 새로 만든 설정은 지웠습니다.",
+    "join-failed": "숨겨진 네트워크에 연결하지 못했습니다. 이름과 보안 방식을 확인하세요. 새로 만든 설정은 지웠습니다.",
+    "security-mismatch": "이 이름의 네트워크는 선택한 보안 방식을 쓰지 않습니다. 보안 방식을 확인하세요.",
+    "unsupported-security": "이 네트워크의 보안 방식은 아직 지원하지 않습니다. 회사·학교용(802.1X)은 지원하지 않습니다.",
+    "profile-exists": "이미 저장된 네트워크입니다. 저장된 네트워크 목록에서 연결하세요.",
+    "no-device": "Wi-Fi 장치를 찾을 수 없습니다.",
+    "ambiguous-device": "Wi-Fi 장치가 여러 개라 연결할 장치를 정할 수 없습니다.",
+    "invalid-action": "네트워크 이름이나 암호 형식이 올바르지 않습니다."
 };
 // The daemon verifies the exact raw backlight level; coarse hardware need
 // not report the requested percentage exactly. Validate the observed state.
@@ -853,7 +881,7 @@ function radioResult(record, verb, setting) {
             ? record.confirmedProfile : wifi.name;
         if (confirmed !== setting) return null;
     }
-    if (record.ok && verb === "wifi-join-secure" && (!decoded.value || (decoded.value.wifi && decoded.value.wifi.enabled) !== true || decoded.value.wifi.name !== setting.name)) return null;
+    if (record.ok && ["wifi-join-secure","wifi-join-hidden"].includes(verb) && (!decoded.value || (decoded.value.wifi && decoded.value.wifi.enabled) !== true || decoded.value.wifi.name !== setting.name)) return null;
     if (record.ok && ["bt-connect","bt-disconnect"].includes(verb) && (!decoded.value || !decoded.value.btDevices.some(row => row.address.toUpperCase() === setting.toUpperCase() && row.connected === (verb === "bt-connect")))) return null;
     if (record.ok && ["wifi","bluetooth"].includes(verb) && (!state || record.value.radioControl !== true || state.enabled !== (setting === "on") || (verb === "wifi" && record.value.radioSetting !== (setting === "on")) || (setting === "on" && state.blocked === true))) return null;
     if (verb === "power-profile") {
@@ -863,10 +891,12 @@ function radioResult(record, verb, setting) {
             ? messages[record.error] : "전원 모드를 변경하지 못했습니다. 다시 시도하세요."};
     }
     const messages = {"target-unavailable":"저장된 연결 대상을 찾을 수 없습니다.","ambiguous-target":"동일한 이름 또는 주소의 연결이 여러 개입니다.",blocked:"무선 차단 스위치나 비행기 모드를 확인하세요.",rejected:"무선 제어 권한 또는 시스템 상태를 확인하세요.","ambiguous-adapter":"블루투스 어댑터를 하나로 특정할 수 없습니다.",unavailable:"무선 서비스 연결을 확인하세요.",expired:"무선 요청이 만료되었습니다.",unconfirmed:"무선 설정 결과를 확인하지 못했습니다."};
-    if (verb === "wifi-join-secure") Object.assign(messages, wifiJoinMessages);
+    const joining = ["wifi-join-secure","wifi-join-hidden"].includes(verb);
+    if (joining) Object.assign(messages, wifiJoinMessages);
+    if (verb === "wifi-join-hidden") Object.assign(messages, hiddenWifiJoinMessages);
     const known = Object.prototype.hasOwnProperty.call(messages,record.error);
     return {ok:record.ok,value:decoded.value,error:record.ok ? "" : known ? record.error : "failed",
-            message:record.ok ? "" : known ? messages[record.error] : verb === "wifi-join-secure" ? "Wi-Fi에 연결하지 못했습니다." : "무선 제어를 완료하지 못했습니다."};
+            message:record.ok ? "" : known ? messages[record.error] : joining ? "Wi-Fi에 연결하지 못했습니다." : "무선 제어를 완료하지 못했습니다."};
 }
 
 /* Resolve one current window from the complete, unfiltered list. A native

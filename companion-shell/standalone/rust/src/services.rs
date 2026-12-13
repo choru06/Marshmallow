@@ -2,7 +2,7 @@
 //! One system-bus connection, event-driven device state and typed radio controls.
 //! No network scan, secret retrieval, arbitrary method calls or privilege elevation; Bluetooth
 //! discovery and pairing live in bt_pairing.rs and only start on an explicit request.
-//! The only secret handled is a Wi-Fi passphrase passed through to NetworkManager
+//! The only secret handled is a Wi-Fi passphrase (scanned or hidden network) passed through to NetworkManager
 //! once (see wifi_join.rs); it never appears in a published record.
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -304,7 +304,7 @@ async fn network_with_limit(conn: &Connection, owner: &str, limit: usize) -> zbu
     }
     let state = wifi_state(hardware, &states);
     let connection = if state == "connected" { nm.get_property::<u32>("Connectivity").await.ok() } else { None };
-    Ok(json!({"wifi": if present {json!({"enabled":enabled && hardware,"name":name,"blocked":!hardware,"state":state,"connectivity":connectivity(connection)})} else {Value::Null},"radioControl":present,"connectionControl":present,"joinControl":present,"radioSetting":enabled}))
+    Ok(json!({"wifi": if present {json!({"enabled":enabled && hardware,"name":name,"blocked":!hardware,"state":state,"connectivity":connectivity(connection)})} else {Value::Null},"radioControl":present,"connectionControl":present,"joinControl":present,"hiddenJoinControl":present,"radioSetting":enabled}))
 }
 
 type Properties = HashMap<String, OwnedValue>;
@@ -629,8 +629,9 @@ impl RadioRequest {
             let level = v["setting"].as_u64().filter(|n| *n <= 100)? as u32;
             return Some(Self{id,service:BACKLIGHT,enabled:true,target:None,expires:Instant::now()+Duration::from_secs(8),level:Some(level),join:None});
         }
-        if v["verb"] == "wifi-join-secure" {
-            let join = wifi_join::JoinTarget::parse(&v["setting"])?;
+        if v["verb"] == "wifi-join-secure" || v["verb"] == "wifi-join-hidden" {
+            let join = if v["verb"] == "wifi-join-secure" { wifi_join::JoinTarget::parse(&v["setting"])? }
+                else { wifi_join::JoinTarget::parse_hidden(&v["setting"])? };
             return Some(Self{id,service:NM,enabled:true,target:Some(join.name.clone()),
                 expires:Instant::now()+wifi_join::JOIN_TIMEOUT,level:None,join:Some(join)});
         }
@@ -659,7 +660,7 @@ impl RadioRequest {
 
 pub fn invalid_radio(v:&Value)->Value{
     json!({"version":1,"kind":"device-action","requestId":v["requestId"].as_u64(),
-           "service":match v["verb"].as_str(){Some("wifi"|"wifi-connect"|"wifi-join-secure")=>"network",Some("bluetooth"|"bt-connect"|"bt-disconnect")=>"bluetooth",Some("power-profile")=>"power-profiles",Some("brightness")=>"backlight",_=>"unknown"},
+           "service":match v["verb"].as_str(){Some("wifi"|"wifi-connect"|"wifi-join-secure"|"wifi-join-hidden")=>"network",Some("bluetooth"|"bt-connect"|"bt-disconnect")=>"bluetooth",Some("power-profile")=>"power-profiles",Some("brightness")=>"backlight",_=>"unknown"},
            "ok":false,"error":"invalid-action","value":null})
 }
 
