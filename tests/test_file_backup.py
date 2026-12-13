@@ -156,6 +156,18 @@ class FileBackupTests(unittest.TestCase):
         self.assertEqual(self.copy_of(first, self.docs, 'a.txt').read_text(), 'alpha')
         self.assertEqual(self.copy_of(second, self.docs, 'a.txt').read_text(), 'alpha changed')
 
+    def test_same_size_rewrite_with_preserved_mtime_is_not_linked(self):
+        self.configure()
+        source = self.docs / 'a.txt'
+        first = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        before = source.stat()
+        source.write_text('omega')
+        os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(source.stat().st_mtime_ns, before.st_mtime_ns)
+        second = fb.run_backup(self.paths, now=at(2))[1]['snapshot']
+        self.assertEqual(self.copy_of(first, self.docs, 'a.txt').read_text(), 'alpha')
+        self.assertEqual(self.copy_of(second, self.docs, 'a.txt').read_text(), 'omega')
+
     def test_same_second_runs_get_distinct_names(self):
         self.configure()
         names = [fb.run_backup(self.paths, now=at(1))[1]['snapshot'] for _ in range(2)]
