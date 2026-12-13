@@ -146,19 +146,19 @@ def check_hangul():
 
 
 def check_app_modules():
-    from apps.native.app_catalog import available_apps
+    from apps.native.menu_report import missing_dependencies
 
-    packages = {("PySide6.QtQuick", "PySide6"): ["내장 앱 공통"]}
-    for app in available_apps(ROOT, menu=True):
-        for dependency in app.optional:
-            packages.setdefault(dependency, []).append(app.ko)
-    for (module, package), names in packages.items():
-        try:
-            if find_spec(module) is not None:
-                continue
-        except (ImportError, OSError, ValueError):
-            pass
+    for (_, package), names in missing_dependencies(ROOT, find_spec).items():
         print(f"[선택 누락] {package} · {', '.join(names)} 실행에 필요합니다.")
+
+
+def report_apps():
+    from apps.native import menu_report
+
+    applications = ts.xdg_home("XDG_DATA_HOME", ".local/share") / "applications"
+    off = menu_report.menu_disabled(INSTALLED.parent / ts.RECEIPT)
+    for line in menu_report.report(ROOT, INSTALLED.resolve(), sys.executable, applications.resolve(), menu_off=off):
+        print(line)
 
 
 def requirements(native, source):
@@ -213,7 +213,7 @@ def validate(root, binaries, native, config):
                    env=env, check=True, timeout=30)
 
 
-def manage(action, binaries=None):
+def manage(action, binaries=None, apps=None):
     # Keep the receipt and transactions separate from a user's existing
     # standalone shell on Hyprland, KWin, etc. Never stop running sessions.
     source = INSTALLED if action == "status" and (INSTALLED / "touch_session.py").is_file() else ROOT
@@ -223,6 +223,8 @@ def manage(action, binaries=None):
         command.append("--apply")
     if binaries:
         command.extend(["--session-bin-dir", binaries])
+    if apps is not None:
+        command.append("--menu" if apps else "--no-menu")
     subprocess.run(command, check=True)
 
 
@@ -411,6 +413,11 @@ def main(argv=None):
         if name == "update":
             sub.add_argument("--no-checkpoint", action="store_true",
                              help="업데이트 전 설치본 복원 지점과 셸 설정 스냅샷을 만들지 않음")
+        if name != "check":
+            menu = sub.add_mutually_exclusive_group()
+            menu.add_argument("--no-apps", dest="apps", action="store_false", default=None,
+                              help="내장 앱을 앱 메뉴에 등록하지 않음 (설치 기록에 저장, update는 등록한 항목 제거)")
+            menu.add_argument("--apps", dest="apps", action="store_true", default=None, help="--no-apps로 끈 앱 메뉴 등록을 다시 켬")
     for name in ("smoke", "nested", "native", "safe", "status", "remove", "recover"):
         actions.add_parser(name)
     restore = actions.add_parser("rollback", allow_abbrev=False,
@@ -495,6 +502,7 @@ def main(argv=None):
                 checkpoint_before_update()
         manage(action, binaries)
     defaults(config)
+    report_apps()
     print("중첩 실행", shlex.join(["python3", str(INSTALLED / "laptop.py"), "nested"]))
     print("기본 로그인 세션은 변경하지 않았습니다. 로그인 메뉴에 등록했다면 Marshmallow (Laptop Beta)를 선택하세요.")
     print("기존 데스크톱으로 돌아가려면 로그아웃 후 로그인 메뉴에서 원래 세션을 선택하세요.")

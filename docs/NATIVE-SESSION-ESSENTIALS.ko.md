@@ -141,7 +141,7 @@
 
 | 번호 | 우선 | 사용자 기능 | 상태와 근거 | 완료 기준 |
 | --- | --- | --- | --- | --- |
-| 52 | P0 | 내장 앱 등록·실행 | 부분 · [번들 복사](../touch_session.py)와 [메뉴 등록](../apps/native/launcher.py)은 분리됨. [노트북 설치](../laptop.py)만으로 런처에 자동 등록되지 않음 | 빈 계정의 앱 목록에서 기본 도구를 실행하고 누락된 [앱별 의존성](../apps/native/app_catalog.py)을 안내. 갱신·제거 시 개인 항목 보존 |
+| 52 | P0 | 내장 앱 등록·실행 | 연결 · [노트북 설치](../laptop.py)가 [번들 복사](../touch_session.py)와 같은 설치 기록으로 [메뉴 항목](../apps/native/launcher.py)을 등록·갱신·제거. 사용자 편집본은 보존하고 설치 결과에 [등록 상태와 앱별 의존성](../apps/native/menu_report.py)을 안내. `--no-apps`로 끄고 `update --apps`로 다시 켬. 실기기 셸 앱 목록 확인은 남음 | 빈 계정의 앱 목록에서 기본 도구를 실행하고 누락된 [앱별 의존성](../apps/native/app_catalog.py)을 안내. 갱신·제거 시 개인 항목 보존 |
 | 53 | P0 | 파일 관리자와 기본 앱 | 부분 · [Super+E](../companion-shell/shell.qml)는 홈 폴더를 기본 처리기에 위임. [GIO 연결](../companion-shell/standalone/rust/src/desktop_apps.rs)은 지정된 형식만 지원 | 기존 파일 관리자가 없어도 폴더 열기 가능. 웹·메일·PDF·미디어 기본 앱 선택과 실제 열기 일치 |
 | 54 | P0 | 파일 복사·이동·삭제·복원 | 연결 · 자체 앱에 [복사](../apps/native/files_copy.py), [이동](../apps/native/files_move.py), [휴지통](../apps/native/files_standard_trash.py), [진행 표시](../apps/native/files_progress.py) 구현 | 이름 충돌·취소·용량 부족·외장 디스크 분리 시 원본 보존. 휴지통에서 원위치 복구 |
 | 55 | P1 | 앱 설치·업데이트·제거 | 부분 · [데몬](../companion-shell/standalone/rust/src/flatpak.rs)에서 앱 관리자 감지와 Flatpak 목록·업데이트·권한 조회. 설치·제거와 셸 화면은 후속 | 우선 지원 배포판의 앱 관리자나 Flatpak과 연결. 출처·권한·예상 용량·취소·제거 후 데이터 처리 안내 |

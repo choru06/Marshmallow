@@ -336,6 +336,81 @@ class LaptopInstallation(unittest.TestCase):
         self.assertEqual(edited.read_text(), "custom")
         self.assertEqual(mime.read_text(), "[Default Applications]\ninode/directory=user.desktop\n")
 
+    def laptop_apps(self, action, apps, *, success=True):
+        # The same wrapper call as laptop.main with --apps/--no-apps.
+        command = [sys.executable, "-B", "-c",
+                   "import laptop, sys; laptop.manage(sys.argv[1], sys.argv[2], {'on': True, 'off': False}[sys.argv[3]])",
+                   action, str(self.bins), apps]
+        result = subprocess.run(command, cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def report(self):
+        command = [sys.executable, "-B", "-c", "import laptop; laptop.report_apps()"]
+        result = subprocess.run(command, cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_no_apps_is_kept_in_the_receipt_until_turned_on_and_preserves_edits(self):
+        menu = self.home / "data/applications"
+        receipt = self.home / ".local/share/marshmallow-laptop" / ts.STANDALONE_PRODUCT / ts.RECEIPT
+        self.laptop_apps("install", "off")
+        self.assertEqual(list(menu.glob("org.marshmallow.*.desktop")) if menu.exists() else [], [])
+        record = json.loads(receipt.read_bytes())
+        self.assertIs(record["menu_off"], True)
+        self.assertEqual(record["menu"], [])
+        self.assertIn("앱 메뉴 등록을 껐습니다", self.report())
+        self.assertIn("꺼짐", self.laptop_manage("status"))
+        # A plain update follows the receipt, even for apps it never offered.
+        self.laptop_manage("update")
+        self.assertEqual(list(menu.glob("org.marshmallow.*.desktop")) if menu.exists() else [], [])
+        # Turning it back on offers every app, the task manager included.
+        output = self.laptop_apps("update", "on")
+        self.assertIn("앱 메뉴 등록 켬", output)
+        processes = menu / "org.marshmallow.processes.desktop"
+        entry = configparser.ConfigParser(interpolation=None)
+        entry.read(processes)
+        self.assertEqual(shlex.split(entry["Desktop Entry"]["Exec"])[-3:], ["-m", "apps.native", "processes"])
+        self.assertNotIn("menu_off", json.loads(receipt.read_bytes()))
+        report = self.report()
+        self.assertIn("작업 관리자", next(line for line in report.splitlines() if line.startswith("[앱 메뉴]")))
+        edited = menu / "org.marshmallow.notes.desktop"
+        edited.write_text("mine")
+        self.assertIn("[앱 메뉴 보존] 마시멜로 메모", self.report())
+        # Turning it off again retires only unchanged entries this tool owns.
+        self.laptop_apps("update", "off")
+        self.assertEqual(set(menu.iterdir()), {edited})
+        self.laptop_apps("update", "on")
+        self.assertTrue(processes.is_file())
+        self.assertEqual(edited.read_text(), "mine")
+        self.laptop_manage("remove")
+        self.assertEqual(set(menu.iterdir()), {edited})
+
+    def test_menu_choice_cannot_change_on_reinstall_or_without_a_session_payload(self):
+        self.laptop_manage("install")
+        self.assertIn("update", self.laptop_apps("install", "off", success=False))
+        self.assertTrue((self.home / "data/applications/org.marshmallow.calculator.desktop").is_file())
+        result = subprocess.run([sys.executable, "-B", str(ROOT / "touch_session.py"), "update",
+                                 "--standalone", "--no-menu"], env=self.env, capture_output=True, text=True,
+                                timeout=20)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--session-bin-dir", result.stderr)
+        receipt = self.home / ".local/share/marshmallow-laptop" / ts.STANDALONE_PRODUCT / ts.RECEIPT
+        record = json.loads(receipt.read_bytes())
+        for value in ("yes", 1):
+            with self.subTest(menu_off=value):
+                receipt.write_bytes(ts.json_bytes({**record, "menu_off": value}))
+                self.assertIn("예상하지 않은 설치 기록", self.laptop_manage("status", success=False))
+
+    def test_app_options_belong_to_install_and_update_only(self):
+        import laptop
+
+        for argv in (["install", "--apps", "--no-apps"], ["check", "--no-apps"], ["status", "--apps"]):
+            with self.subTest(argv=argv), patch("sys.stderr", new_callable=io.StringIO), \
+                    self.assertRaises(SystemExit) as invalid:
+                laptop.main(argv)
+            self.assertEqual(invalid.exception.code, 2)
+
     def test_update_registers_apps_for_a_pre_menu_receipt_and_pins_the_xdg_root(self):
         self.laptop_manage("install")
         base = self.home / ".local/share/marshmallow-laptop" / ts.STANDALONE_PRODUCT
