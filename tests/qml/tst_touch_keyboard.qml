@@ -428,26 +428,57 @@ Item {
             compare(band.opacity, 1);
         }
 
-        function test_setting_is_off_by_default_and_saved_by_its_switch() {
-            compare(config.touchKeyboardEnabled, false, "off until the user turns it on");
-            const page = createTemporaryObject(settingsComponent, root);
-            verify(page);
-            page.appearance.selectedSection = "behavior";
-            const toggle = part(page.appearance, "touchKeyboardToggle");
-            compare(toggle.current, false);
-            compare(toggle.text, "화면 자판");
-            verify(toggle.height >= 48);
-            toggle.forceActiveFocus(Qt.TabFocusReason);
-            keyClick(Qt.Key_Space);
-            compare(config.editingOptions.touchKeyboardEnabled, true);
-            compare(toggle.current, true);
+        function settleSaves() {
             for (let i = 0; i < 4 && (config.pendingOptions || config.queuedOptions); i++) {
                 if (config.pendingOptions) store.finishSave();
                 wait(0);
             }
             compare(config.pendingOptions, null);
             compare(config.queuedOptions, null);
+        }
+
+        function test_setting_is_automatic_by_default_and_saved_by_its_controls() {
+            compare(config.touchKeyboardMode, "auto", "on by itself where there is a touch screen");
+            compare(config.touchKeyboardAutoShow, true);
+            compare(config.touchKeyboardEnabled, false, "the older switch means always on");
+            const page = createTemporaryObject(settingsComponent, root);
+            verify(page);
+            page.appearance.selectedSection = "behavior";
+            const selector = part(page.appearance, "touchKeyboardModeSelector");
+            const follow = part(page.appearance, "touchKeyboardAutoShowToggle");
+            compare(selector.label, "화면 자판");
+            compare(selector.current, "auto");
+            compare(selector.options.map(option => option[0]).join(","), "auto,on,off");
+            compare(follow.text, "글 입력란을 누르면 자동으로 띄우기");
+            compare(follow.current, true);
+            verify(follow.enabled);
+            verify(follow.height >= 48);
+
+            selector.chosen("on");
+            compare(config.editingOptions.touchKeyboardMode, "on");
+            compare(selector.current, "on");
+            settleSaves();
+            compare(config.touchKeyboardMode, "on");
             compare(config.touchKeyboardEnabled, true);
+
+            follow.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(config.editingOptions.touchKeyboardAutoShow, false);
+            compare(follow.current, false);
+            settleSaves();
+            compare(config.touchKeyboardAutoShow, false);
+
+            selector.chosen("off");
+            settleSaves();
+            compare(config.touchKeyboardMode, "off");
+            compare(config.touchKeyboardEnabled, false);
+            verify(!follow.enabled, "nothing to open while the keyboard is off");
+            compare(config.touchKeyboardAutoShow, false, "the choice is kept for when it is on again");
+
+            selector.chosen("auto");
+            settleSaves();
+            compare(config.touchKeyboardMode, "auto");
+            verify(follow.enabled);
         }
 
         function test_lock_screen_keyboard_still_edits_its_own_field() {

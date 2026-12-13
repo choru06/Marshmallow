@@ -308,15 +308,25 @@ Plasma의 `org.marshmallow.lockscreen` 디자인(팔레트 그림, 시계·날�
 
 ## 독립 세션 화면 자판 (앱 입력)
 
-잠금 화면에서만 쓰던 화면 자판(`standalone/TouchKeyboard.qml`)을 일반 앱 입력에도 쓴다. 꾸미기 설정 **화면 동작**의 **화면 자판**(`touchKeyboardEnabled`, 기본 꺼짐, 기기마다 다른 선택이라 저장한 꾸밈·프리셋에는 넣지 않음)을 켜면 `shell.qml`이 독립 모드에서만 `standalone/TouchKeyboardHost.qml`을 불러온다. Plasma 세션에서는 불러오지 않는다.
+잠금 화면에서만 쓰던 화면 자판(`standalone/TouchKeyboard.qml`)을 일반 앱 입력에도 쓴다. 꾸미기 설정 **화면 동작**의 **화면 자판**(`touchKeyboardMode`)은 세 가지다. 기기마다 다른 선택이라 저장한 꾸밈·프리셋에는 넣지 않는다.
+
+- **자동**(`auto`, 기본): 컴포지터가 터치 화면이 연결되어 있다고 알릴 때만 켠다. 터치 화면이 없는 기기, 입력 상태를 알리지 않는 이전 컴포지터에서는 꺼진 것과 같다. 구석의 자판 버튼은 터치를 쓰는 동안(마지막으로 쓴 것이 터치이거나 태블릿 모드)에만 보여, 터치 화면 노트북에서 마우스를 쓰는 사람에게 버튼이 떠 있지 않다.
+- **항상 켜기**(`on`): 터치 화면이 없어도 켜고 자판 버튼을 늘 보인다. 마우스나 스위치 기기로 자판을 쓰는 경우를 위한 선택이다.
+- **끄기**(`off`): 불러오지 않는다.
+
+예전 스위치(`touchKeyboardEnabled`)를 켜 두었던 설정은 **항상 켜기**로 읽는다. 꺼 두었던 설정은 그때의 기본값과 구분할 수 없어 **자동**이 된다. `touchKeyboardEnabled`는 이전 셸을 위해 **항상 켜기**일 때만 참으로 함께 저장한다.
+
+`shell.qml`은 독립 모드에서 설정이 **끄기**가 아닐 때만 `standalone/TouchKeyboardHost.qml`을 불러오고, 실제로 켤지는 그 안의 `TouchKeyboardControl.qml`이 정한다(규칙은 `TouchKeyboardPolicy.js`). 켜지지 않은 동안에는 도우미도 창도 없다. Plasma 세션에서는 불러오지 않는다.
 
 - 글자는 셸이 직접 넣지 않고 `marshmallow-daemon --virtual-keyboard` 도우미에 한 줄짜리 JSON 요청으로 넘긴다(`edit`: BackSpace N번 뒤 글자 입력, `key`: 이름 있는 키 한 번). 도우미가 `ready`를 알리기 전에는 사용할 수 없는 상태로 두어 버튼을 숨기고 IPC 요청에는 `unavailable`만 답한다. 이 모드가 없는 이전 데몬(창 목록을 출력함)이나 프로토콜이 없는 컴포지터에서는 첫 줄만 보고 도우미를 멈추며 다시 시도하지 않는다. 말없이 끝나거나 5초 동안 답이 없는 도우미는 2초·10초·30초 뒤 세 번까지만 다시 시작한다.
 - 한글은 셸이 두벌식으로 조합하고(`TouchHangul.js`) 앱에 들어간 글자를 "지우고 다시 입력"으로 바꾼다(`TouchKeyboardEdits.js`). ㅎ·ㅏ·ㄴ은 `ㅎ`, BackSpace 1번 + `하`, BackSpace 1번 + `한`으로 보낸다. 조합 중 지움은 자모 하나를 되돌린다. 공백·Enter·문장 부호·숫자·자판 전환·화살표·Tab·Esc·자판 닫기, 그리고 앞에 있는 앱이 바뀌면 조합을 끝낸다. 조합 중인 글자 하나만 기억하며 입력한 내용은 로그나 파일에 남기지 않는다. 같은 앱 안에서 다른 입력란으로 옮긴 것은 알 수 없어 조합 중이던 글자 대신 앞 글자가 지워질 수 있다.
 - 창은 사용 중인 출력의 아래 가장자리에 붙는 Overlay 레이어 표면(`marshmallow-touch-keyboard`)이다. 키보드 초점을 받지 않고(`WlrKeyboardFocus.None`), 보이는 동안만 자기 높이만큼 배타 영역을 잡아 최대화·스냅 창이 자판 위에서 끝난다. `sheet` 모션으로 열고 닫으며 움직임 줄이기에서는 이동 없이 페이드만 한다.
-- 여는 방법은 두 가지다. 화면 아래 구석의 자판 버튼(한 손 조작이 왼손이면 왼쪽, 아니면 오른쪽), 또는 키·제스처에 연결할 수 있는 `qs ipc --path "$PWD/shell.qml" call touchKeyboard toggle`(`show`, `hide`). 답은 `shown`·`hidden`·`unavailable`(도우미 없음)·`locked`(잠금·절전 중)·`disabled`(설정 꺼짐)이다. 자판의 `닫기` 키로 닫는다. 입력란에 초점이 갈 때 저절로 여는 동작은 아직 없다.
+- 손으로 여는 방법은 두 가지다. 화면 아래 구석의 자판 버튼(한 손 조작이 왼손이면 왼쪽, 아니면 오른쪽), 또는 키·제스처에 연결할 수 있는 `qs ipc --path "$PWD/shell.qml" call touchKeyboard toggle`(`show`, `hide`). 답은 `shown`·`hidden`·`unavailable`(도우미 없음)·`locked`(잠금·절전 중)·`disabled`(설정이 꺼짐, 또는 자동인데 터치 화면이 없음)이다. 자판의 `닫기` 키로 닫는다.
+- **글 입력란을 누르면 자동으로 띄우기**(`touchKeyboardAutoShow`, 기본 켜짐)가 켜져 있으면 저절로 열고 닫는다. 터치를 쓰는 중에 글 입력란이 초점을 받거나, 입력란에 초점이 있는 채로 터치를 쓰기 시작하면 연다. 마우스·키보드로 입력란을 누를 때는 열지 않는다. 저절로 연 자판만 저절로 닫으며, 입력란이 초점을 잃고 0.4초 안에 다른 입력란이 초점을 받지 않으면 닫는다. 손으로 연 자판은 손으로 닫을 때까지 두고, 손으로 닫은 자판은 그 입력란에서는 다시 열지 않는다(다른 입력란을 누르면 다시 연다). 잠금 중이거나 도우미가 아직 준비되지 않았으면 가능해지는 대로 연다. 입력란 초점이 바뀔 때마다 조합 중이던 한글을 끝내, 조합 글자가 다른 입력란으로 넘어가지 않는다.
+- 터치 화면·태블릿 모드·마지막 포인팅 수단·글 입력란 초점은 Marshmallow 컴포지터에만 묻는다(`CompositorInputState.qml`, 해석은 `CompositorInputFacts.js`). `marshmallow-compositor msg subscribe`를 켜 두고, 구독 확인 뒤 `msg status`를 한 번 읽어 현재 값을 얻는다. 컴포지터에는 아무것도 쓰지 않고, 같은 줄에 실려 오는 창 제목·앱 ID는 읽지도 남기지도 않는다. 구독이 끊기면 마지막 값을 유지한 채 1·3·10·30초 뒤 다시 시작하고, 한 번도 답을 받지 못했으면 네 번 뒤 그만둔다. `status`에 네 값이 없는 이전 컴포지터에는 다시 묻지 않는다. 글 입력란 초점은 앱이 `text-input-v3`나 `text-input-v1`으로 글자 입력을 켤 때만 알 수 있으므로, 그렇게 하지 않는 앱(XWayland 앱 등)에서는 저절로 열리지 않아 버튼이나 IPC로 연다.
 - 앱용 자판에는 Tab·Esc·화살표와 전체 선택·복사·붙여넣기·되돌리기(Ctrl+A/C/V/Z) 키가 더 있고, 지움과 화살표는 누르고 있으면 반복된다. 잠금 화면 자판은 바뀌지 않는다.
 
-요청 변환은 `node --test tests/test_touch_keyboard_edits.js`, 도우미 수명·사용 불가 상태·키 입력·설정 스위치·잠금 화면 자판은 가짜 `Process`로 `tests/qml/tst_touch_keyboard.qml`에서 검사한다. 레이어 표면(`TouchKeyboardHost.qml`)은 오프스크린 검사에 들어가지 않는다. 실제 글자 입력은 데몬에 `--virtual-keyboard` 모드가 있어야 하며, 실제 터치 화면·배타 영역에 따른 창 배치·떠 있는 창 이동은 실기기나 중첩 독립 세션에서 따로 확인해야 한다.
+요청 변환은 `node --test tests/test_touch_keyboard_edits.js`, 켜짐·자동 표시 규칙은 `tests/test_touch_keyboard_policy.js`, 컴포지터 답 해석은 `tests/test_compositor_input_facts.js`에서 검사한다. 도우미 수명·사용 불가 상태·키 입력·설정 화면·잠금 화면 자판은 가짜 `Process`로 `tests/qml/tst_touch_keyboard.qml`, 구독과 다시 시작·저절로 열고 닫는 순서는 가짜 `msg` 클라이언트와 가짜 자판으로 `tests/qml/tst_touch_keyboard_auto.qml`에서 검사한다. 레이어 표면(`TouchKeyboardHost.qml`)은 오프스크린 검사에 들어가지 않는다. 실제 글자 입력은 데몬에 `--virtual-keyboard` 모드가, 자동 켜짐과 자동 표시는 컴포지터 IPC의 입력 상태 보고가 있어야 한다. 실제 터치 화면에서의 켜짐·자동 표시, 앱마다 다른 글 입력란 초점 보고, 배타 영역에 따른 창 배치·떠 있는 창 이동은 실기기나 중첩 독립 세션에서 따로 확인해야 한다.
 
 ### 스피커·헤드폰 출력 테스트
 

@@ -131,6 +131,9 @@ function normalizePatch(values) {
         result.surfaceRoundness = resolveRoundness(values);
         result.surfaceRadius = result.surfaceRoundness;
     }
+    // The old keyboard switch, flipped by hand, is a choice of its own.
+    if (typeof values.touchKeyboardEnabled === "boolean" && own(values, "touchKeyboardEnabled") && !own(values, "touchKeyboardMode"))
+        result.touchKeyboardMode = values.touchKeyboardEnabled ? "on" : "off";
     return result;
 }
 function unique(values, allowed, limit = allowed.length) {
@@ -170,6 +173,8 @@ var wallpaperModes = ["theme", "weather", "media"];
 var nightLightSchedules = ["off", "custom", "sun"];
 // The standalone lock provider. Never exported in a profile.
 var lockProviders = ["swaylock", "native"];
+// On-screen keyboard for apps: with a touch screen, always, or never.
+var touchKeyboardModes = ["auto", "on", "off"];
 function wallpaperPath(value) {
     if (typeof value !== "string") return "";
     var path = value.trim();
@@ -328,6 +333,10 @@ function normalize(data, design) {
     var legacyLayout = isLegacyWidgetOrder(data.widgetOrder) && enabled.every(function (id) { return weatherWidgetIds.indexOf(id) >= 0; });
     order = completeWidgetOrder(order, legacyLayout ? weatherWidgetIds : widgetIds);
     var mode = resolveColorMode(data);
+    // Before there was a mode the keyboard was a switch, off by default. Only
+    // a stored "on" is certainly a choice; a stored "off" may be that default,
+    // so it becomes the new one.
+    var keyboardMode = choice(data.touchKeyboardMode, touchKeyboardModes, data.touchKeyboardEnabled === true ? "on" : "auto");
     var roundness = resolveRoundness(data);
     var locationValid = typeof data.weatherLocationName === "string" && data.weatherLocationName.trim().length > 0
         && data.weatherLocationName.length <= 160 && !/[\u0000-\u001f]/.test(data.weatherLocationName)
@@ -374,7 +383,10 @@ function normalize(data, design) {
         dockAutoHide: flag(data.dockAutoHide, true),
         touchGesturesEnabled: flag(data.touchGesturesEnabled, true),
         // On-screen keyboard for apps. A device choice, never part of a profile.
-        touchKeyboardEnabled: flag(data.touchKeyboardEnabled, false),
+        touchKeyboardMode: keyboardMode,
+        touchKeyboardAutoShow: flag(data.touchKeyboardAutoShow, true),
+        // The switch from before there was a mode, for an older shell.
+        touchKeyboardEnabled: keyboardMode === "on",
         reachHand: choice(data.reachHand, ["off", "left", "right"], "off"),
         shellNotifications: flag(data.shellNotifications, false),
         doNotDisturb: flag(data.doNotDisturb, false),

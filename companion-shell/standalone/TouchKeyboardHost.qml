@@ -7,16 +7,22 @@ import ".." as Shell
 import "PolkitLogic.js" as Placement
 
 // 화면 자판 for ordinary apps. shell.qml loads this only in the standalone
-// session and only while the setting is on. The keys are typed by the
-// daemon's virtual-keyboard helper (TouchKeyboardState); until that helper
-// is ready there is no button and nothing can be shown.
+// session and only while the setting is not "끄기". Whether the keyboard is
+// really on is decided here (TouchKeyboardControl): always with "항상 켜기",
+// and with "자동" only while the compositor reports a touch screen
+// (CompositorInputState). While it is off there is no helper and no window.
+//
+// The keys are typed by the daemon's virtual-keyboard helper
+// (TouchKeyboardState); until that helper is ready there is no button and
+// nothing can be shown.
 //
 // Two layer surfaces on the output in use, neither of which ever takes
 // keyboard focus, or the keyboard would type into itself:
 // - the keyboard along the bottom edge, above fullscreen windows. While it is
 //   shown its exclusive zone makes maximized and snapped windows end above it,
 //   and the compositor moves floating windows by the surface's namespace.
-// - a small button in a bottom corner that opens it.
+// - a small button in a bottom corner that opens it. With "자동" it shows
+//   only while the user is using touch.
 Scope {
     id: host
     // Bound by shell.qml after loading; nothing is drawn before it arrives.
@@ -26,10 +32,12 @@ Scope {
     property alias sessionAllowed: keys.sessionAllowed
     property alias focusContext: keys.focusContext
     readonly property alias keyboard: keys
+    readonly property alias control: presence
+    readonly property alias input: reported
     property var targetScreen: null
 
     // show, hide or toggle from the shell's IPC handler.
-    function request(action) { return keys.request(action); }
+    function request(action) { return presence.request(action); }
 
     function place(keepCurrent) {
         const next = Placement.screenFor(Quickshell.screens, host.outputName,
@@ -43,15 +51,28 @@ Scope {
         function onScreensChanged() { host.place(keys.shown); }
     }
 
+    // Tablet mode, touch screen, pointing device and text-field focus, as
+    // the Marshmallow compositor reports them. Elsewhere it stays unavailable.
+    CompositorInputState {
+        id: reported
+        wanted: presence.needsInput
+    }
     TouchKeyboardState {
         id: keys
-        wanted: true
+        wanted: presence.active
         // Closed again: the button follows the output in use.
         onShownChanged: if (!shown) host.place(false)
     }
+    TouchKeyboardControl {
+        id: presence
+        keyboard: keys
+        inputFacts: reported.facts
+        mode: host.theme ? host.theme.touchKeyboardMode : "off"
+        autoShow: !!host.theme && host.theme.touchKeyboardAutoShow === true
+    }
 
     Loader {
-        active: host.theme !== null
+        active: host.theme !== null && presence.active
         sourceComponent: PanelWindow {
             id: window
             screen: host.targetScreen
@@ -83,12 +104,12 @@ Scope {
     }
 
     Loader {
-        active: host.theme !== null
+        active: host.theme !== null && presence.active
         sourceComponent: PanelWindow {
             id: launcher
             readonly property bool leftHanded: host.theme.reachHand === "left"
             screen: host.targetScreen
-            visible: keys.available && keys.sessionAllowed && !keys.shown && host.targetScreen !== null
+            visible: presence.buttonVisible && host.targetScreen !== null
             anchors { bottom: true; left: launcher.leftHanded; right: !launcher.leftHanded }
             margins.bottom: 12
             margins.left: 12

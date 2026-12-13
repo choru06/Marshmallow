@@ -494,6 +494,36 @@ ColumnLayout {
                         theme: settings.theme
                         text: "셸 패널을 손이 닿는 아래쪽으로 배치합니다. 넓이가 충분한 앱 바에서 제어 센터를 열 수 있습니다. 일반 앱은 축소하지 않습니다."
                     }
+                    Caption { text: "화면 자판" }
+                    Segmented {
+                        objectName: "touchKeyboardModeSelector"
+                        theme: settings.theme
+                        Layout.fillWidth: true
+                        label: "화면 자판"
+                        Accessible.description: "독립 세션에서 앱에 글자를 입력하는 화면 자판. 자동은 터치 화면이 있을 때 켜집니다"
+                        options: [["auto", "자동"], ["on", "항상 켜기"], ["off", "끄기"]]
+                        current: settings.optionsSnapshot.touchKeyboardMode
+                        onChosen: value => settings.theme.setOption("touchKeyboardMode", value)
+                    }
+                    Group {
+                        theme: settings.theme
+                        ListRow {
+                            objectName: "touchKeyboardAutoShowToggle"
+                            theme: settings.theme
+                            toggle: true
+                            text: "글 입력란을 누르면 자동으로 띄우기"
+                            note: "터치로 누를 때"
+                            Accessible.description: "글 입력란을 터치로 누르면 화면 자판을 열고, 입력란을 벗어나면 닫습니다"
+                            enabled: settings.optionsSnapshot.touchKeyboardMode !== "off"
+                            current: settings.optionsSnapshot.touchKeyboardAutoShow === true
+                            divider: false
+                            onClicked: settings.theme.toggleOption("touchKeyboardAutoShow")
+                        }
+                    }
+                    ToolLabel {
+                        theme: settings.theme
+                        text: "독립 세션에서 앱에 글자를 입력하는 화면 자판입니다. 자동은 터치 화면이 있을 때 켜지고, 터치를 쓰는 동안에만 구석에 자판 버튼을 보여 줍니다. 항상 켜기는 마우스로도 쓸 수 있게 버튼을 늘 보여 줍니다."
+                    }
                     Caption { text: "화면" }
                     Group {
                         theme: settings.theme
@@ -525,16 +555,6 @@ ColumnLayout {
                             // Read and flip the pending value, so a second tap during a write is not lost.
                             current: settings.optionsSnapshot.touchGesturesEnabled
                             onClicked: settings.theme.toggleOption("touchGesturesEnabled")
-                        }
-                        ListRow {
-                            objectName: "touchKeyboardToggle"
-                            theme: settings.theme
-                            toggle: true
-                            text: "화면 자판"
-                            note: "독립 세션 · 앱에 입력"
-                            Accessible.description: "독립 세션에서 화면 아래 구석에 자판 버튼을 표시하고, 누르면 앱에 글자를 입력하는 화면 자판을 엽니다"
-                            current: settings.optionsSnapshot.touchKeyboardEnabled === true
-                            onClicked: settings.theme.toggleOption("touchKeyboardEnabled")
                         }
                         ListRow {
                             objectName: "dockAutoHideToggle"

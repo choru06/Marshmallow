@@ -220,21 +220,25 @@ test("the window contract the compositor relies on stays in the host", () => {
     assert.match(host, /exclusiveZone: [^\n]*\? [^\n]* : 0/);
 });
 
-test("the setting is off by default and is never part of a saved look", () => {
+test("the old switch stays readable and no keyboard setting is part of a saved look", () => {
     const schema = load("SettingsSchema.js");
+    // The switch from before the mode: true only when the mode is "on".
     assert.equal(schema.normalize({}).touchKeyboardEnabled, false);
+    assert.equal(schema.normalize({}).touchKeyboardMode, "auto");
     assert.equal(schema.normalize({touchKeyboardEnabled: true}).touchKeyboardEnabled, true);
     for (const invalid of ["true", 1, null, {}, []])
         assert.equal(schema.normalize({touchKeyboardEnabled: invalid}).touchKeyboardEnabled, false);
-    assert.equal(schema.profileKeys.includes("touchKeyboardEnabled"), false);
-    assert.equal(schema.behaviourKeys.includes("touchKeyboardEnabled"), false);
-    const exported = JSON.parse(schema.exportProfile(schema.normalize({touchKeyboardEnabled: true}))).settings;
-    assert.equal(Object.hasOwn(exported, "touchKeyboardEnabled"), false);
+    const exported = JSON.parse(schema.exportProfile(schema.normalize({touchKeyboardEnabled: true, touchKeyboardAutoShow: false}))).settings;
+    for (const key of ["touchKeyboardEnabled", "touchKeyboardMode", "touchKeyboardAutoShow"]) {
+        assert.equal(schema.profileKeys.includes(key), false, key);
+        assert.equal(schema.behaviourKeys.includes(key), false, key);
+        assert.equal(Object.hasOwn(exported, key), false, key);
+    }
 });
 
-test("the shell loads the keyboard only in its own session and only when asked", () => {
+test("the shell loads the keyboard only in its own session and never when it is switched off", () => {
     const shell = fs.readFileSync(path.join(__dirname, "../companion-shell/shell.qml"), "utf8");
-    assert.match(shell, /active: root\.standaloneMode && palette\.touchKeyboardEnabled\s+source: Quickshell\.shellPath\("standalone\/TouchKeyboardHost\.qml"\)/);
+    assert.match(shell, /active: root\.standaloneMode && palette\.settingsLoaded && palette\.touchKeyboardMode !== "off"\s+source: Quickshell\.shellPath\("standalone\/TouchKeyboardHost\.qml"\)/);
     const handler = shell.slice(shell.indexOf('target: "touchKeyboard"'));
     assert.ok(handler.length > 0 && handler.length < shell.length);
     for (const action of ["toggle", "show", "hide"])
