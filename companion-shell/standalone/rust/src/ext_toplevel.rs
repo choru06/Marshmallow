@@ -239,7 +239,7 @@ impl Dispatch<Handle, ()> for State {
         }
         let Some(row) = s.workspace_rows.get_mut(&key) else { return; };
         match e {
-            wh::Event::Id { id } => { if row.id.is_some() || ext_workspace::number(&id).is_none() { s.workspace_failed = true; } else { row.id = Some(id); } }
+            wh::Event::Id { id } => { if row.id.is_some() || ext_workspace::parse_id(&id).is_none() { s.workspace_failed = true; } else { row.id = Some(id); } }
             wh::Event::Name { name } => { if name.len() > 256 { s.workspace_failed = true; } else { row.name = Some(name); } }
             wh::Event::State { state: WEnum::Value(flags) } => {
                 row.active = Some(flags.contains(wh::State::Active));
@@ -297,7 +297,7 @@ impl Feed {
         let mut value = snapshot(&self.state.entries)?;
         let workspace = self.state.workspace_published.clone();
         if let Some(ws) = &workspace {
-            value["workspaces"] = ws.rows.clone();
+            value["workspaces"] = ws.rows(None);
             let mut caps = vec![json!("window-list"),json!("workspace-list")];
             if ws.can_activate { caps.push(json!("workspace-focus")); }
             value["capabilities"] = json!(caps);

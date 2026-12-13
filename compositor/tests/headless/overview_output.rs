@@ -78,7 +78,7 @@ fn nested_overview_output_relayout_restores_focus_and_preserves_workspace() {
         "browsing Overview before resize",
         |c| c.keyboard_focus.is_none(),
     );
-    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
     let membership = client.membership_rows.clone();
     xdo(&["windowsize", "--sync", id, "900", "600"]);
     wait_until(
@@ -87,7 +87,7 @@ fn nested_overview_output_relayout_restores_focus_and_preserves_workspace() {
         "new output mode and desktop focus",
         |c| c.output_mode == Some((900, 600)) && c.keyboard_focus.as_ref() == Some(&window.surface),
     );
-    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.workspace_committed, ["marshmallow:winit:1"]);
     assert_eq!(client.membership_rows, membership);
 
     xdo(&["key", "Super_L+Tab"]);

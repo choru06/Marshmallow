@@ -2,7 +2,7 @@
 //! Native Marshmallow compositor backend combining wlr-foreign-toplevel-management
 //! window controls with ext-workspace-v1 workspace telemetry and switching.
 use crate::{
-    ext_workspace::{self, Group, Handle, Manager as WorkspaceManager, Published, Row},
+    ext_workspace::{self, Group, GroupRow, Handle, Manager as WorkspaceManager, Published, Row},
     invalid,
     wayland_outputs::{self, OutputState},
     window_workspace::{self, Manager as MembershipManager},
@@ -85,10 +85,13 @@ struct State {
     seats: BTreeMap<u32, wl_seat::WlSeat>,
     serial: Arc<AtomicU64>,
     workspace_manager: Option<(u32, WorkspaceManager)>,
-    workspace_group: Option<Group>,
+    /// One group per display, keyed by protocol id.
+    workspace_groups: BTreeMap<u32, GroupRow>,
+    workspace_order: u64,
     workspace_rows: BTreeMap<u32, Row>,
-    workspace_members: BTreeSet<u32>,
     workspace_published: Option<Published>,
+    /// The groups and rows stand at a done boundary.
+    workspace_settled: bool,
     workspace_failed: bool,
     list_manager: Option<(u32, list::ExtForeignToplevelListV1)>,
     list_entries: BTreeMap<u32, ListEntry>,
@@ -106,10 +109,11 @@ impl State {
             seats: BTreeMap::new(),
             serial,
             workspace_manager: None,
-            workspace_group: None,
+            workspace_groups: BTreeMap::new(),
+            workspace_order: 0,
             workspace_rows: BTreeMap::new(),
-            workspace_members: BTreeSet::new(),
             workspace_published: None,
+            workspace_settled: false,
             workspace_failed: false,
             list_manager: None,
             list_entries: BTreeMap::new(),
@@ -133,10 +137,12 @@ impl State {
     fn retire_workspace(&mut self, request_stop: bool) {
         self.workspace_failed = true;
         self.workspace_published = None;
-        self.workspace_members.clear();
-        if let Some(group) = self.workspace_group.take() {
-            if group.is_alive() {
-                group.destroy();
+        self.workspace_settled = false;
+        for group in std::mem::take(&mut self.workspace_groups).into_values() {
+            if let Some(group) = group.proxy {
+                if group.is_alive() {
+                    group.destroy();
+                }
             }
         }
         for row in std::mem::take(&mut self.workspace_rows).into_values() {
@@ -151,6 +157,31 @@ impl State {
                 manager.stop();
             }
         }
+    }
+
+    /// wl_output protocol ids and their names.
+    fn output_names(&self) -> BTreeMap<u32, String> {
+        self.outputs
+            .values()
+            .filter_map(|(output, data)| {
+                data.name()
+                    .map(|name| (output.id().protocol_id(), name.to_owned()))
+            })
+            .collect()
+    }
+
+    fn publish_workspaces(&self, connection: &Connection) -> Option<Published> {
+        if self.workspace_failed || !self.workspace_settled || self.workspace_groups.is_empty() {
+            return None;
+        }
+        let (_, manager) = self.workspace_manager.as_ref()?;
+        ext_workspace::publish_groups(
+            manager,
+            &self.workspace_groups,
+            &self.workspace_rows,
+            &self.output_names(),
+            connection,
+        )
     }
 }
 
@@ -510,16 +541,31 @@ impl Dispatch<WorkspaceManager, ()> for State {
         }
         match e {
             wm::Event::WorkspaceGroup { workspace_group } => {
-                if s.workspace_group.is_some() {
+                let id = workspace_group.id().protocol_id();
+                s.workspace_settled = false;
+                if s.workspace_groups.len() >= ext_workspace::MAX_GROUPS
+                    || s.workspace_groups.contains_key(&id)
+                {
                     s.workspace_failed = true;
                     workspace_group.destroy();
                 } else {
-                    s.workspace_group = Some(workspace_group);
+                    s.workspace_order += 1;
+                    s.workspace_groups.insert(
+                        id,
+                        GroupRow {
+                            proxy: Some(workspace_group),
+                            order: s.workspace_order,
+                            ..GroupRow::default()
+                        },
+                    );
                 }
             }
             wm::Event::Workspace { workspace } => {
                 let id = workspace.id().protocol_id();
-                if s.workspace_rows.len() >= 9 || s.workspace_rows.contains_key(&id) {
+                s.workspace_settled = false;
+                if s.workspace_rows.len() >= 9 * ext_workspace::MAX_GROUPS
+                    || s.workspace_rows.contains_key(&id)
+                {
                     s.workspace_failed = true;
                     workspace.destroy();
                 } else {
@@ -533,11 +579,8 @@ impl Dispatch<WorkspaceManager, ()> for State {
                 }
             }
             wm::Event::Done => {
-                s.workspace_published = if s.workspace_failed || s.workspace_group.is_none() {
-                    None
-                } else {
-                    ext_workspace::publish(proxy, &s.workspace_rows, &s.workspace_members, conn)
-                };
+                s.workspace_settled = true;
+                s.workspace_published = s.publish_workspaces(conn);
             }
             wm::Event::Finished => {
                 s.retire_workspace(false);
@@ -565,18 +608,32 @@ impl Dispatch<Group, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if s.workspace_group.as_ref() != Some(proxy) {
+        let key = proxy.id().protocol_id();
+        // A numeric object ID is not a proxy lifetime. Ignore queued events
+        // from a retired group rather than mutating a replacement.
+        let Some(group) = s
+            .workspace_groups
+            .get_mut(&key)
+            .filter(|group| group.proxy.as_ref() == Some(proxy))
+        else {
             return;
-        }
+        };
+        s.workspace_settled = false;
         match e {
             wg::Event::WorkspaceEnter { workspace } => {
-                s.workspace_members.insert(workspace.id().protocol_id());
+                group.members.insert(workspace.id().protocol_id());
             }
             wg::Event::WorkspaceLeave { workspace } => {
-                s.workspace_members.remove(&workspace.id().protocol_id());
+                group.members.remove(&workspace.id().protocol_id());
+            }
+            wg::Event::OutputEnter { output } => {
+                group.outputs.insert(output.id().protocol_id());
+            }
+            wg::Event::OutputLeave { output } => {
+                group.outputs.remove(&output.id().protocol_id());
             }
             wg::Event::Removed => {
-                s.workspace_group = None;
+                s.workspace_groups.remove(&key);
                 s.workspace_published = None;
                 proxy.destroy();
             }
@@ -603,9 +660,12 @@ impl Dispatch<Handle, ()> for State {
         {
             return;
         }
+        s.workspace_settled = false;
         if matches!(e, wh::Event::Removed) {
             s.workspace_rows.remove(&key);
-            s.workspace_members.remove(&key);
+            for group in s.workspace_groups.values_mut() {
+                group.members.remove(&key);
+            }
             s.workspace_published = None;
             proxy.destroy();
             return;
@@ -615,7 +675,7 @@ impl Dispatch<Handle, ()> for State {
         };
         match e {
             wh::Event::Id { id } => {
-                if row.id.is_some() || ext_workspace::number(&id).is_none() {
+                if row.id.is_some() || ext_workspace::parse_id(&id).is_none() {
                     s.workspace_failed = true;
                 } else {
                     row.id = Some(id);
@@ -819,15 +879,7 @@ impl Feed {
         let mut shared = self.shared.lock().map_err(|_| invalid())?;
         shared.connection = Some(self.connection.clone());
         shared.windows = self.state.windows.clone();
-        shared.outputs = self
-            .state
-            .outputs
-            .values()
-            .filter_map(|(output, data)| {
-                data.name()
-                    .map(|name| (output.id().protocol_id(), name.to_owned()))
-            })
-            .collect();
+        shared.outputs = self.state.output_names();
         shared.displays =
             wayland_outputs::details(self.state.outputs.values().map(|(_, data)| data));
         shared.seats = self.state.seats.values().cloned().collect();
@@ -837,7 +889,13 @@ impl Feed {
             .as_ref()
             .map(|(_, p)| p.version())
             .unwrap_or(0);
-        shared.workspaces = self.state.workspace_published.clone();
+        // A display's name can arrive after the done that settled its
+        // group; publish then rather than waiting for the next change.
+        shared.workspaces = self
+            .state
+            .workspace_published
+            .clone()
+            .or_else(|| self.state.publish_workspaces(&self.connection));
         // The foreign identifier only arrives over
         // ext-foreign-toplevel-list-v1, while window actions use the wlr
         // handles. Join the three inventories strictly; any disagreement
@@ -992,7 +1050,15 @@ impl WindowBackend for MarshmallowBackend {
                     .as_ref()
                     .and_then(|joined| joined.get(&w.serial))
                 {
-                    row["workspaceRef"] = json!(format!("marshmallow:{number}"));
+                    // With several displays the reference names the
+                    // window's display; a window spanning two has none.
+                    let reference = match &s.workspaces {
+                        Some(workspaces) => workspaces.reference(output.map(String::as_str), *number),
+                        None => Some(format!("marshmallow:{number}")),
+                    };
+                    if let Some(reference) = reference {
+                        row["workspaceRef"] = json!(reference);
+                    }
                 }
                 Some(row)
             })
@@ -1034,7 +1100,13 @@ impl WindowBackend for MarshmallowBackend {
             }
         }
         if let Some(workspaces) = &s.workspaces {
-            result["workspaces"] = workspaces.rows.clone();
+            // The display the user works on is the active window's.
+            let focus = result["windows"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["active"] == true))
+                .and_then(|row| row["output"].as_str())
+                .map(str::to_owned);
+            result["workspaces"] = workspaces.rows(focus.as_deref());
             if let Some(list) = result["capabilities"].as_array_mut() {
                 list.push(json!("workspace-list"));
                 if workspaces.can_activate {
@@ -1087,10 +1159,14 @@ impl WindowBackend for MarshmallowBackend {
         let s = self.shared.lock().map_err(|_| invalid())?;
         let authority = s.moves.as_ref().ok_or_else(invalid)?;
         let (identifier, number) = authority.targets.get(&serial).ok_or_else(invalid)?;
-        if source.and_then(ext_workspace::number) != Some(*number) {
+        let (source_output, source_number) =
+            source.and_then(ext_workspace::parse_id).ok_or_else(invalid)?;
+        let (destination_output, destination) =
+            ext_workspace::parse_id(destination).ok_or_else(invalid)?;
+        // Membership moves stay on the window's display.
+        if source_number != *number || source_output != destination_output {
             return Err(invalid());
         }
-        let destination = ext_workspace::number(destination).ok_or_else(invalid)?;
         window_workspace::move_window(
             &authority.manager,
             &authority.connection,
