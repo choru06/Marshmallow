@@ -67,19 +67,20 @@ jobs:
           shift_drag:: -- --ignored --test-threads=1
 
 
-      # These modules are compiled only with native-session. The default test
-      # step cannot run their controller/seat recovery regression tests.
+      # Tests gated on native-session (controller/seat recovery, primary
+      # handover, KMS refit, lid restore) exist only in this build, in any
+      # module, so run the whole binary target rather than a module list.
       - name: Verify native-session input ownership and scanout policy
         shell: bash
         run: |
           args=(--locked --features native-session --manifest-path compositor/Cargo.toml --bin marshmallow-compositor)
-          inventory="$RUNNER_TEMP/marshmallow-native-tests.txt"
-          cargo test "${args[@]}" -- --list > "$inventory"
-          for module in controller_device native_session gbm_scanout; do
-            # A misspelled filter can otherwise succeed with zero tests.
-            grep -Eq "^${module}::.*: test$" "$inventory"
-            cargo test "${args[@]}" "${module}::"
-          done
+          list() { cargo test "${args[@]}" -- --list --format terse "$@" | sed -n 's/: test$//p'; }
+          expected=$(( $(list | wc -l) - $(list --ignored | wc -l) ))
+          # An empty inventory or a run that skips tests must not pass.
+          test "$expected" -gt 0
+          log="$RUNNER_TEMP/marshmallow-native-tests.log"
+          cargo test "${args[@]}" 2>&1 | tee "$log"
+          grep -Fq "test result: ok. ${expected} passed;" "$log"
 
   nested-overview:
     runs-on: ubuntu-24.04
