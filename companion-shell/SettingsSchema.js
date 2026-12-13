@@ -388,6 +388,8 @@ function normalize(data, design) {
         appIconOverlay: flag(data.appIconOverlay, false),
         dockAutoHide: flag(data.dockAutoHide, true),
         touchGesturesEnabled: flag(data.touchGesturesEnabled, true),
+        // On-screen keyboard for apps. A device choice, never part of a profile.
+        touchKeyboardEnabled: flag(data.touchKeyboardEnabled, false),
         reachHand: choice(data.reachHand, ["off", "left", "right"], "off"),
         shellNotifications: flag(data.shellNotifications, false),
         doNotDisturb: flag(data.doNotDisturb, false),

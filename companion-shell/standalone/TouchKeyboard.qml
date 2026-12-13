@@ -4,13 +4,19 @@ import QtQuick
 import QtQuick.Controls.Basic
 import "TouchHangul.js" as Hangul
 
-// Local input only. The receiving field owns the text and the selection.
+// The lock screen edits its own field: the field owns the text and the
+// selection. With appMode there is no field; every key is reported through
+// keyPressed for the helper that types into ordinary apps.
 Rectangle {
     id: keyboard
     required property var theme
-    required property TextInput field
+    property TextInput field: null
+    property bool appMode: false
     signal accepted()
     signal dismissed()
+    signal keyPressed(string key)
+    // The layout changed: whoever composes Hangul must finish the syllable.
+    signal layoutSwitched()
     property bool korean: false
     property bool shifted: false
     property bool symbols: false
@@ -27,8 +33,11 @@ Rectangle {
         const chars = letters.split("");
         if (!symbols && columns === 10) chars.splice(19, 0, "delete");
         else chars.push("delete");
-        return chars.concat(["shift", "symbols", "language", "space", "accept", "hide"]);
+        return chars.concat(["shift", "symbols", "language", "space", "accept"], appMode ? appKeys : [], ["hide"]);
     }
+    // Editing and navigation for apps; the lock screen never shows these.
+    readonly property var appKeys: ["selectAll", "copy", "paste", "undo", "left", "up", "down", "right", "tab", "escape"]
+    readonly property var repeatingKeys: ["delete", "left", "up", "down", "right"]
     implicitHeight: Math.ceil(keys.length / columns) * 52 + 12
     radius: Math.min(theme.radius + 8, 24)
     color: theme.card
@@ -39,12 +48,33 @@ Rectangle {
         switch (key) {
         case "delete": return "지움";
         case "space": return "공백";
-        case "accept": return "확인";
+        case "accept": return appMode ? "Enter" : "확인";
         case "shift": return symbols ? (shifted ? "1/2" : "2/2") : "⇧";
         case "language": return korean ? "ABC" : "한글";
         case "symbols": return symbols ? (korean ? "한글" : "ABC") : "123";
         case "hide": return "닫기";
+        case "selectAll": return "전체";
+        case "copy": return "복사";
+        case "paste": return "붙여넣기";
+        case "undo": return "되돌리기";
+        case "left": return "←";
+        case "up": return "↑";
+        case "down": return "↓";
+        case "right": return "→";
+        case "tab": return "Tab";
+        case "escape": return "Esc";
         default: return key;
+        }
+    }
+    function accessibleName(key) {
+        switch (key) {
+        case "shift": return symbols ? legend(key) : "Shift";
+        case "selectAll": return "전체 선택";
+        case "left": return "왼쪽 화살표";
+        case "up": return "위쪽 화살표";
+        case "down": return "아래쪽 화살표";
+        case "right": return "오른쪽 화살표";
+        default: return legend(key);
         }
     }
 
@@ -56,16 +86,26 @@ Rectangle {
     }
 
     function activateKey(key) {
-        if (!visible || !enabled || !field || field.readOnly || field.inputMethodComposing) return;
-        field.forceActiveFocus();
+        if (!visible || !enabled) return;
+        if (!appMode) {
+            if (!field || field.readOnly || field.inputMethodComposing) return;
+            field.forceActiveFocus();
+        }
         if (key === "hide") { dismissed(); return; }
-        if (key === "accept") { accepted(); return; }
+        if (key === "accept" && !appMode) { accepted(); return; }
         if (key === "shift") { shifted = !shifted; return; }
         if (key === "language" || key === "symbols") {
             composingAt = -1;
             shifted = false;
             if (key === "language") korean = !korean;
             symbols = key === "symbols" && !symbols;
+            if (appMode) layoutSwitched();
+            return;
+        }
+        if (appMode) {
+            // The app owns the text; nothing is edited or kept here.
+            keyPressed(key);
+            if (!symbols) shifted = false;
             return;
         }
         let begin = field.selectionStart;
@@ -112,7 +152,9 @@ Rectangle {
                     height: 48
                     focusPolicy: Qt.NoFocus
                     text: keyboard.legend(modelData)
-                    Accessible.name: modelData === "shift" && !keyboard.symbols ? "Shift" : text
+                    // A held delete or arrow key keeps going, as on a hardware keyboard.
+                    autoRepeat: keyboard.appMode && keyboard.repeatingKeys.includes(modelData)
+                    Accessible.name: keyboard.accessibleName(modelData)
                     highlighted: (modelData === "shift" && keyboard.shifted) || modelData === "accept"
                     onClicked: keyboard.activateKey(modelData)
                     background: Rectangle {
@@ -126,6 +168,9 @@ Rectangle {
                         color: cap.highlighted && !cap.down ? keyboard.theme.paper : keyboard.theme.ink
                         font.family: keyboard.theme.fontFamily
                         font.pixelSize: cap.modelData.length === 1 ? 19 : 14
+                        // Longer app-key labels shrink to the key instead of spilling over.
+                        fontSizeMode: keyboard.appMode ? Text.HorizontalFit : Text.FixedSize
+                        minimumPixelSize: 10
                         font.weight: Font.DemiBold
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
