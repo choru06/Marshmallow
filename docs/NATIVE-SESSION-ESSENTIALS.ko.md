@@ -170,7 +170,7 @@
 | --- | --- | --- | --- | --- |
 | 70 | P0 | 번들 갱신·제거·중단 복구 | 연결 · [설치 트랜잭션](../touch_session.py)과 [노트북 갱신](../laptop.py) 구현 | 컴포지터와 데몬을 함께 교체. 쓰기 실패나 중단 시 복구하고 기존 데스크톱·개인 설정 보존 |
 | 71 | P0 | 이전 정상 버전으로 복원 | 부분 · [번들 체크포인트](../touch_rollback.py)는 사전 준비 필요. 노트북의 중단 복구와 용도가 다름 | 갱신 전 복원본 검증. 시작 실패 시 새 세션을 열지 않고도 이전 번들과 설정 복구 |
-| 72 | P1 | 시스템·보안·펌웨어 업데이트 | 공백 · [셸 갱신](UPDATES.ko.md) 범위 밖. [OS-03·36](MODERN-OS-FOUNDATION.ko.md) 계획 | 배포판과 펌웨어 서비스의 업데이트 상태, 출처 검증, 전원 및 재부팅 조건 표시. 지원되는 복구만 제공 |
+| 72 | P1 | 시스템·보안·펌웨어 업데이트 | 부분 · 제어 센터의 [읽기 전용 상태](UPDATES.ko.md#운영체제와-펌웨어-업데이트-상태)가 [PackageKit 캐시와 fwupd 메타데이터](../companion-shell/standalone/rust/src/system_updates.rs)로 업데이트·보안 업데이트·펌웨어·재시작 대기를 표시. 설치·적용은 배포판 도구에 위임하며 출처 검증과 전원 조건은 미구현 | 배포판과 펌웨어 서비스의 업데이트 상태, 출처 검증, 전원 및 재부팅 조건 표시. 지원되는 복구만 제공 |
 | 73 | P1 | 문제 진단·로그 내보내기 | 부분 · [세션 진단](../companion-shell/standalone/session_diagnostics.py)과 [시작 로그](../companion-shell/standalone/compositor_start_guard.py) 존재 | 사용 불가 이유와 복구 방법 표시. 내보내기 전 사용자 경로·앱 제목·네트워크 이름·비밀값 제외 확인 |
 | 74 | P0 | GPU 장애와 검은 화면 복구 | 부분 · [KMS 재시도](../compositor/src/backend/kms_recovery.rs)와 [GPU 선택](../compositor/src/native_session/gpu.rs) 구현. 주 출력의 반복 실패 시 한계 | 지원 GPU별로 첫 화면과 복귀를 검증하고 실패 시 진단 가능한 로그인·안전 모드 진입점 유지 |
 | 75 | P0 | 장시간 사용 안정성 | 부분 · [프레임 통계](../compositor/src/frame_stats.rs)와 [프로세스 측정](../tests/perf_probe.py) 존재. 실기기 24시간 결과 미확인 | 유휴·영상·창 전환·절전 반복 중 세션 종료, 긴 멈춤, 메모리·파일 디스크립터의 지속 증가 점검 |
