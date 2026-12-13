@@ -500,7 +500,7 @@ def main(argv=None):
                 print("--no-checkpoint: 업데이트 전 복원 지점과 셸 설정 스냅샷을 만들지 않습니다.")
             else:
                 checkpoint_before_update()
-        manage(action, binaries)
+        manage(action, binaries, args.apps)
     defaults(config)
     report_apps()
     print("중첩 실행", shlex.join(["python3", str(INSTALLED / "laptop.py"), "nested"]))

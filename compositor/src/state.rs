@@ -695,7 +695,7 @@ impl State {
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
             switcher: None,
-            switcher_paint: crate::switcher::SwitcherPaint::default(),
+            switcher_paint: crate::switcher::SwitcherPaint::with_icons(app_icons.clone()),
             switcher_output: None,
             osd: None,
             osd_output: None,

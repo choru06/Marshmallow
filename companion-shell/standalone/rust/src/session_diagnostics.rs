@@ -166,7 +166,7 @@ fn report(found: Vec<(Owner, &'static str, Value)>) -> Value {
     };
     let (runtime, display) = (PathBuf::from(var("XDG_RUNTIME_DIR")), var("WAYLAND_DISPLAY"));
     let tools: Map<String, Value> = ["fcitx5", "fcitx5-remote", "pipewire", "wireplumber", "grim", "slurp", "swaylock", "spectacle",
-        "hyprsunset", "gammastep", "wlsunset", "lpstat", "cancel"].into_iter().map(|name| (name.into(), which(name).is_some().into())).collect();
+        "hyprsunset", "gammastep", "wlsunset", "lpstat", "cancel", "pw-dump"].into_iter().map(|name| (name.into(), which(name).is_some().into())).collect();
     let modules: Map<String, Value> = ["GTK_IM_MODULE", "QT_IM_MODULE", "XMODIFIERS"].into_iter()
         .map(|name| (name.into(), input_module(&var(name)).into())).collect();
     let (control_runtime, endpoint) = control();

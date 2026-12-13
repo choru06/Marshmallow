@@ -328,7 +328,18 @@ QtObject {
         controls[service + "Join"] = service === "network" && !!record && !!record.value && value.value.joinControl === true;
         controls[service + "HiddenJoin"] = service === "network" && !!record && !!record.value && value.value.hiddenJoinControl === true;
         if (service === "bluetooth") controls.bluetoothPairing = !!record && !!record.value && value.value.pairingControl === true;
-        if ([service, service + "Connection", service + "Join", service + "HiddenJoin"].some(key => radioControls[key] === true && controls[key] !== true))
+        if (service === "network") {
+            // Saved VPN rows are live-only, like brightness: never cached.
+            const vpn = !!record && !!record.value && value.value.vpnControl === true ? Logic.decodeVpnProfiles(value.value.vpn) : null;
+            controls.networkVpn = vpn !== null;
+            if (JSON.stringify(vpn) !== JSON.stringify(nativeFields.vpnProfiles === undefined ? null : nativeFields.vpnProfiles)) {
+                const fields = Object.assign({}, nativeFields);
+                delete fields.vpnProfiles;
+                if (vpn !== null) fields.vpnProfiles = vpn;
+                nativeFields = fields;
+            }
+        }
+        if ([service, service + "Connection", service + "Join", service + "HiddenJoin", service + "Vpn"].some(key => radioControls[key] === true && controls[key] !== true))
             retireRadioService(service);
         radioControls = controls;
     }
@@ -336,7 +347,10 @@ QtObject {
         if (windowRecoveryPending) return false;
         if (verb === "brightness") return nativeFields.brightnessControl === true && helper.running && !terminating;
         const service = Logic.radioService(verb);
-        const kind = verb === "wifi-join-secure" ? "Join" : verb === "wifi-join-hidden" ? "HiddenJoin" : ["wifi-connect","bt-connect","bt-disconnect"].includes(verb) ? "Connection" : "";
+        const kind = verb === "wifi-join-secure" ? "Join"
+            : verb === "wifi-join-hidden" ? "HiddenJoin"
+            : ["wifi-connect","bt-connect","bt-disconnect"].includes(verb) ? "Connection"
+            : ["vpn-connect","vpn-disconnect"].includes(verb) ? "Vpn" : "";
         return !!service && radioControls[service + kind] === true && helper.running && !terminating;
     }
     // Join a scanned secured network. The password goes into this one

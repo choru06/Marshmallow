@@ -7,7 +7,7 @@ use smithay::{
     utils::{Logical, Rectangle},
 };
 
-use super::{with_extra, Window};
+use super::{is_viewport_tile, with_extra, Window};
 use crate::wm::geometry::place_new_window;
 use crate::state::State;
 use crate::wm::stack::{Screen, MAX_SCREENS};
@@ -112,7 +112,14 @@ impl State {
                     .map(|location| Rectangle::new(location, window.geometry().size))
             });
             let Some(rect) = rect else { continue };
-            let Some(output) = self.output_for_rect(rect) else { continue };
+            // A parked scrolling tile may overlap another output without
+            // ever leaving its own strip or workspace.
+            let output = if is_viewport_tile(&window) {
+                self.snap_output_of(&window)
+            } else {
+                let Some(output) = self.output_for_rect(rect) else { continue };
+                output
+            };
             let Some(screen) = screens.iter().find(|(other, _)| *other == output).map(|(_, screen)| *screen) else {
                 continue;
             };

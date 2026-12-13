@@ -213,7 +213,7 @@ macro_rules! overlays {
 /// borrowed mutably at the same time.
 macro_rules! scene {
     ($state:expr, $fullscreen:expr, $cursor:expr) => {{
-        let assist = $state.snap_assist_scene();
+        let assist = $state.snap_assist_scene_on(&$state.output);
         // Only the output the Overview opened on draws it.
         let shows_overview = $state.shows_overview(&$state.output);
         // Ordinary drag-snap still needs the white outline preview: the
@@ -221,14 +221,17 @@ macro_rules! scene {
         // without this the exact snap border is invisible. 156f371 dropped
         // the fallback when it added the frosted preview, which broke the
         // nested shift_drag pixel tests (EDGE_OUTLINE expects white).
-        let target = assist.map(|(_, target, _)| target).or_else(|| $state.snap_preview_rect());
+        let target = assist.map(|(_, target, _)| target).or_else(|| {
+            let rect = $state.snap_preview_rect()?;
+            $state.space.output_geometry(&$state.output)?.intersection(rect).map(|_| rect)
+        });
         let (switcher, osd) = overlays!($state, &$state.output);
         Scene {
             ssd_titlebars: Some(&$state.ssd_titlebars),
             ssd_hover: $state.ssd_hover.clone(),
             osd,
             switcher,
-            drop_preview: if assist.is_none() && !$state.lock.is_locked() { $state.drop_preview_scene() } else { None },
+            drop_preview: if assist.is_none() && target.is_some() { $state.drop_preview_scene() } else { None },
             zoom: $state.zoom_scene_on(&$state.output),
             output: &$state.output,
             space: &$state.space,
@@ -264,7 +267,8 @@ macro_rules! scene {
             thumbnail_paint: &$state.assist_thumbnail_paint,
             overview: $state.overview.as_ref().filter(|_| shows_overview).map(|view| (view, &$state.overview_paint)),
             overview_exit: $state.overview_exit.as_ref().filter(|_| shows_overview).map(|exit| (exit, &$state.overview_paint)),
-            strip_preview: $state.strip_reorder_preview().map(|preview| (preview, &$state.strip_ghost_paint, &$state.strip_marker_paint)),
+            strip_preview: $state.strip_reorder_preview_on(&$state.output)
+                .map(|preview| (preview, &$state.strip_ghost_paint, &$state.strip_marker_paint)),
             wallpaper: Some(&$state.wallpaper_paint),
             focus_ring: Some((&$state.focus_ring_paint, &$state.config.appearance, $state.focused_window())),
         }
@@ -278,22 +282,59 @@ fn virtual_frame_due(extra: &headless::VirtualOutput, pending: bool, epoch: u64)
         && (extra.dirty || (pending && extra.lock_epoch != Some(epoch)))
 }
 
-/// Snap Assist outlines (candidate source, target) and cards for one output.
-type AssistOverlay = (
-    crate::wm::snap_assist::Rect,
-    crate::wm::snap_assist::Rect,
-    Vec<crate::wm::snap_assist::Card<smithay::desktop::Window>>,
-);
+/// Build the same per-output scene for presentation, screenshots and
+/// screencopy. Resolve output-specific state before borrowing the backend
+/// mutably. The caller attaches the lock surface from that mutable borrow.
+macro_rules! virtual_scene {
+    ($state:expr, $output:expr, $cursor:expr, $named_cursor:expr) => {{
+        let output = $output;
+        let fullscreen = $state.fullscreen_window_on(output);
+        let shows_overview = $state.shows_overview(output);
+        let (switcher, osd) = overlays!($state, output);
+        let assist = $state.snap_assist_scene_on(output);
+        // The chooser takes precedence over the ordinary drag outline.
+        let drop_preview = if assist.is_none() { $state.drag_snap_scene_on(output) } else { None };
+        let target = assist.map(|(_, target, _)| target)
+            .or_else(|| drop_preview.as_ref().map(|(_, rect)| *rect));
+        Scene {
+            output,
+            space: &$state.space,
+            usable: $state.usable_area(),
+            viewport_offset: $state.viewport_offset_on(&$state.layout_primary()),
+            secondary_strips: $state.secondary_strips(),
+            strip_settle_offsets: $state.strip_settle_render_offsets(),
+            strip_preview: $state.strip_reorder_preview_on(output)
+                .map(|preview| (preview, &$state.strip_ghost_paint, &$state.strip_marker_paint)),
+            window_fades: $state.window_fade_scene(),
+            close_frames: $state.close_animation_frames(),
+            windows: $state.stack.visible_bottom_to_top().collect(),
+            fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| $state.stack.visible_transient_tree(root)),
+            lock: $state.lock.is_locked().then_some(None),
+            cursor: $cursor,
+            named_cursor: $named_cursor,
+            cursor_paint: &$state.constraint_cursor_paint,
+            cursor_size: $state.config.cursor.software_size(),
+            cursor_theme: $state.config.cursor.theme.as_deref().or($state.inherited_cursor_theme.as_deref()),
+            dnd_icon: None,
+            ssd_titlebars: Some(&$state.ssd_titlebars),
+            ssd_hover: $state.ssd_hover.clone(),
+            switcher, osd, drop_preview,
+            zoom: $state.zoom_scene_on(output),
+            previews: [
+                assist.map(|(source, _, _)| (source, &$state.assist_candidate_paint)),
+                target.map(|rect| (rect, &$state.snap_preview_paint)),
+            ],
+            assist_cards: assist.map_or_else(Vec::new, |(_, _, cards)| cards.to_vec()),
+            thumbnail_paint: &$state.assist_thumbnail_paint,
+            overview: $state.overview.as_ref().filter(|_| shows_overview).map(|view| (view, &$state.overview_paint)),
+            overview_exit: $state.overview_exit.as_ref().filter(|_| shows_overview).map(|exit| (exit, &$state.overview_paint)),
+            wallpaper: Some(&$state.wallpaper_paint),
+            focus_ring: Some((&$state.focus_ring_paint, &$state.config.appearance, $state.focused_window())),
+        }
+    }};
+}
 
 impl State {
-    /// Snap Assist as drawn on the extra output at `index`, owned so the
-    /// output's backend can be borrowed mutably while the scene is built.
-    fn virtual_snap_assist(&self, index: usize) -> Option<AssistOverlay> {
-        let output = &self.extra_outputs.get(index)?.output;
-        self.snap_assist_scene_on(output)
-            .map(|(source, target, cards)| (source, target, cards.to_vec()))
-    }
-
     fn cursor_surface(&self) -> Option<(WlSurface, Point<i32, Logical>)> {
         if self.pointer_locked() {
             return None;
@@ -479,6 +520,8 @@ impl State {
             scene.overview_exit = self.overview_exit.as_ref().filter(|_| shows_overview).map(|exit| (exit, &self.overview_paint));
             scene.lock = self.lock.is_locked().then_some(extra.lock_surface.as_ref());
             scene.zoom = self.zoom_scene_on(&extra.output);
+            scene.strip_preview = self.strip_reorder_preview_on(&extra.output)
+                .map(|preview| (preview, &self.strip_ghost_paint, &self.strip_marker_paint));
             (scene.switcher, scene.osd) = overlays!(self, &extra.output);
             render::send_occluded_frames(&scene, time);
         }
@@ -1210,65 +1253,16 @@ impl State {
             || self.extra_outputs.get(index).is_some_and(|extra| extra.backend.is_native())) {
             match self.effective_cursor_status() { CursorImageStatus::Named(icon) => Some((icon, pointer)), _ => None }
         } else { None };
-        let locked = self.lock.is_locked();
         let time = Duration::from(self.clock.now());
-        let usable = self.usable_area();
-        let viewport_offset = self.viewport_offset_on(&self.layout_primary());
-        let secondary_strips = self.secondary_strips();
-        let strip_settle_offsets = self.strip_settle_render_offsets();
-        let window_fades = self.window_fade_scene();
-        let close_frames = self.close_animation_frames();
-        let focused_window = self.focused_window();
-        let fullscreen = self.extra_outputs.get(index).and_then(|extra| self.fullscreen_window_on(&extra.output));
-        let shows_overview = self.extra_outputs.get(index).is_some_and(|extra| self.shows_overview(&extra.output));
-        // The magnifier follows the pointer onto this display.
-        let zoom = self.extra_outputs.get(index).and_then(|extra| self.zoom_scene_on(&extra.output));
-        let strip_preview = self.extra_outputs.get(index).and_then(|extra| self.strip_reorder_preview_on(&extra.output));
-        // While the primary display is out of the layout, the output that
-        // took its role shows the window switcher and on-screen messages.
-        let hosts_overlays = self.space.output_geometry(&self.output).is_none()
-            && self.extra_outputs.get(index).is_some_and(|extra| extra.output == self.layout_primary());
-        let switcher = self.switcher.as_ref()
-            .filter(|_| hosts_overlays && !locked && self.overview.is_none())
-            .map(|switcher| (switcher, &self.switcher_paint));
-        let osd = self.osd.as_ref().filter(|_| hosts_overlays && !locked).and_then(|osd| {
-            osd.opacity(std::time::Instant::now(), self.config.window_animation_ms > 0)
-                .map(|opacity| (&osd.kind, &self.osd_paint, opacity))
-        });
-        // A drag snap (edge or custom zone) on this output shows its outline
-        // and drop zone here, at the rectangle the drop applies.
-        let drop_preview = if locked { None } else {
-            self.extra_outputs.get(index).and_then(|extra| self.drag_snap_scene_on(&extra.output))
-        };
-        let snap_preview = drop_preview.as_ref().map(|(_, rect)| (*rect, &self.snap_preview_paint));
-        let assist = self.virtual_snap_assist(index);
+        let Some(output) = self.extra_outputs.get(index).map(|extra| extra.output.clone()) else { return };
+        let mut scene = virtual_scene!(self, &output,
+            cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor);
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         if !virtual_frame_due(extra, pending, epoch) { return; }
         // Request another frame of this output only until the animation ends.
         extra.dirty = animation_pending;
-        let scene = Scene {
-            ssd_titlebars: Some(&self.ssd_titlebars),
-            ssd_hover: self.ssd_hover.clone(),
-            usable, viewport_offset, secondary_strips, strip_settle_offsets, window_fades, close_frames,
-            strip_preview: strip_preview.map(|preview| (preview, &self.strip_ghost_paint, &self.strip_marker_paint)),
-            output: &extra.output,
-            space: &self.space,
-            windows: self.stack.visible_bottom_to_top().collect(),
-            fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root)),
-            lock: locked.then_some(extra.lock_surface.as_ref()),
-            cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
-            named_cursor,
-            cursor_paint: &self.constraint_cursor_paint,
-            cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()),
-            dnd_icon: self.dnd_icon.as_ref().map(|icon| (icon, pointer.to_i32_round())),
-            previews: [None, None], switcher, osd, drop_preview: None, zoom,
-            assist_cards: Vec::new(),
-            thumbnail_paint: &self.assist_thumbnail_paint,
-            overview: self.overview.as_ref().filter(|_| shows_overview).map(|view| (view, &self.overview_paint)),
-            overview_exit: self.overview_exit.as_ref().filter(|_| shows_overview).map(|exit| (exit, &self.overview_paint)),
-            wallpaper: Some(&self.wallpaper_paint),
-            focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
-        };
+        scene.lock = self.lock.is_locked().then_some(extra.lock_surface.as_ref());
+        scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer.to_i32_round()));
         // Same direct-scanout path as the primary output, judged against
         // this output's own mode and plane formats.
         let mut direct: Option<DirectFrame> = None;
@@ -1345,42 +1339,11 @@ impl State {
                 _ => None,
             }
         } else { None };
-        let usable = self.usable_area();
-        let viewport_offset = self.viewport_offset_on(&self.layout_primary());
-        let secondary_strips = self.secondary_strips();
-        let strip_settle_offsets = self.strip_settle_render_offsets();
-        let window_fades = self.window_fade_scene();
-        let close_frames = self.close_animation_frames();
-        let focused_window = self.focused_window();
-        let fullscreen = self.extra_outputs.get(index).and_then(|extra| self.fullscreen_window_on(&extra.output));
-        let shows_overview = self.extra_outputs.get(index).is_some_and(|extra| self.shows_overview(&extra.output));
-        let zoom = self.extra_outputs.get(index).and_then(|extra| self.zoom_scene_on(&extra.output));
         let Some(output) = self.extra_outputs.get(index).map(|extra| extra.output.clone()) else { return };
-        let (switcher, osd) = overlays!(self, &output);
-        let assist = self.virtual_snap_assist(index);
-        // Drag-snap previews, exactly as `render_virtual` draws them.
-        let drop_preview = if self.lock.is_locked() { None } else {
-            self.extra_outputs.get(index).and_then(|extra| self.drag_snap_scene_on(&extra.output))
-        };
-        let snap_preview = drop_preview.as_ref().map(|(_, rect)| (*rect, &self.snap_preview_paint));
+        let mut scene = virtual_scene!(self, &output,
+            cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor);
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
-        let scene = Scene {
-            ssd_titlebars: Some(&self.ssd_titlebars),
-            ssd_hover: self.ssd_hover.clone(),
-            usable, viewport_offset, secondary_strips, strip_settle_offsets, window_fades, close_frames,
-            strip_preview: None,
-            output: &extra.output, space: &self.space,
-            windows: self.stack.visible_bottom_to_top().collect(),
-            fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root)),
-            lock: self.lock.is_locked().then_some(extra.lock_surface.as_ref()),
-            cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor,
-            cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()), dnd_icon: None, previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom,
-            assist_cards: Vec::new(), thumbnail_paint: &self.assist_thumbnail_paint,
-            overview: self.overview.as_ref().filter(|_| shows_overview).map(|view| (view, &self.overview_paint)),
-            overview_exit: self.overview_exit.as_ref().filter(|_| shows_overview).map(|exit| (exit, &self.overview_paint)),
-            wallpaper: Some(&self.wallpaper_paint),
-            focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
-        };
+        scene.lock = self.lock.is_locked().then_some(extra.lock_surface.as_ref());
         match extra.backend.capture(&scene, path) {
             Ok(size) => info!(path = %path.display(), width = size.w, height = size.h, "virtual screenshot written"),
             Err(err) => warn!(%err, "virtual screenshot failed"),
@@ -1432,58 +1395,13 @@ impl State {
         } else {
             None
         };
-        let usable = self.usable_area();
-        let viewport_offset = self.viewport_offset_on(&self.layout_primary());
-        let secondary_strips = self.secondary_strips();
-        let strip_settle_offsets = self.strip_settle_render_offsets();
-        let window_fades = self.window_fade_scene();
-        let close_frames = self.close_animation_frames();
-        let focused_window = self.focused_window();
-        let fullscreen = self.extra_outputs.get(output_index - 1)
-            .and_then(|extra| self.fullscreen_window_on(&extra.output));
-        let shows_overview = self.extra_outputs.get(output_index - 1)
-            .is_some_and(|extra| self.shows_overview(&extra.output));
-        let zoom = self.extra_outputs.get(output_index - 1)
-            .and_then(|extra| self.zoom_scene_on(&extra.output));
         let Some(output) = self.extra_outputs.get(output_index - 1).map(|extra| extra.output.clone()) else {
             return Err("unknown screencopy output index".into());
         };
-        let (switcher, osd) = overlays!(self, &output);
-        let assist = self.virtual_snap_assist(output_index - 1);
-        // Drag-snap previews, exactly as `render_virtual` draws them.
-        let drop_preview = self.extra_outputs.get(output_index - 1)
-            .and_then(|extra| self.drag_snap_scene_on(&extra.output));
-        let snap_preview = drop_preview.as_ref().map(|(_, rect)| (*rect, &self.snap_preview_paint));
+        let scene = virtual_scene!(self, &output,
+            cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor);
         let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
             return Err("unknown screencopy output index".into());
-        };
-        let scene = Scene {
-            ssd_titlebars: Some(&self.ssd_titlebars),
-            ssd_hover: self.ssd_hover.clone(),
-            usable,
-            viewport_offset,
-            secondary_strips,
-            strip_settle_offsets,
-            window_fades,
-            close_frames,
-            strip_preview: None,
-            output: &extra.output,
-            space: &self.space,
-            windows: self.stack.visible_bottom_to_top().collect(),
-            fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root)),
-            lock: None,
-            cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
-            named_cursor,
-            cursor_paint: &self.constraint_cursor_paint,
-            cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()),
-            dnd_icon: None,
-            previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom,
-            assist_cards: Vec::new(),
-            thumbnail_paint: &self.assist_thumbnail_paint,
-            overview: self.overview.as_ref().filter(|_| shows_overview).map(|view| (view, &self.overview_paint)),
-            overview_exit: self.overview_exit.as_ref().filter(|_| shows_overview).map(|exit| (exit, &self.overview_paint)),
-            wallpaper: Some(&self.wallpaper_paint),
-            focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
         };
         extra.backend
             .capture_screencopy(&scene, &mut cache.headless, &mut cache.headless_gles)

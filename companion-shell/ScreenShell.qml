@@ -1045,9 +1045,7 @@ DockState {
         if (nativeAudio(verb)) return "audio";
         if (!nativeRadio(verb)) return "";
         if (verb === "brightness") return "backlight";
-        if (["wifi","wifi-connect","wifi-join-secure","wifi-join-hidden"].includes(verb)) return "network";
-        if (["bluetooth","bt-connect","bt-disconnect"].includes(verb)) return "bluetooth";
-        return verb === "power-profile" ? "power-profiles" : "";
+        return StandaloneLogic.radioService(verb);
     }
     function deviceActionBlocked(verb) {
         if (!deviceVerbs.includes(verb)) return false;

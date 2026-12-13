@@ -1205,6 +1205,29 @@ fn focus_isolation_on_the_second_output_hides_only_its_windows() {
 }
 
 #[test]
+fn focus_isolation_uses_the_secondary_screens_own_active_workspace() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let primary = server.window(&mut client, 200, 150);
+    place(&mut server, &primary, 100, 100);
+    let extra = extra_output(&server);
+    let screen = server.state.screen_of_output(&extra);
+    assert!(server.state.switch_workspace_on(screen, 2));
+    server.pointer_motion((1000.0, 200.0).into());
+    let keep = server.window(&mut client, 200, 150);
+    let other = server.window(&mut client, 200, 150);
+    server.state.activate_window(&keep.window);
+    assert_eq!(server.state.stack.workspace_of(&keep.window), Some(2));
+    assert_eq!(server.state.stack.active_workspace(), 1);
+    server.state.toggle_focus_isolation();
+    assert!(hidden(&server, &other));
+    assert_eq!(location(&server, &primary), (100, 100).into());
+    server.state.toggle_focus_isolation();
+    assert!(server.state.stack.is_visible(&other.window));
+    assert_eq!(server.state.window_output(&other.window), extra);
+}
+
+#[test]
 fn focus_isolation_needs_another_window_on_the_focused_output() {
     let mut server = two_outputs();
     let mut client = server.connect();
@@ -2593,6 +2616,8 @@ mod scrolling_layout {
 
         // Scroll the second strip back to its first tile.
         server.state.activate_window(&d.window);
+        assert_eq!(server.state.window_screen(&c.window), server.state.known_screen_of_output(&extra),
+            "a parked tile stays on the screen of its strip");
         assert_eq!(server.state.viewport_output(), extra);
         server.state.focus_tile(false);
         assert_eq!(server.state.focused_window().as_ref(), Some(&c.window));

@@ -2,8 +2,9 @@
 //! One system-bus connection, event-driven device state and typed radio controls.
 //! No network scan, secret retrieval, arbitrary method calls or privilege elevation; Bluetooth
 //! discovery and pairing live in bt_pairing.rs and only start on an explicit request.
-//! The only secret handled is a Wi-Fi passphrase (scanned or hidden network) passed through to NetworkManager
-//! once (see wifi_join.rs); it never appears in a published record.
+//! Wi-Fi joins pass a secret to NetworkManager once (wifi_join.rs). Hotspot
+//! helpers handle their own passphrases separately. Saved VPN profiles can
+//! be listed and switched without reading their secrets.
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashMap}, fs, io::{self, BufRead, BufReader}, path::Path, time::{Duration, Instant}};
@@ -34,8 +35,8 @@ mod device_status;
 pub use device_status::run as run_status;
 #[path = "storage.rs"]
 mod storage;
-#[path = "printers.rs"]
-mod printers;
+#[path = "printer_control.rs"]
+mod printer_control;
 #[path = "disk_health.rs"]
 mod disk_health;
 #[path = "shell_helpers.rs"]
@@ -63,8 +64,10 @@ mod wifi_hotspot;
 mod wifi_nearby;
 #[path = "system_updates.rs"]
 mod system_updates;
-#[path = "vpn.rs"]
-mod vpn;
+#[path = "system_update_details.rs"]
+mod system_update_details;
+#[path = "vpn_helpers.rs"]
+mod vpn_helpers;
 #[path = "wifi_portal.rs"]
 mod wifi_portal;
 #[path = "wired.rs"]
@@ -711,7 +714,7 @@ impl RadioRequest {
 
 pub fn invalid_radio(v:&Value)->Value{
     json!({"version":1,"kind":"device-action","requestId":v["requestId"].as_u64(),
-           "service":match v["verb"].as_str(){Some("wifi"|"wifi-connect"|"wifi-join-secure"|"wifi-join-hidden")=>"network",Some("bluetooth"|"bt-connect"|"bt-disconnect")=>"bluetooth",Some("power-profile")=>"power-profiles",Some("brightness")=>"backlight",_=>"unknown"},
+           "service":match v["verb"].as_str(){Some("wifi"|"wifi-connect"|"wifi-join-secure"|"wifi-join-hidden"|"vpn-connect"|"vpn-disconnect")=>"network",Some("bluetooth"|"bt-connect"|"bt-disconnect")=>"bluetooth",Some("power-profile")=>"power-profiles",Some("brightness")=>"backlight",_=>"unknown"},
            "ok":false,"error":"invalid-action","value":null})
 }
 

@@ -74,12 +74,11 @@ impl State {
         }
         let output = self.focused_window()
             .map_or_else(|| self.focused_output(), |window| self.window_output(&window));
-        let workspace = self.stack.active_workspace();
         // Hidden windows belong to the output they were hidden on, so a batch
         // moved by an output evacuation follows its windows.
-        let windows = self.stack.all_with_workspace()
-            .filter(|(window, id)| *id == workspace && self.window_output(window) == output)
-            .map(|(window, _)| window.clone())
+        let windows = self.stack.all()
+            .filter(|window| self.window_output(window) == output)
+            .cloned()
             .collect();
         Some(IsolationScope { output, windows })
     }
@@ -253,10 +252,9 @@ impl State {
         self.extra_outputs.iter().map(|extra| self.output_usable_area(&extra.output)).collect()
     }
 
-    /// The output a snapped window tiles on. The scrolling layout uses the
-    /// primary output; auto-tiling, workspace arrangements and a keyboard or
-    /// drag snap keep the output they were made on, or follow the window
-    /// when that output is gone.
+    /// Snaps, auto-tiles and workspace arrangements remember their output.
+    /// If it disappears, scrolling tiles join the primary layout and other
+    /// snaps follow the window.
     pub(crate) fn snap_output_of(&self, window: &Window) -> Output {
         match with_extra(window, |extra| extra.snap_output.clone()) {
             None => self.layout_primary(),
@@ -291,13 +289,71 @@ impl State {
             .collect()
     }
 
-    /// Area a snap on `output` divides. The scrolling layout is laid out on
-    /// the primary output only.
-    pub(crate) fn snap_area_on(&self, output: &Output, side: SnapSide) -> Rectangle<i32, Logical> {
-        if matches!(side, SnapSide::Viewport(_)) {
-            self.usable_area()
-        } else {
-            self.output_usable_area(output)
+    /// Area a snap on `output` divides. Each output lays out its own
+    /// scrolling layout in its own usable area too.
+    pub(crate) fn snap_area_on(&self, output: &Output, _side: SnapSide) -> Rectangle<i32, Logical> {
+        self.output_usable_area(output)
+    }
+
+    /// The output whose scrolling layout keyboard, gesture and pointer
+    /// actions move: the output of the focused window, else the primary
+    /// output. With one output this is always the primary output.
+    pub(crate) fn viewport_output(&self) -> Output {
+        self.focused_window()
+            .map_or_else(|| self.layout_primary(), |window| self.window_output(&window))
+    }
+
+    /// Usable area of the scrolling layout `viewport_output` names.
+    pub(crate) fn viewport_area(&self) -> Rectangle<i32, Logical> {
+        self.output_usable_area(&self.viewport_output())
+    }
+
+    /// Layout candidates of the active workspace that are on `output`, in
+    /// layout order. `None` when the workspace has too many windows.
+    pub(crate) fn layout_candidates_on(&self, output: &Output) -> Option<Vec<Window>> {
+        let windows = self.stack.layout_candidates()?;
+        Some(windows.into_iter().filter(|window| self.window_output(window) == *output).collect())
+    }
+
+    /// Transient scroll offset of `output`'s scrolling layout. A slide,
+    /// swipe or reorder drag moves only the layout it was started on; every
+    /// other output's layout is at rest.
+    pub(crate) fn viewport_offset_on(&self, output: &Output) -> i32 {
+        let moving = match &self.viewport_motion_output {
+            Some(moving) => moving == output,
+            None => *output == self.layout_primary(),
+        };
+        if moving { self.viewport_offset() } else { 0 }
+    }
+
+    /// Usable area of the scrolling layout `window` is a tile of, if any.
+    pub(crate) fn viewport_tile_area(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        is_viewport_tile(window).then(|| self.output_usable_area(&self.snap_output_of(window)))
+    }
+
+    /// Visible tiles of the scrolling layouts of outputs other than the
+    /// primary one, with the usable area and transient offset of their
+    /// layout. Rendering and hit testing clip and move these tiles with
+    /// their own layout; everything else uses the primary values. Empty
+    /// with one output.
+    pub(crate) fn secondary_strips(&self) -> Vec<(Window, Rectangle<i32, Logical>, i32)> {
+        let primary = self.layout_primary();
+        self.stack
+            .visible_bottom_to_top()
+            .filter(|window| is_viewport_tile(window))
+            .filter_map(|window| {
+                let output = self.snap_output_of(window);
+                (output != primary)
+                    .then(|| (window.clone(), self.output_usable_area(&output), self.viewport_offset_on(&output)))
+            })
+            .collect()
+    }
+
+    /// Move a scrolling layout tile into `output`'s scrolling layout. Its
+    /// old layout closes the gap and the new one shows it.
+    fn move_tile_to_output(&mut self, window: &Window, output: &Output) {
+        if !self.stack.viewport_enabled() || !self.can_toggle_auto_layout() {
+            return;
         }
         self.cancel_viewport_slide();
         // The next layout pass puts the tile into `output`'s layout and
@@ -494,6 +550,16 @@ impl State {
             return;
         }
         let Some(window) = self.focused_window() else { return };
+        if is_viewport_tile(&window) {
+            let outputs = self.ordered_outputs();
+            let current = self.window_output(&window);
+            let Some(index) = outputs.iter().position(|(output, _)| *output == current) else { return };
+            let len = outputs.len();
+            let target = if next { (index + 1) % len } else { (index + len - 1) % len };
+            let target = outputs[target].0.clone();
+            self.move_tile_to_output(&window, &target);
+            return;
+        }
         if self.is_auto_tile(&window) {
             self.move_auto_tile_to_output(window, next);
             return;

@@ -48,13 +48,12 @@ impl Drop for Secret {
 /// cannot be inspected before it answers a directed probe, so the choice
 /// names the key management unless NetworkManager already sees the SSID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum HiddenSecurity { Open, Personal, Wpa3 }
+pub(super) enum HiddenSecurity { Open, Personal, Psk, Wpa3 }
 
 #[derive(Debug)]
 pub(super) struct JoinTarget {
     pub(super) name: String,
     /// Empty for a hidden network, which is joined by name alone.
-    /// Empty for a hidden network, which is joined without an access point.
     pub(super) bssid: String,
     pub(super) hidden: Option<HiddenSecurity>,
     secret: Option<Secret>,
@@ -81,24 +80,19 @@ impl JoinTarget {
                     secret: Some(Secret(password.as_bytes().to_vec())) })
     }
     /// A hidden network: `{name, security:"open"}` or
-    /// `{name, security:"personal"|"wpa3", password}`; nothing else.
+    /// a password with the shell choice (personal/wpa3) or explicit key management (wpa-psk/sae).
     pub(super) fn parse_hidden(setting: &Value) -> Option<Self> {
         let fields = setting.as_object()?;
         let name = fields.get("name")?.as_str()?;
         if !valid_ssid_name(name) { return None; }
-        let security = match fields.get("security")?.as_str()? {
-            "open" => HiddenSecurity::Open,
-            "personal" => HiddenSecurity::Personal,
-            "wpa3" => HiddenSecurity::Wpa3,
-            _ => return None,
-        };
+        let security = hidden_security(fields.get("security")?.as_str()?)?;
         let secret = if security == HiddenSecurity::Open {
             if fields.len() != 2 { return None; }
             None
         } else {
             if fields.len() != 3 { return None; }
             let password = fields.get("password")?.as_str()?;
-            if !valid_passphrase(password) { return None; }
+            if !valid_hidden_passphrase(security, password) { return None; }
             Some(Secret(password.as_bytes().to_vec()))
         };
         Some(Self { name: name.to_owned(), bssid: String::new(), hidden: Some(security), secret })
@@ -109,16 +103,22 @@ impl JoinTarget {
 
 /// Security a person may choose for a hidden network. Enterprise (802.1X),
 /// WEP and OWE are not offered here.
-pub(super) fn hidden_security(value: &str) -> Option<&'static str> {
-    match value { "open" => Some("open"), "wpa-psk" => Some("wpa-psk"), "sae" => Some("sae"), _ => None }
+pub(super) fn hidden_security(value: &str) -> Option<HiddenSecurity> {
+    match value {
+        "open" => Some(HiddenSecurity::Open),
+        "personal" => Some(HiddenSecurity::Personal),
+        "wpa-psk" => Some(HiddenSecurity::Psk),
+        "wpa3" | "sae" => Some(HiddenSecurity::Wpa3),
+        _ => None,
+    }
 }
 
 /// SAE takes a password, never a 64-digit raw PSK.
-pub(super) fn valid_hidden_passphrase(security: &str, value: &str) -> bool {
+pub(super) fn valid_hidden_passphrase(security: HiddenSecurity, value: &str) -> bool {
     match security {
-        "wpa-psk" => valid_passphrase(value),
-        "sae" => value.len() != 64 && valid_passphrase(value),
-        _ => false,
+        HiddenSecurity::Personal | HiddenSecurity::Psk => valid_passphrase(value),
+        HiddenSecurity::Wpa3 => value.len() != 64 && valid_passphrase(value),
+        HiddenSecurity::Open => false,
     }
 }
 
@@ -164,6 +164,8 @@ pub(super) fn hidden_key_management(security: HiddenSecurity, seen: &[(u32, u32,
             HiddenSecurity::Open => return Err("security-mismatch"),
             HiddenSecurity::Wpa3 if suites & KEY_MGMT_SAE == 0 => return Err("security-mismatch"),
             HiddenSecurity::Wpa3 => "sae",
+            HiddenSecurity::Psk if suites & KEY_MGMT_PSK == 0 => return Err("security-mismatch"),
+            HiddenSecurity::Psk => "wpa-psk",
             HiddenSecurity::Personal => scanned,
         };
         // Access points of one SSID that disagree: PSK reaches the PSK ones.
@@ -171,6 +173,7 @@ pub(super) fn hidden_key_management(security: HiddenSecurity, seen: &[(u32, u32,
     }
     Ok(match security {
         HiddenSecurity::Open => None,
+        HiddenSecurity::Psk => Some("wpa-psk"),
         HiddenSecurity::Personal => Some(chosen.unwrap_or("wpa-psk")),
         HiddenSecurity::Wpa3 => Some("sae"),
     })
@@ -185,8 +188,6 @@ pub(super) fn failure(reason: Option<u32>) -> &'static str {
         Some(11) => "auth-timeout",
         // SSID_NOT_FOUND: no access point answered for this name.
         Some(53) => "not-found",
-        // SSID_NOT_FOUND: nothing answered a probe for this name.
-        Some(53) => "network-not-found",
         _ => "join-failed",
     }
 }
@@ -285,22 +286,6 @@ async fn named_points(conn: &Connection, owner: &str, device: &OwnedObjectPath, 
     Ok(seen)
 }
 
-/// The only Wi-Fi device; a hidden network has no access point to choose it.
-async fn hidden_point(conn: &Connection, owner: &str, security: &'static str) -> Result<Point, &'static str> {
-    let nm = Proxy::new(conn, owner, NM_PATH, NM).await.map_err(|_| "unavailable")?;
-    let devices: Vec<OwnedObjectPath> = nm.call("GetDevices", &()).await.map_err(|_| "unavailable")?;
-    let mut found = Vec::new();
-    for device in devices.iter().take(128) {
-        if get_u32(conn, owner, device.as_str(), DEVICE, "DeviceType").await? == 2 { found.push(device.clone()); }
-    }
-    let access_point = OwnedObjectPath::try_from("/").map_err(|_| "unavailable")?;
-    match found.len() {
-        0 => Err("target-unavailable"),
-        1 => Ok(Point { device: found.remove(0), access_point, key_management: Ok(security) }),
-        _ => Err("ambiguous-target"),
-    }
-}
-
 /// Wi-Fi profiles for this SSID or name, and every profile path seen.
 async fn profiles(conn: &Connection, owner: &str, target: &JoinTarget) -> Result<(Vec<OwnedObjectPath>, HashSet<OwnedObjectPath>), &'static str> {
     profiles_with_limit(conn, owner, target, JOIN_READS).await
@@ -361,6 +346,10 @@ async fn prepare(conn: &Connection, owner: &str, target: &JoinTarget) -> Result<
         if !existing.is_empty() { return Err("profile-exists"); }
         let seen = named_points(conn, owner, &device, &target.name).await?;
         let key_management = hidden_key_management(security, &seen)?;
+        // Personal mode can select SAE only after inspecting a matching AP.
+        if key_management == Some("sae") && target.secret.as_ref().is_some_and(|s| s.as_str().len() == 64) {
+            return Err("security-mismatch");
+        }
         (device, OwnedObjectPath::try_from("/").map_err(|_| "unavailable")?, key_management, known)
     } else {
         let point = find_access_point(conn, owner, target).await?;

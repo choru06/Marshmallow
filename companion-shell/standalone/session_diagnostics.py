@@ -350,8 +350,14 @@ def collect():
              ("fcitx5", "fcitx5-remote", "pipewire", "wireplumber", "grim", "slurp", "swaylock", "spectacle",
               # Night light helpers (standalone/NightLightState.qml).
               "hyprsunset", "gammastep", "wlsunset",
-              # CUPS client tools; without lpstat the printer card stays hidden.
-              "lpstat", "cancel")}
+              # CUPS client tools for the printer card.
+              "lpstat", "cancel",
+              # Camera and screen-sharing indicators read the PipeWire graph with it.
+              "pw-dump")}
+    # Matches media_privacy.rs: what the in-use indicators can and cannot observe.
+    camera = "pipewire" if tools["pw-dump"] else "unavailable"
+    privacy = {"microphone": "pipewire", "camera": camera, "screen": camera,
+               "undetected": ["direct-camera", "screencopy"]}
     known_ime = {"fcitx", "fcitx5", "ibus", "xim", "wayland", "none"}
     ime = {name: (os.environ[name] if os.environ[name] in known_ime else "other") if os.environ.get(name) else "unset"
            for name in ("GTK_IM_MODULE", "QT_IM_MODULE", "XMODIFIERS")}

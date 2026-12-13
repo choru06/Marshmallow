@@ -132,9 +132,9 @@ def screen_fixture(source):
     for name in ("deviceVerbs", "actionQueue", "actionDispatchGate", "nativeRadioTokens", "nativeRadioBusy", "sinkSelectionBusy", "volumeTarget", "device", "displayedPage", "pendingSettingTarget",
                  "wallpaperPicking", "wallpaperPickerMessage", "filePlacePending",
                  "filePlaceFavorite", "filePlaceMessage", "filePlaceReserved", "filePlaceGate", "filePlaceBusy", "wifiSecureJoinReady", "wifiHiddenJoinReady",
-                 "microphoneSelectionBusy", "microphoneTarget", "wifiDisconnecting"):
+                 "microphoneSelectionBusy", "microphoneTarget", "wifiDisconnecting", "vpnReady"):
         declarations.append(production_property(source, name))
-    for name in ("wifiSecureJoinFinished", "wifiHiddenJoinFinished", "wifiOpenJoinFinished", "btPairingReplied"):
+    for name in ("wifiSecureJoinFinished", "wifiHiddenJoinFinished", "wifiOpenJoinFinished", "btPairingReplied", "vpnActionFinished"):
         signals = re.findall(r"^    signal " + name + r"\([^\n]+", source, re.MULTILINE)
         if len(signals) != 1:
             raise AssertionError(f"Expected the production {name} signal")

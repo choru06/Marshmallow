@@ -316,17 +316,18 @@ impl TestServer {
             fs::remove_file(&path).expect("discard previous capture");
         }
         self.state.take_screenshot(&path);
-        decode_rgba(path)
+        decode_capture(&path)
     }
 
-    /// RGBA pixels of secondary output `index` (0 = first extra output).
+    /// RGBA pixels of a screenshot of secondary output `index`
+    /// (`extra_outputs` order), taken the way the screenshot command does.
     pub fn virtual_screenshot_pixels(&mut self, index: usize) -> Vec<u8> {
-        let path = self.directory.join("capture-virtual.png");
+        let path = self.directory.join(format!("capture-{index}.png"));
         if path.exists() {
             fs::remove_file(&path).expect("discard previous capture");
         }
         self.state.capture_virtual(index, &path);
-        decode_rgba(path)
+        decode_capture(&path)
     }
 
     pub fn pointer_press(&mut self, surface: &ServerSurface, button: u32) -> Serial {
@@ -347,26 +348,6 @@ impl TestServer {
         });
         pointer.frame(&mut self.state);
     }
-}
-
-fn decode_rgba(path: PathBuf) -> Vec<u8> {
-    let mut reader = png::Decoder::new(File::open(path).expect("capture PNG"))
-        .read_info().expect("capture header");
-    let mut pixels = vec![0; reader.output_buffer_size()];
-    let frame = reader.next_frame(&mut pixels).expect("capture pixels");
-    assert_eq!(frame.color_type, png::ColorType::Rgba);
-    pixels.truncate(frame.buffer_size());
-    pixels
-}
-
-fn read_rgba_png(path: &std::path::Path) -> Vec<u8> {
-    let mut reader = png::Decoder::new(File::open(path).expect("capture PNG"))
-        .read_info().expect("capture header");
-    let mut pixels = vec![0; reader.output_buffer_size()];
-    let frame = reader.next_frame(&mut pixels).expect("capture pixels");
-    assert_eq!(frame.color_type, png::ColorType::Rgba);
-    pixels.truncate(frame.buffer_size());
-    pixels
 }
 
 fn decode_capture(path: &Path) -> Vec<u8> {

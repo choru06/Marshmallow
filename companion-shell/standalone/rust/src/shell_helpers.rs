@@ -2,7 +2,11 @@
 //! One-shot shell helpers: `--helper VERB ARGS...` prints one JSON reply.
 //! Verbs and replies match bridge.py (and recording_result.py, session_extras.py)
 //! which they replace in the standalone session. See BridgeRequestLogic.js.
-use super::{app_icons, desktop_apps, device_status, favorite_folders, file_preview, recent_files, session_actions, session_diagnostics, snap_zones, storage, system_updates, unique_owner, wifi_nearby, NM, NM_PATH};
+use super::{accounts, app_icons, app_permissions, default_apps, desktop_apps, device_status, disk_health,
+            favorite_folders, file_preview, hangul_input, hotspot, keyring, locale_time, media_privacy,
+            power_thermal, printer_control, recent_files, session_actions, session_diagnostics, snap_zones,
+            storage, system_update_details, system_updates, unique_owner, vpn_helpers, wifi_hotspot,
+            wifi_nearby, wifi_portal, wired, NM, NM_PATH};
 use crate::{auto_lock::boottime, capture::{file_uri, hand_off, resolve, wait_child, which_in, Waited}};
 use serde_json::{json, Value};
 use std::{collections::{BTreeSet, HashMap}, env, fs::{self, File, OpenOptions}, future::Future, io::{self, Read},
@@ -89,8 +93,8 @@ pub(super) fn run_tool(command: Command, limit: Duration, max: usize) -> Option<
 pub(super) fn run_tool_in(mut command: Command, limit: Duration, max: usize, locale: &str) -> Option<(i32, Vec<u8>)> {
     if limit.is_zero() { return None; }
     let deadline = boottime() + limit;
-    // The C locale, unless the caller set LC_ALL itself (for example C.UTF-8).
-    if command.get_envs().all(|(key, _)| key != "LC_ALL") { command.env("LC_ALL", "C"); }
+    // Use the requested locale unless the caller set LC_ALL itself (for example C.UTF-8).
+    if command.get_envs().all(|(key, _)| key != "LC_ALL") { command.env("LC_ALL", locale); }
     let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let result = collect(&mut child, deadline, max).ok().flatten();
     if result.is_none() {
@@ -545,7 +549,7 @@ fn time_settings(change: Option<(&str, &str, &str)>) -> Reply<Value> {
             _ => return Err(refusal("time-choice", "지원하지 않는 시간 설정입니다.")),
         }
     }
-    let _lock = match change { Some(_) => Some(time_lock().ok_or(NO_TIME)?), None => None };
+    let _lock = match change { Some(_) => Some(runtime_lock(TIME_LOCK).ok_or(NO_TIME)?), None => None };
     // A write may wait for the person at the authentication dialog.
     let limit = if change.is_some() { TIME_AUTH_LIMIT + Duration::from_secs(15) } else { Duration::from_secs(25) };
     on_bus(limit, async {
@@ -900,12 +904,12 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["mic-volume", level] => set_mic_volume(percent(level)?),
         ["recent", ref rest @ ..] => return recent_files::dispatch(rest),
         ["folders", ref rest @ ..] => return favorite_folders::dispatch(rest),
-        ["printers", ref rest @ ..] => return printers::dispatch(rest),
+        ["printers", ref rest @ ..] if !rest.is_empty() => return printer_control::dispatch(rest),
         ["palette-pick"] => file_preview::palette_pick(),
         ["palette-file", uri] => file_preview::palette_file(uri),
         ["printers" | "printer-cancel-job" | "printer-test-page" | "printer-tool-open" | "printer-tools" | "scanners", ..] =>
             return super::printers::dispatch(&args),
-        ["capabilities"] | ["session", ..] => return session_actions::dispatch(&args),
+        ["capabilities"] | ["session", ..] | ["session-inhibitors", ..] => return session_actions::dispatch(&args),
         ["default-apps" | "open-folder", ..] | ["set-default-app", _, _, "--confirm"] | ["set-default-app", _, _] =>
             return default_apps::dispatch(&args),
         ["default-app" | "set-default-app" | "startup-apps" | "startup-apps-run", ..] => return desktop_apps::dispatch(&args),
@@ -921,11 +925,11 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["wifi-hotspot", ref rest @ ..] => return wifi_hotspot::dispatch(rest),
         ["media-privacy"] => media_privacy::run(),
         ["wifi-nearby"] => wifi_nearby::scan(),
-        ["system-updates"] => Ok(system_updates::status()),
-        ["vpn-profiles"] => vpn::profiles(),
-        ["vpn-connect", uuid] => vpn::connect(uuid),
-        ["vpn-disconnect", uuid] => vpn::disconnect(uuid),
-        ["vpn-import", kind, path] => vpn::import(kind, path),
+        ["system-updates", "--details"] => Ok(system_update_details::status()),
+        ["vpn-profiles"] => vpn_helpers::profiles(),
+        ["vpn-connect", uuid] => vpn_helpers::connect(uuid),
+        ["vpn-disconnect", uuid] => vpn_helpers::disconnect(uuid),
+        ["vpn-import", kind, path] => vpn_helpers::import(kind, path),
         ["system-updates"] => system_updates::status(),
         ["wired-status"] => wired::status(),
         ["wired-ipv4", ref rest @ ..] => wired::set_ipv4(rest),

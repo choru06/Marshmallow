@@ -1088,6 +1088,7 @@ fn verify_scoped(
 
 pub(crate) type Confirm<'a> = dyn FnMut() -> Outcome<bool> + 'a;
 
+#[cfg(test)]
 pub(crate) fn transact(
     host: &mut dyn Host,
     backend: &str,
@@ -1386,6 +1387,7 @@ fn event(out: &mut dyn Write, value: &Value) -> Outcome<()> {
     writeln!(out, "{value}").and_then(|()| out.flush()).map_err(|error| bad(error.to_string()))
 }
 
+#[cfg(test)]
 pub(crate) fn confirm_gui(
     out: &mut dyn Write,
     wait: &mut dyn Wait,

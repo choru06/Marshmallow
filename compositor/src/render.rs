@@ -610,7 +610,7 @@ where
 /// still growing in, because the picture then differs from the bare buffer.
 pub(crate) fn scene_window_root_origin(scene: &Scene<'_>, window: &Window) -> Option<Point<i32, Logical>> {
     let offset = scene_window_offset(scene, window)?;
-    if crate::shell::viewport_clip(window, scene.usable, offset) != crate::wm::geometry::ViewportClip::Unrestricted {
+    if crate::shell::viewport_clip(window, scene_strip_area(scene, window), offset) != crate::wm::geometry::ViewportClip::Unrestricted {
         return None;
     }
     let mut location = scene.space.element_location(window)?;

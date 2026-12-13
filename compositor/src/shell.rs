@@ -238,9 +238,8 @@ struct WindowExtra {
     /// configure (bounds, maximized or fullscreen size) and its placement
     /// use the same output. Cleared once the window is on screen.
     placement_output: Option<smithay::output::Output>,
-    /// Output a keyboard or drag snap tiles on, or whose scrolling layout a
-    /// tile is in. `None` means the primary output, as used by workspace
-    /// arrangements and the primary output's scrolling layout.
+    /// Output a snap, arrangement or scrolling tile belongs to.
+    /// `None` follows the primary role.
     snap_output: Option<smithay::output::Output>,
     /// Where the window was before its output left the layout, so it can
     /// go back when that output returns.
@@ -945,23 +944,15 @@ impl State {
         } else if let Some(origin) = self.parent_dialog_origin(&window, parent.as_ref(), workspace, usable) {
             origin
         } else if self.config.smart_placement {
-            let size = window.geometry().size;
-            let dialog_origin = parent.as_ref()
-                .filter(|parent| self.stack.workspace_of(parent) == Some(workspace)
-                    && !self.stack.is_minimized(parent))
-                .and_then(|parent| self.window_geometry_for_restore(parent))
-                .and_then(|geometry| smart_dialog_origin(usable, size, geometry));
-            dialog_origin.unwrap_or_else(|| {
-                // Windows on other outputs do not cover this area; keep them
-                // from using up the placement limit.
-                let occupied: Vec<_> = self.stack.non_minimized_on(screen, workspace)
-                    .rev()
-                    .filter_map(|other| self.window_geometry_for_restore(other))
-                    .filter(|rect| rect.intersection(usable).is_some())
-                    .take(SMART_PLACEMENT_LIMIT)
-                    .collect();
-                smart_place_new_window(usable, size, &occupied)
-            })
+            // Windows on other outputs do not cover this area; keep them
+            // from using up the placement limit.
+            let occupied: Vec<_> = self.stack.non_minimized_on(screen, workspace)
+                .rev()
+                .filter_map(|other| self.window_geometry_for_restore(other))
+                .filter(|rect| rect.intersection(usable).is_some())
+                .take(SMART_PLACEMENT_LIMIT)
+                .collect();
+            smart_place_new_window(usable, window.geometry().size, &occupied)
         } else {
             let occupied: Vec<_> = self
                 .stack
@@ -1381,7 +1372,7 @@ impl State {
         let drag = self.drag_snap.as_ref()?;
         let (side, _) = self.drag_snap_candidate(&drag.window)?;
         let output = self.drag_snap_output();
-        let target = self.snap_placement_output(Some(&output), side).unwrap_or_else(|| self.layout_primary());
+        let target = self.snap_placement_output(&drag.window, Some(&output), side).unwrap_or_else(|| self.layout_primary());
         let rect = self.tiling_rect_on(&target, &drag.window, side)?;
         Some((drag.window.clone(), rect))
     }
@@ -1519,20 +1510,25 @@ impl State {
     }
 
     /// Ordered focus may also navigate a temporarily incompatible grid.
-    /// A scrolling layout steps only through the tiles of its own output.
+    /// Both scrolling and grid layouts stop at the ends of their own output.
     pub fn ordered_tile_focus_target(&self, next: bool) -> Option<Window> {
         if !self.stack.auto_layout_enabled() || !self.can_arrange_workspace() {
             return None;
         }
         let focused = self.focused_window()?;
-        let target = if self.stack.viewport_enabled() {
-            let windows = self.layout_candidates_on(&self.window_output(&focused))?;
-            let index = windows.iter().position(|window| window == &focused)?;
-            let target = if next { index.checked_add(1)? } else { index.checked_sub(1)? };
-            windows.get(target)?.clone()
+        if self.extra_outputs.is_empty() {
+            let target = self.stack.layout_neighbor(&focused, next)?;
+            self.space.element_location(&target)?;
+            return Some(target);
+        }
+        let windows = if self.stack.viewport_enabled() {
+            self.layout_candidates_on(&self.window_output(&focused))?
         } else {
-            self.stack.layout_neighbor(&focused, next)?
+            self.auto_tiles_on_output_of(&focused)?.1
         };
+        let index = windows.iter().position(|window| window == &focused)?;
+        let target = if next { index.checked_add(1)? } else { index.checked_sub(1)? };
+        let target = windows.get(target)?.clone();
         self.space.element_location(&target)?;
         Some(target)
     }
@@ -2869,6 +2865,7 @@ impl State {
     }
 
     pub fn toggle_viewport(&mut self) {
+        self.reconcile_window_screens();
         if !self.can_toggle_auto_layout() { return; }
         if self.stack.viewport_enabled() && !self.stack.strip_enabled() {
             self.disable_auto_layout();
@@ -2881,6 +2878,7 @@ impl State {
     }
 
     pub fn toggle_strip(&mut self) {
+        self.reconcile_window_screens();
         if !self.can_toggle_auto_layout() { return; }
         if self.stack.strip_enabled() {
             self.disable_auto_layout();
@@ -2893,6 +2891,7 @@ impl State {
     }
 
     pub fn toggle_auto_layout(&mut self) {
+        self.reconcile_window_screens();
         if !self.can_toggle_auto_layout() {
             return;
         }
@@ -3157,40 +3156,7 @@ impl State {
             return;
         }
         let limits = self.auto_layout_limits(&windows);
-        let plan = {
-            let focus = self.focused_window().and_then(|focused| windows.iter().position(|window| window == &focused)).unwrap_or(0);
-            let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
-            if self.stack.strip_enabled() {
-                let first = windows.first().and_then(|window| with_extra(window, |extra| extra.placement.side()));
-                viewport_strip_plan(self.usable_area(), &limits, &weights, focus, self.stack.viewport_columns(), strip_scroll_origin(first))
-            } else {
-                viewport_weighted_plan(self.usable_area(), &limits, &weights, focus, self.stack.viewport_columns())
-            }
-        };
-        let Some(sides) = plan else {
-            if self.stack.viewport_enabled() { self.disable_auto_layout(); self.refresh_workspace_pointer(); }
-            return;
-        };
-        let previous: Option<Vec<_>> = windows.iter().map(|window| with_extra(window, |extra| extra.placement.side())).collect();
-        let previous_offset = self.viewport_offset();
-        let translation = if animate {
-            previous.as_deref().and_then(|old| viewport_translation(old, &sides, self.usable_area().size.w))
-        } else { None };
-        if let Some(delta) = translation {
-            let initial = previous_offset.checked_add(delta).unwrap_or(0);
-            self.viewport_slide = crate::wm::animation::ViewportSlide::new(initial, self.config.viewport_animation_ms);
-            self.viewport_slide_clock = crate::wm::animation::AnimationClock::new(std::time::Instant::now());
-        } else if previous.as_deref() != Some(sides.as_slice()) || !animate {
-            self.cancel_viewport_slide();
-        }
-        let mut changed = false;
-        for (window, side) in windows.into_iter().zip(sides) {
-            changed |= self.apply_snap_placement(&window, side, None, false);
-        }
-        if changed { self.sync_space(); }
-        if changed || interrupted_swipe || interrupted_settle || previous_offset != self.viewport_offset() {
-            self.refresh_workspace_pointer();
-        }
+        self.refresh_viewport_layouts(windows, limits, animate, interrupted_swipe || interrupted_settle);
     }
 
     /// A window the automatic layout must not move: a dialog, a window that
@@ -3503,8 +3469,22 @@ impl State {
         self.apply_snap_placement_on(window, side, original, toggle_same, None)
     }
 
-    /// `output` is where a keyboard or drag snap, an auto-tile or a workspace
-    /// arrangement goes; `None` keeps the primary output.
+    /// The preview and the actual snap must agree on the destination.
+    /// A scrolling tile without an explicit destination stays in its strip.
+    fn snap_placement_output(&self, window: &Window, output: Option<&smithay::output::Output>, side: SnapSide)
+        -> Option<smithay::output::Output>
+    {
+        if matches!(side, SnapSide::Viewport(_)) {
+            let target = output.cloned().unwrap_or_else(|| self.window_output(window));
+            let current = with_extra(window, |extra| extra.snap_output.clone());
+            // Keep the explicit destination of an evacuated tile so it can go home.
+            if current.as_ref() == Some(&target) { current } else { (target != self.layout_primary()).then_some(target) }
+        } else {
+            output.filter(|output| **output != self.layout_primary()).cloned()
+        }
+    }
+
+    /// Explicit snaps, auto-tiles and arrangements use the chosen output.
     fn apply_snap_placement_on(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>,
         toggle_same: bool, output: Option<&smithay::output::Output>) -> bool
     {
@@ -3513,7 +3493,7 @@ impl State {
         {
             return false;
         }
-        let snap_output = self.snap_placement_output(output, side);
+        let snap_output = self.snap_placement_output(window, output, side);
         let target_output = snap_output.clone().unwrap_or_else(|| self.layout_primary());
         let previous = with_extra(window, |extra| extra.placement.side());
         let same_output = previous.is_none() || self.snap_output_of(window) == target_output;

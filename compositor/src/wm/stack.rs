@@ -96,8 +96,8 @@ pub struct Stack<T> {
     entries: Vec<Entry<T>>,
     /// Active and previous workspace of each screen, indexed by screen.
     screens: Vec<ScreenWorkspaces>,
-    /// The screen that holds the primary role: workspace arrangements, the
-    /// scrolling layout, Overview and the unqualified queries below use it.
+    /// The screen whose active workspace selects the automatic layout mode
+    /// and supplies the default for unqualified workspace queries.
     layout_screen: Screen,
     auto_layout: [bool; WORKSPACE_COUNT as usize],
     viewport_layout: [bool; WORKSPACE_COUNT as usize],
@@ -277,8 +277,11 @@ impl<T: Clone + PartialEq> Stack<T> {
     /// Stable map order independent of the z-order. Bound sorting and cloning
     /// to MAX_AUTO_WINDOWS; one additional entry detects overflow.
     pub fn layout_candidates(&self) -> Option<Vec<T>> {
+        // The mode belongs to a workspace number. Each output showing that
+        // workspace lays out its own visible windows in this stable order.
+        let workspace = self.active_workspace();
         let mut entries: Vec<_> = self.entries.iter()
-            .filter(|entry| entry.screen == self.layout_screen && self.on_active(entry) && !entry.minimized)
+            .filter(|entry| entry.workspace == workspace && self.on_active(entry) && !entry.minimized)
             .take(MAX_AUTO_WINDOWS + 1).collect();
         if entries.len() > MAX_AUTO_WINDOWS {
             return None;
@@ -790,7 +793,7 @@ impl<T: Clone + PartialEq> Stack<T> {
         let mut batch = Vec::new();
         let shown: Vec<bool> = self.entries.iter().map(|entry| self.on_active(entry)).collect();
         for (entry, shown) in self.entries.iter_mut().zip(shown) {
-            if shown && !entry.minimized && Some(&entry.item) != keep {
+            if shown && !entry.minimized && Some(&entry.item) != keep && scope(&entry.item) {
                 entry.minimized = true;
                 batch.push(entry.item.clone());
             }
@@ -839,11 +842,11 @@ impl<T: Clone + PartialEq> Stack<T> {
     where T: Eq + Hash
     {
         let local = if self.isolation_hidden.len() <= 4 {
-            self.isolation_hidden.iter().any(|item| self.is_on_active_workspace(item))
+            self.isolation_hidden.iter().any(|item| self.is_on_active_workspace(item) && scope(item))
         } else {
             let hidden: HashSet<&T> = self.isolation_hidden.iter().collect();
             self.entries.iter().any(|entry| self.on_active(entry)
-                && hidden.contains(&entry.item))
+                && hidden.contains(&entry.item) && scope(&entry.item))
         };
         local || keep.is_some_and(|item| self.is_visible(item)
                 && self.visible_bottom_to_top().any(|other| other != item && scope(other)))

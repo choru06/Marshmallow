@@ -755,7 +755,9 @@ function actionResult(value, count) {
 }
 
 function radioService(verb) {
-    return ["wifi","wifi-connect","wifi-join-secure","wifi-join-hidden"].includes(verb) ? "network" : ["bluetooth","bt-connect","bt-disconnect"].includes(verb) ? "bluetooth" : verb === "power-profile" ? "power-profiles" : "";
+    if (["wifi","wifi-connect","wifi-join-secure","wifi-join-hidden","vpn-connect","vpn-disconnect"].includes(verb)) return "network";
+    if (["bluetooth","bt-connect","bt-disconnect"].includes(verb)) return "bluetooth";
+    return verb === "power-profile" ? "power-profiles" : "";
 }
 // Secured Wi-Fi join. The passphrase is checked here and in the daemon, and
 // travels only in the daemon request: it is never part of a pending setting,
@@ -953,6 +955,15 @@ function radioResult(record, verb, setting) {
         const confirmed = Object.prototype.hasOwnProperty.call(record, "confirmedProfile")
             ? record.confirmedProfile : wifi.name;
         if (confirmed !== setting) return null;
+    }
+    if (verb === "vpn-connect" || verb === "vpn-disconnect") {
+        const rows = record.value && decodeVpnProfiles(record.value.vpn);
+        const row = rows ? rows.find(item => item.uuid === setting) : null;
+        // Success is the daemon's own observation of this profile.
+        if (record.ok && (!row || row.state !== (verb === "vpn-connect" ? "active" : "inactive"))) return null;
+        if (typeof record.error !== "string") return null;
+        return {ok:record.ok,value:decoded.value,error:record.ok ? "" : Object.prototype.hasOwnProperty.call(vpnMessages,record.error) ? record.error : "failed",
+                message:record.ok ? "" : vpnResultMessage(verb, record.error)};
     }
     if (record.ok && ["wifi-join-secure","wifi-join-hidden"].includes(verb) && (!decoded.value || (decoded.value.wifi && decoded.value.wifi.enabled) !== true || decoded.value.wifi.name !== setting.name)) return null;
     if (record.ok && ["bt-connect","bt-disconnect"].includes(verb) && (!decoded.value || !decoded.value.btDevices.some(row => row.address.toUpperCase() === setting.toUpperCase() && row.connected === (verb === "bt-connect")))) return null;

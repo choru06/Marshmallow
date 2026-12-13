@@ -153,7 +153,12 @@ fn a_shortcut_links_the_first_matching_entry_and_never_overwrites() {
 #[test]
 fn only_exact_requests_are_dispatched() {
     for bad in [&[][..], &["storage", "x"], &["lock"], &["volume", "101"], &["mic", "off"], &["recording", "delete", "/x"], &["time-settings", "zone"], &["file-place"],
-                &["system-updates", "refresh"], &["system-updates", "install"]] {
+                &["system-updates", "refresh"], &["system-updates", "install"],
+                &["wifi-connectivity", "check"], &["wifi-hotspot", "on"], &["wifi-hotspot", "stop", "now"], &["wifi-hotspot", "start"],
+                &["wifi-hotspot", "start", "--confirm", "--password", "secret123"], &["wifi-hotspot", "start", "--confirm", "--ssid"],
+                &["wifi-hotspot", "start", "--confirm", "--confirm"], &["wifi-hotspot", "start", "--ssid", "Cafe"],
+                &["accounts", "x"], &["account-tools", "passwd"], &["keyring-status", "login"], &["keyring-lock", "login"],
+                &["keyring-lock", "login", "--yes"], &["keyring-unlock", "login", "--confirm"]] {
         assert!(dispatch(&bad.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()).is_none(), "{bad:?}");
     }
 }
@@ -194,7 +199,45 @@ fn encrypted_storage_requests_take_no_passphrase_argument() {
     }
 }
 
-struct TimeService { zone: String, stuck: bool }
+#[test]
+fn time_auth_errors_and_session_locale_are_explicit() {
+    let code = |name: &str| auth_refusal(name).map(|refusal| refusal.code);
+    assert_eq!(code("org.freedesktop.DBus.Error.InteractiveAuthorizationRequired"), Some("time-auth-required"));
+    assert_eq!(code("org.freedesktop.PolicyKit1.Error.Cancelled"), Some("time-auth-cancelled"));
+    assert_eq!(code("org.freedesktop.DBus.Error.AccessDenied"), Some("time-auth-denied"));
+    assert_eq!(code("org.freedesktop.PolicyKit1.Error.NotAuthorized"), Some("time-auth-denied"));
+    for other in ["org.freedesktop.DBus.Error.Failed", "org.freedesktop.timedate1.Error", ""] { assert_eq!(code(other), None, "{other}"); }
+    assert!(auth_refusal("org.freedesktop.DBus.Error.InteractiveAuthorizationRequired").unwrap().message.contains("관리자 인증이 필요합니다"));
+    assert!(auth_refusal("org.freedesktop.PolicyKit1.Error.Cancelled").unwrap().message.contains("취소"));
+    assert!(auth_refusal("org.freedesktop.DBus.Error.AccessDenied").unwrap().message.contains("거부"));
+    assert_eq!(session_locale(Some("ko_KR.UTF-8"), None, None), json!({"lang":"ko_KR.UTF-8","time":"ko_KR.UTF-8"}));
+    assert_eq!(session_locale(Some("ko_KR.UTF-8"), None, Some("en_GB.UTF-8")), json!({"lang":"ko_KR.UTF-8","time":"en_GB.UTF-8"}));
+    assert_eq!(session_locale(Some("ko_KR.UTF-8"), Some("C"), Some("en_GB.UTF-8")), json!({"lang":"ko_KR.UTF-8","time":"C"}));
+    assert_eq!(session_locale(Some("sr_RS@latin"), Some(""), None), json!({"lang":"sr_RS@latin","time":"sr_RS@latin"}));
+    assert_eq!(session_locale(None, None, None), json!({"lang":null,"time":null}));
+    for bad in ["ko KR", "a\nb", "<b>", "ko_KR\u{202e}", &"a".repeat(65)] {
+        assert_eq!(session_locale(Some(bad), None, Some(bad)), json!({"lang":null,"time":null}), "{bad:?}");
+    }
+}
+
+#[derive(zbus::DBusError, Debug)]
+#[zbus(prefix = "org.freedesktop.DBus.Error")]
+enum BusRefusal { #[zbus(error)] ZBus(zbus::Error), InteractiveAuthorizationRequired(String), AccessDenied(String) }
+
+#[derive(zbus::DBusError, Debug)]
+#[zbus(prefix = "org.freedesktop.PolicyKit1.Error")]
+enum PolkitRefusal { #[zbus(error)] ZBus(zbus::Error), Cancelled(String) }
+
+/// How the next write is answered, as polkit would decide through timedated.
+#[derive(Clone, Copy, PartialEq)]
+enum Answer { Allow, Stuck, NoAgent, Denied, Cancelled }
+
+struct TimeService { zone: String, ntp: bool, local_rtc: bool, answer: Answer, writes: std::sync::Arc<std::sync::Mutex<Vec<bool>>> }
+impl TimeService {
+    fn new(answer: Answer) -> Self {
+        Self { zone: "UTC".into(), ntp: false, local_rtc: true, answer, writes: Default::default() }
+    }
+}
 #[zbus::interface(name = "org.freedesktop.timedate1")]
 impl TimeService {
     #[zbus(property)]
@@ -325,6 +368,9 @@ fn helper_tools_run_in_the_c_locale_unless_asked() {
         if let Some(chosen) = chosen { command.env("LC_ALL", chosen); }
         run_tool(command, Duration::from_secs(2), 64).map(|(code, raw)| (code, String::from_utf8(raw).unwrap()))
     };
+    let mut printer = Command::new("/bin/sh");
+    printer.args(["-c", "printf %s \"$LC_ALL\""]);
+    assert_eq!(run_tool_in(printer, Duration::from_secs(2), 64, "C.UTF-8"), Some((0, b"C.UTF-8".to_vec())));
     assert_eq!(locale(None), Some((0, "C".into())));
     assert_eq!(locale(Some("C.UTF-8")), Some((0, "C.UTF-8".into())));
 }

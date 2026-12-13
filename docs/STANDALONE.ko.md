@@ -219,19 +219,18 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 
 이름(SSID)을 알리지 않는 숨겨진 네트워크는 검색 목록에 나오지 않으므로, **주변 Wi-Fi 찾기** 결과 아래의 **숨겨진 네트워크에 연결**에서 직접 이름을 입력한다. 데몬이 network 레코드에 `hiddenJoinControl`을 광고할 때만 보이며(이전 데몬·Plasma 경로는 변경 없음), 폼은 네트워크 이름, 보안 방식(**개인용 암호** = WPA·WPA2·WPA3 개인용, **WPA3 전용**, **암호 없음**), 필요할 때의 암호 칸으로 이루어진다. 이름은 UTF-8 1~32바이트이고 제어 문자가 없어야 하며, 앞뒤 공백도 이름의 일부로 그대로 보낸다. 암호 규칙·보기/숨김·Enter/Escape·포커스 복귀는 위의 암호 Wi-Fi 연결과 같고, "암호 없음"을 고르면 입력했던 암호를 지운다. 회사·학교용(802.1X), WEP, OWE는 지원하지 않는다.
 
-- 전달 경로: QML의 `joinHiddenWifi` → `StandaloneWindowMonitor.sendWifiHiddenJoin` → 데몬 stdin의 `device-action` `wifi-join-hidden` 한 줄(`{name, security}`, 개인용·WPA3는 `password` 추가). pending 설정에는 이름과 보안 방식만 남고, 암호 처리 규칙은 위와 같다.
+- 전달 경로: QML의 `joinHiddenWifi` → `StandaloneWindowMonitor.sendWifiHiddenJoin` → 데몬 stdin의 `device-action` `wifi-join-hidden` 한 줄(`{name, security}`, 개인용·WPA3는 `password` 추가). 셸이 보내는 `security` 값은 `open`, `personal`, `wpa3`다. 데몬은 PSK만 쓰는 `wpa-psk`와 WPA3 전용인 `sae`도 받는다. 개방망에 암호를 넣거나 보안망에 암호가 없거나 SAE에 64자리 16진수 PSK를 넣으면 `invalid-action`으로 거절한다. pending 설정에는 이름과 보안 방식만 남고, 암호 처리 규칙은 위와 같다.
 - 연결: Wi-Fi 장치가 정확히 하나일 때만 진행한다(없음 `no-device`, 여럿 `ambiguous-device`). 같은 SSID나 이름의 저장된 프로필이 있으면 만들지 않고 저장된 목록으로 안내한다(`profile-exists`). NetworkManager가 이미 같은 이름의 AP를 보고 있으면 그 AP의 보안 플래그가 선택과 맞아야 하며(다르면 `security-mismatch`, 기업용·WEP·OWE는 `unsupported-security`), 개인용 선택에는 기존 규칙(PSK·전환 모드는 `wpa-psk`, WPA3 전용 AP는 `sae`)을 적용한다. 보이는 AP가 없으면 개인용은 `wpa-psk`, WPA3 전용은 `sae`, 암호 없음은 보안 설정 없이 보낸다. 프로필은 `802-11-wireless.hidden=true`로 만들고, 특정 AP 대신 `/`를 넘겨 NetworkManager가 그 이름으로 직접 탐색하게 한다. 암호 없는 숨겨진 네트워크는 주변 개방망 연결과 같이 자동 연결을 끈다.
 - 결과: 성공 판정, 45초/35초 시간 제한, 실패·시간 초과 시 방금 만든 UUID의 프로필만 지우는 정리, `cleanup-failed`는 위와 같다. 장치 실패 사유 SSID_NOT_FOUND(53)는 `not-found`("이 이름의 네트워크를 찾지 못했습니다. 이름과 보안 방식을 확인하세요.")로 보고한다(검색한 네트워크 연결에서도 같은 코드를 쓴다). 잘못된 암호·인증 시간 초과·시간 초과·찾지 못함·보안 불일치·연결 실패는 폼을 유지해 사용자가 직접 고쳐 다시 시도하게 하고, 다른 결과는 폼을 닫고 이유를 표시한다. 자동 재시도는 없다.
 - 검증: `wifi_join_tests.rs`의 private dbus-daemon 모의 NetworkManager로 hidden 플래그·key-mgmt(`wpa-psk`/`sae`/없음)·자동 연결 끔, 저장된 프로필·보안 불일치·미지원 보안·장치 여러 개 거절, 찾지 못함/잘못된 암호/시간 초과 후 자기 프로필만 삭제, 동시에 생긴 같은 이름 프로필 보존, 요청 형식(이름 바이트·보안 값·암호 유무) 검증을 확인한다. QML·JS·모니터 테스트는 폼 검증·키보드 동작·요청 형식을 검사한다. 실제 숨겨진 AP·드라이버에서 SSID_NOT_FOUND와 잘못된 암호가 어떤 사유로 보고되는지, 숨겨진 SAE 전용 AP 연결은 실기기에서 확인이 필요하다.
 
-#### 숨김 Wi-Fi·연결 상태·핫스팟 (데몬 기반, 쉘 UI는 후속)
+#### Wi-Fi 장치별 연결 상태와 임시 핫스팟
 
-이름을 알리지 않는 네트워크 연결, Wi-Fi 장치별 공공망 로그인 필요 여부, 핫스팟 시작·중단을 데몬이 NetworkManager D-Bus로 제공한다. 쉘 화면(입력 칸, 경고 시트, 핫스팟 타일)은 아직 연결하지 않았으며 후속 작업이다.
+데몬은 NetworkManager D-Bus로 장치별 연결 상태를 읽고 임시 핫스팟을 관리한다. 제어 센터의 [인터넷 연결 문제 안내](#인터넷-연결-문제-안내)는 호스트 전체의 상태를 사용한다. [제어 센터 핫스팟](#wi-fi-핫스팟)은 고정 UUID 프로필을 재사용하며 아래 `wifi-hotspot` 명령과는 별개다.
 
-- 숨김 네트워크: 데몬 stdin의 `device-action` `wifi-join-hidden` 한 줄, `setting`은 `{"name":SSID,"security":"open"}` 또는 `{"name":SSID,"security":"wpa-psk"|"sae","password":암호}`. SSID는 1~32바이트, 보안 방식은 이 세 가지뿐이다(802.1X·WEP·OWE 없음). 개방망에 암호가 있거나 보안망에 암호가 없으면 `invalid-action`. SAE는 64자리 16진수 PSK를 받지 않는다. 스캔 결과가 없으므로 Wi-Fi 장치가 정확히 하나일 때만 진행하며(`target-unavailable`/`ambiguous-target`), 접속점 없이(`/`) `802-11-wireless.hidden=true` 프로필로 `AddAndActivateConnection`을 호출한다. 개방망은 보안 설정 묶음을 아예 보내지 않는다. 암호 처리, 같은 이름 프로필 거절(`profile-exists`), 활성화 확인, 실패 시 프로필 삭제와 사유(`wrong-password`, `auth-timeout`, `join-failed`, `cleanup-failed`, `timeout`)는 위의 암호 Wi-Fi 연결과 같다. 응답이 없는 이름은 `network-not-found`(SSID_NOT_FOUND)로 구분한다. network 레코드의 `hiddenJoinControl`로 지원 여부를 광고한다.
-- 연결 상태: `marshmallow-daemon --helper wifi-connectivity` → `{"wifi":이름|null,"connectivity":"full"|"portal"|"limited"|"none"|"unknown","scope":"device"|"host"|null,"loginRequired":bool}`. 연결된 Wi-Fi 장치의 `Ip4Connectivity`/`Ip6Connectivity`(NetworkManager 1.16 이상) 중 나은 값을 쓰고, 알 수 없으면 호스트 전체 `Connectivity`로 대신하며 `scope`로 구분한다. NetworkManager가 이미 가진 값을 읽기만 하고 새 검사·외부 요청·포털 주소 조회·브라우저 열기는 하지 않는다(명시적 검사는 기존 `network-connectivity-check`). `loginRequired`가 참이면 쉘은 "공공망 로그인이 필요합니다"를 안내할 수 있다. 오류: `wifi-connectivity-unavailable`.
+- 연결 상태: `marshmallow-daemon --helper wifi-connectivity` → `{"wifi":이름|null,"connectivity":"full"|"portal"|"limited"|"none"|"unknown","scope":"device"|"host"|null,"loginRequired":bool}`. 연결된 Wi-Fi 장치의 `Ip4Connectivity`/`Ip6Connectivity`(NetworkManager 1.16 이상) 중 나은 값을 쓰고, 알 수 없으면 호스트 전체 `Connectivity`로 대신하며 `scope`로 구분한다. NetworkManager가 이미 가진 값을 읽기만 하고 새 검사·외부 요청·포털 주소 조회·브라우저 열기는 하지 않는다(명시적 검사는 기존 `network-connectivity-check`). `loginRequired`가 참이면 로그인이 필요하다. 이 장치별 값을 셸 안내에 연결하는 작업은 남아 있다. 오류: `wifi-connectivity-unavailable`.
 - 핫스팟 상태: `--helper wifi-hotspot` → `{"wifi","enabled","supported","active","managed","ssid","device","disconnectsWifi","currentWifi","clients"}`. `supported`는 Wi-Fi 장치의 WirelessCapabilities AP 비트(0x40)로 판단한다. 시작할 장치는 AP 가능 장치 중 다른 연결이 없는 것을 우선하며, 그 장치가 현재 Wi-Fi를 쓰고 있으면 `disconnectsWifi:true`와 `currentWifi`로 알린다(단일 무선 장치에서는 핫스팟이 현재 Wi-Fi 연결을 대신한다). `clients`는 NetworkManager가 접속 기기 수를 제공하지 않아 항상 `null`이다.
-- 시작: `--helper wifi-hotspot start --confirm [--ssid 이름] [--password-stdin]`. `--confirm` 없이는 요청 자체를 받지 않는다(종료 코드 2). 쉘은 먼저 상태를 읽어 `disconnectsWifi`를 경고한 뒤에만 `--confirm`을 붙인다. 기본 이름은 `Marshmallow-<호스트 이름의 영문·숫자·->`(최대 32바이트). 암호는 명령 인자로 받지 않는다. `--password-stdin`이면 stdin 한 줄(영문·숫자·기호 8~63자)을 읽고 응답에 되돌려 주지 않는다. 없으면 `xxxx-xxxx-xxxx` 형식(혼동되는 0/o/1/l/i 제외, 약 59비트)으로 만들어 성공 응답의 `password`로 한 번만 돌려준다. WPA2-Personal(RSN/CCMP), `ipv4.method=shared`, `ipv6.method=ignore`, 대역 자동, 자동 연결 끔 프로필을 `AddAndActivateConnection2`의 `persist: volatile`로 추가하므로 핫스팟이 꺼지면 NetworkManager가 프로필과 암호를 지운다. Marshmallow는 암호를 로그·파일·명령 인자에 남기지 않는다. 활성화(최대 30초)를 확인한 뒤 성공으로 답하고, 실패·시간 초과면 이 시도의 UUID로 만든 활성 연결만 비활성화한다.
+- 시작: `--helper wifi-hotspot start --confirm [--ssid 이름] [--password-stdin]`. `--confirm` 없이는 요청 자체를 받지 않는다(종료 코드 2). 호출자는 먼저 상태를 읽어 `disconnectsWifi`를 경고한 뒤에만 `--confirm`을 붙인다. 기본 이름은 `Marshmallow-<호스트 이름의 영문·숫자·->`(최대 32바이트). 암호는 명령 인자로 받지 않는다. `--password-stdin`이면 stdin 한 줄(영문·숫자·기호 8~63자)을 읽고 응답에 되돌려 주지 않는다. 없으면 `xxxx-xxxx-xxxx` 형식(혼동되는 0/o/1/l/i 제외, 약 59비트)으로 만들어 성공 응답의 `password`로 한 번만 돌려준다. WPA2-Personal(RSN/CCMP), `ipv4.method=shared`, `ipv6.method=ignore`, 대역 자동, 자동 연결 끔 프로필을 `AddAndActivateConnection2`의 `persist: volatile`로 추가하므로 핫스팟이 꺼지면 NetworkManager가 프로필과 암호를 지운다. Marshmallow는 암호를 로그·파일·명령 인자에 남기지 않는다. 활성화(최대 30초)를 확인한 뒤 성공으로 답하고, 실패·시간 초과면 이 시도의 UUID로 만든 활성 연결만 비활성화한다.
 - 중단: `--helper wifi-hotspot stop`. id가 `Marshmallow Hotspot`인 AP 모드 연결만 비활성화하고 꺼진 것을 확인한다. 다른 프로그램이 켠 핫스팟은 끄지 않는다(`hotspot-not-managed`). 켜진 것이 없으면 현재 상태로 성공한다.
 - 핫스팟 오류: `hotspot-unavailable`, `wifi-unavailable`, `hotspot-unsupported`, `wifi-off`, `hotspot-active`, `hotspot-password`, `hotspot-failed`, `hotspot-sharing-failed`(SHARED_START_FAILED·SHARED_FAILED, dnsmasq·방화벽 확인), `hotspot-unconfirmed`, `hotspot-not-managed`, `hotspot-stop-failed`. 상태를 읽을 수 있으면 `value`에 함께 담는다.
 - 기업망(802.1X: PEAP/TTLS·MSCHAPv2, CA 인증서, 익명 ID, 도메인 접미사)은 이번 범위에서 제외했다. 사용자 이름과 암호 두 비밀값, CA 인증서 경로 검증, CA 없는 연결의 명시적 동의 흐름이 필요해 기존 단일 암호 경로에 깔끔하게 맞지 않는다. CA 검증을 조용히 끄는 경로는 만들지 않는다.
@@ -362,6 +361,8 @@ Rust `--helper`에 로그아웃·재시작·종료 전에 쓸 동사를 추가�
 
 요청 변환은 `node --test tests/test_touch_keyboard_edits.js`, 켜짐·자동 표시 규칙은 `tests/test_touch_keyboard_policy.js`, 컴포지터 답 해석은 `tests/test_compositor_input_facts.js`에서 검사한다. 도우미 수명·사용 불가 상태·키 입력·설정 화면·잠금 화면 자판은 가짜 `Process`로 `tests/qml/tst_touch_keyboard.qml`, 구독과 다시 시작·저절로 열고 닫는 순서는 가짜 `msg` 클라이언트와 가짜 자판으로 `tests/qml/tst_touch_keyboard_auto.qml`에서 검사한다. 레이어 표면(`TouchKeyboardHost.qml`)은 오프스크린 검사에 들어가지 않는다. 실제 글자 입력은 데몬에 `--virtual-keyboard` 모드가, 자동 켜짐과 자동 표시는 컴포지터 IPC의 입력 상태 보고가 있어야 한다. 실제 터치 화면에서의 켜짐·자동 표시, 앱마다 다른 글 입력란 초점 보고, 배타 영역에 따른 창 배치·떠 있는 창 이동은 실기기나 중첩 독립 세션에서 따로 확인해야 한다.
 
+## 독립 세션의 기기·앱 관리
+
 ### 스피커·헤드폰 출력 테스트
 
 제어 센터 → 소리 장치와 앱 음량 → 스피커 테스트에서 기본 하드웨어 출력의 짧은 테스트 음을 명시적으로 재생할 수 있습니다. 현재 바인딩된 object.serial과 음소거/기본 출력 전환 상태를 검사합니다. 실제 FL/FR 스테레오 구성이 확인된 경우에만 좌/우 개별 테스트를 제공하며, 나머지는 일반 출력 테스트로 표시합니다. 합성 PCM은 0.6초/440Hz/최대 약 10% full-scale, 시작·끝 20ms 페이드로 생성하여 익명 메모리에서 pw-play로 전달합니다. 파일 저장, 녹음, 볼륨/음소거/기본 장치 변경은 하지 않습니다. 채널별 테스트에 재혼합 방지 속성을 요청하고 명시 대상의 대체·재연결·이동 금지를 요청합니다. 버튼을 누른 동안 대상이 바뀌면 재생하지 않고, 테스트 중 출력 변경/분리/음소거/패널 닫기 시 중지하며 helper는 4초 제한과 부모 종료 신호를 사용합니다. 성공은 재생 프로세스 정상 종료이며 실제 소리, 좌우 배선, 외부 오디오 정책의 동작은 사용자가 확인해야 합니다. 음량은 실제 장치와 시스템 설정에 따라 달라지므로 헤드폰 사용 전 낮추세요. 실제 PipeWire/물리 장치 검증은 별도입니다.
@@ -434,23 +435,25 @@ Wi-Fi가 연결되어도 NetworkManager의 기존 호스트 전체 연결성 관
 
 ### VPN 프로필 (데몬)
 
-Rust 데몬의 [`--helper vpn-*`](../companion-shell/standalone/rust/src/vpn.rs)가 NetworkManager의 OpenVPN 등 VPN 플러그인 프로필(`vpn`)과 WireGuard 프로필을 다룹니다. 셸 화면은 아직 연결하지 않았습니다. 응답은 다른 helper와 같이 `{"ok":true,"value":…}` 또는 `{"ok":false,"error":코드,"message":안내,"value":…}`이며 `value`에 `schemaVersion: 1`이 있습니다.
+Rust 데몬의 [`--helper vpn-*`](../companion-shell/standalone/rust/src/vpn_helpers.rs)가 NetworkManager의 OpenVPN 등 VPN 플러그인 프로필(`vpn`)과 WireGuard 프로필을 다룹니다. 제어 센터는 [별도 장치 요청 경로](#vpn-연결해제)로 저장된 프로필을 연결·해제합니다. 아래 명령의 응답은 다른 helper와 같이 `{"ok":true,"value":…}` 또는 `{"ok":false,"error":코드,"message":안내,"value":…}`이며 `value`에 `schemaVersion: 1`이 있습니다.
 
 - `vpn-profiles`: UUID, 이름, 종류(`openvpn`·`wireguard` 등), 플러그인 설치 여부(`installed`·`missing`·`unknown`, WireGuard는 `builtin`), 자동 연결, 활성 상태(`activating`·`activated`·`deactivating`·`inactive`), VPN 단계(`need-auth` 등), 연결된 경우 기본 경로 소유 여부(`defaultRoute.ipv4/ipv6`)를 반환합니다. `secretAgent`는 알려진 암호 도우미(nm-applet, GNOME Shell, Plasma kded, nm-tray)가 같은 사용자로 실행 중인지 나타내는 추정값입니다.
 - `vpn-connect UUID` / `vpn-disconnect UUID`: VPN·WireGuard 프로필만 활성화·해제합니다. 활성화는 최대 90초, 해제는 15초 동안 실제 상태를 다시 읽어 확인합니다. 실패 사유는 NetworkManager의 상태 변경 신호에서 읽어 `secrets-required`, `no-secret-agent`, `login-failed`, `plugin-missing`, `service-missing`, `service-failed`, `timeout`, `permission-denied`, `ip-config-failed`, `no-network` 등 고정 코드로 바꿉니다. 시간 초과는 연결 실패가 아니며 NetworkManager가 계속 연결 중일 수 있습니다.
 - `vpn-import openvpn|wireguard 절대경로`: 셸을 거치지 않고 `nmcli connection import`를 고정 인자로 실행합니다. 1 MiB 이하의 일반 파일만 받으며 WireGuard는 `인터페이스이름.conf`(15자 이하)여야 합니다. 가져온 프로필은 자동 연결을 끄고, NetworkManager가 그 사이 연결을 시작했다면 해제한 뒤 `stoppedActivation`으로 알립니다.
 - 암호는 데몬을 거치지 않습니다. 인증이 필요하면 NetworkManager가 등록된 비밀 에이전트에 묻고, 데몬은 GetSecrets를 호출하지 않습니다. 프로필 이름은 사용자 데이터로 응답에만 담고 기록하지 않습니다.
-- 검증: [`vpn_tests.rs`](../companion-shell/standalone/rust/src/vpn_tests.rs)가 프로필 판별, 이름 정리, 플러그인 파일, 상태·실패 사유·D-Bus 오류 매핑, 가져오기 파일 이름과 nmcli 출력 해석을 확인합니다. 실제 NetworkManager·VPN 서버·비밀 에이전트와의 동작은 미검증입니다.
+- 검증: [`vpn_helpers_tests.rs`](../companion-shell/standalone/rust/src/vpn_helpers_tests.rs)가 프로필 판별, 이름 정리, 플러그인 파일, 상태·실패 사유·D-Bus 오류 매핑, 가져오기 파일 이름과 nmcli 출력 해석을 확인합니다. 실제 NetworkManager·VPN 서버·비밀 에이전트와의 동작은 미검증입니다.
 
 ### VPN 연결·해제
 
 독립 세션의 제어 센터 **연결과 소리** 영역에 NetworkManager에 저장된 VPN(`vpn` 형식, OpenVPN 등 플러그인 이름 표시)과 WireGuard 프로필 카드를 표시합니다. 데몬이 network 레코드에 `vpnControl`과 프로필 목록(UUID·이름·종류·상태)을 함께 보낼 때만, 그리고 프로필이 하나 이상 있을 때만 보입니다. NetworkManager가 없거나 목록을 2초 안에 읽지 못하면 카드를 숨기고 Wi-Fi 상태는 그대로 둡니다. 프로필 설정은 GetSettings로 이름·종류만 읽고 GetSecrets는 호출하지 않습니다.
 
-행을 누르면 그 행의 UUID 하나로 `vpn-connect`(꺼짐) 또는 `vpn-disconnect`(연결됨·연결 중 취소)를 보냅니다. Wi-Fi와 같은 network 작업 줄과 공유 장치 쓰기 lease를 쓰므로 다른 장치 작업이나 목록이 오래된(stale) 동안에는 누를 수 없고, 바쁘면 대기열에 넣지 않고 거절합니다. 누른 뒤 행 상태가 바뀌었으면 요청하지 않습니다. 연결은 40초, 해제는 15초 안에 데몬이 실제 활성 연결 상태를 확인해야 완료로 표시합니다. 인증 정보 부족, 로그인 실패, VPN 서버 응답 없음, 플러그인 시작 실패, 기본 네트워크 없음, 거부, 시간 초과를 구분해 한국어로 알립니다. 비밀번호 입력은 세션의 비밀 에이전트가 맡으며, 없으면 실패로 끝나고 배포판의 네트워크 설정 도구를 안내합니다. 시간 초과 시 진행 중인 연결을 취소하지 않으므로(인증 창이 떠 있을 수 있음) 목록의 행이 계속 연결 중이면 눌러서 취소할 수 있습니다. 자동 재시도는 없습니다. 프로필 가져오기·만들기·편집은 아직 없습니다.
+행을 누르면 [데몬의 `device-action` 경로](../companion-shell/standalone/rust/src/vpn.rs)에 그 행의 UUID 하나로 `vpn-connect`(꺼짐) 또는 `vpn-disconnect`(연결됨·연결 중 취소)를 보냅니다. Wi-Fi와 같은 network 작업 줄과 공유 장치 쓰기 lease를 쓰므로 다른 장치 작업이나 목록이 오래된(stale) 동안에는 누를 수 없고, 바쁘면 대기열에 넣지 않고 거절합니다. 누른 뒤 행 상태가 바뀌었으면 요청하지 않습니다. 연결은 40초, 해제는 15초 안에 데몬이 실제 활성 연결 상태를 확인해야 완료로 표시합니다. 인증 정보 부족, 로그인 실패, VPN 서버 응답 없음, 플러그인 시작 실패, 기본 네트워크 없음, 거부, 시간 초과를 구분해 한국어로 알립니다. 비밀번호 입력은 세션의 비밀 에이전트가 맡으며, 없으면 실패로 끝나고 배포판의 네트워크 설정 도구를 안내합니다. 시간 초과 시 진행 중인 연결을 취소하지 않으므로(인증 창이 떠 있을 수 있음) 목록의 행이 계속 연결 중이면 눌러서 취소할 수 있습니다. 자동 재시도는 없습니다. 제어 센터에서 프로필 가져오기·만들기·편집은 지원하지 않습니다. [장치 요청 검사](../companion-shell/standalone/rust/src/vpn_tests.rs)는 격리된 D-Bus에서 모의 NetworkManager로 연결·해제와 실패 처리를 확인합니다.
 
 ### 프린터·스캐너 상태 (데몬)
 
-데몬의 `--helper`가 배포판의 CUPS·SANE 명령줄 도구로 프린터와 스캐너를 읽습니다. CUPS에는 대기열용 안정 D-Bus API가 없어 `lpstat`·`lpq`·`cancel`·`lp`를 고정 인자, 셸 없이, `LC_ALL=C`와 시간 제한(5초, 스캐너 20초)으로 실행합니다. 셸 화면 연결은 후속이며 `BridgeRequestLogic.js`의 데몬 명령 허용 목록에 추가해야 합니다.
+데몬의 `--helper`가 배포판의 CUPS·SANE 명령줄 도구로 프린터와 스캐너를 읽습니다. CUPS에는 대기열용 안정 D-Bus API가 없어 `lpstat`·`lpq`·`cancel`·`lp`를 고정 인자, 셸 없이, `LC_ALL=C`와 시간 제한(5초, 스캐너 20초)으로 실행합니다. 아래 명령은 [기기와 대기열 관리용](../companion-shell/standalone/rust/src/printers.rs)입니다.
+
+제어 센터의 [프린터 카드](../companion-shell/PrinterCard.qml)는 [별도 하위 명령](../companion-shell/standalone/rust/src/printer_control.rs)을 사용합니다. `printers tools`와 `printers list`로 도구·기본 프린터·대기열과 내 작업을 확인합니다. 사용자가 작업 하나를 확인하면 `printers cancel ID TOKEN`으로 작업과 소유자를 다시 대조해 취소합니다. `printers manage`는 기기 추가를 배포판 관리 도구에 맡깁니다. 카드에서 시험 인쇄나 스캔은 지원하지 않습니다. [카드용 명령 검사](../companion-shell/standalone/rust/src/printer_control_tests.rs)는 대기열 해석과 작업 소유자·취소 토큰 확인을 다룹니다.
 
 - `printers`: CUPS 응답 여부를 먼저 확인한 뒤 대기열 이름·설명·위치, 상태(`idle`·`printing`·`stopped`), 작업 수락 여부, 기본 프린터, 상태 사유 코드(`paper-out`·`paper-low`·`paper-jam`·`toner-low`·`toner-empty`·`door-open`·`offline`·`connecting`·`paused`·`driver-missing`·`other`), 대기열별 미완료 작업 수와 **현재 사용자 본인의** 작업(번호·상태·크기·제목)을 돌려줍니다. 제목은 `lpq`가 있을 때만 알 수 있고 39바이트에서 잘릴 수 있으며(`titleCut`), 로그에 남기지 않습니다. 제조사·모델은 별도 조회 비용 때문에 CUPS 설명(`description`)으로 대신합니다.
 - `printer-cancel-job ID`: `lpstat`으로 작업 소유자가 로그인 계정인지 확인한 뒤에만 `cancel`을 실행하고, 작업이 대기열에서 사라졌는지 다시 확인합니다. 다른 사용자의 작업은 CUPS 관리자 그룹이어도 거절합니다.
@@ -489,7 +492,7 @@ Rust 데몬의 `--helper`에 계정·키 저장소 관측 동사를 추가했습
 - 이름과 암호: 기본 이름은 호스트 이름에서 만든 `Hotspot-<호스트>`(ASCII, 32바이트 이하)이고, 처음에는 데몬이 만든 12자 무작위 암호(`xxxx-xxxx-xxxx`, 혼동되는 0/o·1/l/i 제외)를 가린 채 채웁니다. **보기/숨김**으로 확인하고 바꿀 수 있으며, 이름은 UTF-8 1~32바이트, 암호는 인쇄 가능한 ASCII 8~63자만 보냅니다. 저장된 프로필이 있으면 암호 칸은 비어 있고(비워 두면 저장된 암호 유지), 사용자가 보기를 눌렀을 때만 `GetSecrets`로 읽습니다.
 - 암호 처리: 시작 요청의 암호는 helper 프로세스의 일회용 환경 변수로만 전달되고, 데몬은 읽자마자 지운 뒤 AddConnection/Update 한 번에만 실어 보냅니다. NetworkManager 프로필(psk-flags 0) 외에 셸 설정, 명령 인자, 응답, 로그에 남기지 않습니다.
 - 권한: 쓰기는 NetworkManager의 polkit 인증을 거칩니다. 거부되거나 인증 창을 닫으면 NetworkManager가 둘을 구분해 알려주지 않으므로 "권한이 확인되지 않아…"로 함께 알리고, 폼을 유지한 채 자동으로 다시 시도하지 않습니다.
-- 범위 밖: 접속 기기 수(NetworkManager가 제공하지 않음), WPA3(SAE) 전용 핫스팟, 802.1X, 공공망 로그인 안내는 후속 작업입니다. 검증은 `hotspot_tests.rs`의 private dbus-daemon 모의 NetworkManager와 QML·JS 테스트이며, 실제 드라이버의 AP 모드·동시 동작(STA+AP)과 polkit 창은 실기기에서 확인이 필요합니다.
+- 범위 밖: 접속 기기 수(NetworkManager가 제공하지 않음), WPA3(SAE) 전용 핫스팟, 802.1X, 장치별 공공망 로그인 안내는 후속 작업입니다. 검증은 `hotspot_tests.rs`의 private dbus-daemon 모의 NetworkManager와 QML·JS 테스트이며, 실제 드라이버의 AP 모드·동시 동작(STA+AP)과 polkit 창은 실기기에서 확인이 필요합니다.
 
 ### 네이티브 작업 관리자 배포
 
@@ -497,14 +500,16 @@ Rust 데몬의 `--helper`에 계정·키 저장소 관측 동사를 추가했습
 
 ### 시스템·펌웨어 업데이트 상태 조회 (읽기 전용)
 
-`marshmallow-daemon --helper system-updates`는 배포판 패키지(PackageKit)와 펌웨어(fwupd)의 업데이트 상태를 JSON 한 줄(`{"ok":true,"value":{"schemaVersion":1,...}}`)로 출력합니다([OS-03·36](MODERN-OS-FOUNDATION.ko.md)). 셸 번들 갱신([UPDATES.ko.md](UPDATES.ko.md))과는 별개이며, 아직 셸 화면은 없습니다.
+제어 센터의 [시스템 업데이트](UPDATES.ko.md#운영체제와-펌웨어-업데이트-상태)는 항목을 펼치거나 다시 확인할 때 `marshmallow-daemon --helper system-updates`로 [패키지·보안·펌웨어 업데이트 수와 펌웨어 재시작 대기](../companion-shell/standalone/rust/src/system_updates.rs)를 읽습니다. 설치와 적용은 배포판 도구에 맡깁니다. [셸 번들 갱신](UPDATES.ko.md)과는 별개입니다.
+
+`marshmallow-daemon --helper system-updates --details`는 [상세 조회](../companion-shell/standalone/rust/src/system_update_details.rs)용입니다. PackageKit·fwupd와 전원·재부팅 상태를 다음 JSON 한 줄로 출력합니다(`{"ok":true,"value":{"schemaVersion":1,...}}`, [OS-03·36](MODERN-OS-FOUNDATION.ko.md)).
 
 - `packages`: 백엔드 이름·PackageKit 버전, 마지막 캐시 갱신 후 경과 시간(`cacheAgeSeconds`, 기록이 없으면 null), `GetUpdates` 결과의 개수와 종류별 집계(security·bugfix·enhancement·important·critical·low·normal·blocked), 중요도순 최대 200개 행(이름·버전·아키텍처·종류·심각도), 오프라인 업데이트 준비·예약 상태(`offline`). 보류(blocked) 항목은 개수에서 뺍니다.
 - `firmware`: fwupd 버전, 서명 검증 없는 펌웨어 거부 여부(`onlyTrusted`), 새 릴리스가 있는 장치별 현재·새 버전, 긴급도, 원격 저장소 이름(`lvfs` 등), fwupd가 확인한 페이로드·메타데이터 서명(`trusted`), 차단 여부, AC 전원 필요·배터리 기준, 재부팅·종료 필요, 현재 전원으로 진행 가능한지(`power`: ok·connect-ac·battery-low), 재부팅을 기다리는 펌웨어(`pendingReboot`).
 - `power`: UPower의 AC·배터리 여부와 배터리 잔량. `reboot`: `/run/reboot-required`(Debian·Ubuntu), 예약된 오프라인 업데이트, 대기 중인 펌웨어 중 보고된 이유. `pending: false`는 "보고된 이유 없음"이며 재부팅이 필요 없다는 보증이 아닙니다.
 - 각 부분의 `state`는 `updates-available`, `up-to-date`, `unavailable`(서비스·인터페이스 없음), `permission-denied`, `timeout`, `failed`(서비스 오류 번호가 있으면 `serviceError`) 중 하나입니다. 한 서비스가 느리거나 없어도 다른 부분은 따로 답합니다. 전체는 약 25초 안에 끝나며 셸의 45초 제한보다 짧습니다.
 
-캐시 갱신(`RefreshCache`), 다운로드, 설치, 예약은 하지 않습니다. PackageKit에는 `cache-age` 최댓값, `background=true`, `interactive=false` 힌트를 주어 네트워크와 인증 창을 쓰지 않게 하지만, 캐시가 아예 없는 백엔드는 첫 조회에서 메타데이터를 받을 수 있습니다. 시간 초과 시 이 조회가 만든 트랜잭션만 취소합니다. 요청할 때마다 PackageKit·fwupd를 D-Bus 활성화하므로 셸이 주기적으로 부르지 말고 사용자가 열 때만 부릅니다. 저장소 이름, 장치 ID·시리얼, 머신 ID, 경로, 오류 문구는 출력하지 않습니다. 열거형 값(PackageKit `PkInfoEnum`·역할 번호, fwupd 장치·문제·릴리스 플래그)은 각 프로젝트의 공개 헤더 기준이며, 실제 PackageKit 백엔드(dnf·apt 등)와 fwupd 장치에서의 결과는 아직 확인하지 않았습니다. 해석 로직은 `system_updates_tests.rs` 단위 테스트로 검사합니다.
+캐시 갱신(`RefreshCache`), 다운로드, 설치, 예약은 하지 않습니다. PackageKit에는 `cache-age` 최댓값, `background=true`, `interactive=false` 힌트를 주어 네트워크와 인증 창을 쓰지 않게 하지만, 캐시가 아예 없는 백엔드는 첫 조회에서 메타데이터를 받을 수 있습니다. 시간 초과 시 이 조회가 만든 트랜잭션만 취소합니다. 요청할 때마다 PackageKit·fwupd를 D-Bus 활성화하므로 셸이 주기적으로 부르지 말고 사용자가 열 때만 부릅니다. fwupd의 원격 저장소 식별자는 표시하지만 패키지 저장소 이름, 장치 ID·시리얼, 머신 ID, 경로, 오류 문구는 출력하지 않습니다. 열거형 값(PackageKit `PkInfoEnum`·역할 번호, fwupd 장치·문제·릴리스 플래그)은 각 프로젝트의 공개 헤더 기준이며, 실제 PackageKit 백엔드(dnf·apt 등)와 fwupd 장치에서의 결과는 아직 확인하지 않았습니다. 해석 로직은 `system_update_details_tests.rs` 단위 테스트로 검사합니다.
 
 ## 반복 시작 실패 보호 및 진단 전용 안전 모드 (OS-08 1단계)
 
@@ -567,8 +572,6 @@ SNAPSHOT_ID와 PREVIEW_TOKEN은 실제 create/list 및 preview JSON 결과로 �
 
 CLI와 동일한 Store를 사용하므로 파일·스키마·권한·잠금·백업 상한 및 사전 원본 보존 규칙은 동일합니다. 현재 스냅샷 생성/복원은 모든 셸을 닫아야 합니다. 진단 또는 스냅샷 작업 진행 중에는 셸 재시작과 중복 작업을 금지합니다. 파일 작업은 단일 worker에서 실행하며 완료 전 창 닫기를 제한합니다. 외부 종료 시에도 worker 종료를 기다립니다. 커널 I/O 자체의 완료 기한은 보장하지 않습니다. 완료/실패 안내 후 명시적으로 목록을 다시 불러오세요. 개인 설정값이나 미리보기 토큰은 QML에 전달하지 않습니다. 현재 설정이나 스냅샷이 손상된 경우 기존 .last-good 복구 경로를 이용하세요. 일반 셸 재실행은 별도로 확인해야 합니다.
 
-
-
 ## 개인 파일 예약 백업과 다른 위치 복원 (60번)
 
 선택한 개인 폴더를 외장 디스크 등 대상 폴더에 시각별 스냅샷으로 보관하는 CLI입니다. Python 표준 라이브러리만 사용하며 rsync 등 외부 도구, 권한 상승, 네트워크 전송은 없습니다. sudo 없이 일반 로그인 사용자로 실행하세요.
@@ -603,11 +606,9 @@ python3 -B $F remove-timer
 
 근거: [NetworkManager nmcli](https://networkmanager.pages.freedesktop.org/NetworkManager/NetworkManager/nmcli.html).
 
-
 ### 창 목록의 앱·최소화 상태 필터
 
 독립 세션 창 목록에서 **창 찾기**를 열면 제목 검색 외에 앱과 최소화 상태로 좁힐 수 있습니다. 앱 목록의 개수는 전체 창 기준이며, 표시 이름이 아니라 공급자가 전달한 정확한 앱 ID로 구분합니다. 이름을 알 수 없는 창은 '모든 앱'에서 확인합니다. 선택한 앱의 창이 모두 닫혀도 0개 선택을 유지하여 다른 앱의 창을 조용히 표시하지 않습니다. 최소화 여부가 실제 불리언으로 보고된 경우에만 상태 필터를 제공하며, '최소화 안 됨'과 '상태 미확인'은 서로 다릅니다. 상태 정보가 사라진 동안에도 선택한 조건을 임의로 바꾸지 않습니다. 제목·화면·작업 공간 조건과 함께 적용하며, 필터 변경 자체는 창 전환·최소화·닫기 요청을 보내지 않습니다. 창 찾기 닫기/Esc는 검색어·앱·상태 조건만 지우고 별도로 선택한 화면·작업 공간 조건은 유지합니다. 검색창에서 한글 조합 중 Enter·방향키는 창 활성화/초점 이동으로 가로채지 않습니다. 좁은 화면과 큰 글자에서는 선택 컨트롤을 세로로 배치합니다. 실제 컴포지터/물리 입력 검증은 별도입니다.
-
 
 ### 페어링된 블루투스 기기 관리
 
@@ -625,7 +626,7 @@ python3 -B $F remove-timer
 
 - `app-permissions`: 세션 버스의 xdg-desktop-portal 권한 저장소(`org.freedesktop.impl.portal.PermissionStore`)에서 허용 목록의 표만 `List`·`Lookup`으로 읽어 앱 ID별로 정리합니다. 표는 `devices`(camera·microphone·speakers), `notifications`, `location`, `background`, `screenshot`, `wallpaper`, `screencast`·`remote-desktop`(공유 복원 토큰)입니다. 저장소가 없음(`unavailable`)·설치되었지만 실행 중이 아님(`inactive`, 조회만을 위해 시작하지 않음)·확인 불가(`unknown`)를 구분하고, 표마다 DB 파일 없음(`missing`)·비어 있음(`empty`)·읽기 실패(`unreadable`)·일부만 읽음(`partial`)을 표시합니다. 값은 yes/no/ask와 위치 정확도처럼 뜻이 알려진 경우만 허용·거부·묻기로 해석하고 나머지는 `unknown`입니다. 앱 ID가 빈 항목(포털이 이름을 알 수 없는 호스트 앱)은 `unidentified`로 따로 두고 철회 대상으로 제시하지 않으며, 형식이 맞지 않는 앱 ID는 개수만 셉니다. 화면 공유 복원 토큰은 출력하지 않고 해시 참조(`token-` + 16자)만 보여 줍니다.
 - `app-permission-revoke TABLE ID APP_ID --confirm`: `--confirm`이 있을 때만, 허용 목록의 표와 그 표의 알려진 ID(복원 표는 위 해시 참조)와 역도메인 형식 앱 ID에 대해서만 실행합니다. 저장소 버전 2 이상(`DeletePermission`)이 필요하며, 직전 재조회에서 그 앱 항목이 있어야 하고 같은 저장소 소유자에게만 요청합니다. 해당 앱 항목 하나만 지우고 다시 읽어 사라진 것을 확인해야 완료로 응답합니다. 다른 앱 항목·표 전체·포털 설정은 바꾸지 않습니다. 이미 응답을 캐시한 포털은 다음 요청부터 반영할 수 있습니다.
-- `device-usage`: 읽기 전용입니다. `/proc/*/fd`에서 `/dev/video*`를 열고 있는 같은 사용자 프로세스만 PID·이름·systemd 단위 이름의 앱 ID와 함께 보고합니다. PipeWire·WirePlumber가 연 경우는 중계(`relay`)로 표시하여 실제 앱을 식별하지 않습니다. 다른 사용자 프로세스·읽을 수 없는 프로세스·`hidepid`로 가려진 /proc가 있으면 `idle`로 단정하지 않고 `unverified`로 응답하며, 내 프로세스만 확인된 경우 `ownIdle`로 구분합니다. 마이크와 화면 공유는 PipeWire 연결이 필요하여 데몬은 `unverified`(`pipewire-required`)로 응답하고, 오디오 입력 관찰은 기존 셸 경로를 사용합니다. 단위 이름의 앱 ID는 같은 사용자가 바꿀 수 있는 표시용 정보입니다.
+- `device-usage`: 읽기 전용입니다. `/proc/*/fd`에서 `/dev/video*`를 열고 있는 같은 사용자 프로세스만 PID·이름·systemd 단위 이름의 앱 ID와 함께 보고합니다. PipeWire·WirePlumber가 연 경우는 중계(`relay`)로 표시하여 실제 앱을 식별하지 않습니다. 다른 사용자 프로세스·읽을 수 없는 프로세스·`hidepid`로 가려진 /proc가 있으면 `idle`로 단정하지 않고 `unverified`로 응답하며, 내 프로세스만 확인된 경우 `ownIdle`로 구분합니다. 마이크와 화면 공유는 PipeWire 연결이 필요하여 이 명령은 `unverified`(`pipewire-required`)로 응답합니다. [셸의 사용 중 표시](../companion-shell/PrivacyIndicator.qml)는 오디오 입력과 별도 [PipeWire 관측](../companion-shell/standalone/rust/src/media_privacy.rs)을 사용합니다. 단위 이름의 앱 ID는 같은 사용자가 바꿀 수 있는 표시용 정보입니다.
 
 실제 포털 권한 저장소와 카메라 장치에서의 검증은 별도입니다.
 
@@ -638,7 +639,6 @@ python3 -B $F remove-timer
 ### 멀티 모니터 화면 식별
 
 독립 세션의 제어 센터 → 기기 정보 → 연결된 화면에서 유효한 논리 화면이 2개 이상이면 **화면 식별**을 제공합니다. 논리 위치(x, y)와 이름으로 정렬한 번호를 배치도/상세 목록과 각 물리 출력의 임시 라벨에 동일하게 표시합니다. 사용자가 누를 때만 표시하며 5초 후 또는 식별 끝내기, 설정 닫기, 화면 설정 적용 시작, 화면 연결/위치/논리 크기 변경, 관측된 네이티브 잠금 상태 진입에서 해제합니다. 공급자의 단순 나열 순서가 바뀌어도 번호는 유지됩니다. 다른 화면에서 시작한 식별은 이전 화면의 닫기 요청으로 취소하지 않습니다. 라벨은 입력 영역이 없는 오버레이이며 키보드 포커스와 작업 영역을 점유하지 않습니다. 실제 배율·회전·해상도·출력 설정은 변경하지 않고, 기존 단일 관리 출력의 변경 및 15초 복구 정책을 유지합니다. Plasma 경로는 변경하지 않습니다. 실제 컴포지터의 레이어 배치 및 잠금/입력 동작 검증은 별도입니다.
-
 
 ### 작업 공간 배치 이름
 
@@ -658,9 +658,9 @@ Hyprland/Niri에서 작업 공간 배치를 기억한 뒤 **배치 이름 바꾸
 
 실제 가속도계가 달린 태블릿·2-in-1에서의 동작은 아직 확인하지 않았습니다. 단위 테스트는 방향 변환, 내장 패널 판정, 외부 모니터·비관리 세션·출력 잠금 경합, 확인 실패 시 되돌리기를 검사합니다.
 
-### 날짜·시간·언어·지역 helper
+## 날짜·시간·언어·지역 helper
 
-Rust 데몬의 `--helper`에 날짜·시간과 시스템 언어·지역 형식을 따로 조회하고 바꾸는 동사를 추가했습니다([locale_time.rs](../companion-shell/standalone/rust/src/locale_time.rs)). 응답은 다른 helper와 같은 `{"ok":true,"value":{...}}` / `{"ok":false,"error":코드,"message":...}` 봉투입니다. **셸 연결은 남음**: 제어 센터는 아직 기존 bridge.py `time-settings` 경로(시간대·자동 동기화, 비대화형 `--no-ask-password`)를 쓰며 그 경로와 응답 형식은 바꾸지 않았습니다. 두 경로는 같은 `$XDG_RUNTIME_DIR/marshmallow-time-settings.lock`을 써서 시간 변경이 겹치지 않습니다.
+Rust 데몬의 `--helper`에 날짜·시간과 시스템 언어·지역 형식을 따로 조회하고 바꾸는 동사를 추가했습니다([locale_time.rs](../companion-shell/standalone/rust/src/locale_time.rs)). 응답은 다른 helper와 같은 `{"ok":true,"value":{...}}` / `{"ok":false,"error":코드,"message":...}` 봉투입니다. 제어 센터의 [날짜와 시간 카드](../companion-shell/SystemTimeCard.qml)는 [데몬의 `time-settings`](../companion-shell/standalone/rust/src/shell_helpers.rs)로 시간대·자동 동기화를 바꾸며 polkit 대화형 인증을 요청합니다. 세션 언어·시간 형식은 보기 전용이고 아래 언어·지역 변경 명령은 아직 셸에 연결하지 않았습니다. 시간 변경 요청이 겹치지 않도록 기존 `bridge.py` 경로와 같은 `$XDG_RUNTIME_DIR/marshmallow-time-settings.lock`을 씁니다.
 
 | 동사 | 하는 일 | 값 |
 | --- | --- | --- |
@@ -679,7 +679,7 @@ Rust 데몬의 `--helper`에 날짜·시간과 시스템 언어·지역 형식�
 
 검증 범위: 파싱·비교·인자 검사는 단위 테스트로, timedate1·locale1 쓰기는 private dbus-daemon의 모의 서비스(`private_bus_` 테스트, `--ignored`)로 확인합니다. 실제 systemd-timedated/localed와 polkit 에이전트의 인증 대화, 배포판별 `locale -a` 표기, 재로그인 후 실제 세션 환경은 실기기에서 확인해야 합니다.
 
-### 전원·온도 센서 읽기
+## 전원·온도 센서 읽기
 
 같은 작업을 설정만 바꿔 비교할 수 있도록 Rust 데몬에 읽기 전용 helper 두 개를 두었다(`power_thermal.rs`). 전원 프로필·센서·한도는 바꾸지 않으며 프로필 변경은 셸의 `PowerPolicy.js` 몫으로 남는다. 프레임 시간은 컴포지터 몫이라 여기서 재지 않는다.
 
@@ -688,9 +688,9 @@ Rust 데몬의 `--helper`에 날짜·시간과 시스템 언어·지역 형식�
 - `marshmallow-daemon --helper power-sample [--seconds N]`: 기본 5초, N은 1~60(그 밖은 `power-sample-seconds` 거절). 시작 시점과 그 뒤 1초마다 sysfs를 읽어(N+1개 표본, `samples`) 방전 중인 배터리 전력 합의 평균(`batteryDischarge`, 방전 표본 수 `dischargingSamples`; 배터리는 있으나 방전하지 않으면 `unknown`/`not-discharging`), RAPL 영역별 평균 전력(연속 표본 차분, 카운터가 한 번 돌아간 경우 `max_energy_range_uj`로 보정), 모든 온도 센서의 최고값과 그 출처(`maxTemperature`), 실제 경과 시간(`elapsedSeconds`)을 돌려준다. 측정 중 절전으로 부팅 시계와 단조 시계가 1초 넘게 벌어지면 결과를 버리고 `power-sample-interrupted`로 거절한다. 표본은 UPower가 아니라 sysfs만 읽는다(UPower 값은 갱신 주기가 길다).
 - 검증: `power_thermal_tests.rs`가 임시 폴더의 가짜 sysfs 트리로 경로·단위 변환·상태 분류, 주변기기 배터리 제외, 자연 순서 정렬, RAPL 한 번 돌아감, 방전·충전이 섞인 표본 평균, 절전 감지, 인자 범위를 검사한다. sysfs 루트는 테스트에서만 바꾸며 명령 인자로는 열려 있지 않다. 실제 노트북의 UPower·배터리 드라이버·hwmon·RAPL 값과 권한, 셸 연결(측정 화면)은 남아 있다.
 
-### 선택 폴더 파일 검색과 결과 재확인
+## 선택 폴더 파일 검색과 결과 재확인
 
-데몬의 `--helper folders` 에 선택한 폴더만 검색하는 `search-in` 과 표시한 결과를 다시 확인하는 `recheck` 를 추가했습니다. 셸 검색 화면 연결은 남아 있습니다.
+데몬의 `--helper folders`에 선택한 폴더만 검색하는 `search-in`과 표시한 결과를 다시 확인하는 `recheck`를 추가했습니다. 셸 검색 화면 연결은 남아 있습니다.
 
 - `folders search-in 검색어 --in 폴더 [--in 폴더 ...]`: 1~20개 폴더만 검색합니다. 각 폴더는 링크를 해석한 실제 경로가 홈 폴더 안이고 읽을 수 있어야 하며, 아니면 `search-scope` 오류와 해당 폴더(`value.folder`)로 거절합니다. 같은 실제 폴더는 한 번만 검색하고 `scopes[].requested`에 요청한 경로를 함께 적습니다. 검색 안에서는 기존처럼 링크를 따라가지 않고 숨김 항목과 다른 파일 시스템으로 들어가지 않습니다.
 - 검색 결과(`search`, `search-all`, `search-all-open`, `search-in`)에는 기존 필드에 더해 `scopes`(폴더별 `searched`/`partial`/`notSearched`/`failed`), `skippedFolders`(`permission`, `unreadable`, `hidden`, `depth`, `otherFileSystem`, `notScanned` 개수), `truncated`와 `truncatedBy`(`results` 40개 초과, `entries` 4096개 확인 한도, `time` 3초 한도)가 있습니다. 각 행에는 `check`와 파일의 `size`, `modified`(초)가 붙습니다.
