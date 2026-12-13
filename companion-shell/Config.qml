@@ -113,6 +113,7 @@ Scope {
     property int breakMinutes: 5
     property bool timerCompletionSound: false
     property bool autoPowerMode: false
+    property bool rotationLock: false
     property int autoLockMinutes: 0
     property bool islandEnabled: true
     property bool islandShowMedia: true

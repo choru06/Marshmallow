@@ -675,6 +675,8 @@ Item {
     // Standalone night light; hidden under Plasma and KWin, which have their own.
     readonly property var nightLight: stateModel.standaloneMode === true && stateModel.nightLight
         && stateModel.nightLight.hidden !== true ? stateModel.nightLight : null
+    readonly property var autoRotate: stateModel.standaloneMode === true && stateModel.autoRotate
+        && stateModel.autoRotate.hidden !== true ? stateModel.autoRotate : null
     function toggleNightLight() {
         if (!nightLight) return;
         if (nightLight.toggle() === "settings") stateModel.openPage("nightlight");
@@ -3459,6 +3461,21 @@ Item {
                         label: "야간 모드 설정"
                         onClicked: controls.stateModel.openPage("nightlight")
                     }
+                }
+            }
+            // Shown only on a device whose accelerometer the daemon found.
+            TileRow {
+                objectName: "rotationRow"
+                visible: controls.autoRotate !== null
+                paired: false
+                split: false
+                ToggleTile {
+                    objectName: "autoRotateToggle"
+                    text: "자동 회전"
+                    symbol: "display"
+                    on: !!controls.autoRotate && controls.autoRotate.on === true
+                    status: controls.autoRotate ? controls.autoRotate.statusText : ""
+                    onClicked: if (controls.autoRotate) controls.autoRotate.toggle()
                 }
             }
 

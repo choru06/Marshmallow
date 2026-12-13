@@ -430,6 +430,8 @@ function normalize(data, design) {
         // Local auditory preference, never imported or exported by look profiles.
         timerCompletionSound: flag(data.timerCompletionSound, false),
         autoPowerMode: flag(data.autoPowerMode, false),
+        // Rotation lock for this device's screen; never part of a profile.
+        rotationLock: flag(data.rotationLock, false),
         // A security policy is private, not part of exported appearance presets.
         autoLockMinutes: choice(data.autoLockMinutes, [0, 5, 10, 15, 30], 0),
         islandEnabled: flag(data.islandEnabled, true),

@@ -360,6 +360,8 @@ DockState {
     property var autoLockState: null
     // standalone/NightLightState.qml, shared by every output; null under Plasma.
     property var nightLight: null
+    // standalone/AutoRotateState.qml, shared by every output; null under Plasma.
+    property var autoRotate: null
     readonly property bool screenIdleReady: screenIdleAdapter.status === Loader.Ready && top.visible
     property var appLab: null
     property var weather: null
