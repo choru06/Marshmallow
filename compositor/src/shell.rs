@@ -3603,7 +3603,12 @@ impl State {
         self.can_toggle_desktop() && !self.seat.keyboard_shortcuts_inhibited()
             && self.overview.is_none()
             && !matches!(self.focus.as_ref(), Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)))
-            && self.stack.can_toggle_isolation(self.focused_window().as_ref())
+            && {
+                // With several outputs only the focused window's output counts.
+                let scope = self.focus_isolation_scope();
+                self.stack.can_toggle_isolation_in(self.focused_window().as_ref(),
+                    |window| multi_output::IsolationScope::admits(scope.as_ref(), window))
+            }
     }
 
     pub(crate) fn toggle_focus_isolation(&mut self) {
@@ -3615,7 +3620,12 @@ impl State {
         self.cancel_viewport_slide();
         self.clear_snap_assist();
         self.clear_drag_snap();
-        match self.stack.toggle_isolation(keep.as_ref()) {
+        // Windows on other outputs are neither hidden nor restored, so each
+        // output keeps its own batch.
+        let scope = self.focus_isolation_scope();
+        let change = self.stack.toggle_isolation_in(keep.as_ref(),
+            |window| multi_output::IsolationScope::admits(scope.as_ref(), window));
+        match change {
             DesktopChange::Hidden(windows) => {
                 for window in windows {
                     self.hide_workspace_window(&window);
@@ -3623,7 +3633,9 @@ impl State {
                 self.needs_redraw = true;
             }
             DesktopChange::Restored(windows) => {
-                let usable = self.usable_area();
+                // A window that lost its position opens on the scope's output.
+                let usable = scope.as_ref()
+                    .map_or_else(|| self.usable_area(), |scope| self.output_usable_area(&scope.output));
                 for window in windows {
                     let location = with_extra(&window, |extra| extra.minimized_at.take())
                         .unwrap_or_else(|| place_new_window(usable, window.geometry().size, &[]));

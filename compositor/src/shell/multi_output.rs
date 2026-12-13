@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Multi-output ergonomics: window rescue, output focus and window moves.
+use std::collections::HashSet;
+
 use smithay::{
     desktop::layer_map_for_output,
     output::Output,
@@ -47,7 +49,41 @@ pub(super) fn overlap_area(a: Rectangle<i32, Logical>, b: Rectangle<i32, Logical
     a.intersection(b).map_or(0, |rect| i64::from(rect.size.w.max(0)) * i64::from(rect.size.h.max(0)))
 }
 
+/// The windows focus isolation acts on with several outputs: those of the
+/// active workspace, visible or hidden, that belong to one output.
+pub(super) struct IsolationScope {
+    pub(super) output: Output,
+    windows: HashSet<Window>,
+}
+
+impl IsolationScope {
+    /// Whether `window` is inside the scope. Without a scope (a single
+    /// output) every window is.
+    pub(super) fn admits(scope: Option<&Self>, window: &Window) -> bool {
+        scope.map_or(true, |scope| scope.windows.contains(window))
+    }
+}
+
 impl State {
+    /// Focus isolation acts on the output of the focused window, else on the
+    /// output the user is working on. `None` while the layout has a single
+    /// output: isolation then covers the whole workspace, as it always did.
+    pub(super) fn focus_isolation_scope(&self) -> Option<IsolationScope> {
+        if self.space.outputs().filter(|output| self.is_mapped_output(output)).count() < 2 {
+            return None;
+        }
+        let output = self.focused_window()
+            .map_or_else(|| self.focused_output(), |window| self.window_output(&window));
+        let workspace = self.stack.active_workspace();
+        // Hidden windows belong to the output they were hidden on, so a batch
+        // moved by an output evacuation follows its windows.
+        let windows = self.stack.all_with_workspace()
+            .filter(|(window, id)| *id == workspace && self.window_output(window) == output)
+            .map(|(window, _)| window.clone())
+            .collect();
+        Some(IsolationScope { output, windows })
+    }
+
     /// Global geometry of one output, empty when it is not mapped.
     pub(crate) fn output_rect(&self, output: &Output) -> Rectangle<i32, Logical> {
         self.space.output_geometry(output).unwrap_or_default()
