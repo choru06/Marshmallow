@@ -3093,6 +3093,11 @@ Item {
                         Accessible.role: Accessible.StaticText
                         Accessible.name: text
                     }
+                    // Share this connection over Wi-Fi; shown only with the standalone daemon.
+                    HotspotCard {
+                        theme: controls.theme
+                        active: radioDrawer.expanded && radioDrawer.isWifi && radioDrawer.radioOn
+                    }
                     DrawerRow {
                         objectName: "radioDrawerSettings"
                         visible: radioDrawer.moduleReady
