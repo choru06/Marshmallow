@@ -15,6 +15,10 @@ const MAX_TEXT: usize = 32768;
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(2);
 /// Waiting without a pidfd or a boot-time timer.
 const FALLBACK_POLL: libc::c_int = 500;
+/// Names the pipe an event process waits on before it writes. The watching
+/// process closes the other end once its ready record is out: the shell drops
+/// any copy that reaches it earlier as not yet recording.
+const GATE: &str = "MARSHMALLOW_CLIPBOARD_GATE";
 
 fn check(result: libc::c_int) -> io::Result<libc::c_int> {
     if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
@@ -83,9 +87,28 @@ pub fn run_event(emit: fn(&Value) -> io::Result<()>) -> io::Result<u8> {
     // A private handle: std's stdin buffers ahead of poll.
     let input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     if let Some(text) = copied_text(env::var_os("CLIPBOARD_STATE"), input, TRANSFER_TIMEOUT)? {
+        await_gate(env::var_os(GATE), TRANSFER_TIMEOUT);
         emit(&json!({ "text": text }))?;
     }
     Ok(0)
+}
+
+/// Wait until the pipe named by `gate` is at end-of-file. Without a usable
+/// descriptor, or after `limit`, the record is written anyway.
+fn await_gate(gate: Option<OsString>, limit: Duration) {
+    let Some(fd) = gate.and_then(|fd| fd.to_str()?.parse::<RawFd>().ok()).filter(|fd| *fd > 2) else { return };
+    let deadline = boottime() + limit;
+    loop {
+        let remaining = deadline.saturating_sub(boottime());
+        if remaining.is_zero() {
+            return;
+        }
+        // As in read_transfer: recheck the boot-time deadline regularly.
+        let millis = remaining.min(Duration::from_millis(249)).as_millis() as libc::c_int + 1;
+        if !matches!(poll([fd], millis), Ok([false])) {
+            return;
+        }
+    }
 }
 
 // ---- the watcher ---------------------------------------------------------------
@@ -134,16 +157,29 @@ fn pidfd(pid: u32) -> io::Result<OwnedFd> {
     }
 }
 
+/// A pipe whose read end is at end-of-file once the write end is closed.
+fn gate_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut ends = [0; 2];
+    // SAFETY: a valid array for two descriptors, which are owned here.
+    unsafe {
+        check(libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC))?;
+        Ok((OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])))
+    }
+}
+
 /// `wl-paste` leading its own session, so each event process it started can be
 /// stopped with it, including one still waiting for its input.
 struct Watcher(Child);
 
 impl Watcher {
-    fn spawn(mut command: Command) -> io::Result<Self> {
-        command.stdin(Stdio::null()).stderr(Stdio::null());
+    /// `gate` is the read end that the event processes inherit under GATE.
+    fn spawn(mut command: Command, gate: &OwnedFd) -> io::Result<Self> {
+        let gate = gate.as_raw_fd();
+        command.stdin(Stdio::null()).stderr(Stdio::null()).env(GATE, gate.to_string());
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {
-            command.pre_exec(|| {
+            command.pre_exec(move || {
+                check(libc::fcntl(gate, libc::F_SETFD, 0))?;
                 check(libc::setsid())?;
                 // If this process is killed outright, recording must end too.
                 check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong))?;
@@ -187,8 +223,13 @@ impl Drop for Watcher {
 /// Record until a stop signal, the limit or the watcher's own exit.
 fn watch(command: Command, limit: Option<Duration>, stop: &OwnedFd, mut emit: impl FnMut(&Value) -> io::Result<()>) -> io::Result<u8> {
     let deadline = limit.map(|limit| boottime() + limit);
-    let watcher = Watcher::spawn(command)?;
+    let (gate, open) = gate_pipe()?;
+    let watcher = Watcher::spawn(command, &gate)?;
+    drop(gate);
+    // The watcher may already be handing a copy to an event process. That one
+    // waits until `open` closes, so ready reaches the shell first.
     emit(&json!({"ready": true}))?;
+    drop(open);
     let child = pidfd(watcher.0.id()).ok();
     let timer = deadline.and_then(|deadline| alarm(deadline).ok());
     let raw = |fd: &Option<OwnedFd>| fd.as_ref().map_or(-1, AsRawFd::as_raw_fd);
@@ -324,6 +365,29 @@ mod tests {
         let (code, records) = record("sleep 30 & wait", Some(Duration::from_millis(150)));
         assert_eq!((code, records), (0, vec![json!({"ready": true}), json!({"expired": true})]));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn ready_is_emitted_before_the_gate_opens() {
+        let root = env::temp_dir().join(format!("mm-clipboard-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mark = root.join("mark");
+        // The watcher stands in for an event process: it reads the gate to its
+        // end, then leaves a mark. Emitting is slow here, so a gate that opened
+        // before ready was written would let the mark appear first.
+        let script = format!("cat \"/proc/self/fd/${GATE}\" && : > '{}'; sleep .2", mark.display());
+        let (stop, _quiet) = UnixStream::pair().unwrap();
+        let stop = OwnedFd::from(stop);
+        let mut records = Vec::new();
+        let code = watch(shell(&script), None, &stop, |value| {
+            thread::sleep(Duration::from_millis(300));
+            records.push((value.clone(), mark.exists()));
+            Ok(())
+        }).unwrap();
+        assert_eq!((code, records), (0, vec![(json!({"ready": true}), false)]));
+        assert!(mark.exists(), "the gate never opened");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

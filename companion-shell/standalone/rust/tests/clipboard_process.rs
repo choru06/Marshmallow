@@ -151,3 +151,71 @@ fn a_stalled_copy_is_dropped_within_its_limit() {
     assert_eq!((out.as_str(), err.as_str()), ("", ""));
     drop(input);
 }
+
+// ---- the gate that keeps a copy behind the ready record --------------------------
+
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+
+fn pipe() -> (OwnedFd, OwnedFd) {
+    let mut ends = [0; 2];
+    // SAFETY: a valid array for two descriptors, which are owned here.
+    unsafe {
+        assert_eq!(libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC), 0);
+        (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1]))
+    }
+}
+
+/// `--clipboard-event` with one complete copy on its input and `gate` as the
+/// value of MARSHMALLOW_CLIPBOARD_GATE; `inherit` stays open in the child.
+fn event(gate: &str, inherit: Option<RawFd>) -> Child {
+    let mut command = Command::new(DAEMON);
+    command.arg("--clipboard-event").env("CLIPBOARD_STATE", "data").env("MARSHMALLOW_CLIPBOARD_GATE", gate)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(fd) = inherit {
+        // SAFETY: fcntl is async-signal-safe.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+            });
+        }
+    }
+    let mut child = command.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"gated copy").unwrap();
+    child
+}
+
+const GATED: &str = "{\"text\":\"gated copy\"}\n";
+
+#[test]
+fn a_copy_stays_behind_a_closed_gate() {
+    let (gate, open) = pipe();
+    let mut child = event(&gate.as_raw_fd().to_string(), Some(gate.as_raw_fd()));
+    drop(gate);
+    // Its input is complete: only the gate holds the record back.
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(child.try_wait().unwrap(), None, "the copy did not wait for the gate");
+    drop(open);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!((output.status.code(), &*String::from_utf8_lossy(&output.stdout)), (Some(0), GATED));
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+}
+
+#[test]
+fn a_gate_that_never_opens_holds_a_copy_only_for_the_limit() {
+    let (gate, _open) = pipe();
+    let begun = Instant::now();
+    let child = event(&gate.as_raw_fd().to_string(), Some(gate.as_raw_fd()));
+    let output = child.wait_with_output().unwrap();
+    assert!(begun.elapsed() >= Duration::from_millis(1500), "the copy did not wait");
+    assert!(begun.elapsed() < Duration::from_secs(20));
+    assert_eq!((output.status.code(), &*String::from_utf8_lossy(&output.stdout)), (Some(0), GATED));
+}
+
+#[test]
+fn an_unusable_gate_does_not_lose_a_copy() {
+    // Not a number, standard streams, and a descriptor that is not open.
+    for gate in ["", "gate", "-1", "1", "2", "1000000"] {
+        let output = event(gate, None).wait_with_output().unwrap();
+        assert_eq!((output.status.code(), &*String::from_utf8_lossy(&output.stdout)), (Some(0), GATED), "{gate:?}");
+    }
+}
