@@ -79,6 +79,10 @@ use wayland_protocols::xdg::activation::v1::client::{
     xdg_activation_token_v1::{self, XdgActivationTokenV1},
     xdg_activation_v1::XdgActivationV1,
 };
+use wayland_protocols::xdg::dialog::v1::client::{
+    xdg_dialog_v1::XdgDialogV1,
+    xdg_wm_dialog_v1::XdgWmDialogV1,
+};
 use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
     zxdg_toplevel_decoration_v1::{self, ZxdgToplevelDecorationV1},
@@ -393,6 +397,7 @@ pub(crate) struct TestClientState {
     pub shm: Option<WlShm>,
     pub wm_base: Option<XdgWmBase>,
     pub decoration_manager: Option<ZxdgDecorationManagerV1>,
+    pub dialog_manager: Option<XdgWmDialogV1>,
     pub decoration_configures: Vec<(ZxdgToplevelDecorationV1, WEnum<zxdg_toplevel_decoration_v1::Mode>)>,
     pub seat: Option<WlSeat>,
     pub pointer: Option<WlPointer>,
@@ -461,6 +466,7 @@ impl Dispatch<WlRegistry, ()> for TestClientState {
                 "zwp_pointer_constraints_v1" => state.pointer_constraints = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
                 "zxdg_decoration_manager_v1" => state.decoration_manager = Some(registry.bind(name, 1, qh, ())),
+                "xdg_wm_dialog_v1" => state.dialog_manager = Some(registry.bind(name, 1, qh, ())),
                 "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
                 "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
                 "wp_fractional_scale_manager_v1" => state.scale_manager = Some(registry.bind(name, 1, qh, ())),
@@ -709,6 +715,8 @@ impl Dispatch<XdgToplevel, ()> for TestClientState {
     }
 }
 delegate_noop!(TestClientState: ignore XdgActivationV1);
+delegate_noop!(TestClientState: ignore XdgWmDialogV1);
+delegate_noop!(TestClientState: ignore XdgDialogV1);
 delegate_noop!(TestClientState: ignore ZwlrLayerShellV1);
 delegate_noop!(TestClientState: ignore WlOutput);
 delegate_noop!(TestClientState: ignore WpFractionalScaleManagerV1);

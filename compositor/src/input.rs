@@ -1397,8 +1397,9 @@ impl State {
             && !self.tablet_contact_active()
         {
             if let Some(window) = hovered_window {
+                // Hovering a parent blocked by its focused modal dialog is a no-op.
                 if self.stack.workspace_of(&window) == Some(self.stack.active_workspace())
-                    && self.focused_window().as_ref() != Some(&window)
+                    && self.focused_window() != Some(self.modal_target(&window))
                 {
                     self.activate_window(&window);
                 }

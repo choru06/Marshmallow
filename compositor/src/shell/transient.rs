@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! xdg-shell parent lifecycle. Parent changes are immediate protocol state;
-//! they do not imply a workspace move, minimize action, or modal input grab.
+//! they do not imply a workspace move or minimize action. Only a child that
+//! xdg-dialog-v1 marks modal redirects its parent's activation to itself.
 
 use smithay::{
     desktop::Window,
@@ -23,7 +24,39 @@ fn set_protocol_parent(toplevel: &ToplevelSurface, parent: Option<WlSurface>) {
     });
 }
 
+/// The client's xdg-dialog-v1 modal hint, as Smithay stores it. The hint
+/// only matters for a toplevel with a parent (see `Stack::modal_target`).
+pub(super) fn window_is_modal(window: &Window) -> bool {
+    window.toplevel().is_some_and(|toplevel| {
+        with_states(toplevel.wl_surface(), |states| {
+            states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .and_then(|data| data.lock().ok().map(|attributes| attributes.modal))
+                .unwrap_or(false)
+        })
+    })
+}
+
 impl State {
+    /// The window that receives activation meant for `window`: its mapped
+    /// modal dialog (nested modals included) while it is blocked, otherwise
+    /// `window` itself.
+    pub(crate) fn modal_target(&self, window: &Window) -> Window {
+        self.stack.modal_target(window, window_is_modal)
+    }
+
+    /// A toplevel's xdg-dialog-v1 modal hint changed. A newly modal dialog
+    /// takes keyboard focus from its blocked parent immediately.
+    pub(crate) fn toplevel_modal_changed(&mut self, toplevel: &ToplevelSurface) {
+        let Some(window) = self.window_for_surface(toplevel.wl_surface()) else {
+            return;
+        };
+        if self.stack.contains(&window) {
+            self.update_focus();
+        }
+    }
+
     /// Smithay validates cycles but does not apply the mapped-parent rule or
     /// compositor stacking policy. Keep its protocol state and our stack equal.
     pub(crate) fn toplevel_parent_changed(&mut self, window: &Window) {

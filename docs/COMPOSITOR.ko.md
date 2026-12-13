@@ -70,7 +70,7 @@ compositor/
 | 범주 | 전역 |
 | --- | --- |
 | 기본 | `wl_compositor` 5, `wl_subcompositor` 1, `wl_shm` 2, `wl_output` 4, `zxdg_output_manager_v1` 3, `wl_seat` 9(키보드·포인터·터치), `zwp_linux_dmabuf_v1` 5(winit와 GLES headless·네이티브 KMS, 렌더 노드를 찾으면 기본 피드백 포함) |
-| 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(앱이 요청한 모드를 따름, 요청이 없으면 `decoration_mode` 기본값인 클라이언트 장식, [창 장식](#창-장식-모드-협상) 참고), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1, `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1 |
+| 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(앱이 요청한 모드를 따름, 요청이 없으면 `decoration_mode` 기본값인 클라이언트 장식, [창 장식](#창-장식-모드-협상) 참고), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1, `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1, `xdg_wm_dialog_v1` 1([모달 대화상자](#모달-대화상자-xdg-dialog-v1) 참고) |
 | 클립보드 | `wl_data_device_manager` 3, `zwp_primary_selection_device_manager_v1` 1, `zwlr_data_control_manager_v1` 2, `ext_data_control_manager_v1` 1 |
 | 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_cursor_shape_manager_v1` 2, `wp_linux_drm_syncobj_manager_v1` 1(GLES 렌더러의 DRM 렌더 노드가 timeline syncobj와 syncobj eventfd를 지원할 때만, [explicit sync](#explicit-sync-linux-drm-syncobj-v1) 참고) |
 | 포인터 | `zwp_relative_pointer_manager_v1` 1, `zwp_pointer_constraints_v1` 1(위치 잠금·영역 제한, [동작·검증 범위](COMPOSITOR-RUNTIME-QUALITY.ko.md)) |
@@ -264,6 +264,15 @@ Smithay 0.7의 `xwayland` 기능(`XWayland` 실행, `X11Wm`)과 anvil `shell/x11
 4. 요청이 없거나 `unset_mode`를 보냈으면 `[appearance] decoration_mode`의 `client`(기본값) 또는 `server`를 씁니다.
 
 설정을 다시 읽으면 열린 창에도 다시 적용하며, 앱이 앞서 요청한 모드는 기억합니다. **바뀐 의미:** 예전에는 `[appearance] decoration_mode = "client"`/`"server"`가 앱 요청을 무시하고 모든 창에 강제됐습니다. 이전처럼 강제하려면 `force-client`/`force-server`를 씁니다. 창 규칙의 `client`/`server`는 예전과 같이 강제이며 `force-` 표기도 받습니다.
+
+### 모달 대화상자 (xdg-dialog-v1)
+
+GTK 4와 Qt 앱은 `xdg_wm_dialog_v1`으로 부모가 지정된 창을 모달 대화상자로 표시할 수 있습니다. 모달 표시는 `xdg_toplevel.set_parent`로 부모가 있는 창에만 의미가 있습니다.
+
+- 부모 창에 화면에 매핑된 모달 대화상자가 있으면 부모는 잠깁니다. 부모를 클릭하거나 Alt+Tab, 방향 포커스, xdg-activation, 셸의 창 목록(wlr-foreign-toplevel-management), Overview로 활성화하면 부모 대신 대화상자를 올리고 키보드 포커스를 줍니다. 모달 대화상자가 여럿이면 가장 위의 것을, 모달이 겹쳐 있으면 가장 안쪽의 것을 고릅니다.
+- 이미 열린 대화상자가 나중에 모달이 되면 그 순간 부모가 가진 키보드 포커스를 대화상자로 옮깁니다. 앱이 `unset_modal`을 보내거나 대화상자 객체를 없애면 부모는 다시 일반 창처럼 포커스를 받습니다.
+- 모달 대화상자는 처음 매핑될 때 부모 창의 중앙에 열리고, 부모가 있는 화면의 사용 가능 영역 안으로 맞춥니다. `smart_placement = false`여도 같으며, 창 규칙의 `center`, 최대화, 전체화면 상태가 있으면 그쪽을 따릅니다.
+- 한계: 포인터 입력 자체는 막지 않습니다. 부모 창 위의 포인터 이동과 버튼 이벤트는 여전히 부모 앱에 전달되며, 부모 앱이 스스로 무시합니다. 대화상자가 최소화되어 있으면 부모가 키보드 포커스를 잠시 가질 수 있고, 부모를 다시 활성화하면 대화상자를 복원합니다. 대화상자와 부모를 함께 최소화하거나 작업 공간을 함께 옮기지는 않습니다.
 
 ### Explicit sync (linux-drm-syncobj-v1)
 
@@ -482,6 +491,7 @@ Overview 카드의 이동·활성화·최소화는 기존 로컬 창 관리 경�
   앱의 크기를 강제로 변경하거나 이미 열려 있는 창을 이동하지 않습니다.
 - 부모가 지정된 xdg-toplevel 대화상자는 같은 작업 공간의 최소화되지 않은 부모 창에서
   화면에 보이는 부분을 기준으로 중앙에 엽니다. 부모가 없거나 보이지 않으면 일반 스마트 배치를 사용합니다.
+  xdg-dialog-v1로 모달 표시를 한 대화상자는 `smart_placement = false`에서도 같은 방식으로 부모 중앙에 엽니다.
 - 최소화된 창과 다른 작업 공간의 창은 장애물로 취급하지 않습니다. 앱별 초기 작업 공간 규칙이
   지정한 경우 해당 공간에 기록된 위치를 사용하며, 기존 활성 작업 공간은 전환하지 않습니다.
   최대화·전체화면·사용자가 복원한 창의 정책은 변경하지 않습니다.

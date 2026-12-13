@@ -47,7 +47,7 @@ use smithay::{
         session_lock::{LockSurface, SessionLockManagerState, SessionLocker},
         shell::{
             wlr_layer::WlrLayerShellState,
-            xdg::{decoration::XdgDecorationState, XdgShellState},
+            xdg::{decoration::XdgDecorationState, dialog::XdgDialogState, XdgShellState},
         },
         shm::ShmState,
         single_pixel_buffer::SinglePixelBufferState,
@@ -451,6 +451,7 @@ impl State {
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         XdgDecorationState::new::<Self>(&dh);
+        XdgDialogState::new::<Self>(&dh);
         let layer_shell_state = WlrLayerShellState::new_with_filter::<Self, _>(&dh, is_trusted);
         let shm_state = ShmState::new::<Self>(&dh, Vec::new());
         OutputManagerState::new_with_xdg_output::<Self>(&dh);
