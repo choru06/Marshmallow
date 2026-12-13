@@ -498,6 +498,7 @@ impl State {
         if !matches!(&event, InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }) {
             self.idle_notifier_state.notify_activity(&self.seat);
         }
+        self.observe_input_event(&event, axis_motion);
         match event {
             InputEvent::Keyboard { event } => {
                 if event.state() == KeyState::Pressed {
@@ -684,6 +685,9 @@ impl State {
             InputEvent::SwitchToggle { event } => {
                 if event.switch() == Some(Switch::Lid) {
                     self.set_lid_closed(event.state() == SwitchState::On);
+                }
+                if event.switch() == Some(Switch::TabletMode) {
+                    self.input_state.set_tablet_mode(&event.device().id(), event.state() == SwitchState::On);
                 }
             }
             // Other switches retain the existing stage-0 routing policy.

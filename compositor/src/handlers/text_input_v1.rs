@@ -201,6 +201,16 @@ impl State {
         active
     }
 
+    /// Whether the keyboard-focused client has an enabled text input, v3 or
+    /// v1. Smithay 0.7 delivers text-input v3 only while an input method is
+    /// connected, so a v3 client counts from then on; v1 does not depend on it.
+    pub(crate) fn text_input_active(&self) -> bool {
+        self.text_input_v3_active()
+            || self.text_input_v1.active.as_ref().is_some_and(|active| {
+                self.keyboard_focus().is_some_and(|focus| same_client(&focus, &active.surface))
+            })
+    }
+
     /// Sends one batch to the input method, terminated by `done`.
     fn send_to_input_method(&mut self, send: impl FnOnce(&ZwpInputMethodV2)) {
         if let Some(tracked) = self.text_input_v1.input_method.as_mut() {

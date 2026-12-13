@@ -522,3 +522,95 @@ fn an_input_method_started_later_is_activated_for_the_waiting_client() {
     server.roundtrip(&mut app);
     assert_eq!(take(&log).last(), Some(&AppEvent::Preedit(0, "ㅁ".into())));
 }
+
+fn input_event_line(lines: &mut std::io::BufReader<UnixStream>) -> String {
+    use std::io::BufRead;
+    loop {
+        let mut line = String::new();
+        let read = lines.read_line(&mut line).expect("an IPC line before the read timeout");
+        assert_ne!(read, 0, "the IPC stream closed");
+        if line.starts_with("{\"event\":\"input\",") {
+            return line;
+        }
+    }
+}
+
+#[test]
+fn ipc_reports_text_input_activity_for_v1_and_v3_and_withholds_it_while_locked() {
+    use std::io::Write;
+    use crate::ipc::IpcRequest;
+
+    let mut server = TestServer::new();
+    let mut im = ImClient::connect(&mut server);
+    let mut app = server.connect();
+    let window = server.window(&mut app, 240, 120);
+    server.roundtrip(&mut app);
+    let globals = app_globals(&mut server, &mut app);
+    let seat = app.data.seat.clone().expect("seat");
+    assert!(!server.state.input_facts().text_input_active, "a focused window alone does not want text");
+
+    // Subscribe once the window and its focus have been published.
+    let path = std::env::temp_dir().join(format!("mm-ipc-text-input-{}.sock", std::process::id()));
+    server.state.ipc_server = Some(crate::ipc::IpcServer::bind(path.clone()).unwrap());
+    let mut subscriber = UnixStream::connect(&path).unwrap();
+    subscriber.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    subscriber.write_all(b"subscribe\n").unwrap();
+    server.state.poll_ipc();
+    let mut lines = std::io::BufReader::new(subscriber);
+    const ACTIVE: &str =
+        "{\"event\":\"input\",\"tablet_mode\":false,\"touch_present\":false,\"pointing\":\"pointer\",\"text_input_active\":true}\n";
+    const INACTIVE: &str =
+        "{\"event\":\"input\",\"tablet_mode\":false,\"touch_present\":false,\"pointing\":\"pointer\",\"text_input_active\":false}\n";
+
+    // text-input v1 (Chromium, Electron).
+    let v1 = globals.v1.expect("v1 manager").create_text_input(&app.queue.handle(), AppLog::default());
+    v1.activate(&seat, &window.surface);
+    server.roundtrip(&mut app);
+    assert!(server.state.input_facts().text_input_active);
+    assert_eq!(input_event_line(&mut lines), ACTIVE, "the change is published right after the request");
+    assert!(server.state.handle_ipc_request(IpcRequest::Status).contains("\"text_input_active\":true"));
+
+    // A lock screen must not reveal that a text field is waiting behind it.
+    server.state.lock = crate::state::LockState::Locked;
+    assert!(!server.state.input_facts().text_input_active);
+    assert!(server.state.handle_ipc_request(IpcRequest::Status).contains("\"text_input_active\":false"));
+    server.state.lock = crate::state::LockState::Unlocked;
+    assert!(server.state.input_facts().text_input_active);
+
+    v1.deactivate(&seat);
+    server.roundtrip(&mut app);
+    assert!(!server.state.input_facts().text_input_active);
+    assert_eq!(input_event_line(&mut lines), INACTIVE);
+
+    // text-input v3 (GTK, Qt), which Smithay serves while an input method runs.
+    im.roundtrip(&mut server);
+    let v3 = globals.v3.expect("v3 manager").get_text_input(&seat, &app.queue.handle(), AppLog::default());
+    server.roundtrip(&mut app);
+    v3.enable();
+    server.roundtrip(&mut app);
+    assert!(!server.state.input_facts().text_input_active, "enable applies on commit");
+    v3.commit();
+    server.roundtrip(&mut app);
+    assert!(server.state.input_facts().text_input_active);
+    assert_eq!(input_event_line(&mut lines), ACTIVE);
+    v3.disable();
+    v3.commit();
+    server.roundtrip(&mut app);
+    assert!(!server.state.input_facts().text_input_active);
+    assert_eq!(input_event_line(&mut lines), INACTIVE);
+
+    // Focus moving to another client ends it without a disable request.
+    v3.enable();
+    v3.commit();
+    server.roundtrip(&mut app);
+    assert!(server.state.input_facts().text_input_active);
+    assert_eq!(input_event_line(&mut lines), ACTIVE);
+    let mut other = server.connect();
+    let other_window = server.window(&mut other, 200, 100);
+    server.roundtrip(&mut other);
+    server.roundtrip(&mut app);
+    assert_eq!(other.data.keyboard_focus.as_ref(), Some(&other_window.surface));
+    assert!(!server.state.input_facts().text_input_active);
+    assert_eq!(input_event_line(&mut lines), INACTIVE);
+    im.roundtrip(&mut server);
+}
