@@ -87,6 +87,8 @@ mod session_diagnostics;
 mod accounts;
 #[path = "keyring.rs"]
 mod keyring;
+#[path = "app_permissions.rs"]
+mod app_permissions;
 const LOGIN: &str = "org.freedesktop.login1";
 const LOGIN_PATH: &str = "/org/freedesktop/login1";
 const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";
