@@ -95,7 +95,8 @@ impl Lift {
         placement == Some((self.moved, self.size))
     }
 
-    fn original_rect(&self) -> Rect {
+    /// The window's rectangle before the compositor moved it.
+    pub(crate) fn original_rect(&self) -> Rect {
         Rect { x: self.original.0, y: self.original.1, w: self.size.0, h: self.size.1 }
     }
 }

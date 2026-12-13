@@ -51,6 +51,7 @@ mod spawn;
 mod state;
 mod switcher;
 mod osd;
+mod osk_avoid;
 mod hot_corner;
 mod zoom;
 mod ssd;
