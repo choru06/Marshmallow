@@ -355,6 +355,16 @@ fn decode_rgba(path: PathBuf) -> Vec<u8> {
     pixels
 }
 
+fn read_rgba_png(path: &std::path::Path) -> Vec<u8> {
+    let mut reader = png::Decoder::new(File::open(path).expect("capture PNG"))
+        .read_info().expect("capture header");
+    let mut pixels = vec![0; reader.output_buffer_size()];
+    let frame = reader.next_frame(&mut pixels).expect("capture pixels");
+    assert_eq!(frame.color_type, png::ColorType::Rgba);
+    pixels.truncate(frame.buffer_size());
+    pixels
+}
+
 impl Drop for TestServer {
     fn drop(&mut self) {
         // All paths belong to this fixture; clients use unnamed socket pairs.

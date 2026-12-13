@@ -106,6 +106,7 @@ impl State {
     /// remaining outputs. The caller still runs `output_layout_changed`.
     pub(crate) fn take_output_out_of_layout(&mut self, output: &Output) {
         let Some(last) = self.space.output_geometry(output) else { return };
+        self.clear_snap_assist_on(output);
         self.cancel_window_grabs_for_output(output);
         self.space.unmap_output(output);
         self.revalidate_direct_input();

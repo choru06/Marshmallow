@@ -277,7 +277,22 @@ fn virtual_frame_due(extra: &headless::VirtualOutput, pending: bool, epoch: u64)
         && (extra.dirty || (pending && extra.lock_epoch != Some(epoch)))
 }
 
+/// Snap Assist outlines (candidate source, target) and cards for one output.
+type AssistOverlay = (
+    crate::wm::snap_assist::Rect,
+    crate::wm::snap_assist::Rect,
+    Vec<crate::wm::snap_assist::Card<smithay::desktop::Window>>,
+);
+
 impl State {
+    /// Snap Assist as drawn on the extra output at `index`, owned so the
+    /// output's backend can be borrowed mutably while the scene is built.
+    fn virtual_snap_assist(&self, index: usize) -> Option<AssistOverlay> {
+        let output = &self.extra_outputs.get(index)?.output;
+        self.snap_assist_scene_on(output)
+            .map(|(source, target, cards)| (source, target, cards.to_vec()))
+    }
+
     fn cursor_surface(&self) -> Option<(WlSurface, Point<i32, Logical>)> {
         if self.pointer_locked() {
             return None;
@@ -1223,6 +1238,7 @@ impl State {
             self.extra_outputs.get(index).and_then(|extra| self.drag_snap_scene_on(&extra.output))
         };
         let snap_preview = drop_preview.as_ref().map(|(_, rect)| (*rect, &self.snap_preview_paint));
+        let assist = self.virtual_snap_assist(index);
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         if !virtual_frame_due(extra, pending, epoch) { return; }
         // Request another frame of this output only until the animation ends.
@@ -1337,6 +1353,7 @@ impl State {
         let zoom = self.extra_outputs.get(index).and_then(|extra| self.zoom_scene_on(&extra.output));
         let Some(output) = self.extra_outputs.get(index).map(|extra| extra.output.clone()) else { return };
         let (switcher, osd) = overlays!(self, &output);
+        let assist = self.virtual_snap_assist(index);
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         let scene = Scene {
             ssd_titlebars: Some(&self.ssd_titlebars),
@@ -1422,6 +1439,7 @@ impl State {
             return Err("unknown screencopy output index".into());
         };
         let (switcher, osd) = overlays!(self, &output);
+        let assist = self.virtual_snap_assist(output_index - 1);
         let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
             return Err("unknown screencopy output index".into());
         };
