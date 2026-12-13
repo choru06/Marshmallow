@@ -59,6 +59,8 @@ mod wifi_nearby;
 mod desktop_apps;
 #[path = "session_diagnostics.rs"]
 mod session_diagnostics;
+#[path = "hangul_input.rs"]
+mod hangul_input;
 const LOGIN: &str = "org.freedesktop.login1";
 const LOGIN_PATH: &str = "/org/freedesktop/login1";
 const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";

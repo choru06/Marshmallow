@@ -149,6 +149,11 @@ Item {
                     }
                 }
             }
+            // Only there when the standalone daemon has something to say about Korean input.
+            HangulInputNotice {
+                theme: page.theme
+                wanted: page.visible && page.stateModel.standaloneMode !== false
+            }
             Text {
                 Layout.fillWidth: true
                 Layout.leftMargin: 4

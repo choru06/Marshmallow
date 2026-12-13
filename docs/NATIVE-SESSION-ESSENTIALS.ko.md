@@ -88,7 +88,7 @@
 
 | 번호 | 우선 | 사용자 기능 | 상태와 근거 | 완료 기준 |
 | --- | --- | --- | --- | --- |
-| 20 | P0 | 한글 입력과 한영 전환 | 부분 · [입력 프로토콜](../compositor/src/state.rs)과 [Fcitx 환경](../companion-shell/standalone/marshmallow-session.sh) 지원. 노트북 첫 설정에서 발견한 Fcitx5만 자동 시작. 한글 엔진 등록은 수동 | 첫 로그인에서 엔진 준비 여부를 안내. Qt·GTK·브라우저·X11에서 조합·받침 수정·후보창·전환 확인 |
+| 20 | P0 | 한글 입력과 한영 전환 | 부분 · [입력 프로토콜](../compositor/src/state.rs)과 [Fcitx 환경](../companion-shell/standalone/marshmallow-session.sh) 지원. 노트북 첫 설정에서 발견한 Fcitx5만 자동 시작. [쓰는 법](../companion-shell/HangulInputNotice.qml)이 실행 중인 Fcitx5에 한글 엔진이 있는지 [확인](../companion-shell/standalone/rust/src/hangul_input.rs)해 알리고, 설치된 엔진은 누르면 지금 목록 맨 뒤에 추가(바로 되돌리기 가능). 엔진·입력기 설치와 Fcitx5 시작은 하지 않음. 실제 Fcitx5에서는 미확인 | Qt·GTK·브라우저·X11에서 조합·받침 수정·후보창·전환 확인. 실제 Fcitx5에서 확인·추가·되돌리기 확인 |
 | 21 | P0 | 터치 전용 화면 키보드 | 부분 · [가상 키보드 프로토콜](../compositor/src/state.rs)과 [입력창 호출](../companion-shell/Windows.qml)은 있음. 한글 자판의 기본 공급과 가림 방지 미확인 | 키보드 없는 기기에서 검색·암호 입력·잠금 해제 가능. 회전 후 입력란과 확인 버튼이 보임 |
 | 22 | P0 | 키보드만으로 사용 | 부분 · [셸 명령](../laptop.py)과 [컴포지터 키맵](../compositor/src/config.rs)이 진입 경로마다 다름 | 마우스 없이 앱 실행·전환·종료, 설정·메뉴·인증 조작. 닫은 뒤 이전 초점 복귀 |
 | 23 | P0 | 화면 읽기 | 조건부 · [Orca 연동](../compositor/src/screen_reader.rs)과 [키 처리](../compositor/src/a11y_keyboard.rs) 구현. 음성 출력·잠금 화면 조작 미검증 | 한국어로 앱·선택 항목·오류를 읽고 인증 중 비밀번호는 읽지 않음 |
