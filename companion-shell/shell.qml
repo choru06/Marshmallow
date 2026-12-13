@@ -222,6 +222,8 @@ ShellRoot {
         theme: palette
         outputName: root.activeOutput
     }
+    // Marshmallow compositor only: its own animations follow the motion settings.
+    StandaloneUi.ReducedMotionSync { theme: palette }
     // Night light lives in the standalone session only: Plasma and KWin keep
     // their own night colour, so nothing here touches the display there.
     Loader {
