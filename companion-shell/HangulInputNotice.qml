@@ -39,7 +39,9 @@ Group {
         }
         const verb = kind === "add" || kind === "restore" ? kind : "status";
         const command = Logic.command(daemon, verb, list);
-        if (!command) return false;
+        // Reading a property for the first time evaluates its binding, and a
+        // change handler it runs may have asked meanwhile: that request stays.
+        if (!command || busy) return false;
         pending = kind;
         if (!helper.start(command)) {
             pending = "";

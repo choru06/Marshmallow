@@ -62,7 +62,8 @@ Item {
         id: noticeComponent
         Shell.HangulInputNotice {
             width: 400
-            theme: palette
+            // Not the bare id: an Item has a `palette` of its own.
+            theme: model.theme
             daemon: "/fixture/marshmallow-daemon"
         }
     }
