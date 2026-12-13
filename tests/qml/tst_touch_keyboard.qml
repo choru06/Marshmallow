@@ -380,9 +380,15 @@ Item {
             for (const name of ["delete", "left", "up", "down", "right"]) verify(part(panel, "touchKey-" + name).autoRepeat, name);
             for (const name of ["space", "accept", "a", "paste", "hide"]) verify(!part(panel, "touchKey-" + name).autoRepeat, name);
             const button = part(panel, "touchKey-delete");
+            // The grid places its keys on the first polish; press only after that.
+            waitForPolish(button.parent);
             mousePress(button);
-            tryVerify(() => process.writes.length >= 3, 5000);
+            verify(button.pressed);
+            for (let i = 0; i < 100 && process.writes.length < 3; i++) wait(50);
+            verify(process.writes.length >= 3, "a held delete repeated " + process.writes.length + " time(s)");
             mouseRelease(button);
+            verify(!button.pressed);
+            verify(panel.keys.shown, "holding delete never closes the keyboard");
             for (const line of process.writes) compare(line, wire([key("BackSpace")]));
         }
 
