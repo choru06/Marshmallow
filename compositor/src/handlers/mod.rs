@@ -155,6 +155,8 @@ impl OutputHandler for State {}
 delegate_output!(State);
 
 delegate_presentation!(State);
+smithay::delegate_fifo!(State);
+smithay::delegate_commit_timing!(State);
 delegate_viewporter!(State);
 delegate_single_pixel_buffer!(State);
 delegate_cursor_shape!(State);

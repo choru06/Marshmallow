@@ -18,6 +18,7 @@ mod controller_device;
 mod drm_lease;
 mod drm_probe;
 mod focus_ring;
+mod frame_barriers;
 mod frame_stats;
 mod wallpaper;
 #[cfg(feature = "native-session")]
