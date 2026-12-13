@@ -1533,6 +1533,16 @@ impl State {
         Some(target)
     }
 
+    /// The output whose auto-tiling `window` joins, and the layout
+    /// candidates of that output in layout order.
+    fn auto_tiles_on_output_of(&self, window: &Window) -> Option<(smithay::output::Output, Vec<Window>)> {
+        let output = self.auto_tile_output_of(window);
+        let windows: Vec<_> = self.stack.layout_candidates()?.into_iter()
+            .filter(|candidate| self.auto_tile_output_of(candidate) == output)
+            .collect();
+        Some((output, windows))
+    }
+
     /// Select the same column on the neighboring *actual* page. Never
     /// navigate from stale placements or intercept keys at the boundaries.
     /// The plan covers the scrolling layout of the focused window's output,
@@ -1768,10 +1778,7 @@ impl State {
         }
         let focused = self.focused_window()?;
         // Each output tiles on its own, so a swap stays on the focused tile's output.
-        let output = self.auto_tile_output_of(&focused);
-        let windows: Vec<_> = self.stack.layout_candidates()?.into_iter()
-            .filter(|window| self.auto_tile_output_of(window) == output)
-            .collect();
+        let (output, windows) = self.auto_tiles_on_output_of(&focused)?;
         let source = windows.iter().position(|window| window == &focused)?;
         if windows.iter().any(|window| window.toplevel().is_none()
             || self.space.element_location(window).is_none()
