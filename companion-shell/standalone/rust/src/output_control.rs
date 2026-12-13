@@ -6,8 +6,10 @@
 //! Apply runs only in a generated managed session, under a private lock, with a
 //! bounded confirmation and a verified rollback. Other backends require one
 //! enabled output; the Marshmallow compositor edits one chosen output among
-//! several, and may also select one of the modes that output advertises. No
-//! enable/disable, layout, arbitrary compositor commands or config edits.
+//! several, may also select one of the modes that output advertises, and may
+//! place it beside another output (left, right, above or below, edge-aligned).
+//! No enable/disable, mirroring, primary-output choice, arbitrary compositor
+//! commands or config edits.
 use crate::auto_lock::{boottime, managed_ready};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Number, Value};
@@ -37,11 +39,13 @@ const VERIFY_PAUSE: Duration = Duration::from_millis(200);
 const CONFIRM_SECONDS: f64 = 15.0;
 const FAILED: &str = "Output control failed; check the current state and use your recovery TTY if needed: ";
 const USAGE: &str = "usage: marshmallow-daemon --outputctl [-h] [--output OUTPUT] [--scale SCALE] \
-[--rotation {normal,90,180,270}] [--mode WIDTHxHEIGHT@REFRESH] [--apply] [--gui-confirm] \
-[--expected-state EXPECTED_STATE] [--preview]";
+[--rotation {normal,90,180,270}] [--mode WIDTHxHEIGHT@REFRESH] [--place {left,right,above,below}:OUTPUT] \
+[--apply] [--gui-confirm] [--expected-state EXPECTED_STATE] [--preview]";
 /// Bounds what an EDID string or a mode list may add to a preview.
 const TEXT_LIMIT: usize = 128;
 const MODE_LIMIT: usize = 256;
+/// The Marshmallow compositor accepts output positions within this bound.
+const LAYOUT_LIMIT: i64 = 65536;
 
 /// One enabled output as the compositor reports it.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +59,9 @@ pub(crate) struct Output {
     /// wlr-randr backends report the current mode as `WxH@R`, where `R` is
     /// the refresh rate exactly as wlr-randr printed it.
     pub mode: Option<String>,
+    /// `XxY` in the compositor's logical layout. Kept for Hyprland and, of the
+    /// wlr-randr backends, only for the Marshmallow compositor, which places
+    /// outputs; Wayfire and labwc may lay outputs out on their own.
     pub position: Option<String>,
     /// wlr-randr backends: monitor identity, when the compositor reports it.
     pub make: Option<String>,
@@ -284,6 +291,27 @@ fn wlr_mode(line: &str) -> Option<(String, bool)> {
     Some((format!("{width}x{height}@{rate}"), current))
 }
 
+/// `XxY` from wlr-randr's `X,Y`, within the compositor's accepted range.
+fn wlr_position(text: &str) -> Option<String> {
+    let (x, y) = text.split_once(',')?;
+    let (x, y) = (layout_coordinate(x)?, layout_coordinate(y)?);
+    Some(format!("{x}x{y}"))
+}
+
+fn layout_coordinate(text: &str) -> Option<i64> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.is_empty() || digits.len() > 6 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<i64>().ok().filter(|value| value.abs() <= LAYOUT_LIMIT)
+}
+
+/// `(x, y)` of an `XxY` position.
+pub(crate) fn parse_position(text: &str) -> Option<(i64, i64)> {
+    let (x, y) = text.split_once('x')?;
+    Some((layout_coordinate(x)?, layout_coordinate(y)?))
+}
+
 pub(crate) fn parse_wlr(text: &str) -> Outcome<Vec<Output>> {
     #[derive(Default)]
     struct Head {
@@ -293,6 +321,7 @@ pub(crate) fn parse_wlr(text: &str) -> Outcome<Vec<Output>> {
         rotation: Option<String>,
         make: Option<Option<String>>,
         model: Option<Option<String>>,
+        position: Option<Option<String>>,
         in_modes: bool,
         modes: Vec<(String, bool)>,
         malformed_mode: bool,
@@ -306,6 +335,7 @@ pub(crate) fn parse_wlr(text: &str) -> Outcome<Vec<Output>> {
                 let mut output = row(&head.name, head.scale.flatten(), head.rotation.as_deref())?;
                 output.make = head.make.flatten();
                 output.model = head.model.flatten();
+                output.position = head.position.flatten();
                 // Offer modes only from a list that names one current mode:
                 // a rollback must be able to return to it exactly.
                 let mut modes: Vec<String> = Vec::new();
@@ -364,6 +394,9 @@ pub(crate) fn parse_wlr(text: &str) -> Outcome<Vec<Output>> {
                 once(&mut head.scale, Some(scale))?;
             } else if let Some(transform) = value.strip_prefix("Transform: ") {
                 once(&mut head.rotation, transform.to_owned())?;
+            } else if let Some(position) = value.strip_prefix("Position:") {
+                // A position that cannot be read only withholds placement.
+                once(&mut head.position, wlr_position(position.trim()))?;
             } else if let Some(make) = value.strip_prefix("Make:") {
                 once(&mut head.make, display_text(make))?;
             } else if let Some(model) = value.strip_prefix("Model:") {
@@ -549,7 +582,14 @@ fn hyprland_rows(records: &[&Map<String, Value>]) -> Outcome<Vec<Output>> {
 
 pub(crate) fn parse_outputs(backend: &str, raw: &str) -> Outcome<Vec<Output>> {
     let rows = if matches!(backend, "wayfire" | "labwc" | "marshmallow") {
-        parse_wlr(raw)?
+        let mut rows = parse_wlr(raw)?;
+        if !multi_output(backend) {
+            // Never compared or written there: see `Output::position`.
+            for row in &mut rows {
+                row.position = None;
+            }
+        }
+        rows
     } else {
         let data = strict_json(raw)?;
         let records = output_records(backend, &data)?;
@@ -629,6 +669,189 @@ fn valid_position(position: &str) -> bool {
 /// one-output rule until they are.
 pub(crate) fn multi_output(backend: &str) -> bool {
     backend == "marshmallow"
+}
+
+// ---- arrangement (Marshmallow compositor) --------------------------------------
+
+/// Where the chosen output goes relative to another output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    Left,
+    Right,
+    Above,
+    Below,
+}
+
+impl Side {
+    pub(crate) const ALL: [Side; 4] = [Side::Left, Side::Right, Side::Above, Side::Below];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Above => "above",
+            Self::Below => "below",
+        }
+    }
+
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|side| side.name() == text)
+    }
+}
+
+/// Put the chosen output on `side` of the output named `anchor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Place<'a> {
+    pub side: Side,
+    pub anchor: &'a str,
+}
+
+impl Place<'_> {
+    pub(crate) fn text(&self) -> String {
+        format!("{}:{}", self.side.name(), self.anchor)
+    }
+}
+
+/// `x, y, width, height` of one output in the compositor's logical layout.
+pub(crate) type Rect = (i64, i64, i64, i64);
+
+/// The output's logical rectangle: its current mode divided by its scale,
+/// width and height swapped when rotated by 90 or 270 degrees, rounded as the
+/// compositor's layout rounds. `None` without a readable mode and position.
+pub(crate) fn logical_rect(state: &Output) -> Option<Rect> {
+    let (x, y) = parse_position(state.position.as_deref()?)?;
+    let mode = state.mode.as_deref().filter(|mode| valid_mode(mode))?;
+    let (width, height) = mode.split_once('@')?.0.split_once('x')?;
+    let (width, height) = (width.parse::<u32>().ok()?, height.parse::<u32>().ok()?);
+    if width == 0 || height == 0 || width > 65535 || height > 65535 || !valid_scale(state.scale) {
+        return None;
+    }
+    let (width, height) = if matches!(state.rotation, "90" | "270") { (height, width) } else { (width, height) };
+    let logical = |pixels: u32| ((f64::from(pixels) / state.scale).round() as i64).max(1);
+    Some((x, y, logical(width), logical(height)))
+}
+
+/// Why a layout cannot be applied: an overlap, a negative or out-of-range
+/// position, or a screen that touches no other (outputs must form one
+/// contiguous desktop). `None` for an acceptable layout.
+pub(crate) fn layout_problem(rects: &[Rect]) -> Option<&'static str> {
+    if rects.iter().any(|&(x, y, width, height)| x < 0 || y < 0 || x > LAYOUT_LIMIT || y > LAYOUT_LIMIT || width < 1 || height < 1) {
+        return Some("output positions must be non-negative and within the layout limit");
+    }
+    let span = |start: i64, length: i64, other: i64, other_length: i64| (start + length).min(other + other_length) - start.max(other);
+    for (index, a) in rects.iter().enumerate() {
+        for b in &rects[index + 1..] {
+            if span(a.0, a.2, b.0, b.2) > 0 && span(a.1, a.3, b.1, b.3) > 0 {
+                return Some("outputs would overlap");
+            }
+        }
+    }
+    // Two outputs touch when they share an edge of positive length.
+    let touch = |a: &Rect, b: &Rect| {
+        ((a.0 + a.2 == b.0 || b.0 + b.2 == a.0) && span(a.1, a.3, b.1, b.3) > 0)
+            || ((a.1 + a.3 == b.1 || b.1 + b.3 == a.1) && span(a.0, a.2, b.0, b.2) > 0)
+    };
+    let mut reached = vec![false; rects.len()];
+    let mut queue = Vec::new();
+    if !rects.is_empty() {
+        reached[0] = true;
+        queue.push(0);
+    }
+    while let Some(index) = queue.pop() {
+        for (other, seen) in reached.iter_mut().enumerate() {
+            if !*seen && touch(&rects[index], &rects[other]) {
+                *seen = true;
+                queue.push(other);
+            }
+        }
+    }
+    reached.iter().any(|seen| !seen).then_some("every output must touch the rest of the layout")
+}
+
+/// `target` (already carrying any requested scale, rotation or mode) placed
+/// on `place.side` of `place.anchor`, edge-aligned: beside it top-aligned,
+/// above or below it left-aligned. The whole layout is then shifted so that
+/// it starts at 0,0, which may move other outputs too; nothing else about any
+/// output changes. Returns the target and `others` with their new positions.
+pub(crate) fn arrange(target: &Output, others: &[Output], place: Place<'_>) -> Outcome<(Output, Vec<Output>)> {
+    let anchor = others
+        .iter()
+        .find(|other| other.name == place.anchor)
+        .ok_or_else(|| bad("place the output beside another active output"))?;
+    let unknown = || bad("arrangement needs the mode and position of every active output");
+    let (ax, ay, aw, ah) = logical_rect(anchor).ok_or_else(unknown)?;
+    let (_, _, width, height) = logical_rect(target).ok_or_else(unknown)?;
+    let rects: Vec<Rect> = others.iter().map(logical_rect).collect::<Option<_>>().ok_or_else(unknown)?;
+    let (x, y) = match place.side {
+        Side::Left => (ax - width, ay),
+        Side::Right => (ax + aw, ay),
+        Side::Above => (ax, ay - height),
+        Side::Below => (ax, ay + ah),
+    };
+    let left = rects.iter().map(|rect| rect.0).chain([x]).min().unwrap_or(0);
+    let top = rects.iter().map(|rect| rect.1).chain([y]).min().unwrap_or(0);
+    let mut layout = vec![(x - left, y - top, width, height)];
+    layout.extend(rects.iter().map(|&(x, y, width, height)| (x - left, y - top, width, height)));
+    if let Some(problem) = layout_problem(&layout) {
+        return Err(bad(problem));
+    }
+    let at = |state: &Output, rect: &Rect| Output { position: Some(format!("{}x{}", rect.0, rect.1)), ..state.clone() };
+    let moved = others.iter().zip(&layout[1..]).map(|(other, rect)| at(other, rect)).collect();
+    Ok((at(target, &layout[0]), moved))
+}
+
+/// The chosen output after `change`, and every other output after any
+/// placement the change asks for.
+pub(crate) fn change_layout(backend: &str, original: &Output, others: &[Output], change: &Change<'_>) -> Outcome<(Output, Vec<Output>)> {
+    let target = target_state(original, change)?;
+    match change.place {
+        None => Ok((target, others.to_vec())),
+        Some(_) if !multi_output(backend) => Err(bad("unsupported output placement")),
+        Some(place) => arrange(&target, others, place),
+    }
+}
+
+/// The single write taking the chosen output from `from` to `to` and each
+/// output of `from_others` to the position in `to_others`. Positions are
+/// named only where they change, so a change without placement keeps
+/// exactly the command [`plan_change`] makes.
+pub(crate) fn change_commands(
+    backend: &str,
+    from: &Output,
+    to: &Output,
+    from_others: &[Output],
+    to_others: &[Output],
+    hypr_format: &str,
+) -> Outcome<Vec<Vec<String>>> {
+    let mut moves: Vec<(&str, &str)> = Vec::new();
+    if to.position != from.position {
+        moves.push((to.name.as_str(), to.position.as_deref().unwrap_or_default()));
+    }
+    if from_others.len() != to_others.len() {
+        return Err(bad("unsupported output placement"));
+    }
+    for (before, after) in from_others.iter().zip(to_others) {
+        if before.name != after.name {
+            return Err(bad("unsupported output placement"));
+        }
+        if before.position != after.position {
+            moves.push((after.name.as_str(), after.position.as_deref().unwrap_or_default()));
+        }
+    }
+    if !moves.is_empty() && !multi_output(backend) {
+        return Err(bad("unsupported output placement"));
+    }
+    let mode = to.mode.as_deref().filter(|mode| Some(*mode) != from.mode.as_deref());
+    let mut commands = plan_change(backend, from, to.scale, to.rotation, mode, hypr_format)?;
+    let command = &mut commands[0];
+    for (name, position) in moves {
+        let (x, y) = parse_position(position).filter(|_| valid_name(name)).ok_or_else(|| bad("invalid output position"))?;
+        if name != to.name {
+            command.extend(["--output".to_owned(), name.to_owned()]);
+        }
+        command.extend(["--pos".to_owned(), format!("{x},{y}")]);
+    }
+    Ok(commands)
 }
 
 pub(crate) fn plan(backend: &str, state: &Output, scale: f64, rotation_name: &str, hypr_format: &str) -> Outcome<Vec<Vec<String>>> {
@@ -770,6 +993,12 @@ pub(crate) fn same_outputs(left: &[Output], right: &[Output]) -> bool {
 /// or an external change to another head must not block keeping or restoring
 /// the chosen output, and each wlr configuration re-reads every other head.
 pub(crate) fn scoped_output(host: &mut dyn Host, backend: &str, name: &str, others: &[Output], strict: bool) -> Outcome<Output> {
+    observe(host, backend, name, others, strict).map(|(target, _)| target)
+}
+
+/// [`scoped_output`] together with every other active output of the same
+/// observation.
+fn observe(host: &mut dyn Host, backend: &str, name: &str, others: &[Output], strict: bool) -> Outcome<(Output, Vec<Output>)> {
     let mut states = host.outputs(backend)?;
     let strict = strict || !multi_output(backend);
     let Some(index) = states.iter().position(|state| state.name == name) else {
@@ -779,7 +1008,7 @@ pub(crate) fn scoped_output(host: &mut dyn Host, backend: &str, name: &str, othe
     if strict && !same_outputs(&states, others) {
         return Err(bad(if others.is_empty() { SINGLE } else { "other active outputs changed" }));
     }
-    Ok(target)
+    Ok((target, states))
 }
 
 pub(crate) fn single_output(host: &mut dyn Host, backend: &str, name: &str) -> Outcome<Output> {
@@ -808,6 +1037,9 @@ pub(crate) struct Change<'a> {
     pub rotation: &'a str,
     /// A mode the output advertised; `None` keeps the current mode.
     pub mode: Option<&'a str>,
+    /// Marshmallow compositor only: where to put the output; `None` keeps
+    /// every position.
+    pub place: Option<Place<'a>>,
 }
 
 /// The state `original` reaches once `change` is applied.
@@ -818,19 +1050,35 @@ fn target_state(original: &Output, change: &Change<'_>) -> Outcome<Output> {
 }
 
 fn matches_target(state: &Output, target: &Output) -> bool {
-    (state.scale - target.scale).abs() < 0.015 && state.rotation == target.rotation && state.mode == target.mode
+    (state.scale - target.scale).abs() < 0.015
+        && state.rotation == target.rotation
+        && state.mode == target.mode
+        && state.position == target.position
 }
 
 pub(crate) fn verify(host: &mut dyn Host, backend: &str, original: &Output, scale: f64, rotation_name: &str) -> Outcome<Output> {
-    let target = target_state(original, &Change { scale, rotation: rotation_name, mode: None })?;
-    verify_scoped(host, backend, original, &[], &target, true)
+    let target = target_state(original, &Change { scale, rotation: rotation_name, mode: None, place: None })?;
+    verify_scoped(host, backend, original, &[], &target, true, &[])
 }
 
-fn verify_scoped(host: &mut dyn Host, backend: &str, original: &Output, others: &[Output], target: &Output, strict: bool) -> Outcome<Output> {
+/// Wait for the chosen output to reach `target`, and for each `restored`
+/// output that is still attached to be exactly as given.
+fn verify_scoped(
+    host: &mut dyn Host,
+    backend: &str,
+    original: &Output,
+    others: &[Output],
+    target: &Output,
+    strict: bool,
+    restored: &[Output],
+) -> Outcome<Output> {
     for _ in 0..4 {
-        let state = scoped_output(host, backend, &original.name, others, strict)?;
+        let (state, rest) = observe(host, backend, &original.name, others, strict)?;
         check_identity(backend, original, &state)?;
-        if matches_target(&state, target) {
+        let back = restored
+            .iter()
+            .all(|before| rest.iter().find(|now| now.name == before.name).map_or(true, |now| now == before));
+        if matches_target(&state, target) && back {
             return Ok(state);
         }
         host.pause();
@@ -849,11 +1097,14 @@ pub(crate) fn transact(
     hypr_format: &str,
     confirm: &mut Confirm<'_>,
 ) -> Outcome<bool> {
-    transact_change(host, backend, original, &[], &Change { scale, rotation: rotation_name, mode: None }, hypr_format, confirm)
+    transact_change(host, backend, original, &[], &Change { scale, rotation: rotation_name, mode: None, place: None }, hypr_format, confirm)
 }
 
-/// Change one output while `others` stay as observed. Only the chosen output
-/// is ever named in a command; a rollback restores exactly its attributes.
+/// Change one output while `others` stay as observed. Without a placement
+/// only the chosen output is ever named in a command and a rollback restores
+/// exactly its attributes. A placement may also move other outputs, by
+/// position only, in the same write; a rollback puts back each of them that
+/// is still exactly where the change put it.
 pub(crate) fn transact_change(
     host: &mut dyn Host,
     backend: &str,
@@ -867,17 +1118,18 @@ pub(crate) fn transact_change(
         return Err(bad(SINGLE));
     }
     if backend == "niri" {
-        if change.mode.is_some() {
-            return Err(bad("unsupported output mode"));
+        if change.mode.is_some() || change.place.is_some() {
+            return Err(bad(if change.mode.is_some() { "unsupported output mode" } else { "unsupported output placement" }));
         }
         return transact_niri(host, original, change.scale, change.rotation, confirm);
     }
     let name = original.name.clone();
-    let commands = plan_change(backend, original, change.scale, change.rotation, change.mode, hypr_format)?;
-    let target = target_state(original, change)?;
-    let restore = plan_change(backend, &target, original.scale, original.rotation, original.mode.as_deref(), hypr_format)?;
-    if change.scale == original.scale && target.rotation == original.rotation && target.mode == original.mode {
-        verify_scoped(host, backend, original, others, &target, true)?;
+    let (target, placed) = change_layout(backend, original, others, change)?;
+    let commands = change_commands(backend, original, &target, others, &placed, hypr_format)?;
+    if change.scale == original.scale && target.rotation == original.rotation && target.mode == original.mode
+        && target.position == original.position && placed == others
+    {
+        verify_scoped(host, backend, original, others, &target, true, &[])?;
         return Ok(true);
     }
     if matches!(backend, "wayfire" | "labwc" | "marshmallow") {
@@ -895,16 +1147,17 @@ pub(crate) fn transact_change(
     let result = (|| -> Outcome<bool> {
         forward(host)?;
         apply_commands(host, &commands)?;
-        // The command names one output: any other head that changed with it
-        // fails verification and restores the chosen output.
-        let state = verify_scoped(host, backend, original, others, &target, true)?;
+        // The command names the chosen output, and others only to move them:
+        // any other head that changed otherwise fails verification and
+        // restores the chosen output.
+        let state = verify_scoped(host, backend, original, &placed, &target, true, &[])?;
         applied = Some(state.clone());
         if confirm()? {
             // The output may have changed while the confirmation was visible.
             // Initial application may settle asynchronously; confirmation is
             // different. Never wait for a changed state to match old consent,
             // and never reacquire an observed retirement during rollback.
-            let current = scoped_output(host, backend, &name, others, false);
+            let current = scoped_output(host, backend, &name, &placed, false);
             if matches!(current, Err(Fail::Interrupted)) {
                 return Err(Fail::Interrupted);
             }
@@ -920,20 +1173,38 @@ pub(crate) fn transact_change(
     if changed {
         // Do not target a newly attached output or overwrite an observed
         // external change while the confirmation was pending.
-        let current = scoped_output(host, backend, &name, others, false)?;
+        let (current, rest) = observe(host, backend, &name, &placed, false)?;
         check_identity(backend, original, &current)?;
-        if current != *original {
-            let safe = match &applied {
-                // After verification, only undo the exact observed state.
-                Some(applied) => current == *applied,
-                // An interrupted single command may have taken effect.
-                None => matches_target(&current, &target),
-            };
-            if !safe {
-                return Err(bad("output changed externally; automatic rollback skipped; manual recovery required"));
+        let external = || bad("output changed externally; automatic rollback skipped; manual recovery required");
+        // Outputs the placement moved: put back each one still exactly where
+        // it was put. One that was unplugged is skipped; one that changed in
+        // any other way was changed by someone else and is not overwritten.
+        let (mut moved_from, mut moved_to) = (Vec::new(), Vec::new());
+        for (before, after) in others.iter().zip(&placed).filter(|(before, after)| before.position != after.position) {
+            match rest.iter().find(|now| now.name == after.name) {
+                None => {}
+                Some(now) if now == before => {}
+                Some(now) if now == after => {
+                    moved_from.push(after.clone());
+                    moved_to.push(before.clone());
+                }
+                Some(_) => return Err(external()),
             }
+        }
+        if current != *original || !moved_from.is_empty() {
+            let safe = current == *original
+                || match &applied {
+                    // After verification, only undo the exact observed state.
+                    Some(applied) => current == *applied,
+                    // An interrupted single command may have taken effect.
+                    None => matches_target(&current, &target),
+                };
+            if !safe {
+                return Err(external());
+            }
+            let restore = change_commands(backend, &target, original, &moved_from, &moved_to, hypr_format)?;
             apply_commands(host, &restore)?;
-            verify_scoped(host, backend, original, others, original, false)?;
+            verify_scoped(host, backend, original, others, original, false, &moved_to)?;
         }
     }
     result
@@ -1124,10 +1395,11 @@ pub(crate) fn confirm_gui(
     scale: f64,
     interrupted: &dyn Fn() -> bool,
 ) -> Outcome<bool> {
-    confirm_gui_change(out, wait, fd, output, &Change { scale, rotation: rotation_name, mode: None }, interrupted)
+    confirm_gui_change(out, wait, fd, output, &Change { scale, rotation: rotation_name, mode: None, place: None }, interrupted)
 }
 
-/// The pending event names the requested mode only when one was requested.
+/// The pending event names the requested mode and placement only when one
+/// was requested.
 pub(crate) fn confirm_gui_change(
     out: &mut dyn Write,
     wait: &mut dyn Wait,
@@ -1139,6 +1411,9 @@ pub(crate) fn confirm_gui_change(
     let mut pending = json!({"event": "pending", "seconds": 15, "output": output, "transform": change.rotation, "scale": change.scale});
     if let Some(mode) = change.mode {
         pending["mode"] = Value::String(mode.into());
+    }
+    if let Some(place) = change.place {
+        pending["place"] = Value::String(place.text());
     }
     event(out, &pending)?;
     read_confirmation(wait, fd, CONFIRM_SECONDS, interrupted)
@@ -1249,6 +1524,8 @@ pub(crate) struct Args {
     pub scale: Option<f64>,
     pub rotation: Option<&'static str>,
     pub mode: Option<String>,
+    /// `--place SIDE:OUTPUT`: put the chosen output beside another one.
+    pub place: Option<(Side, String)>,
     pub apply: bool,
     pub gui_confirm: bool,
     pub expected_state: Option<String>,
@@ -1293,6 +1570,17 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
                     return Err(format!("argument --mode: invalid mode value: '{text}'"));
                 }
                 args.mode = Some(text);
+            }
+            "--place" => {
+                let text = value("--place")?;
+                let place = text
+                    .split_once(':')
+                    .and_then(|(side, anchor)| Some((Side::parse(side)?, anchor)))
+                    .filter(|(_, anchor)| valid_name(anchor));
+                let Some((side, anchor)) = place else {
+                    return Err(format!("argument --place: invalid placement: '{text}' (choose left, right, above or below, then ':' and an output)"));
+                };
+                args.place = Some((side, anchor.to_owned()));
             }
             "--rotation" => {
                 let text = value("--rotation")?;
@@ -1385,15 +1673,18 @@ fn execute(args: &Args, session: &Session, host: &mut dyn Host, io: &mut Io<'_>)
     }
     let states = host.outputs(backend)?;
     let Some(output) = &args.output else {
-        if args.apply || args.scale.is_some() || args.rotation.is_some() || args.mode.is_some() {
+        if args.apply || args.scale.is_some() || args.rotation.is_some() || args.mode.is_some() || args.place.is_some() {
             return Err(bad("an output name is required"));
         }
         let reason = apply_reason(host, session, &states);
+        // Placement needs two screens whose logical rectangles are known.
+        let can_arrange = reason.is_empty() && multi_output(backend) && states.len() > 1 && states.iter().all(|state| logical_rect(state).is_some());
         let mut value = json!({
             "backend": backend,
             "outputs": states.iter().map(Output::to_json).collect::<Vec<_>>(),
             "canApply": reason.is_empty(),
             "canChangeMode": reason.is_empty() && multi_output(backend),
+            "canArrange": can_arrange,
             "reason": reason,
         });
         if args.preview && reason.is_empty() {
@@ -1403,8 +1694,8 @@ fn execute(args: &Args, session: &Session, host: &mut dyn Host, io: &mut Io<'_>)
         return print_json(io.out, &value, false);
     };
     let matches: Vec<&Output> = states.iter().filter(|state| &state.name == output).collect();
-    if matches.len() != 1 || (args.scale.is_none() && args.rotation.is_none() && args.mode.is_none()) {
-        return Err(bad("select an existing output and scale, rotation or mode"));
+    if matches.len() != 1 || (args.scale.is_none() && args.rotation.is_none() && args.mode.is_none() && args.place.is_none()) {
+        return Err(bad("select an existing output and scale, rotation, mode or placement"));
     }
     let original = matches[0].clone();
     let others: Vec<Output> = states.iter().filter(|state| &state.name != output).cloned().collect();
@@ -1418,14 +1709,23 @@ fn execute(args: &Args, session: &Session, host: &mut dyn Host, io: &mut Io<'_>)
     if mode.is_some_and(|mode| !multi_output(backend) || !original.modes.iter().any(|offered| offered == mode)) {
         return Err(bad("select a mode the output advertises"));
     }
-    let change = Change { scale, rotation: rotation_name, mode };
+    // Only beside another active output, on a backend that can place it.
+    let place = args.place.as_ref().map(|(side, anchor)| Place { side: *side, anchor: anchor.as_str() });
+    if let Some(place) = place {
+        if !multi_output(backend) || place.anchor == output.as_str() || !others.iter().any(|other| other.name == place.anchor) {
+            return Err(bad("place the output beside another active output on the Marshmallow compositor"));
+        }
+    }
+    let change = Change { scale, rotation: rotation_name, mode, place };
+    // An impossible layout is refused before any write.
+    let (target, placed) = change_layout(backend, &original, &others, &change)?;
     let hypr_format = session.hypr_format.as_str();
     if !args.apply {
         let reason = apply_reason(host, session, &states);
         let commands = if backend == "hyprland" && !matches!(hypr_format, "lua" | "conf") {
             Vec::new()
         } else {
-            plan_change(backend, &original, scale, rotation_name, mode, hypr_format)?
+            change_commands(backend, &original, &target, &others, &placed, hypr_format)?
         };
         let mut value = json!({
             "backend": backend, "original": original.to_json(), "scale": scale, "rotation": rotation_name,
@@ -1433,6 +1733,14 @@ fn execute(args: &Args, session: &Session, host: &mut dyn Host, io: &mut Io<'_>)
         });
         if let Some(mode) = mode {
             value["mode"] = Value::String(mode.into());
+        }
+        if let Some(place) = place {
+            value["place"] = Value::String(place.text());
+            let positions: Map<String, Value> = std::iter::once(&target)
+                .chain(&placed)
+                .filter_map(|state| Some((state.name.clone(), Value::String(state.position.clone()?))))
+                .collect();
+            value["positions"] = Value::Object(positions);
         }
         return print_json(io.out, &value, true);
     }

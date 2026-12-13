@@ -1386,8 +1386,10 @@ function profileShortcutMap(raw) {
 
 // Staging never invents a setting. Omit unchanged options (including an
 // existing scale outside the GUI's selectable range) from the helper command.
-// A mode is only ever one the output itself advertised in the preview.
-function displayChange(original,scale,rotation,mode) {
+// A mode is only ever one the output itself advertised in the preview. A
+// placement ("left:eDP-1") is staged only when it is possible for the outputs
+// of the same preview and actually moves a screen.
+function displayChange(original,scale,rotation,mode,place,outputs) {
     const rotations=["normal","90","180","270"], scales=[1,1.25,1.5,1.75,2,2.5,3];
     if (!original || typeof original.name!=="string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(original.name)
             || !Number.isFinite(original.scale) || original.scale<0.5 || original.scale>4
@@ -1396,14 +1398,130 @@ function displayChange(original,scale,rotation,mode) {
     const modeChanged=mode!==undefined && mode!==null && mode!==original.mode;
     if (modeChanged && (typeof mode!=="string" || !displayModeText(mode) || !Array.isArray(original.modes)
             || !original.modes.includes(mode) || typeof original.mode!=="string")) return null;
+    let placement=null;
+    if (place!==undefined && place!==null) {
+        const parts=typeof place==="string" ? /^(left|right|above|below):([A-Za-z0-9][A-Za-z0-9_.-]{0,127})$/.exec(place) : null;
+        placement=parts && displayPlacement(outputs,original.name,parts[1],parts[2],
+            {scale:scale,rotation:rotation,mode:modeChanged ? mode : original.mode});
+        if (!placement) return null;
+        if (!placement.moved.length) placement=null;
+    }
     const args=[];
     if (modeChanged) args.push("--mode",mode);
     if (scale!==original.scale) args.push("--scale",String(scale));
     if (rotation!==original.rotation) args.push("--rotation",rotation);
+    if (placement) args.push("--place",placement.place);
     if (!args.length) return null;
     const change={scale:scale,rotation:rotation,args:args};
     if (modeChanged) change.mode=mode;
+    if (placement) {
+        change.place=placement.place;
+        change.layout=placement.layout;
+    }
     return change;
+}
+
+// ---- arrangement: the same rules as the output helper's ---------------------
+
+const displaySides=["left","right","above","below"];
+const displayLayoutLimit=65536;
+
+// `XxY` as the helper reports it, or null.
+function displayPosition(text) {
+    const match=typeof text==="string" && text.length<=16 ? /^(-?\d{1,6})x(-?\d{1,6})$/.exec(text) : null;
+    if (!match) return null;
+    const x=Number(match[1]), y=Number(match[2]);
+    return Math.abs(x)<=displayLayoutLimit && Math.abs(y)<=displayLayoutLimit ? {x:x,y:y} : null;
+}
+
+// The output's rectangle in the compositor's logical layout: its mode divided
+// by its scale, turned for 90 and 270 degrees. `change` may carry the scale,
+// rotation and mode it is about to get.
+function displayLogicalRect(row,change) {
+    if (!row || !row.position) return null;
+    const scale=change && change.scale!==undefined ? change.scale : row.scale;
+    const rotation=change && change.rotation ? change.rotation : row.rotation;
+    const mode=displayModeText(change && change.mode ? change.mode : row.mode);
+    if (!mode || typeof scale!=="number" || !(scale>=0.5 && scale<=4)) return null;
+    const turned=rotation==="90" || rotation==="270";
+    const logical=pixels=>Math.max(1,Math.round(pixels/scale));
+    return {name:row.name,x:row.position.x,y:row.position.y,
+        width:logical(turned ? mode.height : mode.width),height:logical(turned ? mode.width : mode.height)};
+}
+
+// Why a layout cannot be used, or "": screens may not overlap, must start at
+// non-negative positions within the compositor's bound, and must all touch.
+function displayLayoutProblem(rects) {
+    if (!Array.isArray(rects) || !rects.length) return "empty";
+    if (rects.some(r=>!r || ![r.x,r.y,r.width,r.height].every(Number.isInteger) || r.x<0 || r.y<0
+            || r.x>displayLayoutLimit || r.y>displayLayoutLimit || r.width<1 || r.height<1)) return "range";
+    const span=(a,al,b,bl)=>Math.min(a+al,b+bl)-Math.max(a,b);
+    for (let i=0;i<rects.length;i++)
+        for (let j=i+1;j<rects.length;j++)
+            if (span(rects[i].x,rects[i].width,rects[j].x,rects[j].width)>0
+                    && span(rects[i].y,rects[i].height,rects[j].y,rects[j].height)>0) return "overlap";
+    const touch=(a,b)=>((a.x+a.width===b.x || b.x+b.width===a.x) && span(a.y,a.height,b.y,b.height)>0)
+        || ((a.y+a.height===b.y || b.y+b.height===a.y) && span(a.x,a.width,b.x,b.width)>0);
+    const reached=[0];
+    for (let k=0;k<reached.length;k++)
+        rects.forEach((other,index)=>{
+            if (!reached.includes(index) && touch(rects[reached[k]],other)) reached.push(index);
+        });
+    return reached.length===rects.length ? "" : "apart";
+}
+
+// `name` placed on `side` of `anchor`, edge-aligned, with the whole layout
+// shifted to start at 0,0. Null when any position is unknown or the result
+// would overlap or leave a screen apart.
+function displayPlacement(rows,name,side,anchor,change) {
+    if (!Array.isArray(rows) || rows.length<2 || rows.length>16 || !displaySides.includes(side) || name===anchor) return null;
+    const chosen=rows.find(row=>row && row.name===name);
+    if (!chosen || !rows.some(row=>row && row.name===anchor)) return null;
+    const target=displayLogicalRect(chosen,change);
+    const others=rows.filter(row=>row!==chosen).map(row=>displayLogicalRect(row));
+    if (!target || others.some(rect=>!rect)) return null;
+    const base=others.find(rect=>rect.name===anchor);
+    const x=side==="left" ? base.x-target.width : side==="right" ? base.x+base.width : base.x;
+    const y=side==="above" ? base.y-target.height : side==="below" ? base.y+base.height : base.y;
+    const left=Math.min(x,...others.map(rect=>rect.x)), top=Math.min(y,...others.map(rect=>rect.y));
+    const layout=[Object.assign({},target,{x:x-left,y:y-top})]
+        .concat(others.map(rect=>Object.assign({},rect,{x:rect.x-left,y:rect.y-top})));
+    if (displayLayoutProblem(layout)) return null;
+    const moved=layout.filter(rect=>{
+        const row=rows.find(item=>item.name===rect.name);
+        return row.position.x!==rect.x || row.position.y!==rect.y;
+    }).map(rect=>rect.name);
+    return {place:side+":"+anchor,layout:layout,moved:moved};
+}
+
+// The side of another screen that `name` sits on now, edge-aligned as a
+// placement would put it, or null.
+function displayRelation(rows,name) {
+    if (!Array.isArray(rows)) return null;
+    const chosen=rows.find(row=>row && row.name===name);
+    const own=displayLogicalRect(chosen);
+    if (!own) return null;
+    for (const row of rows) {
+        if (!row || row===chosen) continue;
+        const other=displayLogicalRect(row);
+        if (!other) continue;
+        const side=own.y===other.y && own.x===other.x+other.width ? "right"
+            : own.y===other.y && own.x+own.width===other.x ? "left"
+            : own.x===other.x && own.y===other.y+other.height ? "below"
+            : own.x===other.x && own.y+own.height===other.y ? "above" : "";
+        if (side) return {side:side,anchor:row.name,place:side+":"+row.name};
+    }
+    return null;
+}
+
+// For each other screen, the four places beside it, each marked possible or
+// not for the draft settings of the chosen screen.
+function displayArrangeChoices(rows,name,change) {
+    if (!Array.isArray(rows) || rows.length<2 || !rows.every(row=>displayLogicalRect(row))) return [];
+    const labels={left:"왼쪽",right:"오른쪽",above:"위",below:"아래"};
+    return rows.filter(row=>row.name!==name).map(row=>({anchor:row.name,choices:displaySides.map(side=>({
+        side:side,place:side+":"+row.name,label:labels[side],
+        valid:!!displayPlacement(rows,name,side,row.name,change)}))}));
 }
 
 // `WxH@R` exactly as the helper reports it; R keeps wlr-randr's digits.
@@ -1427,7 +1545,7 @@ function displayOutputRow(row) {
             || typeof row.scale!=="number" || !Number.isFinite(row.scale) || row.scale<0.5 || row.scale>4
             || !["normal","90","180","270"].includes(row.rotation)) return null;
     const result={name:row.name,scale:row.scale,rotation:row.rotation,make:displayLabelText(row.make),
-        model:displayLabelText(row.model),mode:null,modes:[]};
+        model:displayLabelText(row.model),mode:null,modes:[],position:displayPosition(row.position)};
     const modes=Array.isArray(row.modes) && row.modes.length<=256 ? row.modes : [];
     if (typeof row.mode==="string" && modes.includes(row.mode) && modes.every(mode=>displayModeText(mode))
             && new Set(modes).size===modes.length) {
@@ -1445,6 +1563,7 @@ function displayPreviewRows(value) {
     const rows=value.outputs.map(displayOutputRow);
     if (rows.some(row=>!row) || new Set(rows.map(row=>row.name)).size!==rows.length) return null;
     if (value.canChangeMode!==true) for (const row of rows) { row.mode=null; row.modes=[]; }
+    if (value.canArrange!==true) for (const row of rows) row.position=null;
     return rows;
 }
 

@@ -4147,6 +4147,70 @@ Item {
             compare(controls.displayExpectedState, "");
             controls.selectedDisplayName = "";
         }
+        function test_display_settings_place_one_screen_beside_another() {
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            const preview = findChild(controls,"displayPreview");
+            const ready = {canApply:true, canChangeMode:true, canArrange:true, expectedState:"f".repeat(64), outputs:[
+                {name:"eDP-1",rotation:"normal",scale:1.5,mode:"2256x1504@59.999001",modes:["2256x1504@59.999001"],position:"0x0"},
+                {name:"DP-2",rotation:"90",scale:1,mode:"1920x1080@60.000000",modes:["1920x1080@60.000000"],position:"1504x0"}]};
+            finishRequest(preview, ready);
+            activate("displaySelect-DP-2");
+            compare(controls.editableOutput.name, "DP-2");
+            const arrange = findChild(controls, "displayArrange");
+            tryVerify(() => arrange.visible);
+            // The current place is shown as chosen; every choice is a 48 px target.
+            const right = button("displayPlace-right:eDP-1");
+            verify(right.accent);
+            verify(right.Accessible.checked);
+            verify(right.Accessible.name.includes("eDP-1"));
+            verify(!controls.displayDraftChange);
+            const map = findChild(controls, "displayArrangePreview");
+            verify(!map.visible);
+            const left = activate("displayPlace-left:eDP-1");
+            compare(controls.draftDisplayPlace, "left:eDP-1");
+            verify(left.accent);
+            verify(!right.accent);
+            tryVerify(() => map.visible);
+            verify(findChild(controls,"displayDraftSummary").text.includes("eDP-1의 왼쪽"));
+            // Only a place beside another screen of this preview.
+            verify(!controls.stageDisplay("--place", "left:DP-2"));
+            verify(!controls.stageDisplay("--place", "middle:eDP-1"));
+            verify(!controls.stageDisplay("--place", "left:HDMI-A-1"));
+            const worker = findChild(controls,"displayApply");
+            activate("displayDraftApply");
+            verify(worker.running);
+            compare(worker.command.slice(-6), ["--apply","--gui-confirm","--output","DP-2","--place","left:eDP-1"]);
+            compare(controls.displayRequest.place, "left:eDP-1");
+            // A pending change that does not name the placement is not this change.
+            const before = worker.writes.length;
+            worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-2",transform:"90",scale:1}));
+            compare(controls.remainingSeconds, 0);
+            compare(worker.writes.slice(before), ["REVERT\n"]);
+            worker.stdout.read(JSON.stringify({event:"reverted"}));
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => preview.running);
+            finishRequest(preview, ready);
+            compare(controls.editableOutput.name, "DP-2");
+            compare(controls.draftDisplayPlace, null);
+            verify(controls.stageDisplay("--place", "above:eDP-1"));
+            verify(controls.applyDisplayDraft());
+            worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-2",transform:"90",scale:1,place:"above:eDP-1"}));
+            compare(controls.remainingSeconds, 15);
+            verify(controls.answerDisplay(true));
+            compare(worker.writes[worker.writes.length-1], "KEEP\n");
+            worker.stdout.read(JSON.stringify({event:"kept"}));
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => preview.running);
+            // Without the helper's word no placement is offered.
+            finishRequest(preview, Object.assign({}, ready, {canArrange:false}));
+            compare(controls.editableOutput.name, "DP-2");
+            verify(!arrange.visible);
+            verify(!controls.stageDisplay("--place", "left:eDP-1"));
+            controls.selectedDisplayName = "";
+        }
         function test_suspend_requires_fresh_confirmation_and_capability() {
             scene.standaloneMode=true;
             scene.sessionActions=["lock","logout","suspend"];

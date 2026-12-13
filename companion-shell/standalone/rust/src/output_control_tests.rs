@@ -1013,15 +1013,16 @@ fn wlr(name: &str, scale: f64, rotation: &str, mode: &str, modes: &[&str]) -> Ou
     Output { mode: Some(mode.into()), modes: modes.iter().map(|mode| (*mode).to_owned()).collect(), ..out(name, scale, rotation) }
 }
 fn panel() -> Output {
-    Output { make: Some("BOE".into()), model: Some("0x0BCA".into()),
+    Output { make: Some("BOE".into()), model: Some("0x0BCA".into()), position: Some("0x0".into()),
              ..wlr("eDP-1", 1.5, "normal", "2256x1504@59.999001", &["2256x1504@59.999001", "1920x1200@59.999001", "1280x800@48.000000"]) }
 }
 fn monitor() -> Output {
-    Output { make: Some("Dell Inc.".into()), model: Some("DELL U2720Q".into()),
+    Output { make: Some("Dell Inc.".into()), model: Some("DELL U2720Q".into()), position: Some("1504x0".into()),
              ..wlr("DP-2", 1.0, "90", "1920x1080@60.000000", &["3840x2160@59.997002", "1920x1080@60.000000", "1920x1080@50.000000"]) }
 }
 
-/// A wlr-output-management double: commands change only the named head.
+/// A wlr-output-management double: commands change only the named heads,
+/// all of them in one configuration.
 fn wlr_sim(heads: Vec<Output>) -> (Rc<RefCell<Vec<Output>>>, Fake<'static>) {
     let state = Rc::new(RefCell::new(heads));
     let (seen, applied) = (state.clone(), state.clone());
@@ -1034,15 +1035,19 @@ fn wlr_sim(heads: Vec<Output>) -> (Rc<RefCell<Vec<Output>>>, Fake<'static>) {
             }
             assert_eq!(command[1], "--output");
             let mut heads = applied.borrow_mut();
-            let head = heads.iter_mut().find(|head| head.name == command[2]).expect("unknown head");
-            for pair in command[3..].chunks(2) {
+            let mut next = heads.clone();
+            let mut head = usize::MAX;
+            for pair in command[1..].chunks(2) {
                 match pair[0].as_str() {
-                    "--mode" => head.mode = Some(pair[1].strip_suffix("Hz").unwrap().to_owned()),
-                    "--scale" => head.scale = pair[1].parse().unwrap(),
-                    "--transform" => head.rotation = super::rotation(&pair[1]).unwrap(),
+                    "--output" => head = next.iter().position(|head| head.name == pair[1]).expect("unknown head"),
+                    "--mode" => next[head].mode = Some(pair[1].strip_suffix("Hz").unwrap().to_owned()),
+                    "--scale" => next[head].scale = pair[1].parse().unwrap(),
+                    "--transform" => next[head].rotation = super::rotation(&pair[1]).unwrap(),
+                    "--pos" => next[head].position = Some(pair[1].replacen(',', "x", 1)),
                     other => panic!("{other}"),
                 }
             }
+            *heads = next;
             Ok(String::new())
         }),
     );
@@ -1054,7 +1059,7 @@ fn wlr_heads_report_identity_and_advertised_modes() {
     let heads = parse_outputs("marshmallow", WLR_TWO_HEADS).unwrap();
     assert_eq!(heads, vec![panel(), monitor()]);
     assert_eq!(heads[1].to_json(), json!({"name": "DP-2", "scale": 1.0, "rotation": "90", "mode": "1920x1080@60.000000",
-        "make": "Dell Inc.", "model": "DELL U2720Q", "modes": ["3840x2160@59.997002", "1920x1080@60.000000", "1920x1080@50.000000"]}));
+        "position": "1504x0", "make": "Dell Inc.", "model": "DELL U2720Q", "modes": ["3840x2160@59.997002", "1920x1080@60.000000", "1920x1080@50.000000"]}));
     // Without exactly one current mode, or with a line that is not a mode,
     // the head stays editable for scale and rotation but offers no mode.
     for modes in ["    1920x1080 px, 60.000000 Hz\n", "    1920x1080 px, 60.000000 Hz (current)\n    1280x720 px, 60.000000 Hz (current)\n",
@@ -1094,7 +1099,7 @@ fn only_marshmallow_selects_an_advertised_mode() {
 fn one_output_among_several_is_changed_and_restored_alone() {
     for keep in [true, false] {
         let (state, mut host) = wlr_sim(vec![panel(), monitor()]);
-        let change = Change { scale: 2.0, rotation: "270", mode: None };
+        let change = Change { scale: 2.0, rotation: "270", mode: None, place: None };
         let kept = transact_change(&mut host, "marshmallow", &monitor(), &[panel()], &change, "", &mut || Ok(keep));
         assert_eq!(kept, Ok(keep));
         let writes: Vec<Vec<String>> = host.writes().into_iter().cloned().collect();
@@ -1109,7 +1114,7 @@ fn one_output_among_several_is_changed_and_restored_alone() {
 fn mode_change_is_confirmed_and_rollback_restores_the_previous_mode() {
     for keep in [true, false] {
         let (state, mut host) = wlr_sim(vec![panel(), monitor()]);
-        let change = Change { scale: 1.25, rotation: "normal", mode: Some("1920x1200@59.999001") };
+        let change = Change { scale: 1.25, rotation: "normal", mode: Some("1920x1200@59.999001"), place: None };
         assert_eq!(transact_change(&mut host, "marshmallow", &panel(), &[monitor()], &change, "", &mut || Ok(keep)), Ok(keep));
         assert_eq!(host.runs[0], strings(&["wlr-randr", "--dryrun", "--output", "eDP-1", "--mode", "1920x1200@59.999001Hz",
                                            "--scale", "1.25", "--transform", "normal"]));
@@ -1125,7 +1130,7 @@ fn mode_change_is_confirmed_and_rollback_restores_the_previous_mode() {
     }
     // Rotation alone never names a mode, even on a head that offers several.
     let (_, mut host) = wlr_sim(vec![panel(), monitor()]);
-    let change = Change { scale: 1.5, rotation: "90", mode: None };
+    let change = Change { scale: 1.5, rotation: "90", mode: None, place: None };
     assert_eq!(transact_change(&mut host, "marshmallow", &panel(), &[monitor()], &change, "", &mut decline()), Ok(false));
     assert!(host.runs.iter().all(|command| !command.iter().any(|arg| arg == "--mode")));
 }
@@ -1134,7 +1139,7 @@ fn mode_change_is_confirmed_and_rollback_restores_the_previous_mode() {
 fn a_neighbour_that_changes_stops_the_transaction_and_restores_only_the_chosen_output() {
     // Before any write: the dry run recheck refuses a changed neighbour.
     let (_, mut host) = wlr_sim(vec![panel(), with(&monitor(), 2.0, "90")]);
-    let change = Change { scale: 2.0, rotation: "normal", mode: None };
+    let change = Change { scale: 2.0, rotation: "normal", mode: None, place: None };
     assert!(message(transact_change(&mut host, "marshmallow", &panel(), &[monitor()], &change, "", &mut accept())).contains("other active outputs changed"));
     assert!(host.writes().is_empty());
 
@@ -1165,7 +1170,7 @@ fn a_neighbour_that_changes_stops_the_transaction_and_restores_only_the_chosen_o
 fn a_hotplug_during_confirmation_does_not_block_rollback_of_the_chosen_output() {
     let (state, mut host) = wlr_sim(vec![panel()]);
     let plugged = state.clone();
-    let change = Change { scale: 2.0, rotation: "normal", mode: None };
+    let change = Change { scale: 2.0, rotation: "normal", mode: None, place: None };
     let mut confirm = move || {
         plugged.borrow_mut().push(monitor());
         Ok(false)
@@ -1190,7 +1195,7 @@ fn other_backends_keep_the_one_output_rule() {
         let mut host = Fake::always(two.clone());
         host.managed = Some(PathBuf::from("/run/control"));
         assert!(apply_reason(&mut host, &session(backend, ""), &two).contains("하나"), "{backend}");
-        assert!(message(transact_change(&mut host, backend, &two[0], &two[1..], &Change { scale: 1.5, rotation: "normal", mode: None }, "", &mut accept()))
+        assert!(message(transact_change(&mut host, backend, &two[0], &two[1..], &Change { scale: 1.5, rotation: "normal", mode: None, place: None }, "", &mut accept()))
             .contains("exactly one active output"), "{backend}");
         assert!(host.runs.is_empty());
     }
@@ -1261,4 +1266,240 @@ fn gui_apply_changes_the_chosen_output_and_mode() {
         let run = invoke(&["--output", "DP-2", "--mode", mode], &session("marshmallow", ""), &mut Fake::states(Vec::new()), &mut Clocked::new(0.0, b"", true));
         assert_eq!(run.code, 2, "{mode}");
     }
+}
+
+// ---- arrangement (Marshmallow compositor) ---------------------------------------
+
+fn at(state: &Output, position: &str) -> Output {
+    Output { position: Some(position.into()), ..state.clone() }
+}
+fn place(side: Side, anchor: &str) -> Change<'_> {
+    Change { scale: 1.0, rotation: "90", mode: None, place: Some(Place { side, anchor }) }
+}
+fn screen(name: &str, mode: &str, position: &str) -> Output {
+    Output { mode: Some(mode.into()), modes: vec![mode.into()], position: Some(position.into()), ..out(name, 1.0, "normal") }
+}
+
+#[test]
+fn wlr_positions_are_read_for_the_marshmallow_compositor_only() {
+    assert_eq!(parse_outputs("marshmallow", WLR_TWO_HEADS).unwrap()[1].position.as_deref(), Some("1504x0"));
+    for backend in ["wayfire", "labwc"] {
+        assert!(parse_outputs(backend, WLR_TWO_HEADS).unwrap().iter().all(|head| head.position.is_none()), "{backend}");
+    }
+    // An unreadable position withholds placement but keeps the output.
+    for position in ["-20,40", "1,2,3", "x,0", "99999999,0", "1.5,0", ""] {
+        let raw = format!("DP-1\n  Enabled: yes\n  Position: {position}\n  Transform: normal\n  Scale: 1.0\n");
+        let head = &parse_outputs("marshmallow", &raw).unwrap()[0];
+        assert_eq!(head.position.as_deref(), if position == "-20,40" { Some("-20x40") } else { None }, "{position:?}");
+    }
+    assert!(parse_outputs("marshmallow", "DP-1\n  Enabled: yes\n  Position: 0,0\n  Position: 9,9\n  Transform: normal\n  Scale: 1.0\n").is_err());
+}
+
+#[test]
+fn logical_rectangles_follow_mode_scale_and_rotation() {
+    assert_eq!(logical_rect(&panel()), Some((0, 0, 1504, 1003)));
+    assert_eq!(logical_rect(&monitor()), Some((1504, 0, 1080, 1920)));
+    assert_eq!(logical_rect(&Output { scale: 1.75, ..screen("DP-3", "2560x1440@60.000000", "7x9") }), Some((7, 9, 1463, 823)));
+    assert_eq!(logical_rect(&Output { rotation: "270", scale: 2.0, ..screen("DP-3", "2560x1440@60.000000", "0x0") }), Some((0, 0, 720, 1280)));
+    for state in [Output { mode: None, ..panel() }, Output { position: None, ..panel() }, Output { position: Some("0,0".into()), ..panel() }] {
+        assert_eq!(logical_rect(&state), None);
+    }
+}
+
+#[test]
+fn layouts_must_not_overlap_and_must_stay_contiguous_from_the_origin() {
+    assert_eq!(layout_problem(&[(0, 0, 1504, 1003), (1504, 0, 1080, 1920)]), None);
+    assert_eq!(layout_problem(&[(0, 0, 100, 100), (0, 100, 100, 100), (100, 150, 50, 50)]), None);
+    assert!(layout_problem(&[(0, 0, 1504, 1003), (1503, 0, 1080, 1920)]).unwrap().contains("overlap"));
+    assert!(layout_problem(&[(0, 0, 1504, 1003), (1505, 0, 1080, 1920)]).unwrap().contains("touch"));
+    // Corners alone do not join two screens.
+    assert!(layout_problem(&[(0, 0, 100, 100), (100, 100, 100, 100)]).unwrap().contains("touch"));
+    assert!(layout_problem(&[(-1, 0, 100, 100), (99, 0, 100, 100)]).unwrap().contains("non-negative"));
+    assert!(layout_problem(&[(0, 0, 100, 100), (100, 0, 0, 100)]).is_some());
+    assert!(layout_problem(&[(0, 0, 100, 100), (100, 0, 70000, 100), (70100, 0, 10, 10)]).unwrap().contains("limit"));
+}
+
+#[test]
+fn placement_is_edge_aligned_and_starts_the_layout_at_the_origin() {
+    let cases = [
+        (Side::Left, "0x0", "1080x0"),
+        (Side::Right, "1504x0", "0x0"),
+        (Side::Above, "0x0", "0x1920"),
+        (Side::Below, "0x1003", "0x0"),
+    ];
+    for (side, chosen, anchor) in cases {
+        let (target, others) = arrange(&monitor(), &[panel()], Place { side, anchor: "eDP-1" }).unwrap();
+        assert_eq!((target, others), (at(&monitor(), chosen), vec![at(&panel(), anchor)]), "{side:?}");
+    }
+    // The chosen output's new size counts: at 200% the monitor is 540 wide.
+    let (target, others) = arrange(&with(&monitor(), 2.0, "90"), &[panel()], Place { side: Side::Left, anchor: "eDP-1" }).unwrap();
+    assert_eq!((target.position.as_deref(), others[0].position.as_deref()), (Some("0x0"), Some("540x0")));
+    // Three screens: a move that would strand or cover another is refused.
+    let a = screen("A", "1000x1000@60.000000", "0x0");
+    let b = screen("B", "1000x1000@60.000000", "1000x0");
+    let c = screen("C", "1000x1000@60.000000", "2000x0");
+    assert!(message(arrange(&b, &[a.clone(), c.clone()], Place { side: Side::Below, anchor: "A" })).contains("touch"));
+    let wide = screen("C", "2000x500@60.000000", "0x1000");
+    assert!(message(arrange(&b, &[a.clone(), wide], Place { side: Side::Below, anchor: "A" })).contains("overlap"));
+    assert_eq!(arrange(&c, &[a.clone(), b.clone()], Place { side: Side::Above, anchor: "A" }).unwrap().1,
+               vec![at(&a, "0x1000"), at(&b, "1000x1000")]);
+    // The anchor must be another output whose size is known.
+    assert!(message(arrange(&monitor(), &[panel()], Place { side: Side::Left, anchor: "DP-9" })).contains("beside another"));
+    assert!(message(arrange(&monitor(), &[Output { mode: None, ..panel() }], Place { side: Side::Left, anchor: "eDP-1" })).contains("mode and position"));
+}
+
+#[test]
+fn placement_is_one_write_and_rollback_restores_every_moved_position() {
+    for keep in [true, false] {
+        let (state, mut host) = wlr_sim(vec![panel(), monitor()]);
+        assert_eq!(transact_change(&mut host, "marshmallow", &monitor(), &[panel()], &place(Side::Left, "eDP-1"), "", &mut || Ok(keep)), Ok(keep));
+        assert_eq!(host.runs[0], strings(&["wlr-randr", "--dryrun", "--output", "DP-2", "--scale", "1", "--transform", "90",
+                                           "--pos", "0,0", "--output", "eDP-1", "--pos", "1080,0"]));
+        let writes: Vec<Vec<String>> = host.writes().into_iter().cloned().collect();
+        assert_eq!(writes[0], host.runs[0].iter().filter(|arg| *arg != "--dryrun").cloned().collect::<Vec<_>>());
+        if keep {
+            assert_eq!(writes.len(), 1);
+            assert_eq!(*state.borrow(), vec![at(&panel(), "1080x0"), at(&monitor(), "0x0")]);
+        } else {
+            assert_eq!(writes[1], strings(&["wlr-randr", "--output", "DP-2", "--scale", "1", "--transform", "90",
+                                            "--pos", "1504,0", "--output", "eDP-1", "--pos", "0,0"]));
+            assert_eq!(*state.borrow(), vec![panel(), monitor()]);
+        }
+    }
+    // Placement with a new scale, rolled back to the old scale and position.
+    let (state, mut host) = wlr_sim(vec![panel(), monitor()]);
+    let change = Change { scale: 2.0, ..place(Side::Below, "eDP-1") };
+    assert_eq!(transact_change(&mut host, "marshmallow", &monitor(), &[panel()], &change, "", &mut decline()), Ok(false));
+    assert_eq!(*host.writes()[0], strings(&["wlr-randr", "--output", "DP-2", "--scale", "2", "--transform", "90", "--pos", "0,1003"]));
+    assert_eq!(*state.borrow(), vec![panel(), monitor()]);
+    // Already where it was asked to be: nothing is written.
+    let (_, mut host) = wlr_sim(vec![panel(), monitor()]);
+    assert_eq!(transact_change(&mut host, "marshmallow", &monitor(), &[panel()], &place(Side::Right, "eDP-1"), "", &mut decline()), Ok(true));
+    assert!(host.runs.is_empty());
+}
+
+#[test]
+fn rollback_skips_an_unplugged_neighbour_and_never_overwrites_a_moved_one() {
+    // Unplugged while the confirmation was showing: only the chosen output
+    // goes back.
+    let (state, mut host) = wlr_sim(vec![panel(), monitor()]);
+    let shared = state.clone();
+    let mut confirm = move || {
+        shared.borrow_mut().remove(0);
+        Ok(false)
+    };
+    assert_eq!(transact_change(&mut host, "marshmallow", &monitor(), &[panel()], &place(Side::Left, "eDP-1"), "", &mut confirm), Ok(false));
+    assert_eq!(*host.writes()[1], strings(&["wlr-randr", "--output", "DP-2", "--scale", "1", "--transform", "90", "--pos", "1504,0"]));
+    assert_eq!(*state.borrow(), vec![monitor()]);
+    // Moved by someone else: neither output is written again.
+    let (state, mut host) = wlr_sim(vec![panel(), monitor()]);
+    let shared = state.clone();
+    let mut confirm = move || {
+        shared.borrow_mut()[0].position = Some("1080x500".into());
+        Ok(false)
+    };
+    let error = message(transact_change(&mut host, "marshmallow", &monitor(), &[panel()], &place(Side::Left, "eDP-1"), "", &mut confirm));
+    assert!(error.contains("automatic rollback skipped"), "{error}");
+    assert_eq!(host.writes().len(), 1);
+    assert_eq!(*state.borrow(), vec![at(&panel(), "1080x500"), at(&monitor(), "0x0")]);
+    // A neighbour that did not move with the write fails verification, and
+    // the chosen output and the moved neighbour are put back.
+    let (state, mut host) = wlr_sim(vec![panel(), monitor()]);
+    let shared = state.clone();
+    let mut act = std::mem::replace(&mut host.act, Box::new(|_| Ok(String::new())));
+    host.act = Box::new(move |command| {
+        let reply = act(command);
+        if command[1] != "--dryrun" && command.iter().any(|arg| arg == "1080,0") {
+            shared.borrow_mut()[0].position = Some("0x0".into());
+        }
+        reply
+    });
+    assert!(message(transact_change(&mut host, "marshmallow", &monitor(), &[panel()], &place(Side::Left, "eDP-1"), "", &mut accept()))
+        .contains("other active outputs changed"));
+    assert_eq!(*state.borrow(), vec![panel(), monitor()]);
+}
+
+#[test]
+fn only_the_marshmallow_compositor_places_outputs() {
+    for backend in ["wayfire", "labwc", "kwin", "hyprland"] {
+        assert!(message(change_layout(backend, &monitor(), &[panel()], &place(Side::Left, "eDP-1"))).contains("placement"), "{backend}");
+        let moved = at(&panel(), "1080x0");
+        assert!(message(change_commands(backend, &monitor(), &monitor(), &[panel()], &[moved], "lua")).contains("placement"), "{backend}");
+    }
+    let mut host = Fake::always(vec![out("DP-1", 1.0, "normal")]);
+    assert!(message(transact_change(&mut host, "niri", &out("DP-1", 1.0, "normal"), &[], &place(Side::Left, "DP-2"), "", &mut accept())).contains("placement"));
+    assert!(host.runs.is_empty());
+}
+
+#[test]
+fn command_line_places_one_output_beside_another() {
+    let args = parse_args(&strings(&["--output", "DP-2", "--place", "left:eDP-1"])).unwrap();
+    assert_eq!(args.place, Some((Side::Left, "eDP-1".to_owned())));
+    for bad in ["left", "middle:eDP-1", "left:", "left:DP 1", "LEFT:eDP-1", "left:eDP-1;reboot"] {
+        let run = invoke(&["--output", "DP-2", "--place", bad], &session("marshmallow", ""), &mut Fake::states(Vec::new()), &mut Clocked::new(0.0, b"", true));
+        assert_eq!(run.code, 2, "{bad}");
+    }
+    // Preview says whether placement is possible.
+    let dir = TestDir::new();
+    for (backend, heads, expected) in [("marshmallow", vec![panel(), monitor()], true), ("marshmallow", vec![panel()], false),
+                                       ("marshmallow", vec![panel(), Output { position: None, ..monitor() }], false),
+                                       ("wayfire", vec![panel(), monitor()], false)] {
+        let mut host = Fake::always(heads);
+        host.managed = Some(dir.0.join("control"));
+        let run = invoke(&["--preview"], &session(backend, ""), &mut host, &mut Clocked::new(0.0, b"", true));
+        assert_eq!(serde_json::from_str::<Value>(&run.out).unwrap()["value"]["canArrange"], json!(expected), "{backend}");
+    }
+    // The dry plan names the write and every resulting position.
+    let mut host = Fake::always(vec![panel(), monitor()]);
+    let run = invoke(&["--output", "DP-2", "--place", "above:eDP-1"], &session("marshmallow", ""), &mut host, &mut Clocked::new(0.0, b"", true));
+    assert_eq!(run.code, 0, "{}", run.err);
+    let value: Value = serde_json::from_str(&run.out).unwrap();
+    assert_eq!(value["commands"], json!([["wlr-randr", "--output", "DP-2", "--scale", "1", "--transform", "90", "--pos", "0,0",
+                                         "--output", "eDP-1", "--pos", "0,1920"]]));
+    assert_eq!((value["place"].clone(), value["positions"].clone()), (json!("above:eDP-1"), json!({"DP-2": "0x0", "eDP-1": "0x1920"})));
+    assert!(host.runs.is_empty());
+    // Never beside itself, an unknown output, or on another backend.
+    for (backend, argv) in [("marshmallow", ["--output", "DP-2", "--place", "left:DP-2"]), ("marshmallow", ["--output", "DP-2", "--place", "left:HDMI-A-1"]),
+                            ("wayfire", ["--output", "DP-2", "--place", "left:eDP-1"])] {
+        let mut host = Fake::always(vec![panel(), monitor()]);
+        let run = invoke(&argv, &session(backend, ""), &mut host, &mut Clocked::new(0.0, b"", true));
+        assert_eq!(run.code, 1, "{argv:?}");
+        assert!(run.err.contains("beside another active output"), "{}", run.err);
+    }
+    // An impossible layout is refused before any write.
+    let a = screen("A", "1000x1000@60.000000", "0x0");
+    let b = screen("B", "1000x1000@60.000000", "1000x0");
+    let c = screen("C", "1000x1000@60.000000", "2000x0");
+    let mut host = Fake::always(vec![a, b, c]);
+    let run = invoke(&["--output", "B", "--place", "below:A"], &session("marshmallow", ""), &mut host, &mut Clocked::new(0.0, b"", true));
+    assert_eq!(run.code, 1);
+    assert!(run.err.contains("touch"), "{}", run.err);
+    assert!(host.runs.is_empty());
+}
+
+#[test]
+fn gui_apply_places_the_chosen_output_and_names_the_placement() {
+    let dir = TestDir::new();
+    let token = states_fingerprint("marshmallow", &[panel(), monitor()]);
+    for (answer, last) in [(&b"KEEP\n"[..], "kept"), (b"REVERT\n", "reverted")] {
+        let (state, mut host) = wlr_sim(vec![panel(), monitor()]);
+        host.managed = Some(dir.0.join("control"));
+        let mut wait = Clocked::new(0.0, answer, false);
+        let run = invoke(&["--output", "DP-2", "--place", "left:eDP-1", "--apply", "--gui-confirm", "--expected-state", &token],
+                         &session("marshmallow", ""), &mut host, &mut wait);
+        assert_eq!(run.code, 0, "{}", run.err);
+        let events: Vec<Value> = run.out.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(events[0], json!({"event": "pending", "seconds": 15, "output": "DP-2", "transform": "90", "scale": 1.0, "place": "left:eDP-1"}));
+        assert_eq!(events[1], json!({"event": last}));
+        let expected = if last == "kept" { vec![at(&panel(), "1080x0"), at(&monitor(), "0x0")] } else { vec![panel(), monitor()] };
+        assert_eq!(*state.borrow(), expected);
+    }
+    // A neighbour moved since the preview makes the request stale.
+    let mut host = Fake::lists(vec![vec![panel(), monitor()], vec![at(&panel(), "0x1920"), monitor()]]);
+    host.managed = Some(dir.0.join("control"));
+    let run = invoke(&["--output", "DP-2", "--place", "left:eDP-1", "--apply", "--gui-confirm", "--expected-state", &token],
+                     &session("marshmallow", ""), &mut host, &mut Clocked::new(0.0, b"", true));
+    assert_eq!(run.code, 1);
+    assert_eq!(serde_json::from_str::<Value>(&run.out).unwrap(), json!({"event": "stale"}));
+    assert!(host.runs.is_empty());
 }

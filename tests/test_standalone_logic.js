@@ -871,7 +871,7 @@ test("display preview keeps every output only when every row is usable",()=>{
     const monitor={name:"DP-2",scale:1,rotation:"90"};
     const ready={canApply:true,canChangeMode:true,expectedState:"a".repeat(64),outputs:[panel,monitor]};
     assert.deepEqual(plain(context.displayPreviewRows(ready)),[
-        {...panel},{name:"DP-2",scale:1,rotation:"90",make:"",model:"",mode:null,modes:[]}]);
+        {...panel,position:null},{name:"DP-2",scale:1,rotation:"90",make:"",model:"",mode:null,modes:[],position:null}]);
     // Without the backend capability no mode is offered.
     assert.deepEqual(plain(context.displayPreviewRows({...ready,canChangeMode:false}))[0].modes,[]);
     for (const bad of [{...ready,canApply:false},{...ready,expectedState:"A".repeat(64)},{...ready,outputs:[]},
@@ -894,6 +894,62 @@ test("display mode choices read clearly and keep the advertised order",()=>{
     assert.deepEqual(plain(context.displayModeChoices({mode:"1920x1080@60.000000",modes:["1920x1080@60.000000"]})),[]);
     assert.equal(context.displayOutputTitle({name:"DP-2",make:"Dell Inc.",model:"DELL U2720Q"},2),"2 · DP-2 · Dell Inc. DELL U2720Q");
     assert.equal(context.displayOutputTitle({name:"DP-2",make:"",model:""},0),"DP-2");
+});
+
+test("display arrangement places a screen beside another without overlap",()=>{
+    const plain=x=>JSON.parse(JSON.stringify(x));
+    const panel={name:"eDP-1",scale:1.5,rotation:"normal",mode:"2256x1504@59.999001",modes:["2256x1504@59.999001","1920x1200@59.999001"],position:"0x0"};
+    const monitor={name:"DP-2",scale:1,rotation:"90",mode:"1920x1080@60.000000",modes:["1920x1080@60.000000"],position:"1504x0"};
+    const ready={canApply:true,canChangeMode:true,canArrange:true,expectedState:"a".repeat(64),outputs:[panel,monitor]};
+    const rows=context.displayPreviewRows(ready);
+    assert.deepEqual(plain(rows.map(row=>row.position)),[{x:0,y:0},{x:1504,y:0}]);
+    // Without the helper's word, no position is kept and nothing is placed.
+    assert.ok(context.displayPreviewRows({...ready,canArrange:false}).every(row=>row.position===null));
+    for (const bad of ["0,0","1x","x1","99999999x0","1.5x0"]) assert.equal(context.displayPosition(bad),null,bad);
+    // Same sizes as the helper: 2256/1.5 = 1504, 1504/1.5 rounds to 1003; 90 degrees swaps.
+    assert.deepEqual(plain(context.displayLogicalRect(rows[0])),{name:"eDP-1",x:0,y:0,width:1504,height:1003});
+    assert.deepEqual(plain(context.displayLogicalRect(rows[1])),{name:"DP-2",x:1504,y:0,width:1080,height:1920});
+    assert.deepEqual(plain(context.displayLogicalRect(rows[1],{scale:2,rotation:"normal"})),{name:"DP-2",x:1504,y:0,width:960,height:540});
+    const where=placement=>Object.fromEntries(placement.layout.map(rect=>[rect.name,rect.x+"x"+rect.y]));
+    assert.deepEqual(where(context.displayPlacement(rows,"DP-2","left","eDP-1")),{"DP-2":"0x0","eDP-1":"1080x0"});
+    assert.deepEqual(where(context.displayPlacement(rows,"DP-2","above","eDP-1")),{"DP-2":"0x0","eDP-1":"0x1920"});
+    assert.deepEqual(where(context.displayPlacement(rows,"DP-2","below","eDP-1")),{"DP-2":"0x1003","eDP-1":"0x0"});
+    assert.deepEqual(plain(context.displayPlacement(rows,"DP-2","right","eDP-1").moved),[]);
+    assert.deepEqual(plain(context.displayRelation(rows,"DP-2")),{side:"right",anchor:"eDP-1",place:"right:eDP-1"});
+    assert.deepEqual(plain(context.displayRelation(rows,"eDP-1")),{side:"left",anchor:"DP-2",place:"left:DP-2"});
+    for (const args of [["DP-2","middle","eDP-1"],["DP-2","left","DP-2"],["DP-2","left","HDMI-A-1"],["HDMI-A-1","left","eDP-1"]])
+        assert.equal(context.displayPlacement(rows,...args),null,args.join(" "));
+    // Overlapping or stranded screens are never offered.
+    const square=(name,position)=>context.displayOutputRow({name:name,scale:1,rotation:"normal",mode:"1000x1000@60.000000",modes:["1000x1000@60.000000"],position:position});
+    const three=[square("A","0x0"),square("B","1000x0"),square("C","2000x0")];
+    assert.equal(context.displayPlacement(three,"B","below","A"),null);
+    assert.equal(context.displayLayoutProblem([{x:0,y:0,width:100,height:100},{x:99,y:0,width:100,height:100}]),"overlap");
+    assert.equal(context.displayLayoutProblem([{x:0,y:0,width:100,height:100},{x:100,y:100,width:100,height:100}]),"apart");
+    assert.equal(context.displayLayoutProblem([{x:-1,y:0,width:100,height:100}]),"range");
+    assert.equal(context.displayLayoutProblem([{x:0,y:0,width:100,height:100},{x:100,y:50,width:10,height:10}]),"");
+    const choices=plain(context.displayArrangeChoices(three,"B"));
+    assert.deepEqual(choices.map(group=>group.anchor),["A","C"]);
+    assert.deepEqual(choices[0].choices.map(choice=>[choice.place,choice.label,choice.valid]),
+        [["left:A","왼쪽",false],["right:A","오른쪽",true],["above:A","위",false],["below:A","아래",false]]);
+    assert.deepEqual(plain(context.displayArrangeChoices([rows[0],{...rows[1],position:null}],"DP-2")),[]);
+});
+test("display draft stages a placement only when it moves a screen",()=>{
+    const plain=x=>JSON.parse(JSON.stringify(x));
+    const rows=context.displayPreviewRows({canApply:true,canChangeMode:true,canArrange:true,expectedState:"a".repeat(64),outputs:[
+        {name:"eDP-1",scale:1.5,rotation:"normal",mode:"2256x1504@59.999001",modes:["2256x1504@59.999001"],position:"0x0"},
+        {name:"DP-2",scale:1,rotation:"90",mode:"1920x1080@60.000000",modes:["1920x1080@60.000000"],position:"1504x0"}]});
+    const change=plain(context.displayChange(rows[1],1,"90",null,"left:eDP-1",rows));
+    assert.deepEqual(change.args,["--place","left:eDP-1"]);
+    assert.equal(change.place,"left:eDP-1");
+    assert.deepEqual(change.layout.map(rect=>[rect.name,rect.x,rect.y]),[["DP-2",0,0],["eDP-1",1080,0]]);
+    // The new scale sizes the placed screen.
+    assert.deepEqual(plain(context.displayChange(rows[1],2,"90",null,"left:eDP-1",rows)).layout.map(rect=>rect.x),[0,540]);
+    // Already there: no placement; nothing else changed means no change.
+    assert.equal(context.displayChange(rows[1],1,"90",null,"right:eDP-1",rows),null);
+    assert.deepEqual(plain(context.displayChange(rows[1],2,"90",null,"right:eDP-1",rows)).args,["--scale","2"]);
+    for (const place of ["left","middle:eDP-1","left:DP-2","left:eDP 1",42])
+        assert.equal(context.displayChange(rows[1],1,"90",null,place,rows),null,String(place));
+    assert.equal(context.displayChange(rows[1],1,"90",null,"left:eDP-1",[rows[1]]),null);
 });
 
 test("selected window minimize and restore require observed state and capability", () => {
