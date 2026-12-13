@@ -224,6 +224,14 @@ libseat가 이전 kernel open file description을 재사용할 수 있으므로 
 
 시험 순서는 다음과 같습니다. fbcon이 켜 둔 CRTC를 넘겨받아 시작해 프레임 표시, VT 왕복 두 번(떠나 있는 동안 표시 없음, 복귀 뒤 다시 표시), VT가 떠나 있을 때 요청한 잠금이 복귀 뒤에만 확정되는지, 잠금 중 VT 왕복 뒤 잠금 유지, primary 커넥터 분리(세션 유지·표시 없음·화면 없이 잠금 확정) 뒤 재연결과 다시 표시, 마지막 VT 왕복, 시스템 절전 흉내 두 번입니다. 절전 흉내는 시험이 사설 D-Bus에 `org.freedesktop.login1` 이름을 가진 가짜 logind를 띄우고(`MARSHMALLOW_LOGIND_BUS_ADDRESS`로 컴포지터에 알림) `PrepareForSleep(true)`와 `PrepareForSleep(false)`를 보내는 방식입니다. 깨어난 뒤 출력 하나에 전체 modeset을 다시 했다는 로그, 새 프레임 표시, debugfs에서 CRTC가 컴포지터의 framebuffer를 보이는지를 확인합니다. 게스트를 실제로 재우지는 않으므로 펌웨어·GPU 드라이버의 실제 절전 복귀 동작은 실기기 시험이 필요합니다. presentation sequence가 뒤로 가지 않는지도 봅니다. VT를 떠날 때마다 fbcon이 자기 framebuffer로 CRTC를 되찾았는지 debugfs로 확인하므로, 복귀할 때마다 CRTC 넘겨받기 경로를 지납니다.
 
+같은 작업의 두 번째 단계는 게스트를 새로 띄워 `tests/multi_output/sleep_extras.rs`의 `sleep_extras::native_session_wake_handles_quiet_hotplug_vt_switch_and_freeze`를 실행합니다. 이 시험은 `MM_VM_STATE`(debugfs 상태 파일)가 없으면 실패하며, 같은 가짜 logind로 다음을 확인합니다.
+
+- 잠든 동안의 조용한 분리·재연결: `PrepareForSleep(true)`와 `(false)` 사이에 커넥터를 uevent 없이 `off`로 강제합니다. 깨기 전에는 분리를 알아채지 않고, 깬 뒤 재탐색만으로 primary 출력을 끄며(debugfs에서 CRTC `active=0`, 표시 없음) 세션을 유지하는지 봅니다. 다음 절전 중에는 uevent 없이 `detect`로 되돌리고, 깰 때 꺼둔 출력에는 modeset을 하지 않고(`outputs=0`) 재탐색이 다시 켜는지, 꺼져 있던 CRTC가 컴포지터의 framebuffer로 다시 켜지고 프레임과 frame callback이 오는지 확인합니다.
+- VT가 떠나 있을 때의 절전: 다른 VT가 활성인 동안 두 신호를 보내면 장치를 건드리지 않고(debugfs에서 fbcon framebuffer 유지) 로그에도 세지 않으며, VT 복귀와 그다음 절전은 정상 처리되는지 봅니다. 신호는 순서대로 처리되므로 다음 절전의 로그가 정확히 한 번씩 늘었는지로 떠나 있던 동안의 신호가 무시됐음을 확인합니다.
+- 실제 프로세스 동결: 커널이 `/sys/power/state`에 `freeze`와 `/sys/power/pm_test`를 제공하면 두 신호 사이에 `pm_test=freezer`로 사용자 공간을 약 5초 동안 실제로 얼렸다가 풉니다. 풀린 뒤 프레임 표시와 frame callback이 이어지고 절전·복귀가 정확히 한 번씩만 처리됐는지 봅니다. 장치 suspend는 하지 않습니다(`rtcwake -m freeze`나 `pm_test=devices`는 이 게스트를 멈추게 합니다). 이 단계를 제공하지 않는 러너 커널에서는 시험 출력에 `NOT VERIFIED on this kernel`을 남기고 이 부분만 빼고 통과합니다.
+
+이 시험도 실기기를 대신하지 않습니다. logind는 가짜이고, 동결은 프로세스만 멈추며 GPU·디스플레이·입력 장치는 절전 상태에 들어가지 않습니다. 실제 s2idle/S3 복귀, 드라이버가 잃는 KMS 상태, 도크와 외부 모니터, 다시 열거되는 입력 장치, 절전 중 눌린 키가 앱에 떼어지는지(단위 시험만 있음), 출력 관리로 끈 출력의 절전 뒤 상태는 실기기 시험이 필요합니다.
+
 호스티드 러너에서도 VKMS와 vgem 모듈은 올라가지만, vgem render node는 Mesa EGL 장치로 잡히지 않아 `--native-output`이 요구하는 EGL render node를 만들 수 없습니다. 그래서 VKMS 대신 QEMU 게스트의 virtio-gpu를 씁니다. 커넥터 분리·재연결은 sysfs `status`를 `off`/`detect`로 강제한 뒤 change uevent를 보내는 방식이라 실제 케이블의 HPD와는 다릅니다. virtio-gpu는 처음 만든 모드 목록(1280x800 75Hz 대체 모드)을 한 번 분리된 뒤에야 EDID 모드(1280x800 60Hz)로 바꾸므로, 스크립트가 컴포지터 시작 전에 한 번 분리·재연결해 목록을 맞춥니다.
 
 로컬에서는 KVM과 virtme-ng, QEMU OpenGL 표시 모듈, 호스트 render node가 있으면 같은 스크립트를 쓸 수 있습니다.
@@ -234,7 +242,7 @@ bin=$(cargo test --features native-session --manifest-path compositor/Cargo.toml
 bash compositor/tests/native-session-vm.sh host "$bin" /tmp/native-session-vm
 ```
 
-실제 장치에서 직접 돌릴 때는 전용 VT에서 `MARSHMALLOW_TEST_NATIVE_DEVICE`, `MARSHMALLOW_TEST_NATIVE_CONNECTOR`, `MARSHMALLOW_TEST_RENDER_NODE`와 `vt-away`/`vt-back`/`unplug`/`replug` 인자를 받는 `MARSHMALLOW_TEST_NATIVE_CONTROL` 도구를 지정하고 `--ignored`로 실행합니다.
+실제 장치에서 직접 돌릴 때는 전용 VT에서 `MARSHMALLOW_TEST_NATIVE_DEVICE`, `MARSHMALLOW_TEST_NATIVE_CONNECTOR`, `MARSHMALLOW_TEST_RENDER_NODE`와 `vt-away`/`vt-back`/`unplug`/`replug`(절전 추가 시험은 `unplug-quiet`/`replug-quiet`/`freeze`도) 인자를 받는 `MARSHMALLOW_TEST_NATIVE_CONTROL` 도구를 지정하고 `--ignored`로 실행합니다.
 
 ## 멀티 출력 KMS 토폴로지 및 동시 출력 검증
 
