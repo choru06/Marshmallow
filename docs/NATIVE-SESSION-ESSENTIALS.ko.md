@@ -174,7 +174,7 @@
 | 73 | P1 | 문제 진단·로그 내보내기 | 부분 · [세션 진단](../companion-shell/standalone/session_diagnostics.py)과 [시작 로그](../companion-shell/standalone/compositor_start_guard.py) 존재 | 사용 불가 이유와 복구 방법 표시. 내보내기 전 사용자 경로·앱 제목·네트워크 이름·비밀값 제외 확인 |
 | 74 | P0 | GPU 장애와 검은 화면 복구 | 부분 · [KMS 재시도](../compositor/src/backend/kms_recovery.rs)와 [GPU 선택](../compositor/src/native_session/gpu.rs) 구현. 주 출력의 반복 실패 시 한계 | 지원 GPU별로 첫 화면과 복귀를 검증하고 실패 시 진단 가능한 로그인·안전 모드 진입점 유지 |
 | 75 | P0 | 장시간 사용 안정성 | 부분 · [프레임 통계](../compositor/src/frame_stats.rs)와 [프로세스 측정](../tests/perf_probe.py) 존재. 실기기 24시간 결과 미확인 | 유휴·영상·창 전환·절전 반복 중 세션 종료, 긴 멈춤, 메모리·파일 디스크립터의 지속 증가 점검 |
-| 76 | P1 | 배터리 사용 시간·발열과 성능 | 부분 · [그래픽 품질](../companion-shell/Config.qml)과 [전원 프로필](../companion-shell/PowerPolicy.js) 선택 가능 | 같은 작업에서 프레임 시간·소비전력·온도를 실제 비교. 센서 없음과 값 0 구분 |
+| 76 | P1 | 배터리 사용 시간·발열과 성능 | 부분 · [그래픽 품질](../companion-shell/Config.qml)과 [전원 프로필](../companion-shell/PowerPolicy.js) 선택 가능. [전원·온도 측정](../companion-shell/standalone/rust/src/power_thermal.rs)(`power-sensors`·`power-sample`)이 센서 없음·권한 없음·값 0 구분. 셸 연결과 프레임 시간 비교, 실기기 값 미확인 | 같은 작업에서 프레임 시간·소비전력·온도를 실제 비교. 센서 없음과 값 0 구분 |
 
 ## 실기기에서 남길 확인 기록
 
