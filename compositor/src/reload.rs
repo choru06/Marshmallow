@@ -183,6 +183,7 @@ impl State {
         // A changed trust policy ends every keyboard-monitor registration.
         self.a11y.set_trust(config.accessibility.keyboard_monitor.clone());
         self.config = config;
+        self.reapply_reduced_motion();
         if cursor_changed {
             self.constraint_cursor_paint.clear_cache();
             self.update_pointer_cursor();
@@ -223,7 +224,7 @@ impl State {
     /// The live motion preference applies to existing visual transitions,
     /// not just the next one. Called at the same idle-input boundary as
     /// the rest of the config transaction, after its last fallible step.
-    fn settle_disabled_motion(&mut self) {
+    pub(crate) fn settle_disabled_motion(&mut self) {
         if self.config.window_animation_ms == 0 {
             self.clear_window_fades();
         }

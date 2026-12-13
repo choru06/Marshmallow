@@ -45,6 +45,7 @@ mod render;
 mod recording;
 mod recording_control;
 mod recording_lease;
+mod reduced_motion;
 mod reload;
 mod shell;
 mod sleep_watch;

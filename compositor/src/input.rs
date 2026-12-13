@@ -1221,6 +1221,7 @@ impl State {
             Action::ZoomIn => self.step_zoom(1),
             Action::ZoomOut => self.step_zoom(-1),
             Action::ZoomReset => self.reset_zoom(),
+            Action::ReducedMotion(request) => self.request_reduced_motion(request),
             Action::ToggleScreenReader => self.toggle_screen_reader(),
             Action::OverviewStep { reverse, page } => self.step_overview(reverse, page),
             Action::OverviewConfirm => self.confirm_overview(),

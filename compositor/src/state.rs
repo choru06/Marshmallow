@@ -133,6 +133,8 @@ pub struct State {
     pub zone_profile_path: Option<std::path::PathBuf>,
     pub zone_profile_monitor: Option<crate::zone_profile::Monitor>,
     pub config_reload: crate::reload::ReloadTask,
+    /// Runtime reduced-motion override; hides the motion fields of `config` while on.
+    pub(crate) reduced_motion: crate::wm::reduced_motion::ReducedMotion,
 
     // Window model
     pub output: Output,
@@ -587,6 +589,7 @@ impl State {
             zone_profile_path: None,
             zone_profile_monitor: None,
             config_reload,
+            reduced_motion: Default::default(),
             output,
             extra_outputs: Vec::new(),
             output_globals: Default::default(),
