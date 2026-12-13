@@ -6,23 +6,27 @@ on:
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
       - 'protocols/marshmallow-group-control-v1.xml'
+      - 'protocols/virtual-keyboard-unstable-v1.xml'
       - 'compositor/**'
       - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/NanumSquareRoundR.ttf'
       - 'companion-shell/standalone/**'
       - 'tests/qml_js_loader.js'
       - 'tests/test_marshmallow_backend.js'
       - 'tests/test_standalone_logic.js'
+      - 'tests/test_virtual_keyboard_e2e.js'
       - '.github/workflows/standalone-rust.yml'
   pull_request:
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
       - 'protocols/marshmallow-group-control-v1.xml'
+      - 'protocols/virtual-keyboard-unstable-v1.xml'
       - 'compositor/**'
       - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/NanumSquareRoundR.ttf'
       - 'companion-shell/standalone/**'
       - 'tests/qml_js_loader.js'
       - 'tests/test_marshmallow_backend.js'
       - 'tests/test_standalone_logic.js'
+      - 'tests/test_virtual_keyboard_e2e.js'
       - '.github/workflows/standalone-rust.yml'
   workflow_dispatch:
 permissions:
@@ -50,6 +54,12 @@ jobs:
         run: |
           python3 -c 'from PySide6.QtWidgets import QApplication, QLabel'
           node --test tests/test_marshmallow_backend.js
+      - name: Verify virtual keyboard typing into a focused Qt field
+        env:
+          MARSHMALLOW_REQUIRE_HEADLESS: '1'
+        run: |
+          python3 -c 'from PySide6.QtWidgets import QApplication, QLineEdit'
+          node --test tests/test_virtual_keyboard_e2e.js
   protocol:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

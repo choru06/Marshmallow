@@ -94,3 +94,15 @@ logind 유휴 억제는 5초 폴링 대신 NameOwnerChanged 이벤트를 구독�
 ### 앱 상태 보관함 추가 동작
 
 기존 Quickshell SystemTrayItem의 secondaryActivate 및 scroll 인터페이스를 사용해 터치·키보드에서도 보조 동작과 세로/가로 한 단계 스크롤을 직접 요청할 수 있습니다. 일반 목록 스크롤은 앱 명령으로 전달하지 않습니다. 앱별 추가 동작은 명시적으로 열어야 하며, 현재 표시 중인 세션 로컬 객체 키를 다시 확인합니다. 제거·검색 제외 후에는 이전 버튼의 키로 동작을 실행할 수 없습니다. 앱에서 해당 요청을 구현했는지는 별도로 확인해야 합니다. 참고: https://quickshell.org/docs/v0.3.0/types/Quickshell.Services.SystemTray/SystemTrayItem/
+
+## 화면 키보드 입력 전달 (`--virtual-keyboard`)
+
+`marshmallow-daemon --virtual-keyboard`는 셸의 화면 키보드가 누른 글자를 키보드 포커스가 있는 앱에 전달합니다. 컴포지터의 `zwp_virtual_keyboard_manager_v1`과 `wl_seat`으로 가상 키보드 하나를 만들고, 표준 입력으로 한 줄에 JSON 요청 하나를 받아 요청마다 한 줄로 답합니다. 준비되면 `{"version":1,"kind":"virtual-keyboard","ok":true,"ready":true}`를 출력합니다. 준비하지 못하면 `"ok":false`와 `error`가 담긴 한 줄을 출력하고 종료 코드 1로 끝납니다. `error`는 두 전역 중 하나가 없으면 `unsupported`, 컴포지터에 연결하지 못하면 `unavailable`, 컴포지터가 첫 키맵을 받지 않으면 `keymap-rejected`입니다. 표준 입력이 닫히면 가상 키보드를 없애고 0으로 끝납니다.
+
+- `{"kind":"edit","backspaces":N,"text":"..."}`: BackSpace를 N번(0~64) 누른 뒤 `text`(256자 이하)를 입력합니다. 두 필드 모두 생략할 수 있습니다. `\n`은 Return, `\t`는 Tab이며 그 밖의 제어 문자는 거절합니다.
+- `{"kind":"key","name":NAME,"modifiers":[...]}`: `Return`, `Tab`, `Escape`, `BackSpace`, `Delete`, `Left`, `Right`, `Up`, `Down`, `Home`, `End`, `space` 또는 글자 하나를 한 번 눌렀다 뗍니다. `modifiers`는 `shift`, `ctrl`, `alt`, `super` 중에서 고릅니다. 모든 키가 한 단계라서 `shift`를 붙여도 글자는 바뀌지 않습니다. 대문자는 그 글자를 그대로 보냅니다.
+- 요청의 `id`(숫자 또는 64바이트 이하 문자열)는 응답에 그대로 넣습니다. 응답은 `{"version":1,"kind":"virtual-keyboard","ok":true}` 또는 `"ok":false`와 `error` 코드입니다. 코드는 `invalid-json`, `invalid-request`(객체가 아니거나 16KiB를 넘는 줄), `unknown-kind`, `invalid-backspaces`, `invalid-text`, `text-too-long`, `unsupported-character`, `unknown-key`, `invalid-modifiers`, `disconnected`(컴포지터 연결이 끊겨 종료)입니다. 거절한 요청은 아무것도 입력하지 않으며 데몬은 계속 실행합니다. `ok:true`는 컴포지터가 키를 모두 받았다는 뜻이고, 앱이 글자를 반영했다는 뜻은 아닙니다.
+
+키맵은 wtype처럼 데몬이 직접 올립니다. 키 하나가 글자 하나를 내는 한 단계 키맵이고 XKB 키코드 9~255를 씁니다. 이름 있는 키 11개, 출력 가능한 ASCII 95자, 한글 호환 자모 51자는 자리가 고정입니다. 남은 90개 자리는 한글 음절·기호·이모지 같은 그 밖의 글자가 빌려 쓰고, 자리가 모자라면 가장 오래 쓰지 않은 글자의 자리를 내줍니다. 키맵에 없는 글자가 필요하면 키를 보내기 전에 키맵을 다시 올리고 왕복 한 번으로 컴포지터가 받은 것을 확인합니다. 한 요청의 새 글자가 90개를 넘으면 나누어 올립니다. 조합 키는 `modifiers`로 누름 상태를 알리고, 키를 보낸 뒤, 다시 0으로 되돌립니다.
+
+확인 범위: 키 배정·키맵 문자열·요청 해석은 Rust 단위 검사가, 실제 입력은 headless 컴포지터에 띄운 PySide6 `QLineEdit`에 한글·Return·Ctrl+A를 입력하는 `tests/test_virtual_keyboard_e2e.js`가 CI에서 확인합니다. 실기기, GTK·XWayland 앱, 가상 입력 뒤의 물리 키보드 입력은 확인하지 않았습니다. Smithay 0.7은 가상 키보드의 키맵을 seat마다 하나만 보관하므로, 같은 seat에서 가상 키보드를 쓰는 다른 클라이언트(예: 입력창의 키보드를 잡은 fcitx5)와 키맵이 섞일 수 있습니다. 이 경우도 확인하지 않았습니다.
