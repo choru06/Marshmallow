@@ -2,7 +2,7 @@
 //! One-shot shell helpers: `--helper VERB ARGS...` prints one JSON reply.
 //! Verbs and replies match bridge.py (and recording_result.py, session_extras.py)
 //! which they replace in the standalone session. See BridgeRequestLogic.js.
-use super::{app_icons, desktop_apps, device_status, favorite_folders, file_preview, recent_files, session_actions, session_diagnostics, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
+use super::{app_icons, desktop_apps, device_status, favorite_folders, file_preview, locale_time, recent_files, session_actions, session_diagnostics, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
 use crate::{auto_lock::boottime, capture::{file_uri, hand_off, resolve, wait_child, which_in, Waited}};
 use serde_json::{json, Value};
 use std::{collections::{BTreeSet, HashMap}, env, fs::{self, File, OpenOptions}, future::Future, io::{self, Read},
@@ -354,12 +354,14 @@ fn connectivity_check() -> Value {
 
 // ---- date and time -------------------------------------------------------------
 
-const TIMEDATE: &str = "org.freedesktop.timedate1";
-const TIMEDATE_PATH: &str = "/org/freedesktop/timedate1";
+pub(super) const TIMEDATE: &str = "org.freedesktop.timedate1";
+pub(super) const TIMEDATE_PATH: &str = "/org/freedesktop/timedate1";
 const TIME_CHOICE: Refusal = refusal("time-choice", "이 시간 설정을 사용할 수 없습니다.");
+/// Shared with bridge.py and `set-timezone`/`set-ntp`: one time write at a time.
+pub(super) const TIME_LOCK: &str = "marshmallow-time-settings.lock";
 const NO_TIME: Refusal = refusal("time-unavailable", "시간 설정을 확인하지 못했습니다. 시스템 서비스와 권한을 확인한 뒤 새로 고침하세요.");
 
-fn valid_zone(zone: &str) -> bool {
+pub(super) fn valid_zone(zone: &str) -> bool {
     let first = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     zone.len() <= 128 && zone.split('/').count() <= 8 && zone.split('/').all(|part| {
         part.bytes().next().is_some_and(first) && part.bytes().all(|byte| first(byte) || b"+.-".contains(&byte))
@@ -424,15 +426,15 @@ async fn set_clock(conn: &Connection, kind: &str, target: &str, expected: &str) 
     Ok(after.value())
 }
 
-/// One time-setting write at a time; the lock is released when dropped.
-fn time_lock() -> Option<File> {
+/// One settings write of a kind at a time; the lock is released when dropped.
+pub(super) fn runtime_lock(name: &str) -> Option<File> {
     let runtime = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|path| path.is_absolute())?;
     // SAFETY: no arguments.
     let uid = unsafe { libc::getuid() };
     let info = fs::symlink_metadata(&runtime).ok()?;
     if !info.is_dir() || info.uid() != uid || info.mode() & 0o077 != 0 { return None; }
     let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(runtime.join("marshmallow-time-settings.lock")).ok()?;
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(runtime.join(name)).ok()?;
     let info = lock.metadata().ok()?;
     if !info.is_file() || info.uid() != uid || info.nlink() != 1 || info.mode() & 0o077 != 0 { return None; }
     // SAFETY: an owned descriptor.
@@ -450,7 +452,7 @@ fn time_settings(change: Option<(&str, &str, &str)>) -> Reply<Value> {
             _ => return Err(refusal("time-choice", "지원하지 않는 시간 설정입니다.")),
         }
     }
-    let _lock = match change { Some(_) => Some(time_lock().ok_or(NO_TIME)?), None => None };
+    let _lock = match change { Some(_) => Some(runtime_lock(TIME_LOCK).ok_or(NO_TIME)?), None => None };
     on_bus(Duration::from_secs(25), async {
         let conn = Connection::system().await?;
         Ok(match change {
@@ -808,6 +810,7 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["network-connectivity-check"] => Ok(connectivity_check()),
         ["diagnostics", "--bridge", shell] => session_diagnostics::run(shell),
         ["wifi-nearby"] => wifi_nearby::scan(),
+        ["time-status" | "timezones" | "set-timezone" | "set-ntp" | "locale-status" | "set-system-locale", ..] => return locale_time::dispatch(&args),
         ["time-settings"] => time_settings(None),
         ["time-settings", kind, target, expected] => time_settings(Some((kind, target, expected))),
         ["recording", kind @ ("inspect" | "play"), path] => recording(kind, path),

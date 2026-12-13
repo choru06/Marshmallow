@@ -427,3 +427,24 @@ CLI와 동일한 Store를 사용하므로 파일·스키마·권한·잠금·백
 ### 작업 공간 배치 이름
 
 Hyprland/Niri에서 작업 공간 배치를 기억한 뒤 **배치 이름 바꾸기**로 최대 32 UTF-16 코드 단위의 이름(예: 3D 작업, 개발)을 붙일 수 있습니다. 이름은 슬롯 번호 및 창 개수와 함께 표시합니다. 입력을 비우고 적용하면 기본 이름으로 돌아갑니다. 같은 슬롯에 다시 기억할 때는 이름을 유지하지만, 기억을 지우거나 연결/창/작업 공간 변경으로 배치가 무효화되면 이름도 지웁니다. 다른 슬롯이나 교체된 배치에 대한 오래된 이름 편집은 적용하지 않으며 복원 중에는 변경할 수 없습니다. 이름은 현재 연결의 메모리에만 존재하고 창 이동 권한, 배치 복원 내용, 파일 저장을 변경하지 않습니다.
+
+### 날짜·시간·언어·지역 helper
+
+Rust 데몬의 `--helper`에 날짜·시간과 시스템 언어·지역 형식을 따로 조회하고 바꾸는 동사를 추가했습니다([locale_time.rs](../companion-shell/standalone/rust/src/locale_time.rs)). 응답은 다른 helper와 같은 `{"ok":true,"value":{...}}` / `{"ok":false,"error":코드,"message":...}` 봉투입니다. **셸 연결은 남음**: 제어 센터는 아직 기존 bridge.py `time-settings` 경로(시간대·자동 동기화, 비대화형 `--no-ask-password`)를 쓰며 그 경로와 응답 형식은 바꾸지 않았습니다. 두 경로는 같은 `$XDG_RUNTIME_DIR/marshmallow-time-settings.lock`을 써서 시간 변경이 겹치지 않습니다.
+
+| 동사 | 하는 일 | 값 |
+| --- | --- | --- |
+| `time-status` | timedate1의 Timezone·NTP·NTPSynchronized·CanNTP·LocalRTC·TimeUSec 읽기 | `timezone`(미설정은 null), `ntp`, `ntpSynchronized`, `canNtp`, `localRtc`, `timeUsec`, `sync`(`synchronized`·`waiting`·`manual`·`unavailable`) |
+| `timezones` | 기존 `time-settings`와 같이 timedate1 `ListTimezones` 목록 | `zones`(정렬·중복 제거, 1024개 상한), `current` |
+| `set-timezone ZONE --confirm` | 목록에 있는 시간대만 `SetTimezone(ZONE, interactive=true)`로 요청 | 다시 읽어 확인한 `time-status` 값 |
+| `set-ntp on\|off --confirm` | CanNTP일 때만 `SetNTP(..., interactive=true)` | 위와 같음 |
+| `locale-status` | locale1의 `Locale` 속성만 읽고 이 helper를 실행한 세션의 `LANG`·`LANGUAGE`·`LC_*`·`LC_ALL`과 비교, `locale -a` 목록 | `system`, `session`, `sessionLcAll`, 각각의 실제 메시지 언어·날짜 형식(`systemEffective`, `sessionEffective`), `differences`, `state`(`same`·`relogin`·`session-override`·`unknown`), `needsRelogin`, `userLocaleFile`, `available` |
+| `set-system-locale LANG=.. [LC_TIME=..] --confirm` | `locale -a`에 있는 값만 `SetLocale(..., interactive=true)`로 요청 | `system`, `changed`, `kept`, `cleared`, `state`, `needsRelogin`(시스템 값을 바꿨으면 true) |
+
+- 바꾸는 동사는 마지막 인자 `--confirm`이 없으면 `confirm-required`로 거절하고 아무것도 호출하지 않습니다. 시간대 이름·로캘 이름은 순수 함수로 검증하며(`locale_time_tests.rs`), 시간대는 서비스가 제공한 목록에 있어야 합니다.
+- 권한은 polkit이 결정합니다. 메시지에 대화형 인증 허용 플래그를 붙이고 마지막 인자를 true로 보내 독립 세션의 polkit 에이전트가 묻게 합니다. /etc를 직접 쓰거나 다른 도구로 재시도하지 않습니다. 인증 취소·거절은 `time-denied`/`locale-denied`, 서비스 오류는 `*-write`, 120초 안에 답이 없거나 다시 읽은 값이 요청과 다르면 `*-unconfirmed`이며, 관측한 값이 있으면 `value`에 붙입니다. 성공은 설정을 다시 읽어 요청 값이 보일 때만입니다.
+- locale1의 `SetLocale`은 넘기지 않은 변수를 지우므로, 요청에 없는 기존 `LC_*`는 그대로 다시 보내고(`kept`) `LANG`이 다른 언어로 바뀌면 이전 언어의 우선순위 목록인 `LANGUAGE`만 지웁니다(`cleared`).
+- 재로그인 판단: 실행 중인 세션은 로그인 때의 환경을 유지하므로 시스템 값을 바꾼 뒤에는 `needsRelogin: true`입니다. 조회할 때는 `LANGUAGE`와 각 범주를 프로그램이 해석하는 값(LC_ALL → 범주 → LANG)으로 비교하며, 세션에 `LC_ALL`이 있거나 `~/.config/locale.conf`가 있으면 새 로그인만으로 바뀌지 않을 수 있어 `session-override`로 구분합니다(파일 내용은 읽지 않습니다).
+- 키보드 배치(X11Layout·VConsoleKeymap 등)와 입력기는 이 helper가 읽지도 바꾸지도 않습니다. 같은 locale1 객체라도 `Locale` 속성만 `Get`합니다.
+
+검증 범위: 파싱·비교·인자 검사는 단위 테스트로, timedate1·locale1 쓰기는 private dbus-daemon의 모의 서비스(`private_bus_` 테스트, `--ignored`)로 확인합니다. 실제 systemd-timedated/localed와 polkit 에이전트의 인증 대화, 배포판별 `locale -a` 표기, 재로그인 후 실제 세션 환경은 실기기에서 확인해야 합니다.
