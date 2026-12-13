@@ -73,6 +73,8 @@ mod membership_protocol {
     wayland_scanner::generate_client_code!("../protocols/marshmallow-window-workspace-v1.xml");
 }
 use membership_protocol::marshmallow_window_workspace_manager_v1 as membership;
+#[path = "multi_output/per_screen_windows.rs"]
+mod per_screen_windows;
 
 const OUTPUT_SIZE: (i32, i32) = (1280, 800);
 const TIMEOUT: Duration = Duration::from_secs(10);
