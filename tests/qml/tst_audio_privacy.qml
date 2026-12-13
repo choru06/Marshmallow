@@ -31,9 +31,15 @@ Item {
             compare(state.tracker.objects.length, 0);
             Pipewire.ready = true;
             compare(state.tracker.objects.length, 2);
+            // Both channels feed one capture stream, bound once for its app name.
+            compare(state.streamTracker.objects.length, 1);
             verify(!state.active);
+            compare(state.apps.length, 0);
+            compare(state.videoLinks, 0, "audio links are not video");
             first.state = PwLinkState.Active;
             tryVerify(() => state.active);
+            compare(state.apps.length, 1);
+            compare(state.apps[0].app, null);
             second.state = PwLinkState.Active;
             compare(state.activeInputStreams, 1);
             first.state = PwLinkState.Paused;

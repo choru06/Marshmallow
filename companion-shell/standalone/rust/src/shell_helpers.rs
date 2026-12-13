@@ -919,6 +919,7 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["diagnostics", "--bridge", shell] => session_diagnostics::run(shell),
         ["wifi-connectivity"] => wifi_portal::check(),
         ["wifi-hotspot", ref rest @ ..] => return wifi_hotspot::dispatch(rest),
+        ["media-privacy"] => media_privacy::run(),
         ["wifi-nearby"] => wifi_nearby::scan(),
         ["system-updates"] => Ok(system_updates::status()),
         ["vpn-profiles"] => vpn::profiles(),

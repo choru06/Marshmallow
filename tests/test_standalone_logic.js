@@ -553,6 +553,13 @@ test("diagnostics only renders known observation fields and never service identi
         {label:"인쇄 · cancel",value:"없음 · 작업 취소 불가"}]);
     assert.equal(context.diagnosticRows({...v,tools:{...v.tools,lpstat:true}}).at(-1).value,"설치됨");
     assert.equal(context.diagnosticRows({...v,tools:{...v.tools,cancel:1}}),null);
+    const privacy={microphone:"pipewire",camera:"unavailable",screen:"pipewire",undetected:["direct-camera","screencopy"]};
+    const watched=context.diagnosticRows({...v,privacyIndicators:privacy});
+    assert.equal(watched.length,22);
+    assert.deepEqual(JSON.parse(JSON.stringify(watched.slice(-4).map(row=>row.value))),
+        ["PipeWire로 확인","확인할 수 없음","PipeWire로 확인","PipeWire를 거치지 않는 카메라·화면 캡처"]);
+    for (const bad of [null,"pipewire",{...privacy,camera:"maybe"},{...privacy,screen:{toString:null}},{...privacy,microphone:"__proto__"}])
+        assert.equal(context.diagnosticRows({...v,privacyIndicators:bad}),null);
 });
 
 

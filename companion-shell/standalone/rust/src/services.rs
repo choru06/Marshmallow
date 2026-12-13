@@ -89,6 +89,8 @@ mod accounts;
 mod keyring;
 #[path = "app_permissions.rs"]
 mod app_permissions;
+#[path = "media_privacy.rs"]
+mod media_privacy;
 const LOGIN: &str = "org.freedesktop.login1";
 const LOGIN_PATH: &str = "/org/freedesktop/login1";
 const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";

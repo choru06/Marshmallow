@@ -364,7 +364,7 @@ def collect():
             "ownership": {name: observations[name][1] for name in OWNERSHIP_NAMES},
             "services": states, "managedSession": managed, "portalVersions": observations["portal"][2],
             "tools": tools, "imeEnvironment": ime,
-            "inputMethods": observations["fcitx5"][2],
+            "inputMethods": observations["fcitx5"][2], "privacyIndicators": privacy,
             "note": "Read-only observations; running interfaces do not prove capture, lock or IME functionality."}
 
 

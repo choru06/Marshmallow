@@ -29,3 +29,22 @@ function activeStreams(ready, links, activeState) {
     }
     return ids.size;
 }
+
+// The apps behind active capture streams, once per stream. The name comes only
+// from the stream's own PipeWire properties (bound by the observer's tracker).
+function inputApps(links, activeState) {
+    const apps = [];
+    if (activeState === undefined || activeState === null) return apps;
+    const seen = new Set();
+    for (const link of inputLinks(links)) {
+        if (link.state !== activeState || seen.has(link.target.id)) continue;
+        seen.add(link.target.id);
+        const props = link.target.properties && typeof link.target.properties === "object" ? link.target.properties : {};
+        const binary = typeof props["application.process.binary"] === "string" ? props["application.process.binary"] : "";
+        const name = typeof props["application.name"] === "string" && props["application.name"].trim()
+            ? props["application.name"] : binary.slice(binary.lastIndexOf("/") + 1);
+        const pid = Number(props["application.process.id"]);
+        apps.push({app: name || null, pid: Number.isSafeInteger(pid) && pid > 0 ? pid : null});
+    }
+    return apps;
+}

@@ -336,6 +336,16 @@ function diagnosticRows(v, includeInputMethods = true) {
         rows.push({label:"인쇄 · "+tool,value:v.tools[tool]?"설치됨"
             :tool==="lpstat"?"없음 · 프린터 항목 숨김":"없음 · 작업 취소 불가"});
     }
+    // In-use indicators: optional too. Say what cannot be seen, never guess it.
+    if (Object.prototype.hasOwnProperty.call(v,"privacyIndicators")) {
+        const sources={pipewire:"PipeWire로 확인",unavailable:"확인할 수 없음"}, privacy=v.privacyIndicators;
+        if (!privacy || typeof privacy!=="object") return null;
+        for (const [name,label] of [["microphone","마이크"],["camera","카메라"],["screen","화면 공유"]]) {
+            if (!has(sources,privacy[name])) return null;
+            rows.push({label:"사용 중 표시 · "+label,value:sources[privacy[name]]});
+        }
+        rows.push({label:"사용 중 표시 · 확인 불가",value:"PipeWire를 거치지 않는 카메라·화면 캡처"});
+    }
     return rows;
 }
 // Ownership is a fixed status vocabulary, not a bus identity or arbitrary string.
