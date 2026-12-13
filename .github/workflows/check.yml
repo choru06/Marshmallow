@@ -313,7 +313,9 @@ jobs:
               isolated_failed=1
             fi
           done
-          "$qt_environment/bin/python" -B tests/shell_components.py --require-runtime --suite accessibility --suite controls 2>&1 | tee "$RUNNER_TEMP/mm-qt610.log"
+          # qt_animation_timer_race checks the one tolerated Qt warning
+          # (tests/qml_test_result.py) by its real text on this Qt too.
+          "$qt_environment/bin/python" -B tests/shell_components.py --require-runtime --suite accessibility --suite controls --suite qt_animation_timer_race 2>&1 | tee "$RUNNER_TEMP/mm-qt610.log"
           exit "$isolated_failed"
       - name: Qt 6.10 전체 테스트 문맥 진단 / Full-suite crash backtrace
         if: failure()

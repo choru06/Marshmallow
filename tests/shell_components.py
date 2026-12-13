@@ -14,7 +14,7 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from qml_fixtures import prepare_imports, rebase_shell_path
-from qml_test_result import inspect_result, valid_case
+from qml_test_result import TOLERATED_QT_WARNING, inspect_result, tolerated_warning, valid_case
 
 ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT / "companion-shell"
@@ -173,7 +173,9 @@ def _run_suite(command, suite, env, cases, native_backtrace, emit):
         passed = not failures
         emit(f"[{suite.stem[4:]}]")
         if passed:
-            emit("\n".join(line for line in output.splitlines() if line.startswith(("PASS", "Totals:"))))
+            # Tolerated Qt warnings stay in the log so a rise is visible.
+            emit("\n".join(line for line in output.splitlines()
+                           if line.startswith(("PASS", "Totals:")) or tolerated_warning(line)))
         else:
             emit(output.rstrip() or "Qt Quick Test returned no output.")
             for failure in failures:
@@ -230,12 +232,16 @@ def main():
     with ThreadPoolExecutor(max_workers=max(1, min(jobs, len(selected)))) as pool:
         pending = [pool.submit(collect, suite) for suite in selected]
         results = []
+        tolerated = 0
         for future in pending:
             passed, report = future.result()
             if report:
                 print("\n".join(report), flush=True)
             results.append(passed)
+            tolerated += sum(tolerated_warning(line) for entry in report for line in entry.splitlines())
     print(f"Suites: {sum(results)} passed, {len(results) - sum(results)} failed, {len(results)} discovered")
+    # Known Qt-internal race (see qml_test_result.py); counted, never hidden.
+    print(f"Tolerated Qt warnings: {tolerated} ({TOLERATED_QT_WARNING})")
     return int(not all(results))
 
 
