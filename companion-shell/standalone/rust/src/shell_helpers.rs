@@ -2,7 +2,7 @@
 //! One-shot shell helpers: `--helper VERB ARGS...` prints one JSON reply.
 //! Verbs and replies match bridge.py (and recording_result.py, session_extras.py)
 //! which they replace in the standalone session. See BridgeRequestLogic.js.
-use super::{app_icons, desktop_apps, device_status, favorite_folders, file_preview, recent_files, session_actions, session_diagnostics, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
+use super::{app_icons, desktop_apps, device_status, favorite_folders, file_preview, recent_files, session_actions, session_diagnostics, snap_zones, storage, unique_owner, wifi_nearby, wired, NM, NM_PATH};
 use crate::{auto_lock::boottime, capture::{file_uri, hand_off, resolve, wait_child, which_in, Waited}};
 use serde_json::{json, Value};
 use std::{collections::{BTreeSet, HashMap}, env, fs::{self, File, OpenOptions}, future::Future, io::{self, Read},
@@ -315,7 +315,7 @@ fn network_addresses() -> Reply<Value> {
     }.ok_or(refusal("network-unconfirmed", "네트워크 정보를 확인하지 못했습니다. 다시 확인하세요."))
 }
 
-fn connectivity() -> &'static str {
+pub(super) fn connectivity() -> &'static str {
     let checked = on_bus(Duration::from_secs(9), async {
         let conn = Connection::system().await?;
         let Some(owner) = unique_owner(&conn, NM).await? else { return Ok(None) };
@@ -328,7 +328,7 @@ fn connectivity() -> &'static str {
     }
 }
 
-fn name_resolution() -> &'static str {
+pub(super) fn name_resolution() -> &'static str {
     if which("getent").is_none() { return "unavailable"; }
     match tool("getent", &["ahosts", "example.com."], Duration::from_secs(5), 65_536) {
         Some((0, raw)) => {
@@ -424,15 +424,15 @@ async fn set_clock(conn: &Connection, kind: &str, target: &str, expected: &str) 
     Ok(after.value())
 }
 
-/// One time-setting write at a time; the lock is released when dropped.
-fn time_lock() -> Option<File> {
+/// One write of a kind at a time; the lock is released when dropped.
+pub(super) fn runtime_lock(name: &str) -> Option<File> {
     let runtime = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|path| path.is_absolute())?;
     // SAFETY: no arguments.
     let uid = unsafe { libc::getuid() };
     let info = fs::symlink_metadata(&runtime).ok()?;
     if !info.is_dir() || info.uid() != uid || info.mode() & 0o077 != 0 { return None; }
     let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(runtime.join("marshmallow-time-settings.lock")).ok()?;
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(runtime.join(name)).ok()?;
     let info = lock.metadata().ok()?;
     if !info.is_file() || info.uid() != uid || info.nlink() != 1 || info.mode() & 0o077 != 0 { return None; }
     // SAFETY: an owned descriptor.
@@ -450,7 +450,7 @@ fn time_settings(change: Option<(&str, &str, &str)>) -> Reply<Value> {
             _ => return Err(refusal("time-choice", "지원하지 않는 시간 설정입니다.")),
         }
     }
-    let _lock = match change { Some(_) => Some(time_lock().ok_or(NO_TIME)?), None => None };
+    let _lock = match change { Some(_) => Some(runtime_lock("marshmallow-time-settings.lock").ok_or(NO_TIME)?), None => None };
     on_bus(Duration::from_secs(25), async {
         let conn = Connection::system().await?;
         Ok(match change {
@@ -808,6 +808,8 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["network-connectivity-check"] => Ok(connectivity_check()),
         ["diagnostics", "--bridge", shell] => session_diagnostics::run(shell),
         ["wifi-nearby"] => wifi_nearby::scan(),
+        ["wired-status"] => wired::status(),
+        ["wired-ipv4", ref rest @ ..] => wired::set_ipv4(rest),
         ["time-settings"] => time_settings(None),
         ["time-settings", kind, target, expected] => time_settings(Some((kind, target, expected))),
         ["recording", kind @ ("inspect" | "play"), path] => recording(kind, path),

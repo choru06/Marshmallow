@@ -11,7 +11,7 @@ const COLUMNS: &str = "IN-USE,SSID,BSSID,SIGNAL,SECURITY,FREQ";
 struct Station { name: String, address: String, signal: u32, security: &'static str, active: bool, band: Option<&'static str> }
 
 /// nmcli's terse mode escapes both colons and backslashes.
-fn fields(line: &str) -> Option<Vec<String>> {
+pub(super) fn fields(line: &str) -> Option<Vec<String>> {
     let (mut row, mut part, mut rest) = (Vec::new(), String::new(), line.chars());
     while let Some(c) = rest.next() {
         match c {
