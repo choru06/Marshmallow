@@ -912,6 +912,7 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["vpn-connect", uuid] => vpn::connect(uuid),
         ["vpn-disconnect", uuid] => vpn::disconnect(uuid),
         ["vpn-import", kind, path] => vpn::import(kind, path),
+        ["system-updates"] => system_updates::status(),
         ["time-settings"] => time_settings(None),
         ["time-settings", kind, target, expected] => time_settings(Some((kind, target, expected))),
         ["recording", kind @ ("inspect" | "play"), path] => recording(kind, path),

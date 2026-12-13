@@ -771,6 +771,7 @@ Item {
             controls.suspendConfirmation = false;
             controls.diagnosticsExpanded = false;
             controls.systemTimeExpanded = false;
+            controls.systemUpdatesExpanded = false;
             controls.editingShortcuts = false;
             controls.moreExpanded = false;
             controls.accessibilityExpanded = false;
@@ -3569,6 +3570,22 @@ Item {
             compare(field.text,"");
             verify(field.activeFocus);
             controls.systemTimeExpanded = false;
+        }
+        function test_system_updates_disclosure_reads_status_only_when_opened() {
+            verify(!controls.focusControl("systemUpdatesToggle"), "standalone sessions only");
+            scene.standaloneMode = true;
+            const dormant = findChild(controls, "systemUpdatesRequest");
+            verify(dormant === null || !dormant.running, "nothing is read before the disclosure opens");
+            activate("systemUpdatesToggle");
+            verify(controls.systemUpdatesExpanded);
+            const {card, request, worker} = loadedDisclosure("systemUpdatesCard", "systemUpdatesRequest");
+            tryVerify(() => request.running);
+            compare(worker.command.slice(1), ["--helper", "system-updates"]);
+            finishRequest(request, {packages:{state:"ok",count:12,security:3,refreshedAgo:60},
+                                    firmware:{state:"absent"}});
+            compare(findChild(card, "systemUpdatesPackages").text, "시스템 업데이트 12개(보안 3개)");
+            verify(findChild(card, "systemUpdatesFirmware").text.includes("fwupd"));
+            controls.systemUpdatesExpanded = false;
         }
         function test_system_time_only_writes_on_explicit_apply_and_checks_observed_state() {
             const state = {zone:"UTC",canNtp:true,ntp:true,synchronized:false,zones:["UTC","Asia/Seoul"]};

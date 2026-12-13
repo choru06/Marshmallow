@@ -955,6 +955,7 @@ Item {
     property bool recentFilesExpanded: false
     property bool autoLockExpanded: false
     property bool systemTimeExpanded: false
+    property bool systemUpdatesExpanded: false
     property bool favoriteFoldersExpanded: false
     property bool audioDevicesExpanded: false
     property bool defaultAppsExpanded: false
@@ -1272,6 +1273,7 @@ Item {
         recentFilesExpanded = false;
         autoLockExpanded = false;
         systemTimeExpanded = false;
+        systemUpdatesExpanded = false;
         accessibilityExpanded = false;
         favoriteFoldersExpanded = false;
         defaultAppsExpanded = false;
@@ -4871,6 +4873,27 @@ Item {
                     objectName: "systemTimeCard"
                     theme: controls.theme
                     requested: controls.visible && controls.systemTimeExpanded && systemTimeToggle.visible
+                }
+            }
+
+            DisclosureRow {
+                id: systemUpdatesToggle
+                objectName: "systemUpdatesToggle"
+                visible: controls.stateModel.standaloneMode === true
+                text: qsTr("시스템 업데이트")
+                label: controls.systemUpdatesExpanded ? qsTr("시스템 업데이트 접기") : qsTr("시스템 업데이트 확인")
+                symbol: "restart"
+                expanded: controls.systemUpdatesExpanded
+                onClicked: controls.systemUpdatesExpanded = !controls.systemUpdatesExpanded
+            }
+            LazyReveal {
+                expanded: controls.systemUpdatesExpanded && systemUpdatesToggle.visible
+                opener: () => { controls.systemUpdatesExpanded = true; }
+                SystemUpdatesCard {
+                    objectName: "systemUpdatesCard"
+                    theme: controls.theme
+                    launcher: controls.stateModel.appLauncher || null
+                    requested: controls.visible && controls.systemUpdatesExpanded && systemUpdatesToggle.visible
                 }
             }
 
