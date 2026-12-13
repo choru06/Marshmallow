@@ -67,6 +67,7 @@ python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || fai
 for file in DdayWidget.qml DdayText.js HabitWidget.qml HabitProgress.js ShortcutsWidget.qml SystemWidget.qml SystemMetrics.qml SystemMetrics.js SystemMetricFeed.js \
             standalone/NativeSwitcher.qml standalone/SwitcherLayout.js standalone/NativeWallpaper.qml standalone/NativeWallpaperSettings.qml \
             standalone/TouchKeyboardEdits.js standalone/TouchKeyboardState.qml standalone/TouchKeyboardSheet.qml standalone/TouchKeyboardHost.qml \
+            standalone/TouchKeyboardPolicy.js standalone/TouchKeyboardControl.qml standalone/CompositorInputFacts.js standalone/CompositorInputState.qml \
             standalone/WallpaperArt.qml standalone/WallpaperHills.qml standalone/WallpaperRibbon.qml \
             standalone/TouchKeyboard.qml standalone/TouchHangul.js \
             standalone/ReducedMotionSync.qml standalone/ReducedMotionLogic.js \

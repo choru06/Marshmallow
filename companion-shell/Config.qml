@@ -58,7 +58,12 @@ Scope {
     signal refreshIconThemes()
     property bool dockAutoHide: true
     property bool touchGesturesEnabled: true
-    // 화면 자판 for apps (standalone/TouchKeyboardHost.qml). A device choice, off by default.
+    // 화면 자판 for apps (standalone/TouchKeyboardHost.qml), a device choice:
+    // "auto" (on while there is a touch screen), "on" or "off".
+    property string touchKeyboardMode: "auto"
+    // Open it when a text field is tapped and close it again afterwards.
+    property bool touchKeyboardAutoShow: true
+    // The switch from before there was a mode, kept in step: true only for "on".
     property bool touchKeyboardEnabled: false
     property string reachHand: "off"
     property var pinnedApps: defaultPinned

@@ -580,11 +580,12 @@ ShellRoot {
         // For checks: the output that global requests go to.
         function activeOutput(): string { return root.activeOutput; }
     }
-    // 화면 자판 for ordinary apps: standalone only and off until the user turns
-    // it on. Without the daemon's virtual-keyboard helper it stays hidden.
+    // 화면 자판 for ordinary apps: standalone only. Loaded unless the setting is
+    // "끄기"; the host itself decides whether the keyboard is on ("자동" needs a
+    // touch screen). Without the daemon's virtual-keyboard helper it stays hidden.
     Loader {
         id: touchKeyboardChoice
-        active: root.standaloneMode && palette.touchKeyboardEnabled
+        active: root.standaloneMode && palette.settingsLoaded && palette.touchKeyboardMode !== "off"
         source: Quickshell.shellPath("standalone/TouchKeyboardHost.qml")
         Binding { target: touchKeyboardChoice.item; property: "theme"; value: palette; when: touchKeyboardChoice.item !== null }
         Binding { target: touchKeyboardChoice.item; property: "outputName"; value: root.activeOutput; when: touchKeyboardChoice.item !== null }
@@ -603,7 +604,8 @@ ShellRoot {
         }
     }
     // For a key or gesture binding: qs ipc call touchKeyboard toggle|show|hide.
-    // Answers shown, hidden, unavailable (no helper), locked or disabled (setting off).
+    // Answers shown, hidden, unavailable (no helper), locked or disabled (the
+    // setting is off, or automatic on a device without a touch screen).
     IpcHandler {
         target: "touchKeyboard"
         function toggle(): string { return touchKeyboardChoice.item ? touchKeyboardChoice.item.request("toggle") : "disabled"; }
