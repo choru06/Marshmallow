@@ -86,7 +86,7 @@ Item {
             wait(60);
             compare(bridge(sync).serial, serial);
             verify(!bridge(sync).running);
-            verify(!findChild(sync, "reducedMotionRetry").running);
+            verify(!sync.waiting);
         }
 
         function test_startup_asks_for_reduced_motion_when_the_setting_is_on() {
@@ -189,7 +189,12 @@ Item {
             // The compositor refuses actions while the session is locked.
             reply(sync, {ok: false, error: "compositor is locked"});
             compare(sync.applied, "");
+            compare(sync.failures, 1);
+            verify(!sync.stalled);
+            verify(sync.waiting);
+            compare(findChild(sync, "reducedMotionRetry").interval, 20);
             expectRequest(sync, 2, "reduced-motion-on");
+            verify(!sync.waiting);
             reply(sync, {ok: false, error: "compositor is locked"});
             expectRequest(sync, 3, "reduced-motion-on");
             reply(sync, {ok: false, error: "compositor is locked"});

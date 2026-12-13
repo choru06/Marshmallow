@@ -42,8 +42,11 @@ function accepted(result, action) {
 }
 
 // Milliseconds before attempt number `failures + 1`; 0 means stop asking.
+// `delays` is read by index and length only: a list handed over from QML can
+// arrive as a sequence, which Array.isArray does not recognize.
 function retryDelay(delays, failures) {
-    if (!Array.isArray(delays) || !Number.isSafeInteger(failures) || failures < 1 || failures > delays.length) return 0;
+    const count = delays !== null && typeof delays === "object" ? delays.length : 0;
+    if (!Number.isSafeInteger(count) || !Number.isSafeInteger(failures) || failures < 1 || failures > count) return 0;
     const delay = delays[failures - 1];
     return Number.isSafeInteger(delay) && delay > 0 ? delay : 0;
 }

@@ -33,19 +33,23 @@ Scope {
     // The action of the request that is running now.
     property string sending: ""
     property int failures: 0
+    // A retry is scheduled. Kept apart from the timer's own "running", which
+    // the timer's handler must not depend on when it asks again.
+    property bool waiting: false
     // Every retry was refused. Only a changed setting asks again.
     property bool stalled: false
 
     onWantedChanged: {
         failures = 0;
         stalled = false;
+        waiting = false;
         retry.stop();
         Qt.callLater(reconcile);
     }
     Component.onCompleted: reconcile()
 
     function reconcile() {
-        if (!wanted || wanted === applied || stalled || request.running || retry.running) return;
+        if (!wanted || wanted === applied || stalled || waiting || request.running) return;
         const command = Logic.command(program, wanted);
         if (!command) return;
         sending = wanted;
@@ -67,6 +71,7 @@ Scope {
                 stalled = true;
                 return;
             }
+            waiting = true;
             retry.interval = delay;
             retry.restart();
             return;
@@ -84,6 +89,9 @@ Scope {
     Timer {
         id: retry
         objectName: "reducedMotionRetry"
-        onTriggered: sync.reconcile()
+        onTriggered: {
+            sync.waiting = false;
+            sync.reconcile();
+        }
     }
 }

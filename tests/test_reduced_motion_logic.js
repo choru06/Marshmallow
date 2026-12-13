@@ -72,6 +72,12 @@ test("a refused request is retried a bounded number of times", () => {
     assert.equal(logic.retryDelay(logic.retryDelaysMs, 0), 0);
     assert.equal(logic.retryDelay([], 1), 0);
     assert.equal(logic.retryDelay(null, 1), 0);
+    assert.equal(logic.retryDelay(undefined, 1), 0);
+    assert.equal(logic.retryDelay("2000", 1), 0);
+    assert.equal(logic.retryDelay({length: 1.5, 0: 20}, 1), 0);
+    // A list handed over from QML is index and length, not always an Array.
+    assert.equal(logic.retryDelay({length: 2, 0: 20, 1: 40}, 2), 40);
+    assert.equal(logic.retryDelay({length: 2, 0: 20, 1: 40}, 3), 0);
     assert.equal(logic.retryDelay([0, -5, 1.5, "20"], 1), 0);
     assert.equal(logic.retryDelay([0, -5, 1.5, "20"], 2), 0);
     assert.equal(logic.retryDelay([0, -5, 1.5, "20"], 3), 0);
