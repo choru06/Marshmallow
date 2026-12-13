@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! Storage in the control center: the home filesystem, a bounded estimate per
-//! home folder, and removable drives through UDisks. Nothing is deleted,
-//! formatted, forced or run; a write needs the token of the row the user saw.
-use super::{shell_helpers::{hidden, launch_file_manager, on_bus, refusal, Refusal, Reply, NO_FILE_MANAGER}, unique_owner};
+//! home folder, and removable drives through UDisks, including encrypted
+//! volumes and powering a drive off. Nothing is deleted, formatted, forced or
+//! run; a write needs the token of the row the user saw. A passphrase is read
+//! once from stdin and handed only to UDisks' Unlock.
+use super::{shell_helpers::{hidden, launch_file_manager, on_bus, on_bus_error, refusal, Refusal, Reply, NO_FILE_MANAGER}, unique_owner};
 use crate::{capture::file_uri, output_control::sha256_hex};
 use serde_json::{json, Value};
-use std::{collections::{HashMap, HashSet, VecDeque}, ffi::{CStr, CString, OsStr, OsString},
-          fs::{self, File, Metadata, OpenOptions, ReadDir}, io,
-          os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}},
+use std::{collections::{HashMap, HashSet, VecDeque}, ffi::{CStr, CString, OsStr, OsString}, fmt,
+          fs::{self, File, Metadata, OpenOptions, ReadDir}, io::{self, Read},
+          os::{fd::{AsFd, AsRawFd}, unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}},
           path::{Component, Path, PathBuf}, time::{Duration, Instant}};
 use zbus::{Connection, Proxy, zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value as Variant}};
 
@@ -234,16 +236,30 @@ const UDISKS_PATH: &str = "/org/freedesktop/UDisks2";
 const BLOCKS: &str = "/org/freedesktop/UDisks2/block_devices/";
 const BLOCK: &str = "org.freedesktop.UDisks2.Block";
 const DRIVE: &str = "org.freedesktop.UDisks2.Drive";
+const ENCRYPTED: &str = "org.freedesktop.UDisks2.Encrypted";
 const FILESYSTEM: &str = "org.freedesktop.UDisks2.Filesystem";
+const SWAPSPACE: &str = "org.freedesktop.UDisks2.Swapspace";
 const CHANGED_DEVICE: Refusal = refusal("storage-changed", "장치 상태가 바뀌었습니다. 다시 확인하세요.");
 const UNREADABLE: Refusal = refusal("storage-unavailable", "외부 저장 장치를 확인하지 못했습니다. 파일 관리자에서 확인하세요.");
 
 type Fields = HashMap<String, OwnedValue>;
 type Objects = HashMap<OwnedObjectPath, HashMap<String, Fields>>;
+type Index<'a> = HashMap<&'a str, &'a HashMap<String, Fields>>;
 
 #[derive(Debug, Default, PartialEq)]
 struct Drive { device: String, label: String, mounted: bool, url: String, folder: Option<PathBuf>,
-               identity: Option<String>, open: Option<String>, unmount: Option<String>, mount: Option<String> }
+               identity: Option<String>, open: Option<String>, unmount: Option<String>, mount: Option<String>,
+               crypt: Option<Crypt>, removal: Removal }
+
+/// An encrypted container (`backing` is None), or the filesystem it unlocked.
+#[derive(Debug, Default, PartialEq)]
+struct Crypt { kind: &'static str, locked: Option<bool>, cleartext: Option<String>, cleartext_mounted: Option<bool>,
+               backing: Option<String>, unlock: Option<String>, lock: Option<String> }
+
+/// The physical drive of a row; every row of one drive shares it. Ready means
+/// that UDisks reports nothing of the drive mounted, unlocked or swapping.
+#[derive(Debug, Default, PartialEq)]
+struct Removal { path: String, key: String, can_power_off: bool, ready: bool, power_off: Option<String> }
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Listing { drives: Vec<Drive>, truncated: bool }
@@ -251,10 +267,22 @@ pub(super) struct Listing { drives: Vec<Drive>, truncated: bool }
 impl Listing {
     pub(super) fn value(&self) -> Value {
         let rows: Vec<Value> = self.drives.iter().map(|drive| {
-            let mut row = json!({"device": drive.device, "label": drive.label, "mounted": drive.mounted, "url": drive.url});
+            let mut row = json!({"device": drive.device, "label": drive.label, "mounted": drive.mounted, "url": drive.url,
+                                 "encrypted": drive.crypt.is_some(), "driveKey": drive.removal.key,
+                                 "canPowerOff": drive.removal.can_power_off, "readyToRemove": drive.removal.ready});
             for (key, value) in [("storageIdentity", &drive.identity), ("openToken", &drive.open),
-                                 ("unmountToken", &drive.unmount), ("mountToken", &drive.mount)] {
+                                 ("unmountToken", &drive.unmount), ("mountToken", &drive.mount),
+                                 ("powerOffToken", &drive.removal.power_off)] {
                 if let Some(value) = value { row[key] = json!(value); }
+            }
+            if let Some(crypt) = &drive.crypt {
+                row["encryption"] = json!(crypt.kind);
+                if let Some(locked) = crypt.locked { row["locked"] = json!(locked); }
+                if let Some(mounted) = crypt.cleartext_mounted { row["cleartextMounted"] = json!(mounted); }
+                for (key, value) in [("cleartextDevice", &crypt.cleartext), ("backingDevice", &crypt.backing),
+                                     ("unlockToken", &crypt.unlock), ("lockToken", &crypt.lock)] {
+                    if let Some(value) = value { row[key] = json!(value); }
+                }
             }
             row
         }).collect();
@@ -273,49 +301,142 @@ fn text(fields: &Fields, key: &str) -> Option<String> { fields.get(key)?.downcas
 fn identifier(fields: &Fields, key: &str) -> Option<String> {
     text(fields, key).filter(|text| (1..=1024).contains(&text.chars().count()))
 }
+/// An object path: None if mistyped, Some(None) if absent or "/".
+fn reference(fields: &Fields, key: &str) -> Option<Option<String>> {
+    let Some(value) = fields.get(key) else { return Some(None) };
+    let path = value.downcast_ref::<ObjectPath>().ok()?;
+    Some(Some(path.as_str().to_owned()).filter(|path| path != "/"))
+}
+fn private_use(c: char) -> bool { matches!(c as u32, 0xe000..=0xf8ff | 0xf_0000..=0x10_ffff) }
+fn row_token(identity: &str, parts: &[&str]) -> String { digest(&json!([identity, parts])) }
+
+/// What UDisks calls the encryption, in the shell's words.
+fn crypt_kind(block: &Fields) -> Option<&'static str> {
+    Some(match text(block, "IdType")?.as_str() { "crypto_LUKS" => "luks", "BitLocker" => "bitlocker", _ => "other" })
+}
+
+/// How many mount points, and the first that is a folder in this user's automount roots.
+fn mount_points(filesystem: &Fields, roots: &[PathBuf]) -> Option<(usize, Option<PathBuf>)> {
+    let points: Vec<Vec<u8>> = filesystem.get("MountPoints")?.try_clone().ok()?.try_into().ok()?;
+    let mut folder = None;
+    for raw in &points {
+        let mount = PathBuf::from(OsStr::from_bytes(CStr::from_bytes_with_nul(raw).ok()?.to_bytes()));
+        if !mount.is_absolute() || mount.components().any(|part| part == Component::ParentDir) { return None; }
+        // Only this user's automount roots, and never a name with invisible characters.
+        let safe = mount.to_str().is_some_and(|text| !text.chars().any(|c| hidden(c) || private_use(c)));
+        if folder.is_none() && safe && roots.iter().any(|root| mount != *root && mount.starts_with(root)) { folder = Some(mount); }
+    }
+    Some((points.len(), folder))
+}
+
+/// The drive of a block, through its container when it is an unlocked filesystem.
+fn owning_drive(index: &Index, block: &Fields) -> Option<String> {
+    match reference(block, "CryptoBackingDevice")? {
+        Some(backing) => reference(index.get(backing.as_str())?.get(BLOCK)?, "Drive")?,
+        None => reference(block, "Drive")?,
+    }
+}
+
+/// Drives with anything mounted, unlocked or swapping; whatever cannot be read counts as in use.
+fn drives_in_use(objects: &Objects, index: &Index) -> HashSet<String> {
+    let mut busy = HashSet::new();
+    for interfaces in objects.values() {
+        let Some(block) = interfaces.get(BLOCK) else { continue };
+        let Some(drive) = owning_drive(index, block) else { continue };
+        let mounted = interfaces.get(FILESYSTEM).is_some_and(|filesystem| {
+            let points: Option<Vec<Vec<u8>>> = filesystem.get("MountPoints").and_then(|value| value.try_clone().ok())
+                .and_then(|value| value.try_into().ok());
+            points.map_or(true, |points| !points.is_empty())
+        });
+        let unlocked = interfaces.get(ENCRYPTED).is_some_and(|encrypted| match encrypted.get("CleartextDevice") {
+            Some(value) => value.downcast_ref::<ObjectPath>().map_or(true, |path| path.as_str() != "/"),
+            None => true,
+        });
+        let swapping = interfaces.get(SWAPSPACE).is_some_and(|swap| flag(swap, "Active") != Some(false));
+        if mounted || unlocked || swapping { busy.insert(drive); }
+    }
+    busy
+}
 
 fn list_drives(objects: &Objects, user: &str) -> Option<Listing> {
     if objects.len() > 4096 { return None; }
     let roots = [Path::new("/run/media").join(user), Path::new("/media").join(user)];
-    let private = |c: char| matches!(c as u32, 0xe000..=0xf8ff | 0xf_0000..=0x10_ffff);
+    let index: Index = objects.iter().map(|(path, interfaces)| (path.as_str(), interfaces)).collect();
+    let in_use = drives_in_use(objects, &index);
     let mut drives = Vec::new();
     for (path, interfaces) in objects {
         let Some(device) = path.as_str().strip_prefix(BLOCKS).filter(|device| device_id(device)) else { continue };
-        let (Some(block), Some(filesystem)) = (interfaces.get(BLOCK), interfaces.get(FILESYSTEM)) else { continue };
+        let Some(block) = interfaces.get(BLOCK) else { continue };
+        let (filesystem, encrypted) = (interfaces.get(FILESYSTEM), interfaces.get(ENCRYPTED));
+        if filesystem.is_none() && encrypted.is_none() { continue; }
+        // An unlocked filesystem has no drive of its own: it takes its container's drive and hints.
+        let container = match reference(block, "CryptoBackingDevice")? {
+            None => None,
+            Some(backing) => {
+                let Some(name) = backing.strip_prefix(BLOCKS).filter(|name| device_id(name)) else { continue };
+                let Some(fields) = index.get(backing.as_str()).and_then(|interfaces| interfaces.get(BLOCK)) else { continue };
+                Some((name.to_owned(), fields))
+            }
+        };
+        let hints = container.as_ref().map_or(block, |(_, fields)| *fields);
         // An absent or mistyped property fails the whole listing: never guess about a device.
-        if flag(block, "HintSystem")? || flag(block, "HintIgnore")? { continue; }
-        let drive_path = block.get("Drive")?.downcast_ref::<ObjectPath>().ok()?;
-        let Some(drive) = objects.iter().find(|(path, _)| path.as_str() == drive_path.as_str())
-            .and_then(|(_, interfaces)| interfaces.get(DRIVE)) else { continue };
+        if flag(hints, "HintSystem")? || flag(hints, "HintIgnore")? || flag(block, "HintIgnore")? { continue; }
+        let drive_path = hints.get("Drive")?.downcast_ref::<ObjectPath>().ok()?;
+        let Some(drive) = index.get(drive_path.as_str()).and_then(|interfaces| interfaces.get(DRIVE)) else { continue };
         if text(drive, "ConnectionBus")? != "usb" && !flag(drive, "Removable")? { continue; }
         if !flag(drive, "MediaAvailable")? { continue; }
         // No serial, UUID or raw path is ever part of the display text.
-        let label: String = text(block, "IdLabel")?.chars().map(|c| if hidden(c) || private(c) { ' ' } else { c }).collect();
+        let label: String = text(block, "IdLabel")?.chars().map(|c| if hidden(c) || private_use(c) { ' ' } else { c }).collect();
         let label: String = label.trim().chars().take(60).collect();
-        let points: Vec<Vec<u8>> = filesystem.get("MountPoints")?.try_clone().ok()?.try_into().ok()?;
-        let mut folder = None;
-        for raw in &points {
-            let mount = PathBuf::from(OsStr::from_bytes(CStr::from_bytes_with_nul(raw).ok()?.to_bytes()));
-            if !mount.is_absolute() || mount.components().any(|part| part == Component::ParentDir) { return None; }
-            // Only this user's automount roots, and never a name with invisible characters.
-            let safe = mount.to_str().is_some_and(|text| !text.chars().any(|c| hidden(c) || private(c)));
-            if folder.is_none() && safe && roots.iter().any(|root| mount != *root && mount.starts_with(root)) { folder = Some(mount); }
-        }
-        let url = folder.as_deref().map(file_uri).unwrap_or_default();
+        let label = if label.is_empty() { device.to_owned() } else { label };
         let number = block.get("DeviceNumber").and_then(|value| value.downcast_ref::<u64>().ok()).filter(|number| *number > 0);
         let identity = match (identifier(block, "Id"), identifier(block, "IdUUID"), identifier(drive, "Id"), number) {
             (Some(block_id), Some(uuid), Some(drive_id), Some(number)) =>
                 Some(digest(&json!([path.as_str(), drive_path.as_str(), block_id, uuid, drive_id, number]))),
             _ => None,
         };
-        let token = |wanted: bool, parts: &[&str]| identity.as_ref().filter(|_| wanted).map(|identity| digest(&json!([identity, parts])));
+        let token = |wanted: bool, parts: &[&str]| identity.as_deref().filter(|_| wanted).map(|identity| row_token(identity, parts));
+        let key = digest(&json!(["drive-key-v1", drive_path.as_str(), identifier(drive, "Id").unwrap_or_default()]));
+        let can_power_off = flag(drive, "CanPowerOff").unwrap_or(false);
+        let ready = !in_use.contains(drive_path.as_str());
+        let removal = Removal { power_off: token(can_power_off && ready, &["power-off", &key]), path: drive_path.as_str().to_owned(),
+                                key, can_power_off, ready };
+        if let Some(encrypted) = encrypted {
+            let kind = crypt_kind(block)?;
+            let cleartext = reference(encrypted, "CleartextDevice")?;
+            // The unlocked filesystem: locking first unmounts it, so only when it is
+            // unmounted or this user's single automount, never a shared mount.
+            let (name, count, url) = match &cleartext {
+                None => (None, 0, String::new()),
+                Some(cleartext) => {
+                    let name = cleartext.strip_prefix(BLOCKS).filter(|name| device_id(name)).map(str::to_owned);
+                    let mounts = match index.get(cleartext.as_str()).and_then(|interfaces| interfaces.get(FILESYSTEM)) {
+                        Some(filesystem) => mount_points(filesystem, &roots)?,
+                        None => (0, None),
+                    };
+                    (name, mounts.0, mounts.1.as_deref().map(file_uri).unwrap_or_default())
+                }
+            };
+            let locked = cleartext.is_none();
+            let lockable = name.is_some() && (count == 0 || (count == 1 && !url.is_empty()));
+            let crypt = Crypt {
+                kind, locked: Some(locked), cleartext_mounted: (!locked).then_some(count > 0), backing: None,
+                unlock: token(locked && kind != "other", &["unlock"]),
+                lock: token(lockable, &["lock", name.as_deref().unwrap_or_default(), &url]), cleartext: name,
+            };
+            drives.push(Drive { device: device.to_owned(), label, identity, crypt: Some(crypt), removal, ..Drive::default() });
+            continue;
+        }
+        let Some(filesystem) = filesystem else { continue };
+        let (count, folder) = mount_points(filesystem, &roots)?;
+        let url = folder.as_deref().map(file_uri).unwrap_or_default();
+        let crypt = container.map(|(backing, fields)| Crypt { kind: crypt_kind(fields).unwrap_or("other"), backing: Some(backing), ..Crypt::default() });
         drives.push(Drive {
             open: token(!url.is_empty(), &["open", &url]),
             // Never unmount a multi-mount filesystem or another user's path.
-            unmount: token(points.len() == 1 && !url.is_empty(), &["unmount", &url]),
-            mount: token(points.is_empty(), &["mount"]),
-            device: device.to_owned(), label: if label.is_empty() { device.to_owned() } else { label },
-            mounted: !points.is_empty(), url, folder, identity,
+            unmount: token(count == 1 && !url.is_empty(), &["unmount", &url]),
+            mount: token(count == 0, &["mount"]),
+            device: device.to_owned(), label, mounted: count > 0, url, folder, identity, crypt, removal,
         });
     }
     drives.sort_by_cached_key(|drive| (drive.label.to_lowercase(), drive.device.clone()));
@@ -394,6 +515,254 @@ pub(super) fn unmount(device: &str, token: &str) -> Reply<Value> {
     let after = external().map_err(|_| UNCONFIRMED)?;
     after.drive(device).filter(|drive| drive.identity == *identity && !drive.mounted).ok_or(UNCONFIRMED)?;
     Ok(after.value())
+}
+
+// ---- encrypted volumes and safe removal ------------------------------------------
+
+/// Long enough for the session's polkit agent to ask the user; one request's whole budget.
+const INTERACTIVE_LIMIT: Duration = Duration::from_secs(60);
+/// How long a finished call may take to show in UDisks' objects.
+const SETTLE_LIMIT: Duration = Duration::from_secs(3);
+const PASSPHRASE_MAX: usize = 512;
+const PASSPHRASE_WAIT: Duration = Duration::from_secs(10);
+const NO_PASSPHRASE: Refusal = refusal("storage-passphrase", "암호를 받지 못했습니다. 다시 입력하세요.");
+const WRONG_PASSPHRASE: Refusal = refusal("storage-wrong-passphrase", "암호가 맞지 않습니다. 다시 입력하세요.");
+const ALREADY_UNLOCKED: Refusal = refusal("storage-already-unlocked", "이미 잠금이 해제된 볼륨입니다.");
+const ALREADY_LOCKED: Refusal = refusal("storage-already-locked", "이미 잠긴 볼륨입니다.");
+const NOT_AUTHORIZED: Refusal = refusal("storage-not-authorized", "권한이 없어 작업하지 않았습니다. 관리자에게 문의하세요.");
+const AUTH_CANCELLED: Refusal = refusal("storage-auth-cancelled", "인증을 취소해 작업하지 않았습니다.");
+const TIMED_OUT: Refusal = refusal("storage-timeout", "응답이 늦어 결과를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
+const BUSY: Refusal = refusal("storage-busy", "장치를 사용 중입니다. 열린 파일과 복사를 마치고 다시 시도하세요.");
+const NOT_READY: Refusal = refusal("storage-not-ready", "먼저 마운트를 모두 해제하고 암호화 볼륨을 잠그세요.");
+const UNLOCK_FAILED: Refusal = refusal("storage-unlock-failed", "잠금을 해제하지 못했습니다. 파일 관리자에서 확인하세요.");
+const UNLOCK_UNCONFIRMED: Refusal = refusal("storage-unlock-unconfirmed", "잠금 해제 상태를 확인하지 못했습니다. 다시 확인하세요.");
+const LOCK_FAILED: Refusal = refusal("storage-lock-failed", "볼륨을 잠그지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
+const LOCK_UNCONFIRMED: Refusal = refusal("storage-lock-unconfirmed", "잠금 상태를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
+const POWER_OFF_FAILED: Refusal = refusal("storage-power-off-failed", "장치 전원을 끄지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
+const POWER_OFF_UNCONFIRMED: Refusal =
+    refusal("storage-power-off-unconfirmed", "전원이 꺼졌는지 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
+
+/// A passphrase that cannot be printed and is overwritten when dropped.
+struct Passphrase(Vec<u8>);
+impl Passphrase {
+    fn as_str(&self) -> &str { std::str::from_utf8(&self.0).unwrap_or("") }
+}
+impl fmt::Debug for Passphrase {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("Passphrase(<redacted>)") }
+}
+impl Drop for Passphrase {
+    fn drop(&mut self) {
+        self.0.iter_mut().for_each(|byte| *byte = 0);
+        std::hint::black_box(&self.0);
+    }
+}
+
+/// One line: 1..=512 bytes of UTF-8 without NUL, ended by a newline. Read a
+/// byte at a time into a buffer that never grows, so no stray copy is left.
+fn read_passphrase(input: &mut impl Read) -> Option<Passphrase> {
+    let mut secret = Passphrase(Vec::with_capacity(PASSPHRASE_MAX));
+    let mut byte = [0u8; 1];
+    let complete = loop {
+        match input.read(&mut byte) {
+            Ok(0) => break false,
+            Ok(_) if byte[0] == b'\n' => break true,
+            Ok(_) if secret.0.len() == PASSPHRASE_MAX => break false,
+            Ok(_) => secret.0.push(byte[0]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
+            Err(_) => break false,
+        }
+    };
+    byte[0] = 0;
+    std::hint::black_box(&byte);
+    (complete && !secret.0.is_empty() && !secret.0.contains(&0) && std::str::from_utf8(&secret.0).is_ok()).then_some(secret)
+}
+
+/// A pipe that is given up on after a deadline.
+struct Patient { file: File, until: Instant }
+impl Read for Patient {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() { return Err(io::ErrorKind::TimedOut.into()); }
+        let millis = remaining.as_millis().min(60_000) as libc::c_int + 1;
+        let mut polled = libc::pollfd { fd: self.file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd for the duration of the call.
+        match unsafe { libc::poll(&mut polled, 1, millis) } {
+            ready if ready < 0 => Err(io::Error::last_os_error()),
+            0 => Err(io::ErrorKind::TimedOut.into()),
+            _ => self.file.read(buffer),
+        }
+    }
+}
+
+/// The passphrase arrives on the shell's private stdin pipe, never in argv
+/// (visible in /proc) and never from a terminal, where it would be echoed.
+fn stdin_passphrase() -> Option<Passphrase> {
+    // SAFETY: isatty only inspects the descriptor.
+    if unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 { return None; }
+    // A private unbuffered handle: std's stdin would keep a buffered copy.
+    let file = File::from(io::stdin().as_fd().try_clone_to_owned().ok()?);
+    read_passphrase(&mut Patient { file, until: Instant::now() + PASSPHRASE_WAIT })
+}
+
+/// How a UDisks call ended when it did not succeed.
+#[derive(Debug, PartialEq)]
+enum Failure { Refused(&'static str), TimedOut, Unknown }
+
+/// What a UDisks error means for the user. Only an unlock may blame the
+/// passphrase: UDisks reports a wrong one as a generic failure.
+fn classify(name: &str, message: &str, unlocking: bool) -> &'static str {
+    let message = message.to_lowercase();
+    let says = |words: &[&str]| words.iter().any(|word| message.contains(word));
+    match name.strip_prefix("org.freedesktop.UDisks2.Error.").unwrap_or(name) {
+        "NotAuthorized" | "NotAuthorizedCanObtain" | "org.freedesktop.DBus.Error.AccessDenied" => "not-authorized",
+        "NotAuthorizedDismissed" | "Cancelled" | "AlreadyCancelled" => "auth-cancelled",
+        "Timedout" | "org.freedesktop.DBus.Error.NoReply" | "org.freedesktop.DBus.Error.Timeout" => "timeout",
+        "DeviceBusy" | "AlreadyUnmounting" => "busy",
+        "NotMounted" => "not-mounted",
+        "Failed" if says(&["already unlocked"]) => "already-unlocked",
+        "Failed" if says(&["not unlocked", "already locked"]) => "already-locked",
+        "Failed" if says(&["busy", "in use"]) => "busy",
+        "Failed" if unlocking && says(&["passphrase", "no key available", "operation not permitted", "incorrect"]) => "wrong-passphrase",
+        _ => "failed",
+    }
+}
+
+fn failure(error: Option<zbus::Error>, unlocking: bool) -> Failure {
+    match &error {
+        None => Failure::TimedOut,
+        Some(zbus::Error::MethodError(name, message, _)) => match classify(name.as_str(), message.as_deref().unwrap_or(""), unlocking) {
+            "timeout" => Failure::TimedOut,
+            kind => Failure::Refused(kind),
+        },
+        Some(zbus::Error::FDO(error)) if matches!(**error, zbus::fdo::Error::NoReply(_) | zbus::fdo::Error::Timeout(_)) => Failure::TimedOut,
+        Some(_) => Failure::Unknown,
+    }
+}
+
+fn refused(kind: &str, failed: Refusal) -> Refusal {
+    match kind {
+        "wrong-passphrase" => WRONG_PASSPHRASE,
+        "already-unlocked" => ALREADY_UNLOCKED,
+        "already-locked" => ALREADY_LOCKED,
+        "not-authorized" => NOT_AUTHORIZED,
+        "auth-cancelled" => AUTH_CANCELLED,
+        "busy" => BUSY,
+        "timeout" => TIMED_OUT,
+        _ => failed,
+    }
+}
+
+fn with_listing(refusal: Refusal, listing: Option<&Listing>) -> Refusal {
+    Refusal { value: listing.map(Listing::value), ..refusal }
+}
+
+/// One UDisks method with default options, finished by `until`; polkit may ask
+/// through the session's agent because the user asked for this. Nothing is
+/// forced or retried.
+fn udisks_call(path: String, interface: &'static str, method: &'static str, passphrase: Option<&str>, until: Instant) -> Result<(), Failure> {
+    on_bus_error(until.saturating_duration_since(Instant::now()), async {
+        let conn = Connection::system().await?;
+        let Some(owner) = unique_owner(&conn, UDISKS).await? else { return Err(zbus::Error::InterfaceNotFound) };
+        let options = HashMap::from([("auth.no_user_interaction", Variant::from(false))]);
+        let proxy = Proxy::new(&conn, owner, path, interface).await?;
+        match passphrase {
+            Some(passphrase) => proxy.call_method(method, &(passphrase, options)).await,
+            None => proxy.call_method(method, &(options,)).await,
+        }.map(drop)
+    }).map_err(|error| failure(error, passphrase.is_some()))
+}
+
+/// The listing once `done` holds: a method reply alone is not proof.
+fn settle(done: impl Fn(&Listing) -> bool) -> Option<Listing> {
+    let deadline = Instant::now() + SETTLE_LIMIT;
+    loop {
+        if let Ok(listing) = external() {
+            if done(&listing) { return Some(listing); }
+        }
+        if Instant::now() >= deadline { return None; }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn finish(call: Result<(), Failure>, failed: Refusal, unconfirmed: Refusal, done: impl Fn(&Listing) -> bool) -> Reply<Value> {
+    if let Err(Failure::Refused(kind)) = call {
+        let refusal = refused(kind, failed);
+        return Err(match kind {
+            "already-unlocked" | "already-locked" => with_listing(refusal, external().ok().as_ref()),
+            _ => refusal,
+        });
+    }
+    match settle(done) {
+        Some(after) => Ok(after.value()),
+        None if call == Err(Failure::TimedOut) => Err(TIMED_OUT),
+        None => Err(unconfirmed),
+    }
+}
+
+/// An encrypted container row, not the filesystem it unlocked.
+fn container<'a>(listing: &'a Listing, device: &str) -> Reply<(&'a Drive, &'a Crypt)> {
+    let drive = listing.drive(device).ok_or(CHANGED_DEVICE)?;
+    drive.crypt.as_ref().filter(|crypt| crypt.backing.is_none()).map(|crypt| (drive, crypt)).ok_or(CHANGED_DEVICE)
+}
+
+fn crypt_state(listing: &Listing, device: &str, identity: &Option<String>, locked: bool) -> bool {
+    container(listing, device).is_ok_and(|(drive, crypt)| drive.identity == *identity && crypt.locked == Some(locked))
+}
+
+pub(super) fn unlock(device: &str, token: &str) -> Reply<Value> {
+    check_request(device, token)?;
+    let passphrase = stdin_passphrase().ok_or(NO_PASSPHRASE)?;
+    let before = external()?;
+    let (drive, crypt) = container(&before, device)?;
+    if crypt.unlock.as_deref() != Some(token) {
+        // The same volume, unlocked since the row was shown.
+        let same = drive.identity.as_deref().is_some_and(|identity| row_token(identity, &["unlock"]) == token);
+        return Err(if same && crypt.locked == Some(false) { with_listing(ALREADY_UNLOCKED, Some(&before)) } else { CHANGED_DEVICE });
+    }
+    let identity = drive.identity.clone();
+    let call = udisks_call(format!("{BLOCKS}{device}"), ENCRYPTED, "Unlock", Some(passphrase.as_str()), Instant::now() + INTERACTIVE_LIMIT);
+    drop(passphrase);
+    finish(call, UNLOCK_FAILED, UNLOCK_UNCONFIRMED, |after| crypt_state(after, device, &identity, false))
+}
+
+pub(super) fn lock(device: &str, token: &str) -> Reply<Value> {
+    check_request(device, token)?;
+    let before = external()?;
+    let (drive, crypt) = container(&before, device)?;
+    if crypt.lock.as_deref() != Some(token) {
+        return Err(if crypt.locked == Some(true) { with_listing(ALREADY_LOCKED, Some(&before)) } else { CHANGED_DEVICE });
+    }
+    let identity = drive.identity.clone();
+    // Both calls share one deadline.
+    let until = Instant::now() + INTERACTIVE_LIMIT;
+    // Unmount first, without force: open files keep the volume unlocked.
+    if crypt.cleartext_mounted == Some(true) {
+        let cleartext = crypt.cleartext.as_deref().ok_or(CHANGED_DEVICE)?;
+        match udisks_call(format!("{BLOCKS}{cleartext}"), FILESYSTEM, "Unmount", None, until) {
+            Ok(()) | Err(Failure::Refused("not-mounted")) => (),
+            Err(Failure::Refused(kind)) => return Err(refused(kind, LOCK_FAILED)),
+            Err(Failure::TimedOut) => return Err(TIMED_OUT),
+            Err(Failure::Unknown) => return Err(LOCK_UNCONFIRMED),
+        }
+    }
+    let call = udisks_call(format!("{BLOCKS}{device}"), ENCRYPTED, "Lock", None, until);
+    finish(call, LOCK_FAILED, LOCK_UNCONFIRMED, |after| crypt_state(after, device, &identity, true))
+}
+
+/// Power off a whole drive once UDisks reports nothing of it in use. Nothing
+/// is unmounted or locked here: the shell asks for each step first.
+pub(super) fn power_off(device: &str, token: &str) -> Reply<Value> {
+    check_request(device, token)?;
+    let before = external()?;
+    let drive = before.drive(device).ok_or(CHANGED_DEVICE)?;
+    if drive.removal.power_off.as_deref() != Some(token) {
+        let same = drive.identity.as_deref().is_some_and(|identity| row_token(identity, &["power-off", &drive.removal.key]) == token);
+        return Err(if same && !drive.removal.ready { with_listing(NOT_READY, Some(&before)) } else { CHANGED_DEVICE });
+    }
+    let key = drive.removal.key.clone();
+    let call = udisks_call(drive.removal.path.clone(), DRIVE, "PowerOff", None, Instant::now() + INTERACTIVE_LIMIT);
+    // A powered-off drive leaves UDisks' objects or stops reporting media.
+    finish(call, POWER_OFF_FAILED, POWER_OFF_UNCONFIRMED, |after| after.drives.iter().all(|row| row.removal.key != key))
 }
 
 #[cfg(test)]

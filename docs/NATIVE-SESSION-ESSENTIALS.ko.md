@@ -146,7 +146,7 @@
 | 54 | P0 | 파일 복사·이동·삭제·복원 | 연결 · 자체 앱에 [복사](../apps/native/files_copy.py), [이동](../apps/native/files_move.py), [휴지통](../apps/native/files_standard_trash.py), [진행 표시](../apps/native/files_progress.py) 구현 | 이름 충돌·취소·용량 부족·외장 디스크 분리 시 원본 보존. 휴지통에서 원위치 복구 |
 | 55 | P1 | 앱 설치·업데이트·제거 | 공백 · [설치된 앱 목록](../companion-shell/launcher-catalog/LauncherCatalog.qml)과 별도로 일반 패키지 관리 경로 필요 | 우선 지원 배포판의 앱 관리자나 Flatpak과 연결. 출처·권한·예상 용량·취소·제거 후 데이터 처리 안내 |
 | 56 | P1 | 응답 없는 앱 종료 | 부분 · [작업 관리자](../apps/native/process_host.py)와 [종료 대상 확인](../apps/native/process_stop.py) 구현. 노트북 설치에서 전용 등록 옵션 생략 | 메뉴·단축키로 열고 CPU·메모리·프로세스 확인. 대상이 바뀌면 중단하고 종료 전 확인 |
-| 57 | P1 | USB와 암호화 볼륨 | 부분 · [UDisks2](../companion-shell/standalone/rust/src/storage.rs)로 마운트·열기·해제. 암호 해제와 장치 전원 차단은 별도 | 쓰는 중 분리 경고, 인증 취소, 안전 제거 가능 여부 표시. 재연결 후 복사본 일치 |
+| 57 | P1 | USB와 암호화 볼륨 | 부분 · [UDisks2](../companion-shell/standalone/rust/src/storage.rs)로 마운트·열기·해제, 데몬에 LUKS·BitLocker 잠금 해제(암호는 stdin)·잠금·전원 끄기와 `readyToRemove`·`canPowerOff` 표시 추가. 셸 화면 연결과 실제 USB·LUKS 장치 검증은 후속 | 쓰는 중 분리 경고, 인증 취소, 안전 제거 가능 여부 표시. 재연결 후 복사본 일치 |
 | 58 | P1 | 공간 부족·디스크 상태 | 부분 · [사용량 분석](../apps/native/disk_scan.py) 구현. 물리 디스크 상태와 파티션 관리 UI 미확인 | 부족한 공간과 부분 집계를 구분. 정리 전 대상·예상 용량 표시, 장치 진단 도구 연결 |
 | 59 | P1 | 미리보기·압축·기본 뷰어 | 조건부 · [파일 미리보기](../apps/native/files_preview.py), [압축](../apps/native/archive_host.py), [사진·PDF·미디어](../apps/native/app_catalog.py) 존재 | 한글 경로·큰 파일·손상된 문서·지원하지 않는 형식에서 오류와 다른 앱 선택 제공 |
 | 60 | P1 | 개인 파일 자동 백업·복원 | 부분 · [설정 스냅샷](../companion-shell/standalone/settings_snapshots.py)과 [메모 백업](../apps/native/notes_backup.py) 존재. 공통 예약 백업 미확인 | 폴더·대상·주기를 선택하고 연결 누락을 알림. 이전 버전을 다른 위치에 복원해 내용 비교 |

@@ -177,6 +177,23 @@ fn printer_requests_refuse_bad_arguments_before_any_tool_runs() {
     }
 }
 
+#[test]
+fn encrypted_storage_requests_take_no_passphrase_argument() {
+    let run = |args: &[&str]| dispatch(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+    let token = "0".repeat(64);
+    let upper = "A".repeat(64);
+    for verb in ["unlock-external-storage", "lock-external-storage", "power-off-external-storage"] {
+        // A passphrase or anything else after the token is never accepted.
+        for bad in [&[verb][..], &[verb, "sdb1"], &[verb, "sdb1", token.as_str(), "secret"]] {
+            assert!(run(bad).is_none(), "{bad:?}");
+        }
+        // The device and token are checked before stdin is read or the bus is asked.
+        for (device, token) in [("../sdb1", token.as_str()), ("sdb1", "x"), ("", token.as_str()), ("sdb1", upper.as_str())] {
+            assert_eq!(run(&[verb, device, token]).unwrap().unwrap_err().code, "storage-device", "{verb} {device}");
+        }
+    }
+}
+
 struct TimeService { zone: String, stuck: bool }
 #[zbus::interface(name = "org.freedesktop.timedate1")]
 impl TimeService {

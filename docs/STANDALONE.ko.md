@@ -338,6 +338,28 @@ Plasma의 `org.marshmallow.lockscreen` 디자인(팔레트 그림, 시계·날�
 
 제어 센터의 기기 정보에서 USB·이동식 파일시스템의 **폴더 열기**는 현재 표시된 장치의 식별 정보와 자동 마운트 경로를 함께 검증합니다. USB를 교체하거나 같은 장치 이름에 다른 파일시스템이 연결된 경우 오래된 요청은 거절되고 다시 확인하도록 안내합니다. 식별 정보를 얻을 수 없는 장치는 파일 관리자에서 직접 열 수 있습니다. 식별 토큰은 로컬 요청에만 사용하며 기존 마운트·해제 토큰을 재사용하지 않습니다. UDisks 재조회와 파일 관리자 전달 사이의 물리적 연결 변경까지 원자적으로 막을 수는 없습니다. 마운트 해제는 단일 파일시스템 해제이며 전체 장치의 안전 제거를 보장하지 않습니다. 장치를 빼기 전 파일 관리자에서 안전하게 제거하세요.
 
+### 암호화 볼륨과 외장 장치 안전 제거(데몬)
+
+`marshmallow-daemon --helper`의 외부 저장 장치 목록(`external-storage`)이 UDisks2의 암호화 볼륨과 드라이브 전원 상태도 알려 줍니다. 기존 필드(`device`, `label`, `mounted`, `url`, 각 토큰)는 그대로 두고 필드만 추가했습니다.
+
+- 모든 행: `encrypted`, `driveKey`(같은 물리 드라이브의 행을 묶는 불투명 값), `canPowerOff`(UDisks `Drive.CanPowerOff`), `readyToRemove`(그 드라이브의 파일시스템이 모두 마운트 해제되고 암호화 볼륨이 모두 잠겼으며 스왑이 꺼져 있음. 숨김 파티션과 읽지 못한 상태는 사용 중으로 봅니다), 둘 다 참일 때만 `powerOffToken`.
+- 암호화 컨테이너 행(`crypto_LUKS`→`luks`, `BitLocker`→`bitlocker`, 그 밖은 `other`): `encryption`, `locked`, 잠긴 동안 `unlockToken`(`other`는 제공하지 않음), 열린 동안 `cleartextDevice`·`cleartextMounted`와 `lockToken`. 행 자체는 항상 `mounted: false`입니다.
+- 잠금 해제된 파일시스템 행: `encrypted: true`, `encryption`, `backingDevice`. 마운트·열기·해제는 기존 요청을 그대로 씁니다. 숨김·시스템 여부와 드라이브는 컨테이너의 값을 따릅니다.
+
+| 요청 | 동작 |
+| --- | --- |
+| `unlock-external-storage DEVICE TOKEN` | 표준 입력의 한 줄을 암호로 읽어 `Encrypted.Unlock` 한 번 호출. 마운트하지 않습니다 |
+| `lock-external-storage DEVICE TOKEN` | 열린 파일시스템이 이 사용자의 자동 마운트 하나뿐이면 강제 없이 먼저 해제한 뒤 `Encrypted.Lock`. 다른 경로·여러 곳에 마운트되어 있으면 토큰을 주지 않습니다 |
+| `power-off-external-storage DEVICE TOKEN` | `readyToRemove`이고 `canPowerOff`인 드라이브에만 `Drive.PowerOff`. 해제·잠금을 대신 하지 않습니다 |
+
+암호는 명령줄 인수로 받지 않습니다(`/proc`에 보임). 셸이 프로세스의 표준 입력 파이프에 `암호\n` 한 줄을 써야 하며, 1–512바이트 UTF-8(NUL 없음)이고 10초 안에 줄바꿈까지 와야 합니다. 터미널 입력은 화면에 보이므로 거절합니다. 데몬은 버퍼링 없이 바이트 단위로 고정 크기 버퍼에 읽고, 기록·출력·응답에 넣지 않으며 Unlock 호출 직후 덮어써 지웁니다(Wi-Fi 암호를 대화형 데몬의 표준 입력으로 받는 방식과 같은 원칙). D-Bus 메시지로 직렬화된 사본은 zbus와 UDisks가 처리하므로 지울 수 없습니다.
+
+세 요청 모두 장치 이름과 토큰을 먼저 검사하고(`storage-device`, `storage-changed`), polkit이 필요하면 세션의 인증 에이전트가 물을 수 있도록 상호작용을 허용하며 요청마다 최대 60초(잠그기의 해제·잠금 합산) 기다립니다. 메서드 응답만으로 완료로 보지 않고 UDisks 목록을 최대 3초 다시 읽어 확인합니다. 오류 코드는 `storage-passphrase`(암호 줄 없음·형식 오류), `storage-wrong-passphrase`, `storage-already-unlocked`·`storage-already-locked`(현재 목록을 `value`로 함께 반환), `storage-not-authorized`, `storage-auth-cancelled`(인증 창 취소), `storage-timeout`, `storage-busy`(열린 파일, `DeviceBusy`·"target is busy"), `storage-not-ready`(전원 끄기 전 해제·잠금 필요), `storage-{unlock,lock,power-off}-failed`, `storage-{unlock,lock,power-off}-unconfirmed`입니다. 틀린 암호는 UDisks가 일반 실패(`Operation not permitted`, `No key available` 등)로 알리므로 잠금 해제 요청에서만 메시지로 구분합니다.
+
+쓰기 진행 중 표시는 넣지 않았습니다. `/sys/class/block/*/inflight`는 순간값이라 복사 중에도 0일 수 있고, 장치별 dirty 페이지는 debugfs 없이 알 수 없습니다. 대신 해제·잠금·전원 끄기가 열린 파일 때문에 거절되면 `storage-busy`로 알리고, 전원 끄기는 모든 마운트가 해제된 뒤에만 허용합니다(해제 시 커널이 남은 쓰기를 내보냅니다).
+
+후속 작업: 셸(`BridgeRequestLogic.js`의 데몬 요청 목록, 제어 센터 화면, 암호 입력과 표준 입력 전달, 약 70초 이상의 요청 제한 시간)은 아직 연결하지 않았습니다. 실제 USB·LUKS·BitLocker 장치와 UDisks·polkit에서는 검증하지 않았고, 목록 해석·오류 분류·암호 읽기는 단위 테스트로만 확인했습니다.
+
 ### 인터넷 연결 문제 안내
 
 Wi-Fi가 연결되어도 NetworkManager의 기존 호스트 전체 연결성 관측값이 로그인 필요(portal), 제한(limited), 인터넷 없음(none)을 나타내면 제어 센터에서 각 상태를 구분합니다. Wi-Fi 타일을 누르면 무선을 끄지 않고 네트워크 목록과 해결 안내를 표시합니다. 목록의 Wi-Fi 끄기로 직접 끌 수 있습니다. 로그인 필요 시 브라우저의 네트워크 로그인 안내를 확인하도록 안내하되 주소를 추측하거나 자동으로 열지 않습니다. 이 값은 개별 Wi-Fi 접속점의 인터넷 연결 검사가 아니며 유선/VPN 등 다른 연결의 영향을 받을 수 있습니다. 값이 없거나 미확인이면 기존 연결 표시를 유지하고 장애를 단정하지 않습니다. 별도 인터넷 검사, 추가 외부 요청, 자동 재연결은 하지 않습니다.
