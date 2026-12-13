@@ -55,6 +55,8 @@ mod favorite_folders;
 mod app_icons;
 #[path = "wifi_nearby.rs"]
 mod wifi_nearby;
+#[path = "system_updates.rs"]
+mod system_updates;
 #[path = "desktop_apps.rs"]
 mod desktop_apps;
 #[path = "session_diagnostics.rs"]
