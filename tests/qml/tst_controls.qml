@@ -3138,6 +3138,45 @@ Item {
             verify(!capacity.visible);
             compare(controls.storageSpace, null);
         }
+        function answerPrinters(request, value) {
+            const worker = findChild(request, "bridgeWorker");
+            worker.stdout.text = JSON.stringify({ok:true, value:value});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            wait(50);
+        }
+        function test_printer_card_follows_cups_tools() {
+            scene.standaloneMode = true;
+            activate("deviceInfoToggle");
+            const card = findChild(controls, "printerCard");
+            const request = findChild(card, "printerRequest");
+            const toggle = findChild(controls, "printersToggle");
+            const missing = {available:false, canCancel:false, managerApp:false};
+            tryVerify(() => request.running);
+            // A probe queued by an earlier visit is answered first.
+            for (let i = 0; i < 4 && request.running; ++i) {
+                compare(findChild(request, "bridgeWorker").command.slice(-2), ["printers", "tools"]);
+                answerPrinters(request, missing);
+            }
+            verify(!request.running && !card.available);
+            verify(!toggle.visible, "hidden without lpstat");
+            controls.infoExpanded = false;
+            activate("deviceInfoToggle");
+            tryVerify(() => request.running);
+            answerPrinters(request, {available:true, canCancel:true, managerApp:false});
+            tryVerify(() => toggle.visible);
+            verify(!request.running, "the queues are read only once the card is opened");
+            activate("printersToggle");
+            verify(controls.printersExpanded);
+            tryVerify(() => request.running);
+            compare(findChild(request, "bridgeWorker").command.slice(-2), ["printers", "list"]);
+            controls.infoExpanded = false;
+            verify(!controls.printersExpanded && !card.requested);
+            answerPrinters(request, {scheduler:"stopped", printers:[], printersTruncated:false, skippedPrinters:0,
+                jobs:[], jobsTruncated:false, otherJobs:0, canCancel:true});
+            verify(card.list === null, "a closed card keeps no list");
+        }
         function test_external_storage_mount_is_explicit_and_verified() {
             scene.standaloneMode = true;
             controls.width = 240;

@@ -145,3 +145,21 @@ fn default_apps_are_read_from_gio() {
     assert_eq!(parse_mime("Default application for ?x?: a.desktop\nNo registered applications\nNo recommended applications\n"), (Some("a.desktop"), vec![]));
     assert_eq!(code(default_app("application/x-executable")), "association-type");
 }
+
+#[test]
+fn a_known_tool_is_the_first_installed_one_that_runs() {
+    let temp = Temp::new("known");
+    let ids = ["missing.desktop", "hidden.desktop", "settings.desktop", "tool.desktop"];
+    assert!(known_in(&temp.catalog(), &ids).is_none());
+    temp.entry("a/applications/hidden.desktop", "Exec=sh\nName=숨김\nHidden=true");
+    temp.entry("a/applications/tool.desktop", "Exec=sh\nName=도구");
+    assert_eq!(known_in(&temp.catalog(), &ids).map(|app| app.label), Some("도구".to_owned()));
+    // A settings module that is not listed in menus is still the right tool to open.
+    temp.entry("b/applications/settings.desktop", "Exec=sh\nName=Printer settings\nName[ko]=프린터 설정\nNoDisplay=true");
+    let found = known_in(&temp.catalog(), &ids).unwrap();
+    assert_eq!((known_label(&found), found.path.ends_with("b/applications/settings.desktop")), ("프린터 설정", true));
+    // The user's own hidden entry hides the shared one.
+    temp.entry("a/applications/settings.desktop", "Exec=sh\nName=없음\nHidden=true");
+    assert_eq!(known_in(&temp.catalog(), &ids).map(|app| app.label), Some("도구".to_owned()));
+    assert!(known_in(&temp.catalog(), &["../tool.desktop", "tool"]).is_none());
+}

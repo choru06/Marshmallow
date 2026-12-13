@@ -81,7 +81,12 @@ fn collect_exit(child: &mut Child, deadline: Duration, mut clock: impl FnMut() -
 }
 
 /// The exit code and whole output, or None if it did not finish in time.
-pub(super) fn run_tool(mut command: Command, limit: Duration, max: usize) -> Option<(i32, Vec<u8>)> {
+pub(super) fn run_tool(command: Command, limit: Duration, max: usize) -> Option<(i32, Vec<u8>)> {
+    run_tool_in(command, limit, max, "C")
+}
+
+/// As run_tool, in another fixed locale (such as C.UTF-8 for UTF-8 text with C messages).
+pub(super) fn run_tool_in(mut command: Command, limit: Duration, max: usize, locale: &str) -> Option<(i32, Vec<u8>)> {
     if limit.is_zero() { return None; }
     let deadline = boottime() + limit;
     // The C locale, unless the caller set LC_ALL itself (for example C.UTF-8).
@@ -890,6 +895,7 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["mic-volume", level] => set_mic_volume(percent(level)?),
         ["recent", ref rest @ ..] => return recent_files::dispatch(rest),
         ["folders", ref rest @ ..] => return favorite_folders::dispatch(rest),
+        ["printers", ref rest @ ..] => return printers::dispatch(rest),
         ["palette-pick"] => file_preview::palette_pick(),
         ["palette-file", uri] => file_preview::palette_file(uri),
         ["printers" | "printer-cancel-job" | "printer-test-page" | "printer-tool-open" | "printer-tools" | "scanners", ..] =>

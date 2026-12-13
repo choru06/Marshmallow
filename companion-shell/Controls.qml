@@ -1075,10 +1075,13 @@ Item {
     property string externalMountDevice: ""
     // "list", "open", "mount", "unmount" or "manager".
     property string externalStorageMode: "list"
+    // The printer card reads CUPS only while this and the info section are open.
+    property bool printersExpanded: false
     Connections {
         target: controls
         function onInfoExpandedChanged() {
             if (controls.infoExpanded) return;
+            controls.printersExpanded = false;
             controls.externalStorageAccept = false;
             controls.externalUnmountToken = "";
             controls.externalUnmountDevice = "";
@@ -6190,6 +6193,31 @@ Item {
                                 text: qsTr("파일 관리자 열기")
                                 onClicked: controls.openStorageManager()
                             }
+                        }
+                    }
+
+                    // Shown only when the CUPS client tools exist; the session
+                    // check lists them, so a hidden row still has a reason.
+                    DisclosureRow {
+                        id: printersToggle
+                        objectName: "printersToggle"
+                        text: qsTr("프린터와 인쇄 작업")
+                        label: controls.printersExpanded ? qsTr("프린터와 인쇄 작업 접기") : qsTr("프린터와 인쇄 작업 열기")
+                        symbol: "configure"
+                        filled: false
+                        visible: controls.stateModel.standaloneMode === true && printerCard.available
+                        expanded: controls.printersExpanded
+                        onClicked: controls.printersExpanded = !controls.printersExpanded
+                    }
+                    Reveal {
+                        expanded: controls.printersExpanded && printersToggle.visible
+                        opener: () => { if (printersToggle.visible) controls.printersExpanded = true; }
+                        PrinterCard {
+                            id: printerCard
+                            objectName: "printerCard"
+                            theme: controls.theme
+                            probing: controls.visible && controls.infoExpanded && controls.stateModel.standaloneMode === true
+                            requested: probing && controls.printersExpanded
                         }
                     }
 

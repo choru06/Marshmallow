@@ -491,6 +491,25 @@ fn launch(path: &Path) -> bool {
     }
 }
 
+/// A fixed, installed tool that another surface offers to open (such as the printer settings).
+pub(super) struct KnownApp { path: PathBuf, label: String }
+
+fn known_in(catalog: &Catalog, ids: &[&str]) -> Option<KnownApp> {
+    ids.iter().filter(|id| valid_id(id)).find_map(|id| {
+        let app = catalog.find(id).filter(|app| !app.hidden && app.runs)?;
+        Some(KnownApp { label: label(&app, id), path: app.path })
+    })
+}
+
+/// The first of these desktop IDs that is installed and can be started. A
+/// settings module may be NoDisplay and still be the right tool to open.
+pub(super) fn find_known(ids: &[&str]) -> Option<KnownApp> { known_in(&Catalog::current(), ids) }
+
+pub(super) fn known_label(app: &KnownApp) -> &str { &app.label }
+
+/// GLib's `gio launch` starts it, as for startup apps.
+pub(super) fn launch_known(app: &KnownApp) -> bool { launch(&app.path) }
+
 /// None for anything that is not exactly one known request.
 pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {
     Some(match *args {
