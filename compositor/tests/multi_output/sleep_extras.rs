@@ -397,6 +397,12 @@ fn native_session_wake_handles_quiet_hotplug_vt_switch_and_freeze() {
         0,
         "refreshing an output after a wake failed"
     );
+    // Not asserted yet: a wake should not cost a KMS fault. Today the first
+    // page flip after the wake's non-blocking modeset can meet that commit
+    // still in flight; the kernel answers EBUSY, `rendering failed` is
+    // logged and the output goes through one fault retry (50 ms, another
+    // modeset) before it presents again. The frame still arrives, which is
+    // what the waits above check.
     assert!(
         client
             .presentation_sequences
