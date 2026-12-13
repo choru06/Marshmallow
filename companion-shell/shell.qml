@@ -556,6 +556,36 @@ ShellRoot {
         // For checks: the output that global requests go to.
         function activeOutput(): string { return root.activeOutput; }
     }
+    // 화면 자판 for ordinary apps: standalone only and off until the user turns
+    // it on. Without the daemon's virtual-keyboard helper it stays hidden.
+    Loader {
+        id: touchKeyboardChoice
+        active: root.standaloneMode && palette.touchKeyboardEnabled
+        source: Quickshell.shellPath("standalone/TouchKeyboardHost.qml")
+        Binding { target: touchKeyboardChoice.item; property: "theme"; value: palette; when: touchKeyboardChoice.item !== null }
+        Binding { target: touchKeyboardChoice.item; property: "outputName"; value: root.activeOutput; when: touchKeyboardChoice.item !== null }
+        Binding {
+            target: touchKeyboardChoice.item
+            property: "focusContext"
+            value: (root.taskMonitor && root.taskMonitor.activeAppId) || ""
+            when: touchKeyboardChoice.item !== null
+        }
+        Binding {
+            target: touchKeyboardChoice.item
+            property: "sessionAllowed"
+            value: Standalone.idleSessionAllowed(root.taskMonitor ? root.taskMonitor.sessionLifecycle : null,
+                Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== "", lockRouter.lockState, lockRouter.pending)
+            when: touchKeyboardChoice.item !== null
+        }
+    }
+    // For a key or gesture binding: qs ipc call touchKeyboard toggle|show|hide.
+    // Answers shown, hidden, unavailable (no helper), locked or disabled (setting off).
+    IpcHandler {
+        target: "touchKeyboard"
+        function toggle(): string { return touchKeyboardChoice.item ? touchKeyboardChoice.item.request("toggle") : "disabled"; }
+        function show(): string { return touchKeyboardChoice.item ? touchKeyboardChoice.item.request("show") : "disabled"; }
+        function hide(): string { return touchKeyboardChoice.item ? touchKeyboardChoice.item.request("hide") : "disabled"; }
+    }
     DisplayIdentifyState {
         id: displayIdentifyState
         allowed: root.standaloneMode && !["pending","secure"].includes(lockRouter.lockState)

@@ -68,6 +68,7 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml HabitProgress.js Shortcut
             standalone/NativeSwitcher.qml standalone/SwitcherLayout.js standalone/NativeWallpaper.qml standalone/NativeWallpaperSettings.qml \
             standalone/WallpaperArt.qml standalone/WallpaperHills.qml standalone/WallpaperRibbon.qml \
             standalone/TouchKeyboard.qml standalone/TouchHangul.js \
+            standalone/TouchKeyboardEdits.js standalone/TouchKeyboardState.qml standalone/TouchKeyboardSheet.qml standalone/TouchKeyboardHost.qml \
             templates/DisclosureSection.qml templates/EmptyStateCard.qml templates/InlineConfirmBar.qml templates/MarshmallowSection.qml templates/ScreenPageTemplate.qml templates/StatusChip.qml \
             icons/calendar.svg icons/clipboard.svg icons/cpu.svg icons/heart.svg icons/memo.svg icons/remote.svg icons/sparkle.svg icons/tasks.svg icons/tools.svg icons/volume-mute.svg icons/weather.svg \
             shell.qml ScreenShell.qml DockState.qml DockScene.qml DockWindow.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml NetworkInfoCard.qml NetworkRoutingCard.qml NetworkConnectivityCard.qml NetworkCopyButton.qml NetworkStatusSeal.qml CapabilityMonitor.qml SpectrumState.qml InputCheckCard.qml InputCheckLogic.js \

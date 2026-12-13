@@ -527,6 +527,16 @@ ColumnLayout {
                             onClicked: settings.theme.toggleOption("touchGesturesEnabled")
                         }
                         ListRow {
+                            objectName: "touchKeyboardToggle"
+                            theme: settings.theme
+                            toggle: true
+                            text: "화면 자판"
+                            note: "독립 세션 · 앱에 입력"
+                            Accessible.description: "독립 세션에서 화면 아래 구석에 자판 버튼을 표시하고, 누르면 앱에 글자를 입력하는 화면 자판을 엽니다"
+                            current: settings.optionsSnapshot.touchKeyboardEnabled === true
+                            onClicked: settings.theme.toggleOption("touchKeyboardEnabled")
+                        }
+                        ListRow {
                             objectName: "dockAutoHideToggle"
                             theme: settings.theme
                             toggle: true
