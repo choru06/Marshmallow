@@ -83,6 +83,9 @@ fn run() -> io::Result<u8> {
     if args.first().is_some_and(|arg|arg=="--idle-inhibit"){
         return if args.len()==2{idle::run(&args[1],emit)}else{Ok(2)};
     }
+    if args.first().is_some_and(|arg| arg == "--virtual-keyboard") {
+        return if args.len() == 1 { marshmallow_daemon::virtual_keyboard::run(emit) } else { Ok(2) };
+    }
     if args.first().is_some_and(|arg| arg == "--auto-lock") {
         return auto_lock::run(&args[1..], emit);
     }
