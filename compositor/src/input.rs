@@ -216,6 +216,10 @@ where
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 
+// Sticky and bounce keys: owns `on_key` and `on_pointer_button`.
+#[path = "input/sticky_keys.rs"]
+mod sticky_keys;
+
 #[cfg(test)]
 #[path = "input/touch_tests.rs"]
 mod touch_tests;
@@ -588,6 +592,7 @@ impl State {
             InputEvent::DeviceRemoved { device } => {
                 if device.has_capability(DeviceCapability::Keyboard) {
                     self.super_tap_armed = None;
+                    self.reset_a11y_keys();
                 }
                 let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
                 if self.client_gesture.as_ref().is_some_and(|gesture| gesture.device == device.id()) {
@@ -783,13 +788,15 @@ impl State {
         for &key in keys {
             self.on_key(key, KeyState::Released, time);
         }
+        self.reset_a11y_keys();
         for &button in buttons {
             self.on_pointer_button(button, ButtonState::Released, time);
         }
         self.refresh_workspace_pointer();
     }
 
-    pub(crate) fn on_key(&mut self, keycode: smithay::input::keyboard::Keycode, key_state: KeyState, time: u32) {
+    /// Keys as the seat sees them; physical keys enter through `on_key`.
+    pub(crate) fn dispatch_key(&mut self, keycode: smithay::input::keyboard::Keycode, key_state: KeyState, time: u32) {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
@@ -1460,7 +1467,7 @@ impl State {
         for &button in buttons { self.on_pointer_button(button, ButtonState::Released, time); }
     }
 
-    pub(crate) fn on_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
+    pub(crate) fn dispatch_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
         match button_state {
             ButtonState::Pressed => if !self.buttons_down.contains(&button) { self.buttons_down.push(button); },
             ButtonState::Released => self.buttons_down.retain(|held| *held != button),

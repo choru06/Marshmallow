@@ -253,6 +253,8 @@ pub struct State {
     pub a11y: Arc<crate::a11y_keyboard::Shared>,
     /// `org.freedesktop.a11y.Manager` service; only on native sessions.
     pub a11y_bus: Option<crate::a11y_dbus::A11yBus>,
+    /// Sticky and bounce keys (`input/sticky_keys.rs`).
+    pub(crate) a11y_keys: crate::a11y_keys::KeyFilter,
     pub screen_reader: crate::screen_reader::ScreenReader,
     // Focus loss can discard a release at the host. Keep tombstones for
     // consumed contacts until their next release or a fresh press.
@@ -537,9 +539,11 @@ impl State {
         info!(socket = ?socket_name, "listening");
 
         let a11y = crate::a11y_keyboard::Shared::new(config.accessibility.keyboard_monitor.clone());
+        let a11y_keys = crate::a11y_keys::KeyFilter::new(config.accessibility.keys);
         let mut state = Self {
             a11y,
             a11y_bus: None,
+            a11y_keys,
             screen_reader: crate::screen_reader::ScreenReader::default(),
             display_handle: dh,
             loop_handle,

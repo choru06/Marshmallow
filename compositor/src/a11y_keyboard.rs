@@ -398,6 +398,8 @@ pub struct AccessibilityConfig {
     pub screen_reader: Vec<String>,
     /// Start the screen reader with the session.
     pub screen_reader_autostart: bool,
+    /// Sticky keys and bounce keys.
+    pub keys: crate::a11y_keys::Settings,
 }
 
 impl Default for AccessibilityConfig {
@@ -406,6 +408,7 @@ impl Default for AccessibilityConfig {
             keyboard_monitor: TrustMode::Launched,
             screen_reader: vec!["orca".to_owned()],
             screen_reader_autostart: false,
+            keys: crate::a11y_keys::Settings::default(),
         }
     }
 }

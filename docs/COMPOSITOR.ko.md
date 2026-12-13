@@ -233,6 +233,7 @@ Smithay 0.7의 `xwayland` 기능(`XWayland` 실행, `X11Wm`)과 anvil `shell/x11
 - **제스처:** 터치패드 3·4손가락 스와이프(오버뷰 열기·닫기, 다음·이전 작업 공간; 보기 전환 레이아웃의 3손가락 가로 스와이프는 뷰포트 이동), 클라이언트에는 `pointer-gestures`로 스와이프·핀치·홀드 전달, 터치·태블릿 입력.
 - **핫 코너·화면 확대:** 아래 절.
 - **화면 낭독기 키보드 연동:** Orca가 Wayland에서 쓰는 `org.freedesktop.a11y.KeyboardMonitor`를 네이티브 세션에서 제공하고, Super+Alt+S(`toggle-screen-reader`)로 낭독기를 켜고 끕니다. 기본으로 컴포지터가 실행한 낭독기만 키를 받고, 잠금 중에는 아무 키도 넘기지 않습니다. 보안 모델과 한계는 [COMPOSITOR-SCREEN-READER.ko.md](COMPOSITOR-SCREEN-READER.ko.md).
+- **고정 키·바운스 키:** 둘 다 기본으로 꺼져 있고 `[accessibility]`에서 켭니다. `sticky_keys = true`이면 Shift·Ctrl·Alt·Super·AltGr를 누른 채로 있지 않아도 됩니다. 한 번 눌렀다 떼면 다음 키 하나(또는 마우스 클릭 한 번)까지 눌린 것으로 유지되고, 두 번 누르면 잠기며, 세 번째에 풀립니다. 여러 조합 키를 차례로 눌러 함께 걸 수 있고, 조합 키를 누른 채 다른 키를 누르면 평소대로 동작합니다. Caps Lock·Num Lock은 그대로입니다. 켜져 있는 동안 Super만 눌렀다 떼면 `super_tap_command`를 실행하지 않고 Super가 걸립니다. `bounce_keys_ms`(0~2000, 0은 끔)는 같은 키를 뗀 뒤 그 시간 안에 다시 눌린 입력을 무시합니다(키 반복은 그대로). 걸리거나 잠긴 조합 키는 화면 잠금·잠금 해제·설정 다시 읽기 때 모두 풀립니다. 컴포지터 단축키와 VT 전환에도 그대로 적용되며, 가상 키보드 입력에는 적용하지 않습니다. 걸림·잠김 상태를 알려 주는 화면 표시는 아직 없습니다.
 - **Night Light:** `zwlr_gamma_control_manager_v1`로 출력별 감마 램프를 받아 적용하고 VT 전환·재개 뒤 다시 적용합니다.
 
 ### 출력·세션·제어
