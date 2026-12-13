@@ -219,3 +219,29 @@ test("the window contract the compositor relies on stays in the host", () => {
     assert.match(host, /anchors \{ left: true; right: true; bottom: true \}/);
     assert.match(host, /exclusiveZone: [^\n]*\? [^\n]* : 0/);
 });
+
+test("the setting is off by default and is never part of a saved look", () => {
+    const schema = load("SettingsSchema.js");
+    assert.equal(schema.normalize({}).touchKeyboardEnabled, false);
+    assert.equal(schema.normalize({touchKeyboardEnabled: true}).touchKeyboardEnabled, true);
+    for (const invalid of ["true", 1, null, {}, []])
+        assert.equal(schema.normalize({touchKeyboardEnabled: invalid}).touchKeyboardEnabled, false);
+    assert.equal(schema.profileKeys.includes("touchKeyboardEnabled"), false);
+    assert.equal(schema.behaviourKeys.includes("touchKeyboardEnabled"), false);
+    const exported = JSON.parse(schema.exportProfile(schema.normalize({touchKeyboardEnabled: true}))).settings;
+    assert.equal(Object.hasOwn(exported, "touchKeyboardEnabled"), false);
+});
+
+test("the shell loads the keyboard only in its own session and only when asked", () => {
+    const shell = fs.readFileSync(path.join(__dirname, "../companion-shell/shell.qml"), "utf8");
+    assert.match(shell, /active: root\.standaloneMode && palette\.touchKeyboardEnabled\s+source: Quickshell\.shellPath\("standalone\/TouchKeyboardHost\.qml"\)/);
+    const handler = shell.slice(shell.indexOf('target: "touchKeyboard"'));
+    assert.ok(handler.length > 0 && handler.length < shell.length);
+    for (const action of ["toggle", "show", "hide"])
+        assert.match(handler.slice(0, 900), new RegExp("function " + action + "\\(\\): string \\{[^}]*request\\(\"" + action + "\"\\)"));
+    // Every QML and JS file of the keyboard is copied into the installed shell.
+    const start = fs.readFileSync(path.join(__dirname, "../companion-shell/start.sh"), "utf8");
+    for (const file of ["TouchKeyboard.qml", "TouchHangul.js", "TouchKeyboardEdits.js", "TouchKeyboardState.qml",
+                        "TouchKeyboardSheet.qml", "TouchKeyboardHost.qml"])
+        assert.ok(start.includes("standalone/" + file), file);
+});

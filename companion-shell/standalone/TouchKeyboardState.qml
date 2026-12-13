@@ -186,7 +186,8 @@ Scope {
         objectName: "touchKeyboardWorker"
         stdinEnabled: true
         stdout: SplitParser { onRead: line => keyboard.accept(line) }
-        onRunningChanged: if (!running) {
+        // A helper retired with the setting has nothing left to report.
+        onRunningChanged: if (!running && keyboard.phase !== "idle") {
             const launched = keyboard.generation;
             Qt.callLater(() => keyboard.exited(launched));
         }

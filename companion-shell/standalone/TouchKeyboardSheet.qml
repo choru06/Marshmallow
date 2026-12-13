@@ -33,8 +33,6 @@ Item {
         transform: Translate { y: motion.spatial ? revealPose.poseY : 0 }
         Accessible.role: Accessible.Pane
         Accessible.name: "화면 자판"
-        // A tap between two keys stays here and never reaches the app below.
-        TapHandler {}
 
         Rectangle {
             anchors.left: parent.left

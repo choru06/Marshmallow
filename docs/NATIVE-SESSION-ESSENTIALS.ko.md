@@ -89,7 +89,7 @@
 | 번호 | 우선 | 사용자 기능 | 상태와 근거 | 완료 기준 |
 | --- | --- | --- | --- | --- |
 | 20 | P0 | 한글 입력과 한영 전환 | 부분 · [입력 프로토콜](../compositor/src/state.rs)과 [Fcitx 환경](../companion-shell/standalone/marshmallow-session.sh) 지원. 노트북 첫 설정에서 발견한 Fcitx5만 자동 시작. 한글 엔진 등록은 수동 | 첫 로그인에서 엔진 준비 여부를 안내. Qt·GTK·브라우저·X11에서 조합·받침 수정·후보창·전환 확인 |
-| 21 | P0 | 터치 전용 화면 키보드 | 부분 · [가상 키보드 프로토콜](../compositor/src/state.rs)과 [입력창 호출](../companion-shell/Windows.qml)은 있음. 한글 자판의 기본 공급과 가림 방지 미확인 | 키보드 없는 기기에서 검색·암호 입력·잠금 해제 가능. 회전 후 입력란과 확인 버튼이 보임 |
+| 21 | P0 | 터치 전용 화면 키보드 | 부분 · [가상 키보드 프로토콜](../compositor/src/state.rs)과 [입력창 호출](../companion-shell/Windows.qml)은 있음. [앱용 한글 화면 자판](../companion-shell/standalone/TouchKeyboardHost.qml)은 설정으로 켜고 손으로 여는 방식(기본 꺼짐)이며 데몬의 가상 키보드 도우미가 있어야 입력됨. 입력란 초점에 따른 자동 표시와 실기기 확인은 남음 | 키보드 없는 기기에서 검색·암호 입력·잠금 해제 가능. 회전 후 입력란과 확인 버튼이 보임 |
 | 22 | P0 | 키보드만으로 사용 | 부분 · [셸 명령](../laptop.py)과 [컴포지터 키맵](../compositor/src/config.rs)이 진입 경로마다 다름 | 마우스 없이 앱 실행·전환·종료, 설정·메뉴·인증 조작. 닫은 뒤 이전 초점 복귀 |
 | 23 | P0 | 화면 읽기 | 조건부 · [Orca 연동](../compositor/src/screen_reader.rs)과 [키 처리](../compositor/src/a11y_keyboard.rs) 구현. 음성 출력·잠금 화면 조작 미검증 | 한국어로 앱·선택 항목·오류를 읽고 인증 중 비밀번호는 읽지 않음 |
 | 24 | P1 | 배율 확대·고대비·큰 글자 | 부분 · [컴포지터 확대](../compositor/src/zoom.rs)와 [셸 대비](../companion-shell/ThemeCatalog.js)는 별도. 잠금·다중 출력 제약 | 확대 초점이 키보드와 출력 이동을 따라가고 큰 글자에서도 대화상자 조작 가능 |
