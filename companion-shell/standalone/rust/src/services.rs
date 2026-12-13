@@ -77,6 +77,8 @@ mod desktop_apps;
 mod printers;
 #[path = "flatpak.rs"]
 mod flatpak;
+#[path = "default_apps.rs"]
+mod default_apps;
 #[path = "session_diagnostics.rs"]
 mod session_diagnostics;
 #[path = "accounts.rs"]
