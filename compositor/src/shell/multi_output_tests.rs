@@ -1109,3 +1109,114 @@ fn overview_uses_the_primary_output_when_the_pointer_is_there_or_nowhere() {
     let point = layout.cards[0].1.loc.to_f64() + Point::<f64, Logical>::from((20.0, 20.0));
     assert_eq!(single.state.overview_hit(point), crate::overview::Hit::Window(layout.cards[0].0));
 }
+
+/// Restart the open Overview's entry animation as if it began `ago` earlier.
+fn rewind_overview_entry(server: &mut TestServer, ago: std::time::Duration) {
+    let started = std::time::Instant::now().checked_sub(ago).expect("a past instant");
+    server.state.overview.as_mut().expect("open overview").start_entry_reveal(true, started);
+}
+
+#[test]
+fn overview_animates_on_the_secondary_output_without_the_primary() {
+    use std::time::Duration;
+
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 200, 150);
+    place(&mut server, &window, 900, 100);
+    let extra = extra_output(&server);
+    assert_eq!(open_overview_at(&mut server, (1000.0, 300.0)), extra);
+    assert!(server.state.overview.as_ref().unwrap().entering);
+    assert!(server.state.drives_overview_animation(&extra));
+    assert!(!server.state.drives_overview_animation(&server.state.output));
+
+    // A primary frame leaves the secondary output's animation alone.
+    rewind_overview_entry(&mut server, Duration::from_millis(60));
+    server.state.render_frame();
+    let view = server.state.overview.as_ref().unwrap();
+    assert!(view.entering);
+    assert_eq!(view.reveal, 0.0, "the primary does not advance the secondary's animation");
+    assert!(server.state.extra_outputs[0].dirty, "opening schedules the secondary output");
+    server.state.needs_redraw = false;
+    server.state.primary_dirty = false;
+
+    // A secondary frame advances it and asks for the next frame there only.
+    rewind_overview_entry(&mut server, Duration::from_millis(60));
+    server.state.render_virtual(0);
+    let view = server.state.overview.as_ref().unwrap();
+    assert!(view.entering);
+    assert!(view.reveal > 0.0 && view.reveal < 1.0, "reveal {}", view.reveal);
+    assert!(server.state.extra_outputs[0].dirty, "the secondary output stays dirty while it animates");
+    assert!(!server.state.needs_redraw && !server.state.primary_dirty, "the primary is not woken");
+
+    // Rendering only the secondary output finishes the entry animation, and
+    // its frame requests stop with it.
+    rewind_overview_entry(&mut server, Duration::from_secs(1));
+    server.state.render_virtual(0);
+    let view = server.state.overview.as_ref().unwrap();
+    assert!(!view.entering);
+    assert_eq!(view.reveal, 1.0);
+    assert!(!server.state.extra_outputs[0].dirty, "no frame is requested after the animation");
+    assert!(!server.state.needs_redraw && !server.state.primary_dirty);
+
+    // The exit transition also runs to completion on the secondary output alone.
+    server.state.cancel_overview_or_search();
+    assert!(server.state.overview.is_none());
+    assert!(server.state.overview_exit.is_some());
+    server.state.fanout_redraw();
+    server.state.primary_dirty = false;
+    for _ in 0..200 {
+        if !server.state.extra_outputs[0].dirty { break; }
+        server.state.render_virtual(0);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(server.state.overview_exit.is_none(), "the exit transition finishes");
+    assert!(!server.state.extra_outputs[0].dirty);
+    assert!(!server.state.primary_dirty);
+}
+
+#[test]
+fn overview_on_the_primary_output_still_animates_in_primary_frames() {
+    use std::time::Duration;
+
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let _window = server.window(&mut client, 200, 150);
+    let primary = server.state.output.clone();
+    assert_eq!(open_overview_at(&mut server, (400.0, 300.0)), primary);
+    assert!(server.state.drives_overview_animation(&primary));
+    assert!(!server.state.drives_overview_animation(&extra_output(&server)));
+    server.state.fanout_redraw();
+    server.state.needs_redraw = false;
+
+    // A secondary frame neither advances the animation nor keeps asking for frames.
+    rewind_overview_entry(&mut server, Duration::from_millis(60));
+    server.state.render_virtual(0);
+    assert_eq!(server.state.overview.as_ref().unwrap().reveal, 0.0);
+    assert!(!server.state.extra_outputs[0].dirty);
+    assert!(!server.state.needs_redraw);
+
+    // A primary frame advances it and requests the next frame, as before.
+    rewind_overview_entry(&mut server, Duration::from_millis(60));
+    server.state.render_frame();
+    let view = server.state.overview.as_ref().unwrap();
+    assert!(view.entering);
+    assert!(view.reveal > 0.0 && view.reveal < 1.0, "reveal {}", view.reveal);
+    assert!(server.state.needs_redraw, "the primary keeps requesting frames while it animates");
+
+    rewind_overview_entry(&mut server, Duration::from_secs(1));
+    server.state.render_frame();
+    let view = server.state.overview.as_ref().unwrap();
+    assert!(!view.entering);
+    assert_eq!(view.reveal, 1.0);
+    assert!(!server.state.needs_redraw, "no frame is requested after the animation");
+
+    // A single output drives its own Overview, opened or not.
+    let mut single = TestServer::new();
+    let mut client = single.connect();
+    let _window = single.window(&mut client, 200, 150);
+    let output = single.state.output.clone();
+    assert!(single.state.drives_overview_animation(&output));
+    assert_eq!(open_overview_at(&mut single, (400.0, 300.0)), output);
+    assert!(single.state.drives_overview_animation(&output));
+}

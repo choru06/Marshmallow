@@ -253,6 +253,13 @@ macro_rules! scene {
     }};
 }
 
+/// Whether a secondary output draws a frame now: it is idle, and it is
+/// damaged or still owes the pending lock screen a frame.
+fn virtual_frame_due(extra: &headless::VirtualOutput, pending: bool, epoch: u64) -> bool {
+    !(extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() || extra.backend.halted())
+        && (extra.dirty || (pending && extra.lock_epoch != Some(epoch)))
+}
+
 impl State {
     fn cursor_surface(&self) -> Option<(WlSurface, Point<i32, Logical>)> {
         if self.pointer_locked() {
@@ -286,7 +293,9 @@ impl State {
         // be shown; an unchanged scene costs them no rendering.
         crate::handlers::screencopy::service_waiting(self, 0);
         self.primary_dirty = false;
-        let animation_pending = self.advance_overview_animation();
+        // Only the output that shows the Overview advances its animation.
+        let animation_pending = self.drives_overview_animation(&self.output)
+            && self.advance_overview_animation();
         self.refresh_overview_cursor();
         let cursor = self.cursor_surface();
         let fullscreen = self.fullscreen_window_on(&self.output);
@@ -1152,6 +1161,14 @@ impl State {
     /// Render and complete one secondary output independently of the primary.
     pub fn render_virtual(&mut self, index: usize) {
         crate::handlers::screencopy::service_waiting(self, index + 1);
+        let pending = matches!(self.lock, LockState::Pending(_));
+        let epoch = self.lock_epoch;
+        // The output that shows the Overview advances its animation once per
+        // frame it draws, as the primary does for an Overview of its own.
+        let drives_animation = self.extra_outputs.get(index).is_some_and(|extra|
+            virtual_frame_due(extra, pending, epoch) && self.drives_overview_animation(&extra.output));
+        if drives_animation { self.validate_overview(); }
+        let animation_pending = drives_animation && self.advance_overview_animation();
         let hw_cursor = self.drive_hw_cursor(index + 1);
         let cursor = self.cursor_surface();
         let pointer = self.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
@@ -1160,8 +1177,6 @@ impl State {
             match self.effective_cursor_status() { CursorImageStatus::Named(icon) => Some((icon, pointer)), _ => None }
         } else { None };
         let locked = self.lock.is_locked();
-        let pending = matches!(self.lock, LockState::Pending(_));
-        let epoch = self.lock_epoch;
         let time = Duration::from(self.clock.now());
         let usable = self.usable_area();
         let viewport_offset = self.viewport_offset();
@@ -1191,9 +1206,9 @@ impl State {
         };
         let snap_preview = drop_preview.as_ref().map(|(_, rect)| (*rect, &self.snap_preview_paint));
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
-        if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() || extra.backend.halted()
-            || (!extra.dirty && !(pending && extra.lock_epoch != Some(epoch))) { return; }
-        extra.dirty = false;
+        if !virtual_frame_due(extra, pending, epoch) { return; }
+        // Request another frame of this output only until the animation ends.
+        extra.dirty = animation_pending;
         let scene = Scene {
             ssd_titlebars: Some(&self.ssd_titlebars),
             ssd_hover: self.ssd_hover.clone(),
