@@ -35,6 +35,7 @@
 - 디저트 재질과 말랑한 모션은 제품의 의도입니다. 범용 디자인 지침만을 이유로 제거하거나 새로운 서체·토큰 체계로 대체하지 않습니다. 성능 개선은 측정으로 판단합니다.
 - QML 테스트 위치는 `tests/qml/tst_*.qml`입니다. 기존 Quickshell 대역과 `tests/shell_components.py` 실행기를 재사용합니다. 다른 테스트 프레임워크나 CMake 설정을 추가하기 전에 기존 구성을 확인합니다.
 - Rust의 MSRV는 `companion-shell/standalone/rust/Cargo.toml`의 `rust-version`을 따릅니다. 최신 예제를 그대로 적용해 지원 버전을 올리지 않습니다.
+- Rust 데몬 테스트에서 실행할 스크립트는 `fs::write`와 `set_permissions`로 만들지 않고 `src/test_support.rs`의 `write_script`로 만듭니다(통합 테스트는 `#[path = "../src/test_support.rs"] mod support;`). 테스트 스레드가 쓰기용으로 연 파일을 다른 테스트의 `fork`가 물려받으면 실행이 `ETXTBSY`로 간헐적으로 실패합니다.
 - 외부 스킬의 npm 명령은 예시입니다. 실제 검사는 `CONTRIBUTING.md`와 해당 `.github/workflows/`의 명령을 사용합니다. 문서·스킬 설정만 바꾸는 작업은 구조·링크·해시 검증으로 확인하고 불필요한 제품 테스트를 만들지 않습니다.
 
 ## 검증
