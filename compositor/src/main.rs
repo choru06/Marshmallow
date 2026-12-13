@@ -44,6 +44,7 @@ mod recording_control;
 mod recording_lease;
 mod reload;
 mod shell;
+mod sleep_watch;
 mod screen_reader;
 mod snapshot;
 mod backdrop_blur;

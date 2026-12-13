@@ -175,6 +175,7 @@ pub fn register(
     let resume_hotplug = hotplug.clone();
     let tracker = Rc::new(RefCell::new(InputTracker::default()));
     let reload_tracker = tracker.clone();
+    let sleep_tracker = tracker.clone();
     let mut input_token = install_input(handle, session.clone(), input, tracker.clone())?;
     let mut controller_token = crate::controller_device::install(handle, session.clone(), controller.as_ref());
     // Smithay acknowledges PauseSession before notifying us. Never issue KMS
@@ -245,6 +246,7 @@ pub fn register(
             }
         }
     }).map_err(|err| err.to_string())?;
+    install_sleep_watch(handle, sleep_tracker, hotplug.clone());
     handle.insert_source(monitor, move |event, _, state| {
         if !matches!(&state.backend, Backend::Headless(backend) if !backend.failed()) {
             return;
@@ -277,6 +279,47 @@ pub fn register(
         }
     });
     Ok(reloader)
+}
+
+/// Follows system sleep (see [`crate::sleep_watch`]). Before the system
+/// sleeps, every held key and button is released, so nothing stays pressed
+/// for the clients until the machine wakes. When it wakes, every lit output
+/// gets a full modeset and a fresh frame, and the connectors are probed
+/// again, because displays may have been plugged in or out meanwhile.
+fn install_sleep_watch(handle: &LoopHandle<'static, State>, tracker: Rc<RefCell<InputTracker>>, hotplug: Rc<RefCell<Hotplug>>) {
+    use crate::sleep_watch::{self, SleepEvent};
+    use smithay::reexports::calloop::channel::Event as ChannelEvent;
+    let address = std::env::var(sleep_watch::BUS_ADDRESS_ENV).ok().filter(|address| !address.is_empty());
+    let source = match sleep_watch::start(address) {
+        Ok(source) => source,
+        Err(err) => {
+            tracing::warn!(%err, "cannot follow system sleep; outputs are not refreshed after resume");
+            return;
+        }
+    };
+    let inserted = handle.insert_source(source, move |event, _, state| {
+        let ChannelEvent::Msg(event) = event else { return };
+        if !matches!(&state.backend, Backend::Headless(backend) if !backend.failed() && !backend.is_suspended()) {
+            return;
+        }
+        match event {
+            SleepEvent::Entering => {
+                tracing::info!("system is going to sleep");
+                tracker.borrow_mut().release_all(state);
+            }
+            SleepEvent::Woke => {
+                let refreshed = state.refresh_after_sleep();
+                tracing::info!(outputs = refreshed, "outputs refreshed after system sleep");
+                state.reconcile_primary_connector();
+                if !matches!(&state.backend, Backend::Headless(backend) if backend.failed()) {
+                    reconcile_hotplug(state, &mut hotplug.borrow_mut());
+                }
+            }
+        }
+    });
+    if let Err(err) = inserted {
+        tracing::warn!(%err, "cannot follow system sleep; outputs are not refreshed after resume");
+    }
 }
 
 /// Which displays this session lights up beyond the primary one.
@@ -444,6 +487,12 @@ impl InputTracker {
     fn reset(&mut self, state: &mut State) {
         self.generation = self.generation.wrapping_add(1);
         self.devices.clear();
+        self.release_all(state);
+    }
+
+    /// Release every held key and button and end every grab, keeping the
+    /// devices. A release that arrives later for one of them is dropped.
+    fn release_all(&mut self, state: &mut State) {
         let time = std::time::Duration::from(state.clock.now()).as_millis() as u32;
         let mut keys = self.keys.clear();
         let buttons = self.buttons.clear();
@@ -616,6 +665,31 @@ mod tests {
             server.state.on_key(super_key, KeyState::Released, 2);
             assert!(server.state.seat.get_keyboard().unwrap().pressed_keys().is_empty());
         }
+    }
+
+    #[test]
+    fn sleep_releases_held_keys_but_keeps_listening_to_the_same_devices() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let _window = server.window(&mut client, 240, 160);
+        let mut tracker = InputTracker::default();
+        let shift = Keycode::new(50);
+        assert!(tracker.accept_key(&mut server.state, "keyboard".into(), shift, KeyState::Pressed));
+        server.state.on_key(shift, KeyState::Pressed, 1);
+        server.roundtrip(&mut client);
+        client.data.keyboard_keys.clear();
+
+        tracker.release_all(&mut server.state);
+        server.roundtrip(&mut client);
+
+        assert!(server.state.seat.get_keyboard().unwrap().pressed_keys().is_empty());
+        assert_eq!(client.data.keyboard_keys.iter().map(|(_, key, _)| *key).collect::<Vec<_>>(), [42]);
+        // The libinput source stays installed: its generation did not change,
+        // and the key's late physical release is dropped, not forwarded.
+        assert_eq!(tracker.generation, 0);
+        assert!(!tracker.accept_key(&mut server.state, "keyboard".into(), shift, KeyState::Released));
+        // A fresh press after the wake is forwarded again.
+        assert!(tracker.accept_key(&mut server.state, "keyboard".into(), shift, KeyState::Pressed));
     }
 
     #[test]

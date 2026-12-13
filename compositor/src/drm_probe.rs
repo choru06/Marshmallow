@@ -1418,6 +1418,12 @@ impl VkmsOutput {
             if let Some(takeover) = &self.plan.takeover {
                 append_takeover_cleanup(&self.device, &mut request, self.plan.plane, takeover)?;
             }
+            // Every modeset states the variable refresh setting, so a resume
+            // or a recovery cannot silently lose it (or keep one that
+            // another compositor left on the CRTC).
+            if let Some(handle) = self.vrr.crtc_property.filter(|_| self.vrr.capable) {
+                request.add_property(self.plan.crtc, handle, property::Value::Boolean(self.vrr.enabled));
+            }
             self.device.atomic_commit(flags, request)
         })();
         result.and(self.device.destroy_property_blob(blob_id))
