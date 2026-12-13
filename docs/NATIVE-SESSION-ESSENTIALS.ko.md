@@ -116,7 +116,7 @@
 | --- | --- | --- | --- | --- |
 | 36 | P0 | 첫 사용 안내·빠른 설정 | 부분 · [처음 쓰는 법](../companion-shell/Tips.qml)과 [제어 센터](../companion-shell/Controls.qml) 존재. 설치 방식에 따라 안내 키와 실제 동작이 다름 | 새 계정에서 안내만 보고 앱·소리·네트워크·설정 검색·원복까지 완료 |
 | 37 | P0 | 앱 실행·통합 검색 | 연결 · [런처](../companion-shell/Launcher.qml)가 앱·설정·창·최근 파일·즐겨찾기 검색 | 한글 초성·영어로 검색하고 실행 중인 창에 복귀. 결과 없음과 검색 실패 구분 |
-| 38 | P1 | 파일 검색·미리보기 | 부분 · [파일 검색](../companion-shell/standalone/rust/src/file_search.rs)과 [미리보기](../companion-shell/standalone/rust/src/file_preview.rs)에 범위 제한 | 선택한 폴더만 검색. 범위와 결과 잘림을 안내하고 삭제·이동된 파일은 다시 확인 |
+| 38 | P1 | 파일 검색·미리보기 | 부분 · [파일 검색](../companion-shell/standalone/rust/src/file_search.rs)과 [미리보기](../companion-shell/standalone/rust/src/file_preview.rs)에 범위 제한. [폴더 검색 helper](../companion-shell/standalone/rust/src/favorite_folders.rs)가 홈 안의 선택 폴더만 검색(`folders search-in`)하고 실제 범위·건너뛴 폴더 이유·잘림 이유를 반환하며, 표시한 결과의 유지·변경·이름 바뀜·삭제를 다시 확인(`folders recheck`). 셸 연결은 남음 | 선택한 폴더만 검색. 범위와 결과 잘림을 안내하고 삭제·이동된 파일은 다시 확인 |
 | 39 | P1 | 알림 센터·앱별 정책 | 부분 · [알림 서버](../companion-shell/NotifierState.qml)와 [검색·음소거](../companion-shell/NotifyCenter.qml) 지원. 앱별 음소거는 세션 한정 | 앱별 허용·차단과 보존 기간을 선택. 재시작 후 정책 유지, 잠금 중 본문 보호 |
 | 40 | P1 | 집중·방해 금지 | 연결 · [타이머](../companion-shell/TimerState.qml)와 [긴급 알림 예외](../companion-shell/NotificationPolicy.js) 구현 | 회의·집중 종료 후 수동 변경 보존. 배터리 등 긴급 경고 전달 |
 | 41 | P1 | 상태 표시줄·트레이·위젯 | 조건부 · [트레이 모듈](../companion-shell/TrayCollection.qml)과 [위젯 보드](../companion-shell/WidgetBoard.qml) 사용 | 모듈 누락 시 복구 안내. 가로·세로에서 한글이 잘리지 않고 주요 터치 영역 48×48 논리 px 이상 |

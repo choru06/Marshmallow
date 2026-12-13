@@ -427,3 +427,12 @@ CLI와 동일한 Store를 사용하므로 파일·스키마·권한·잠금·백
 ### 작업 공간 배치 이름
 
 Hyprland/Niri에서 작업 공간 배치를 기억한 뒤 **배치 이름 바꾸기**로 최대 32 UTF-16 코드 단위의 이름(예: 3D 작업, 개발)을 붙일 수 있습니다. 이름은 슬롯 번호 및 창 개수와 함께 표시합니다. 입력을 비우고 적용하면 기본 이름으로 돌아갑니다. 같은 슬롯에 다시 기억할 때는 이름을 유지하지만, 기억을 지우거나 연결/창/작업 공간 변경으로 배치가 무효화되면 이름도 지웁니다. 다른 슬롯이나 교체된 배치에 대한 오래된 이름 편집은 적용하지 않으며 복원 중에는 변경할 수 없습니다. 이름은 현재 연결의 메모리에만 존재하고 창 이동 권한, 배치 복원 내용, 파일 저장을 변경하지 않습니다.
+
+### 선택 폴더 파일 검색과 결과 재확인
+
+데몬의 `--helper folders` 에 선택한 폴더만 검색하는 `search-in` 과 표시한 결과를 다시 확인하는 `recheck` 를 추가했습니다. 셸 검색 화면 연결은 남아 있습니다.
+
+- `folders search-in 검색어 --in 폴더 [--in 폴더 ...]`: 1~20개 폴더만 검색합니다. 각 폴더는 링크를 해석한 실제 경로가 홈 폴더 안이고 읽을 수 있어야 하며, 아니면 `search-scope` 오류와 해당 폴더(`value.folder`)로 거절합니다. 같은 실제 폴더는 한 번만 검색하고 `scopes[].requested`에 요청한 경로를 함께 적습니다. 검색 안에서는 기존처럼 링크를 따라가지 않고 숨김 항목과 다른 파일 시스템으로 들어가지 않습니다.
+- 검색 결과(`search`, `search-all`, `search-all-open`, `search-in`)에는 기존 필드에 더해 `scopes`(폴더별 `searched`/`partial`/`notSearched`/`failed`), `skippedFolders`(`permission`, `unreadable`, `hidden`, `depth`, `otherFileSystem`, `notScanned` 개수), `truncated`와 `truncatedBy`(`results` 40개 초과, `entries` 4096개 확인 한도, `time` 3초 한도)가 있습니다. 각 행에는 `check`와 파일의 `size`, `modified`(초)가 붙습니다.
+- `folders recheck 폴더 경로 check [경로 check ...]`: 한 검색 폴더 아래 결과 최대 40개를 링크를 따라가지 않고 다시 확인해 `present`(그대로), `changed`(크기·수정 시각·종류가 바뀌었거나 같은 이름에 다른 파일), `moved`(같은 폴더 안 다른 이름에 바뀌지 않은 같은 파일, `movedTo`), `missing`(없음 또는 상위 폴더가 사라짐), `unknown`(확인 못 함)을 돌려줍니다. 이름을 바꾸면서 내용도 바꾼 파일, 다른 폴더나 숨김 이름으로 옮긴 파일은 `missing`입니다. inode 재사용은 생성 시각을 지원하는 파일 시스템에서만 구분합니다.
+- 미리보기와 열기는 기존 `preview-result`/`open-result`가 파일 상태를 다시 검사하며, `recheck`는 그 전에 목록을 갱신하는 용도입니다. 모두 읽기 전용입니다.
