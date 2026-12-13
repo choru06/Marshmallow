@@ -7,7 +7,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Size},
 };
 
-use super::{has_state, ssd_client_rect, with_extra, Window};
+use super::{has_state, is_viewport_tile, ssd_client_rect, with_extra, Window};
 use crate::wm::geometry::SnapSide;
 use crate::ssd::{titlebar_rect, visual_frame_rect, window_has_ssd};
 use crate::state::State;
@@ -116,8 +116,13 @@ impl State {
     }
 
     /// The output a window is on, was hidden on, or was assigned when it was
-    /// created. Never consults the pointer or other windows.
+    /// created. Never consults the pointer or other windows. A tile of a
+    /// scrolling layout belongs to the output whose layout it is in, even
+    /// while it is parked outside that output.
     fn known_window_output(&self, window: &Window) -> Option<Output> {
+        if is_viewport_tile(window) {
+            return Some(self.snap_output_of(window));
+        }
         let rect = self.space.element_geometry(window).or_else(|| {
             with_extra(window, |extra| extra.minimized_at)
                 .map(|location| Rectangle::new(location, window.geometry().size))
@@ -220,6 +225,7 @@ impl State {
         match with_extra(window, |extra| extra.snap_output.clone()) {
             None => self.layout_primary(),
             Some(output) if self.is_mapped_output(&output) => output,
+            Some(_) if is_viewport_tile(window) => self.layout_primary(),
             Some(_) => self.window_output(window),
         }
     }
@@ -257,6 +263,17 @@ impl State {
         } else {
             self.output_usable_area(output)
         }
+        self.cancel_viewport_slide();
+        // The next layout pass puts the tile into `output`'s layout and
+        // records that output; the move lasts only for this pass.
+        self.viewport_tile_move = Some((window.clone(), output.clone()));
+        self.request_auto_layout();
+        self.refresh_auto_layout();
+        self.viewport_tile_move = None;
+        // The window now belongs to another output with its own bounds.
+        self.refresh_toplevel_bounds();
+        self.refresh_workspace_pointer();
+        self.needs_redraw = true;
     }
 
     /// The output a drag snap lands on: the one under the pointer, else the
@@ -407,11 +424,16 @@ impl State {
         let len = outputs.len();
         let target = if next { (current + 1) % len } else { (current + len - 1) % len };
         let target_rect = outputs[target].1;
+        let target_output = &outputs[target].0;
         let candidate = self
             .stack
             .visible_bottom_to_top()
             .rev()
             .find(|window| {
+                // A parked scrolling layout tile may lie over another output.
+                if is_viewport_tile(window) {
+                    return self.window_output(window) == *target_output;
+                }
                 self.space
                     .element_geometry(window)
                     .is_some_and(|rect| contains(&target_rect, center_of(rect).to_f64()))

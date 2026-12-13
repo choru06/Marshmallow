@@ -233,7 +233,8 @@ macro_rules! scene {
             output: &$state.output,
             space: &$state.space,
             usable: $state.usable_area(),
-            viewport_offset: $state.viewport_offset(),
+            viewport_offset: $state.viewport_offset_on(&$state.layout_primary()),
+            secondary_strips: $state.secondary_strips(),
             strip_settle_offsets: $state.strip_settle_render_offsets(),
             window_fades: $state.window_fade_scene(),
             close_frames: $state.close_animation_frames(),
@@ -1212,7 +1213,8 @@ impl State {
         let locked = self.lock.is_locked();
         let time = Duration::from(self.clock.now());
         let usable = self.usable_area();
-        let viewport_offset = self.viewport_offset();
+        let viewport_offset = self.viewport_offset_on(&self.layout_primary());
+        let secondary_strips = self.secondary_strips();
         let strip_settle_offsets = self.strip_settle_render_offsets();
         let window_fades = self.window_fade_scene();
         let close_frames = self.close_animation_frames();
@@ -1221,6 +1223,7 @@ impl State {
         let shows_overview = self.extra_outputs.get(index).is_some_and(|extra| self.shows_overview(&extra.output));
         // The magnifier follows the pointer onto this display.
         let zoom = self.extra_outputs.get(index).and_then(|extra| self.zoom_scene_on(&extra.output));
+        let strip_preview = self.extra_outputs.get(index).and_then(|extra| self.strip_reorder_preview_on(&extra.output));
         // While the primary display is out of the layout, the output that
         // took its role shows the window switcher and on-screen messages.
         let hosts_overlays = self.space.output_geometry(&self.output).is_none()
@@ -1246,8 +1249,8 @@ impl State {
         let scene = Scene {
             ssd_titlebars: Some(&self.ssd_titlebars),
             ssd_hover: self.ssd_hover.clone(),
-            usable, viewport_offset, strip_settle_offsets, window_fades, close_frames,
-            strip_preview: None,
+            usable, viewport_offset, secondary_strips, strip_settle_offsets, window_fades, close_frames,
+            strip_preview: strip_preview.map(|preview| (preview, &self.strip_ghost_paint, &self.strip_marker_paint)),
             output: &extra.output,
             space: &self.space,
             windows: self.stack.visible_bottom_to_top().collect(),
@@ -1343,7 +1346,8 @@ impl State {
             }
         } else { None };
         let usable = self.usable_area();
-        let viewport_offset = self.viewport_offset();
+        let viewport_offset = self.viewport_offset_on(&self.layout_primary());
+        let secondary_strips = self.secondary_strips();
         let strip_settle_offsets = self.strip_settle_render_offsets();
         let window_fades = self.window_fade_scene();
         let close_frames = self.close_animation_frames();
@@ -1363,7 +1367,7 @@ impl State {
         let scene = Scene {
             ssd_titlebars: Some(&self.ssd_titlebars),
             ssd_hover: self.ssd_hover.clone(),
-            usable, viewport_offset, strip_settle_offsets, window_fades, close_frames,
+            usable, viewport_offset, secondary_strips, strip_settle_offsets, window_fades, close_frames,
             strip_preview: None,
             output: &extra.output, space: &self.space,
             windows: self.stack.visible_bottom_to_top().collect(),
@@ -1429,7 +1433,8 @@ impl State {
             None
         };
         let usable = self.usable_area();
-        let viewport_offset = self.viewport_offset();
+        let viewport_offset = self.viewport_offset_on(&self.layout_primary());
+        let secondary_strips = self.secondary_strips();
         let strip_settle_offsets = self.strip_settle_render_offsets();
         let window_fades = self.window_fade_scene();
         let close_frames = self.close_animation_frames();
@@ -1457,6 +1462,7 @@ impl State {
             ssd_hover: self.ssd_hover.clone(),
             usable,
             viewport_offset,
+            secondary_strips,
             strip_settle_offsets,
             window_fades,
             close_frames,

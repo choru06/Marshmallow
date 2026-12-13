@@ -1105,7 +1105,7 @@ mod tests {
         let titlebars = crate::ssd::Titlebars::default();
         let mut scene = Scene {
             output: &server.state.output, space: &server.state.space,
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, close_frames: vec![],
             window_fades: Default::default(), windows: vec![&window.window], fullscreen: vec![],
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor,
