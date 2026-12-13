@@ -104,6 +104,10 @@ def screen_fixture(source):
         if len(matches) != 1:
             raise AssertionError(f"Expected the production {module} import")
         imports.extend(matches)
+    # StandaloneLogic.js is copied next to the fixture, not under standalone/.
+    if len(re.findall(r'^import "standalone/StandaloneLogic\.js" as StandaloneLogic$', source, re.MULTILINE)) != 1:
+        raise AssertionError("Expected the production StandaloneLogic import")
+    imports.append('import "StandaloneLogic.js" as StandaloneLogic')
     parts = [block(source, r"^    function " + name + r"\([^\n]*\) \{")
              for name in ("nativeAudio", "audioAuthority", "audioAuthorityCurrent", "startNativeAudio",
                           "finishNativeAudio", "nativeRadio", "nativeMutationScope", "deviceActionBlocked",
@@ -1050,6 +1054,45 @@ QtObject {
         self.assertNotIn(secret, json.dumps(finished))
         self.assertEqual(self.a.property("actionMessage"), "", "the form shows its own message")
         self.assertEqual(len([w for w in value(self.daemon,"writes") if "wifi-join-hidden" in w]), 1, "no automatic retry")
+
+    def test_vpn_actions_name_a_shown_profile_and_are_never_queued(self):
+        uuid = "0b1e8a4e-5c3d-4f6a-9b2c-1d2e3f4a5b6c"
+        row = {"uuid": uuid, "name": "Home OpenVPN", "kind": "openvpn", "state": "inactive"}
+        network = {"wifi": {"enabled": True, "name": "Example network"}, "radioControl": True, "radioSetting": True,
+                   "vpnControl": True, "vpn": [row]}
+        finished = []
+        QObject.connect(self.a, SIGNAL("vpnActionFinished(QString,bool,QString,QString)"),
+                        lambda verb, ok, error, message: finished.append((verb, ok, error, message)))
+        self.enable_native_radios()
+        self.assertFalse(self.a.property("vpnReady"), "the daemon has not offered VPN control")
+        self.assertFalse(call(self.a, "runAction", "vpn-connect", uuid))
+        self.assertEqual(self.a.property("actionMessage"), "선택한 VPN을 다시 확인하세요.")
+        call(self.monitor, "accept", json.dumps({"version": 1, "kind": "device", "service": "network", "ok": True, "value": network}))
+        QTest.qWait(10)
+        self.assertTrue(self.a.property("vpnReady"))
+        self.assertFalse(call(self.a, "runAction", "vpn-disconnect", uuid), "the profile is not up")
+        self.assertFalse(call(self.a, "runAction", "vpn-connect", "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"), "not a shown profile")
+        call(self.b, "runAction", "volume", "65")
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertFalse(call(self.a, "runAction", "vpn-connect", uuid), "a busy shell refuses instead of queueing")
+        self.assertEqual(value(self.a, "actionQueue"), [])
+        self.assertEqual(self.a.property("actionMessage"), "앞선 작업을 마친 뒤 다시 시도하세요.")
+        self.complete(self.worker_b, {"ok": True, "value": {"sound": {"value": 65, "muted": False}}})
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertTrue(call(self.a, "runAction", "vpn-connect", uuid))
+        self.assertTrue(self.state.property("mutationBusy"), "the shared device lease is held")
+        self.assertEqual(self.worker_a.property("starts"), 0, "never sent to the Plasma bridge")
+        request = json.loads(value(self.daemon, "writes")[-1])
+        self.assertEqual((request["verb"], request["setting"]), ("vpn-connect", uuid))
+        call(self.monitor, "accept", json.dumps({"version": 1, "kind": "device-action", "service": "network",
+             "requestId": request["requestId"], "ok": False, "error": "no-secrets", "value": network}))
+        QTest.qWait(10)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(len(finished), 1)
+        self.assertEqual(finished[0][:3], ("vpn-connect", False, "no-secrets"))
+        self.assertIn("배포판의 네트워크 설정 도구", finished[0][3])
+        self.assertEqual(self.a.property("actionMessage"), "", "the VPN card shows its own message")
+        self.assertEqual(len([w for w in value(self.daemon, "writes") if "vpn-connect" in w]), 1, "no automatic retry")
 
     def test_queued_volume_keeps_priority_over_later_close(self):
         call(self.a, "runAction", "brightness", "80")

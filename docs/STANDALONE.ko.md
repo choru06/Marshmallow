@@ -343,6 +343,12 @@ Rust 데몬의 [`--helper vpn-*`](../companion-shell/standalone/rust/src/vpn.rs)
 - 암호는 데몬을 거치지 않습니다. 인증이 필요하면 NetworkManager가 등록된 비밀 에이전트에 묻고, 데몬은 GetSecrets를 호출하지 않습니다. 프로필 이름은 사용자 데이터로 응답에만 담고 기록하지 않습니다.
 - 검증: [`vpn_tests.rs`](../companion-shell/standalone/rust/src/vpn_tests.rs)가 프로필 판별, 이름 정리, 플러그인 파일, 상태·실패 사유·D-Bus 오류 매핑, 가져오기 파일 이름과 nmcli 출력 해석을 확인합니다. 실제 NetworkManager·VPN 서버·비밀 에이전트와의 동작은 미검증입니다.
 
+### VPN 연결·해제
+
+독립 세션의 제어 센터 **연결과 소리** 영역에 NetworkManager에 저장된 VPN(`vpn` 형식, OpenVPN 등 플러그인 이름 표시)과 WireGuard 프로필 카드를 표시합니다. 데몬이 network 레코드에 `vpnControl`과 프로필 목록(UUID·이름·종류·상태)을 함께 보낼 때만, 그리고 프로필이 하나 이상 있을 때만 보입니다. NetworkManager가 없거나 목록을 2초 안에 읽지 못하면 카드를 숨기고 Wi-Fi 상태는 그대로 둡니다. 프로필 설정은 GetSettings로 이름·종류만 읽고 GetSecrets는 호출하지 않습니다.
+
+행을 누르면 그 행의 UUID 하나로 `vpn-connect`(꺼짐) 또는 `vpn-disconnect`(연결됨·연결 중 취소)를 보냅니다. Wi-Fi와 같은 network 작업 줄과 공유 장치 쓰기 lease를 쓰므로 다른 장치 작업이나 목록이 오래된(stale) 동안에는 누를 수 없고, 바쁘면 대기열에 넣지 않고 거절합니다. 누른 뒤 행 상태가 바뀌었으면 요청하지 않습니다. 연결은 40초, 해제는 15초 안에 데몬이 실제 활성 연결 상태를 확인해야 완료로 표시합니다. 인증 정보 부족, 로그인 실패, VPN 서버 응답 없음, 플러그인 시작 실패, 기본 네트워크 없음, 거부, 시간 초과를 구분해 한국어로 알립니다. 비밀번호 입력은 세션의 비밀 에이전트가 맡으며, 없으면 실패로 끝나고 배포판의 네트워크 설정 도구를 안내합니다. 시간 초과 시 진행 중인 연결을 취소하지 않으므로(인증 창이 떠 있을 수 있음) 목록의 행이 계속 연결 중이면 눌러서 취소할 수 있습니다. 자동 재시도는 없습니다. 프로필 가져오기·만들기·편집은 아직 없습니다.
+
 ### 네이티브 작업 관리자 배포
 
 독립 설치 번들은 네이티브 앱 코드·QML·디자인 토큰을 포함합니다. 배포판 시스템 Python(/usr/bin/python3)의 PySide6 Qt Quick/Controls2 런타임은 별도 준비해야 합니다. `python3 touch_session.py install --standalone --task-manager --apply`로 관리 런처를 선택적으로 설치하고, 기존 update/remove/recover로 관리합니다. 기존 독립 설치는 update 후 해당 install 옵션을 추가하세요. 수동 등록 및 수정된 런처는 보존되며 Plasma 번들은 변경하지 않습니다. 실행 중인 네이티브 앱은 종료 후 설치 변경을 적용하세요. 자세한 의존성과 제한: [네이티브 앱 README](../apps/native/README.ko.md).
