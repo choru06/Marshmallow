@@ -1173,3 +1173,6 @@ fn assert_multi_output_commits(args: &[&str], names: [&str; 2]) {
     wait_until(&mut queue, &mut client, "all live outputs locked", |c| c.locked);
     compositor.wait();
 }
+
+#[path = "multi_output/sleep_extras.rs"]
+mod sleep_extras;

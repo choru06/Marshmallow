@@ -3,9 +3,9 @@
 # QEMU guest (virtio-vga-gl, so the guest gets a KMS node with fbcon on it
 # and a matching virgl render node).
 #
-#   native-session-vm.sh host TEST_BINARY OUT_DIR   boot the guest (virtme-ng) and run the test
-#   native-session-vm.sh guest TEST_BINARY OUT_DIR  inside the guest: seatd, device discovery, test
-#   native-session-vm.sh vt-away|vt-back|unplug|replug   control helper the test calls
+#   native-session-vm.sh host TEST_BINARY OUT_DIR [TEST]   boot the guest (virtme-ng) and run the test
+#   native-session-vm.sh guest TEST_BINARY OUT_DIR [TEST]  inside the guest: seatd, device discovery, test
+#   native-session-vm.sh vt-away|vt-back|unplug|replug|unplug-quiet|replug-quiet|freeze   control helper the test calls
 #
 # The host needs /dev/kvm, a readable /boot/vmlinuz-$(uname -r), virtme-ng,
 # QEMU with the OpenGL display modules and a render node for egl-headless.
@@ -41,13 +41,39 @@ control() {
         # uevent, so emit the change event a real hotplug would.
         unplug) echo off > "$status"; echo change > "/sys/class/drm/${MM_VM_CARD}/uevent" ;;
         replug) echo detect > "$status"; echo change > "/sys/class/drm/${MM_VM_CARD}/uevent" ;;
+        # The same without the uevent: only a probe of the compositor's own
+        # (after a system wake) can notice the change.
+        unplug-quiet) echo off > "$status" ;;
+        replug-quiet) echo detect > "$status" ;;
+        # Freeze user space for real through the kernel's freezer test
+        # (pm_test=freezer: processes only, no device suspends, thaw after
+        # the test delay). A real device suspend hangs this guest. Exit 77
+        # where the kernel offers no freezer test.
+        freeze)
+            if [[ ! -w /sys/power/pm_test ]] || ! grep -qw freeze /sys/power/state; then
+                echo "native-session-vm: freeze unavailable: state=[$(cat /sys/power/state)] pm_test=$([[ -e /sys/power/pm_test ]] && echo present || echo missing)" >&2
+                return 77
+            fi
+            local start elapsed rc=0
+            start=$(date +%s%N)
+            echo freezer > /sys/power/pm_test
+            echo freeze > /sys/power/state || rc=$?
+            echo none > /sys/power/pm_test
+            elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
+            echo "native-session-vm: freeze -> rc=$rc elapsed=${elapsed}ms" >&2
+            dmesg | grep -iE 'freezing|suspend debug|restarting tasks' | tail -6 >&2 || true
+            # The freezer test holds the frozen system for seconds; a quick
+            # return means it did not run.
+            (( rc == 0 && elapsed >= 4000 )) || { echo "the freezer test did not run" >&2; return 1; }
+            dmesg | grep -q 'suspend debug: Waiting' || { echo "no freezer test in the kernel log" >&2; return 1; }
+            ;;
         *) echo "unknown control action: $1" >&2; return 2 ;;
     esac
     echo "native-session-vm: $1 -> vt=$(cat /sys/class/tty/tty0/active) connector=$(cat "$status") modes=$(tr '\n' ' ' < "${status%/status}/modes")" >&2
 }
 
 guest() {
-    local binary=$1 out=$2
+    local binary=$1 out=$2 test=${3:-$test_name}
     exec > "$out/guest.log" 2>&1
     set -x
     modprobe virtio_gpu || true
@@ -104,12 +130,12 @@ guest() {
     XDG_CACHE_HOME=$(mktemp -d)
     export XDG_CACHE_HOME
     local rc=0
-    timeout 600 "$binary" "$test_name" --ignored --exact --nocapture --test-threads=1 || rc=$?
+    timeout 600 "$binary" "$test" --ignored --exact --nocapture --test-threads=1 || rc=$?
     echo "$rc" > "$out/result"
 }
 
 host() {
-    local binary out kernel
+    local binary out kernel test=${3:-$test_name}
     binary=$(readlink -f "$1")
     mkdir -p "$2"
     out=$(readlink -f "$2")
@@ -117,7 +143,7 @@ host() {
     rm -f "$out/result"
     timeout 720 vng --run "$kernel" --user root --rwdir "$out" --memory 2G --cpus 2 \
         --qemu-opts="-device virtio-vga-gl -display egl-headless" \
-        --exec "$script guest $binary $out" || true
+        --exec "$script guest $binary $out $test" || true
     cat "$out/guest.log" || true
     echo "----- seatd log"
     cat "$out/seatd.log" || true
@@ -129,8 +155,8 @@ host() {
 }
 
 case "${1:-}" in
-    host) host "$2" "$3" ;;
-    guest) guest "$2" "$3" ;;
-    vt-away|vt-back|unplug|replug) control "$1" ;;
-    *) echo "usage: $0 host|guest TEST_BINARY OUT_DIR | vt-away|vt-back|unplug|replug" >&2; exit 2 ;;
+    host) host "$2" "$3" "${4:-}" ;;
+    guest) guest "$2" "$3" "${4:-}" ;;
+    vt-away|vt-back|unplug|replug|unplug-quiet|replug-quiet|freeze) control "$1" ;;
+    *) echo "usage: $0 host|guest TEST_BINARY OUT_DIR [TEST] | vt-away|vt-back|unplug|replug|unplug-quiet|replug-quiet|freeze" >&2; exit 2 ;;
 esac

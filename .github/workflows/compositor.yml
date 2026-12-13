@@ -151,3 +151,6 @@ jobs:
       - name: Verify start-up over an active CRTC, VT round trips, lock across VT switches and unplug/replug
         timeout-minutes: 15
         run: bash compositor/tests/native-session-vm.sh host "$(cat "$RUNNER_TEMP/native-test-binary")" "$RUNNER_TEMP/native-session-vm"
+      - name: Verify wake after a quiet unplug and replug, sleep while the VT is away and a kernel freeze
+        timeout-minutes: 10
+        run: bash compositor/tests/native-session-vm.sh host "$(cat "$RUNNER_TEMP/native-test-binary")" "$RUNNER_TEMP/native-sleep-extras-vm" sleep_extras::native_session_wake_handles_quiet_hotplug_vt_switch_and_freeze
