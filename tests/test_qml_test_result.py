@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import shell_components
-from qml_test_result import crash_target, inspect_result, valid_case, segfault_suites
+from qml_test_result import crash_target, inspect_result, tolerated_warning, valid_case, segfault_suites
 
 
 class QuickTestResultTests(unittest.TestCase):
@@ -43,6 +43,54 @@ class QuickTestResultTests(unittest.TestCase):
         for prefix in ("QWARN :", "file:", "qrc:"):
             self.assertTrue(inspect_result(0, self.PASS + prefix + " warning\n" + self.TOTALS))
         self.assertTrue(inspect_result(0, ""))
+
+    TIMER = "QUnifiedTimer::stopAnimationDriver: driver is not running"
+
+    def qwarn(self, message, function="Marshmallow::" + CASE + "()"):
+        return f"QWARN  : {function} {message}\n"
+
+    def test_known_qt_animation_timer_warning_is_tolerated(self):
+        for function in ("Marshmallow::" + self.CASE + "()",
+                         "Marshmallow::" + self.CASE + "(row 1)",
+                         "Marshmallow::LauncherTouch::initTestCase()"):
+            with self.subTest(function=function):
+                output = self.PASS + self.qwarn(self.TIMER, function) + self.TOTALS
+                self.assertEqual(inspect_result(0, output), [])
+                self.assertEqual(inspect_result(0, output, [self.CASE]), [])
+                self.assertTrue(tolerated_warning(self.qwarn(self.TIMER, function).rstrip("\n")))
+
+    def test_near_misses_of_the_tolerated_warning_still_fail(self):
+        for line in (self.qwarn(self.TIMER + "."),
+                     self.qwarn(self.TIMER + " (extra)"),
+                     self.qwarn(self.TIMER.replace("not running", "already running")),
+                     self.qwarn("QUnifiedTimer::startAnimationDriver: driver is already running..."),
+                     self.qwarn("QUnifiedTimer::stopAnimationDriver: driver is not"),
+                     self.qwarn("prefix " + self.TIMER),
+                     self.qwarn(self.TIMER.lower()),
+                     self.qwarn(self.TIMER, "Marshmallow::" + self.CASE),
+                     "QWARN : Marshmallow::" + self.CASE + "() " + self.TIMER + "\n",
+                     "QWARN  : " + self.TIMER + "\n",
+                     "file:///shell/Foo.qml:1: " + self.TIMER + "\n",
+                     "qrc:/Foo.qml:1: " + self.TIMER + "\n"):
+            with self.subTest(line=line):
+                self.assertFalse(tolerated_warning(line.rstrip("\n")))
+                self.assertIn("QML warnings are regressions even when QtTest reports a pass.",
+                              inspect_result(0, self.PASS + line + self.TOTALS))
+
+    def test_tolerated_warning_does_not_hide_another_warning(self):
+        for other in (self.qwarn("Binding loop detected for property \"width\""),
+                      "file:///shell/Foo.qml:3: TypeError: x is undefined\n",
+                      "qrc:/Foo.qml:3: ReferenceError: y is not defined\n"):
+            with self.subTest(other=other):
+                output = self.PASS + self.qwarn(self.TIMER) + other + self.qwarn(self.TIMER) + self.TOTALS
+                self.assertIn("QML warnings are regressions even when QtTest reports a pass.",
+                              inspect_result(0, output))
+
+    def test_tolerated_warning_does_not_hide_other_failures(self):
+        warning = self.qwarn(self.TIMER)
+        self.assertTrue(inspect_result(0, self.PASS.replace("PASS", "FAIL!") + warning + self.TOTALS))
+        self.assertTrue(inspect_result(-11, self.PASS + warning))
+        self.assertTrue(inspect_result(0, warning))
 
     def test_selector_rejects_options_and_non_test_functions(self):
         self.assertTrue(valid_case(self.CASE))
@@ -169,6 +217,31 @@ class NativeCrashDiagnosticsTests(unittest.TestCase):
             self.assertEqual(headings, [f"[{name}]" for name in sorted(names)])
             self.assertGreater(max(peak), 1)
             self.assertIn("Suites: 3 passed, 1 failed, 4 discovered", output.getvalue())
+
+    def test_tolerated_warning_stays_in_the_log_and_is_counted(self):
+        warning = ("QWARN  : Marshmallow::QtAnimationTimerRace::test_cancelled_pending_timer() "
+                   "QUnifiedTimer::stopAnimationDriver: driver is not running")
+        qt_output = (f"PASS   : Marshmallow::QtAnimationTimerRace::initTestCase()\n{warning}\n"
+                     "PASS   : Marshmallow::QtAnimationTimerRace::test_cancelled_pending_timer()\n"
+                     f"{warning}\nTotals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 9ms\n")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("alpha", "beta"):
+                (root / f"tst_{name}.qml").write_text("import QtQuick\n")
+            completed = subprocess.CompletedProcess([], 0, stdout=qt_output)
+            output = io.StringIO()
+            with patch.object(shell_components, "QML_TESTS", root), \
+                 patch.object(shell_components, "runner_command", return_value=["qt-runner"]), \
+                 patch.object(shell_components, "prepare_component",
+                              side_effect=lambda suite, work: (suite, root)), \
+                 patch.object(shell_components.subprocess, "run", return_value=completed), \
+                 patch.object(sys, "argv", ["shell_components.py", "--jobs", "1"]), \
+                 contextlib.redirect_stdout(output):
+                self.assertEqual(shell_components.main(), 0)
+        text = output.getvalue()
+        self.assertEqual(text.count(warning), 4)
+        self.assertIn("Suites: 2 passed, 0 failed, 2 discovered", text)
+        self.assertIn("Tolerated Qt warnings: 4 (QUnifiedTimer::stopAnimationDriver: driver is not running)", text)
 
     def test_crash_log_cli(self):
         with tempfile.TemporaryDirectory() as folder:
