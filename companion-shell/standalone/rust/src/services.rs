@@ -93,6 +93,8 @@ mod keyring;
 mod app_permissions;
 #[path = "media_privacy.rs"]
 mod media_privacy;
+#[path = "hangul_input.rs"]
+mod hangul_input;
 const LOGIN: &str = "org.freedesktop.login1";
 const LOGIN_PATH: &str = "/org/freedesktop/login1";
 const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";
