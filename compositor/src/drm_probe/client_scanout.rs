@@ -208,6 +208,10 @@ pub(super) fn release(device: &ProbeDevice, frames: [Option<ClientFrame>; 2]) {
     }
 }
 
+/// The same hand-off against a real KMS driver; the file says how to run it.
+#[cfg(all(test, feature = "native-session"))]
+mod vkms;
+
 #[cfg(test)]
 mod tests {
     use super::*;
