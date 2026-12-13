@@ -529,6 +529,7 @@ impl State {
     pub(crate) fn sync_space(&mut self) {
         // Geometry changes still need a frame even if stacking is unchanged.
         self.needs_redraw = true;
+        self.forget_displaced_osk_lifts();
         if self.space.elements().eq(self.stack.visible_bottom_to_top()) {
             return;
         }
@@ -2244,12 +2245,14 @@ impl State {
                 keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
             }
         }
+        self.refresh_osk_avoidance(true);
     }
 
     /// Layer surfaces changed: exclusive zones and focus may have changed too.
     pub fn layers_changed(&mut self) {
         let usable = self.usable_area();
         let extra = self.extra_usable_areas();
+        self.refresh_osk_avoidance(false);
         if usable != self.usable_area || extra != self.extra_usable_areas {
             self.clear_snap_assist();
             self.usable_area = usable;
