@@ -71,6 +71,7 @@ pub mod kwin;
 pub mod labwc;
 pub mod marshmallow;
 pub mod ext_toplevel;
+pub mod virtual_keyboard;
 mod ext_workspace;
 mod window_workspace;
 mod wayland_outputs;

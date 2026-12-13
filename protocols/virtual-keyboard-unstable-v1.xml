@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<protocol name="virtual_keyboard_unstable_v1">
+  <copyright>
+    Written for Marshmallow under the MIT license of this repository. It
+    describes the wire format of the upstream virtual-keyboard-unstable-v1
+    protocol, which is also MIT licensed and is
+
+    Copyright 2008-2011 Kristian Høgsberg
+    Copyright 2010-2013 Intel Corporation
+    Copyright 2012-2013 Collabora, Ltd.
+    Copyright 2018 Purism SPC
+
+    Interface, request, argument and enum names, their order and their types
+    are the upstream ones, so that a client generated from this file talks to
+    any compositor that implements the upstream protocol. The descriptions
+    are not the upstream text.
+  </copyright>
+  <interface name="zwp_virtual_keyboard_v1" version="1">
+    <description summary="a keyboard whose keys are sent by a client">
+      The object behaves like a physical keyboard attached to the seat it
+      was created for. Its key events reach the surface that has keyboard
+      focus, interpreted with the keymap given below.
+    </description>
+    <request name="keymap">
+      <description summary="set the keymap of this keyboard">
+        Same arguments as wl_keyboard.keymap: a keymap format, a file to map
+        and its size in bytes. For format 1 (xkb_v1) the file holds
+        NUL-terminated XKB keymap text and the size includes the NUL.
+      </description>
+      <arg name="format" type="uint"/>
+      <arg name="fd" type="fd"/>
+      <arg name="size" type="uint"/>
+    </request>
+    <enum name="error">
+      <entry name="no_keymap" value="0" summary="key or modifiers sent before a keymap"/>
+    </enum>
+    <request name="key">
+      <description summary="press or release a key">
+        Same arguments as wl_keyboard.key without the serial: a timestamp in
+        milliseconds, the key code (XKB keycode minus 8) and the state, 0 for
+        released and 1 for pressed. A keymap must have been set.
+      </description>
+      <arg name="time" type="uint"/>
+      <arg name="key" type="uint"/>
+      <arg name="state" type="uint"/>
+    </request>
+    <request name="modifiers">
+      <description summary="set the modifier and group state">
+        Same arguments as wl_keyboard.modifiers without the serial. Key
+        requests do not change this state. A keymap must have been set.
+      </description>
+      <arg name="mods_depressed" type="uint"/>
+      <arg name="mods_latched" type="uint"/>
+      <arg name="mods_locked" type="uint"/>
+      <arg name="group" type="uint"/>
+    </request>
+    <request name="destroy" type="destructor"/>
+  </interface>
+  <interface name="zwp_virtual_keyboard_manager_v1" version="1">
+    <description summary="creates virtual keyboards">
+      A global offered to clients that are allowed to type for the user.
+    </description>
+    <enum name="error">
+      <entry name="unauthorized" value="0" summary="the client may not create a virtual keyboard"/>
+    </enum>
+    <request name="create_virtual_keyboard">
+      <description summary="create a virtual keyboard on a seat"/>
+      <arg name="seat" type="object" interface="wl_seat"/>
+      <arg name="id" type="new_id" interface="zwp_virtual_keyboard_v1"/>
+    </request>
+  </interface>
+</protocol>
