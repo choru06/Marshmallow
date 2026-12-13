@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -108,6 +109,33 @@ class FileBackupTests(unittest.TestCase):
         code, result = fb.run_backup(self.paths, now=at(2))
         self.assertEqual((code, result['result']), (fb.EXIT_MISSING, 'missing'))
         self.assertEqual(os.listdir(self.disk), [])
+
+    def test_repository_id_fifo_does_not_block(self):
+        self.configure()
+        self.assertEqual(fb.run_backup(self.paths, now=at(1))[0], 0)
+        marker = self.disk / fb.REPO / fb.REPO_ID
+        marker.unlink()
+        os.mkfifo(marker)
+        # A child process bounds the regression even if the old blocking open returns.
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); "
+                "import file_backup as fb; assert fb._read_repo_id(sys.argv[2]) is None")
+        subprocess.run([sys.executable, '-c', code, str(Path(fb.__file__).parent),
+                        str(self.disk)], check=True, timeout=5)
+
+    def test_repository_id_is_read_from_pinned_directory(self):
+        self.configure()
+        self.assertEqual(fb.run_backup(self.paths, now=at(1))[0], 0)
+        expected = fb.load_config(self.paths)['targetId']
+        repo_path = self.disk / fb.REPO
+        repo = os.open(repo_path, fb.DIR_FLAGS)
+        try:
+            repo_path.rename(self.disk / 'old-repository')
+            repo_path.mkdir()
+            (repo_path / fb.REPO_ID).write_text('0' * 32 + '\n')
+            self.assertEqual(fb._read_repo_id_fd(repo), expected)
+            self.assertEqual(fb._read_repo_id(str(self.disk)), '0' * 32)
+        finally:
+            os.close(repo)
 
     def test_require_mount(self):
         self.configure(require_mount=True)
