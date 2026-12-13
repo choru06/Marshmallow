@@ -105,6 +105,9 @@ class Layout:
         self.session_bin_dir = None
         self.applications = None
         self.menu_labels = {}
+        # None follows the receipt. True/False come from --menu/--no-menu.
+        self.menu_choice = None
+        self.menu_recorded_off = False
         self.base = data / (STANDALONE_PRODUCT if standalone else PRODUCT)
         self.bundle = self.base / VERSION
         self.autostart = config / "autostart/org.marshmallow.touch.desktop"
@@ -129,6 +132,10 @@ class Layout:
         self.applications = xdg_home("XDG_DATA_HOME", ".local/share").resolve() / "applications"
         self.menu_labels = {app.desktop_id: "마시멜로 " + app.ko for app in APPS}
         self.targets.update({key: self.applications / key for key in self.menu_labels})
+
+    @property
+    def menu_off(self):
+        return self.menu_choice is False or (self.menu_choice is None and self.menu_recorded_off)
 
     def label(self, key):
         return self.menu_labels[key] if key in self.menu_labels else UNIT_LABELS[key]
@@ -453,10 +460,13 @@ def sources(layout, requested):
         if layout.session_bin_dir is not None:
             from apps.native.native_package import menu_entries
             layout.enable_menu()
-            entries = menu_entries(SOURCE, layout.bundle, Path(sys.executable))
-            if "task-manager" in requested and layout.task_manager.parent == layout.applications:
-                entries.pop(layout.task_manager.name, None)
-            result.update(entries)
+            # With the menu turned off the receipt still pins the XDG root,
+            # and an update retires only the entries this tool still owns.
+            if not layout.menu_off:
+                entries = menu_entries(SOURCE, layout.bundle, Path(sys.executable))
+                if "task-manager" in requested and layout.task_manager.parent == layout.applications:
+                    entries.pop(layout.task_manager.name, None)
+                result.update(entries)
     if daemon and daemon != SOURCE / "companion-shell/bin/marshmallow-daemon":
         result["bundle"]["companion-shell/bin/marshmallow-daemon"] = daemon
     if "desktop-font" in requested:
@@ -508,9 +518,12 @@ def load_receipt(layout):
             or not isinstance(record.get("menu", []), list)
             or any(not isinstance(key, str) for key in record.get("menu", []))
             or (units.keys() & layout.menu_labels.keys() and "applications" not in record)
+            or type(record.get("menu_off", False)) is not bool
+            or (record.get("menu_off") and "applications" not in record)
             # Receipts written before this change also carry an "identity" entry, which is ignored.
             or any(not valid_item(item) for item in units.values())):
         raise ValueError(f"예상하지 않은 설치 기록입니다. {layout.receipt}")
+    layout.menu_recorded_off = record.get("menu_off", False)
     for key, item in units.items():
         check_parent(layout.targets[key])
     # Only the bundle must be intact; receipt_drift() verifies it.
@@ -566,6 +579,8 @@ def plan(layout, action, flags):
         if layout.session_bin_dir is not None:
             removed.extend(key for key in units if key in layout.menu_labels and key not in payloads and key not in drift)
         return changed, removed, units, old_receipt
+    if units and layout.menu_off != layout.menu_recorded_off:
+        raise ValueError("이미 설치되어 있습니다. 앱 메뉴 등록 설정은 update에서 바꾸세요.")
     added = {}
     for key, payload in sources(layout, flags).items():
         path = layout.targets[key]
@@ -874,7 +889,11 @@ def transact(layout, added, removed, current, old_receipt, forget=(), meta=None,
                               "config": str(layout.config), "units": units}
                     if layout.applications is not None:
                         record["applications"] = str(layout.applications)
-                        record["menu"] = sorted(layout.menu_labels)
+                        # Entries offered to the user. A later update keeps an
+                        # offered entry absent once the user has removed it.
+                        record["menu"] = [] if layout.menu_off else sorted(layout.menu_labels)
+                        if layout.menu_off:
+                            record["menu_off"] = True
                     if meta is not None:
                         record["kwin_meta"] = meta
                     payload = json_bytes(record)
@@ -1124,6 +1143,11 @@ def run():
     parser.add_argument("--desktop-font", action="store_true", help="나눔스퀘어라운드 사용자 글꼴 설치")
     parser.add_argument("--gtk3", action="store_true", help="GTK 3 사용자 테마 네 가지 설치")
     parser.add_argument("--task-manager", action="store_true", help="독립 셸의 작업 관리자 앱 메뉴 등록")
+    menu = parser.add_mutually_exclusive_group()
+    menu.add_argument("--menu", dest="menu", action="store_const", const=True,
+                      help="--session-bin-dir 설치·업데이트에서 내장 앱 메뉴 등록을 켬 (기본, 설치 기록에 저장)")
+    menu.add_argument("--no-menu", dest="menu", action="store_const", const=False,
+                      help="내장 앱 메뉴를 등록하지 않고, 이 도구가 등록한 수정되지 않은 항목은 update에서 제거")
     parser.add_argument("--discard-damaged-journal", action="store_true",
                         help="recover --apply 전용: 비어 있거나 손상된 복구 기록을 옆에 보관하고 임시 폴더는 남김")
     parser.add_argument("--rollback-token", help="rollback 미리보기의 검증 토큰")
@@ -1171,6 +1195,9 @@ def run():
         if not standalone or args.action not in ("install", "update"):
             parser.error("--session-bin-dir는 독립 셸 install/update에서만 사용합니다.")
         layout.session_bin_dir = args.session_bin_dir.absolute()
+    if args.menu is not None and layout.session_bin_dir is None:
+        parser.error("--menu와 --no-menu는 --session-bin-dir를 쓰는 독립 셸 install/update에서만 사용합니다.")
+    layout.menu_choice = args.menu
     if args.action in recovery_actions and not standalone:
         parser.error("복구 체크포인트는 --standalone 전용입니다.")
     if standalone and flags - {"task-manager"}:
@@ -1256,11 +1283,14 @@ def run():
         added, removed, current, previous = plan(layout, args.action, flags)
         drift = receipt_drift(layout, current)
         forget = forgotten(args.action, current, drift)
+        menu_changed = layout.applications is not None and layout.menu_off != layout.menu_recorded_off
         if args.action == "status":
             print("설치 상태:", "설치됨" if current else "설치되지 않음")
             print("대상 버전:", VERSION)
             if current:
                 print("설치 항목:", ", ".join(layout.label(key) for key in layout.targets if key in current))
+                if layout.menu_recorded_off:
+                    print("앱 메뉴 등록: 꺼짐 (update --menu로 다시 켤 수 있습니다)")
                 if drift:
                     print(format_drift(layout, current, drift, args.details))
                 else:
@@ -1309,10 +1339,13 @@ def run():
         for key in layout.targets:
             if key in forget or (args.action == "remove" and key in drift):
                 print("설치 기록에서 뺌", layout.targets[key])
+        if menu_changed:
+            print("앱 메뉴 등록 끔" if layout.menu_off else "앱 메뉴 등록 켬", layout.applications)
         if args.action == "update" and added and not args.details:
             print("변경 경로는 --details로 확인할 수 있습니다.")
         # A remove always retires the receipt, even when every unit is already gone.
-        if not added and not removed and not forget and not (args.action == "remove" and current) and new_meta == meta:
+        if (not added and not removed and not forget and not (args.action == "remove" and current)
+                and new_meta == meta and not menu_changed):
             print("변경할 설치 항목이 없습니다.")
         elif args.apply:
             if args.restart or args.stop_shell:
@@ -1331,7 +1364,8 @@ def run():
             if release_meta and read_kwin_meta(layout) == {"present": True, "value": META_BINDING}:
                 write_kwin_meta(layout, meta)
             transact(layout, added, removed, current, previous, forget, new_meta,
-                     refresh_receipt=new_meta != meta or (args.action == "update" and bool(removed)))
+                     refresh_receipt=(new_meta != meta or menu_changed
+                                      or (args.action == "update" and bool(removed))))
             print("업데이트를 완료했습니다." if args.action == "update" else "설치를 완료했습니다." if added else "제거를 완료했습니다.")
         else:
             print("미리보기입니다. 실행하려면 --apply를 추가하세요.")

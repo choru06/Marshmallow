@@ -326,7 +326,7 @@ Wi-Fi가 연결되어도 NetworkManager의 기존 호스트 전체 연결성 관
 
 ### 네이티브 작업 관리자 배포
 
-독립 설치 번들은 네이티브 앱 코드·QML·디자인 토큰을 포함합니다. 배포판 시스템 Python(/usr/bin/python3)의 PySide6 Qt Quick/Controls2 런타임은 별도 준비해야 합니다. `python3 touch_session.py install --standalone --task-manager --apply`로 관리 런처를 선택적으로 설치하고, 기존 update/remove/recover로 관리합니다. 기존 독립 설치는 update 후 해당 install 옵션을 추가하세요. 수동 등록 및 수정된 런처는 보존되며 Plasma 번들은 변경하지 않습니다. 실행 중인 네이티브 앱은 종료 후 설치 변경을 적용하세요. 자세한 의존성과 제한: [네이티브 앱 README](../apps/native/README.ko.md).
+독립 설치 번들은 네이티브 앱 코드·QML·디자인 토큰을 포함합니다. 배포판 시스템 Python(/usr/bin/python3)의 PySide6 Qt Quick/Controls2 런타임은 별도 준비해야 합니다. `python3 touch_session.py install --standalone --task-manager --apply`로 관리 런처를 선택적으로 설치하고, 기존 update/remove/recover로 관리합니다. 기존 독립 설치는 update 후 해당 install 옵션을 추가하세요. 수동 등록 및 수정된 런처는 보존되며 Plasma 번들은 변경하지 않습니다. `--session-bin-dir`를 함께 쓰는 설치(노트북 설치기)는 작업 관리자를 포함한 내장 앱 메뉴 항목도 같은 설치 기록으로 관리합니다. `--no-menu`는 등록을 끄고 이 선택을 설치 기록에 남기며, update에서는 설치기가 등록하고 수정되지 않은 항목만 제거합니다. `update --menu`로 다시 켭니다. 실행 중인 네이티브 앱은 종료 후 설치 변경을 적용하세요. 자세한 의존성과 제한: [네이티브 앱 README](../apps/native/README.ko.md).
 
 ## 반복 시작 실패 보호 및 진단 전용 안전 모드 (OS-08 1단계)
 
