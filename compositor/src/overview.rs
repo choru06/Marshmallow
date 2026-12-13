@@ -385,6 +385,12 @@ impl<T> Overview<T> {
         Some(if self.search.is_some() { format!("[{}] {label}", self.entries[i].workspace) } else { label.to_owned() })
     }
 
+    /// Sanitized app ID of a card, used only as an icon lookup key.
+    pub fn app_id(&self, index: usize) -> Option<&str> {
+        let i = *self.indices.get(index)?;
+        Some(self.metadata[i].app_id.as_str()).filter(|app_id| !app_id.is_empty())
+    }
+
     pub fn result_count(&self) -> usize { self.indices.len() }
 
     /// Two distinct presses of the same control are required. Any change
@@ -1686,6 +1692,8 @@ mod tests {
         assert_eq!(view.result_count(), 1);
         assert_eq!(view.entry(0).unwrap().window, 2);
         assert_eq!(view.label(0).unwrap(), "[4] 캐릭터 Scene");
+        assert_eq!(view.app_id(0), Some("org.blender.Blender"));
+        assert_eq!(view.app_id(1), None);
         assert_eq!(view.press_workspace(Press::new(Hit::Window(0), (0.0, 0.0).into())), 4);
         assert!(!view.shows_live(&2));
         assert_eq!(view.refresh_metadata(&2, "Changed", "blender"), MetadataUpdate::Results);
