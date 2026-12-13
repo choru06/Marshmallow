@@ -699,7 +699,8 @@ pub struct OverviewPaint {
     ids: [Id; 252],
     labels: crate::overview_text::Labels,
     skins: crate::overview_skin::Skins,
-    icons: crate::app_icons::AppIcons,
+    /// Shared with the switcher paint so each app ID is resolved once.
+    pub(crate) icons: std::rc::Rc<crate::app_icons::AppIcons>,
     // Fixed per-workspace slots: background, minimized badge, and two
     // identities per projected window (normal/selected).
     minimap_ids: [[Id; 2 + 2 * crate::overview::MINIMAP_WINDOWS]; 9],
@@ -726,10 +727,15 @@ fn gallery_solid<R: Renderer + ImportAll + ImportMem + crate::render::rounded_cl
     }
 }
 
-#[cfg(test)]
 impl OverviewPaint {
+    /// Paint sharing `icons` with the switcher, so each app ID is resolved once.
+    pub fn with_icons(icons: std::rc::Rc<crate::app_icons::AppIcons>) -> Self {
+        Self { icons, ..Self::default() }
+    }
+
+    #[cfg(test)]
     fn with_icon_roots(roots: Vec<std::path::PathBuf>) -> Self {
-        Self { icons: crate::app_icons::AppIcons::with_roots(roots), ..Self::default() }
+        Self::with_icons(std::rc::Rc::new(crate::app_icons::AppIcons::with_roots(roots)))
     }
 }
 
@@ -1552,11 +1558,41 @@ where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRen
     let zoom = zoom_logical_pivot(scene);
     let area = zoom.map_or(output_area, |(factor, pivot)| unzoomed_rect(output_area, factor, pivot));
     let raster_scale = (scale.x * zoom.map_or(1.0, |(factor, _)| factor)).ceil().clamp(1.0, 4.0) as i32;
-    paint.with_hud(switcher, raster_scale, |buffer, geometry| {
-        let (w, h) = geometry.size;
-        let x = area.loc.x.checked_add(((area.size.w - w) / 2).max(0))?;
-        let y = area.loc.y.checked_add(((area.size.h - h) / 2).max(0))?;
-        let bounds = Rectangle::new((x, y).into(), (w, h).into());
+    let mut elements = Vec::new();
+    append_switcher_hud(renderer, &mut elements, switcher, paint, area, scale, raster_scale);
+    elements
+}
+
+/// The HUD centered in `area`, with each visible card's app icon (from the
+/// cache shared with the Overview) over its badge slot. A card whose icon is
+/// missing or fails to import keeps its letter badge in the raster.
+fn append_switcher_hud<R, W: PartialEq>(
+    renderer: &mut R, elements: &mut Vec<SceneElement<R>>, switcher: &crate::switcher::WindowSwitcher<W>,
+    paint: &crate::switcher::SwitcherPaint, area: Rectangle<i32, Logical>, scale: Scale<f64>, raster_scale: i32,
+) where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
+    use crate::switcher::{badge_rect, hud_size, BADGE, MINIMIZED_DIM};
+    let range = switcher.visible_range();
+    let (w, h) = hud_size(range.len());
+    let (Some(x), Some(y)) = (area.loc.x.checked_add(((area.size.w - w) / 2).max(0)),
+        area.loc.y.checked_add(((area.size.h - h) / 2).max(0))) else { return; };
+    // Icons are in front of the HUD (earlier elements draw on top).
+    let start = elements.len();
+    let mut icons = Vec::with_capacity(range.len());
+    for (slot, index) in range.enumerate() {
+        let entry = &switcher.entries[index];
+        let (bx, by, _, _) = badge_rect(slot);
+        let drawn = Rectangle::<i32, Logical>::new((x.saturating_add(bx as i32), y.saturating_add(by as i32)).into(),
+            (BADGE, BADGE).into());
+        let alpha = if entry.minimized { MINIMIZED_DIM } else { 1.0 };
+        let element = preview_physical_rect(drawn, scale).and_then(|physical|
+            paint.icons.with_sized_buffer(&entry.app_id, BADGE, raster_scale, |buffer|
+                MemoryRenderBufferRenderElement::from_buffer(renderer, physical.loc.to_f64(), buffer, Some(alpha),
+                    None, None, Kind::Unspecified).ok()).flatten());
+        icons.push(element.is_some());
+        elements.extend(element.map(SceneElement::Label));
+    }
+    let hud = paint.with_hud(switcher, raster_scale, &icons, |buffer, geometry| {
+        let bounds = Rectangle::new((x, y).into(), geometry.size.into());
         let physical = preview_physical_rect(bounds, scale)?;
         let (rw, rh) = geometry.raster;
         let element = MemoryRenderBufferRenderElement::from_buffer(
@@ -1567,7 +1603,12 @@ where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRen
         let panel = Rectangle::new((x + geometry.panel.loc.x, y + geometry.panel.loc.y).into(), geometry.panel.size);
         *paint.panel.borrow_mut() = Some((id, panel));
         Some(SceneElement::Label(element))
-    }).flatten().into_iter().collect()
+    }).flatten();
+    match hud {
+        Some(hud) => elements.push(hud),
+        // Without the panel, no icon floats on its own.
+        None => elements.truncate(start),
+    }
 }
 
 /// Bottom-center frosted OSD capsule. Records the capsule's identity and
@@ -3014,6 +3055,117 @@ mod tests {
         let result = tracker.render_output(&mut renderer, &mut fb, 1, &changed,
             Color32F::new(0.0, 0.0, 0.0, 1.0)).unwrap();
         assert!(result.damage.is_some());
+    }
+
+    /// Composite the switcher HUD at the top-left of a `size` Pixman frame.
+    fn draw_switcher_hud(renderer: &mut smithay::backend::renderer::pixman::PixmanRenderer,
+        switcher: &crate::switcher::WindowSwitcher<u32>, paint: &crate::switcher::SwitcherPaint,
+        size: Size<i32, Physical>) -> (usize, Vec<u8>) {
+        use smithay::{backend::renderer::Bind, reexports::pixman::Image};
+        let mut elements = Vec::new();
+        append_switcher_hud(renderer, &mut elements, switcher, paint, Rectangle::from_size(size.to_logical(1)),
+            Scale::from(1.0), 1);
+        let mut target: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888,
+            size.to_logical(1).to_buffer(1, Transform::Normal)).unwrap();
+        let mut tracker = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        let mut fb = renderer.bind(&mut target).unwrap();
+        let clear = Color32F::new(0.0, 0.0, 0.0, 1.0);
+        assert!(tracker.render_output(renderer, &mut fb, 0, &elements, clear).unwrap().damage.is_some());
+        let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+        let mapping = renderer.copy_framebuffer(&fb, region, Fourcc::Abgr8888).unwrap();
+        let pixels = renderer.map_texture(&mapping).unwrap().to_vec();
+        (elements.len(), pixels)
+    }
+
+    fn switcher_entry(window: u32, app_id: &str, minimized: bool) -> crate::switcher::SwitcherEntry<u32> {
+        crate::switcher::SwitcherEntry { window, title: format!("Window {window}"), app_id: app_id.to_owned(),
+            minimized, workspace: 1 }
+    }
+
+    #[test]
+    fn pixman_switcher_draws_app_icon_in_place_of_the_letter_badge() {
+        use smithay::backend::renderer::pixman::PixmanRenderer;
+        use crate::app_icons::tests::{png, DataDir};
+        use crate::switcher::{badge_rect, hud_size, SwitcherPaint, WindowSwitcher, BADGE};
+        let data = DataDir::new();
+        data.desktop("org.example.Editor", "example-editor");
+        data.write("icons/hicolor/48x48/apps/example-editor.png", &png(48, [255, 0, 0, 255]));
+        let switcher = WindowSwitcher {
+            entries: vec![switcher_entry(0, "org.example.Editor", false), switcher_entry(1, "org.example.Missing", false),
+                switcher_entry(2, "org.example.Editor", true)],
+            selected: 1, active_modifier_held: true,
+        };
+        let (w, h) = hud_size(3);
+        let size: Size<i32, Physical> = (w, h).into();
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let empty = DataDir::new();
+        let plain = SwitcherPaint::with_icons(std::rc::Rc::new(crate::app_icons::AppIcons::with_roots(vec![empty.0.clone()])));
+        let iconned = SwitcherPaint::with_icons(std::rc::Rc::new(crate::app_icons::AppIcons::with_roots(vec![data.0.clone()])));
+        let (plain_count, before) = draw_switcher_hud(&mut renderer, &switcher, &plain, size);
+        let (icon_count, after) = draw_switcher_hud(&mut renderer, &switcher, &iconned, size);
+        assert_eq!(plain_count, 1, "no icon: only the HUD with its letter badges");
+        assert_eq!(icon_count, 3, "two icons in front of the HUD");
+        assert!(plain.panel.borrow().is_some() && iconned.panel.borrow().is_some(), "the backdrop still finds the panel");
+
+        let (before, after) = (before.as_slice(), after.as_slice());
+        let at = |pixels: &[u8], x: i32, y: i32| -> [u8; 4] {
+            let i = ((y * w + x) * 4) as usize;
+            [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+        };
+        let slot = |index: usize| {
+            let (x, y, _, _) = badge_rect(index);
+            Rectangle::<i32, Logical>::new((x as i32, y as i32).into(), (BADGE, BADGE).into())
+        };
+        let (opaque, dimmed, missing) = (slot(0), slot(2), slot(1));
+        for y in 0..h {
+            for x in 0..w {
+                let inside = |rect: Rectangle<i32, Logical>| rect.contains((x, y));
+                if inside(opaque) {
+                    assert_eq!(at(after, x, y), [255, 0, 0, 255], "the icon fills the badge slot at {x},{y}");
+                    assert_ne!(at(before, x, y), [255, 0, 0, 255]);
+                } else if inside(dimmed) {
+                    let p = at(after, x, y);
+                    assert!(p[0] > 200 && p[1] < 120 && p[2] < 120 && p[3] == 255, "minimized icon is dimmed: {p:?}");
+                } else {
+                    // Every other pixel, including the letter badge of the
+                    // card without an icon, is exactly today's HUD.
+                    assert_eq!(at(after, x, y), at(before, x, y), "pixel {x},{y}");
+                }
+            }
+        }
+        // The card without an icon keeps a visible letter badge.
+        let (mx, my) = (missing.loc.x + BADGE / 2, missing.loc.y + 4);
+        assert_ne!(at(before, mx, my), at(before, mx, missing.loc.y - 6));
+    }
+
+    #[test]
+    fn overview_and_switcher_resolve_an_app_id_once_through_the_shared_cache() {
+        use smithay::backend::renderer::pixman::PixmanRenderer;
+        use crate::app_icons::{tests::{png, DataDir}, AppIcons};
+        use crate::switcher::{SwitcherPaint, WindowSwitcher};
+        let data = DataDir::new();
+        data.desktop("org.example.Editor", "example-editor");
+        data.write("icons/hicolor/48x48/apps/example-editor.png", &png(48, [255, 0, 0, 255]));
+        let icons = std::rc::Rc::new(AppIcons::with_roots(vec![data.0.clone()]));
+        let overview = OverviewPaint::with_icons(icons.clone());
+        let hud = SwitcherPaint::with_icons(icons.clone());
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let scale = Scale::from(1.0);
+        let title = Rectangle::new((20, 12).into(), (180, 22).into());
+        let switcher = WindowSwitcher {
+            entries: vec![switcher_entry(0, "org.example.Editor", false), switcher_entry(1, "org.example.Editor", true)],
+            selected: 0, active_modifier_held: true,
+        };
+        for _ in 0..2 {
+            let mut row = Vec::new();
+            append_card_title(&mut renderer, &mut row, &overview, 0, Some("org.example.Editor"), "Editor", title, scale, 1.0);
+            assert_eq!(row.len(), 2, "overview title icon");
+            let mut elements = Vec::new();
+            append_switcher_hud(&mut renderer, &mut elements, &switcher, &hud, Rectangle::from_size((800, 600).into()),
+                scale, 1);
+            assert_eq!(elements.len(), 3, "two switcher icons and the panel");
+        }
+        assert_eq!(icons.lookups(), 1, "one resolution and decode serve both paints and both sizes");
     }
 
     #[test]
