@@ -90,7 +90,9 @@ Scope {
             screen: host.targetScreen
             visible: keys.available && keys.sessionAllowed && !keys.shown && host.targetScreen !== null
             anchors { bottom: true; left: launcher.leftHanded; right: !launcher.leftHanded }
-            margins { bottom: 12; left: 12; right: 12 }
+            margins.bottom: 12
+            margins.left: 12
+            margins.right: 12
             implicitWidth: opener.width
             implicitHeight: opener.height
             color: "transparent"
