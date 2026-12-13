@@ -471,6 +471,16 @@ Rust 데몬의 `--helper`에 계정·키 저장소 관측 동사를 추가했습
 
 이 helper는 암호를 받거나 바꾸지 않고, 사용자를 만들거나 지우거나 관리자 권한을 바꾸지 않습니다. 인증은 호스트 도구와 AccountsService·polkit, 키 저장소 서비스가 직접 묻습니다. 사용자 전환은 현재 [세션 동작](../companion-shell/standalone/rust/src/session_actions.rs)에 없어 추가하지 않았습니다. 파싱과 판정은 단위 테스트로 검사했으며, 실제 AccountsService·logind·gnome-keyring·KeePassXC와 GNOME 46 이후 설정 패널 이름은 실기기에서 확인하지 않았습니다.
 
+### Wi-Fi 핫스팟
+
+독립 세션의 제어 센터 Wi-Fi 목록 아래 **핫스팟**에서 이 컴퓨터의 인터넷 연결을 Wi-Fi로 나눌 수 있습니다. 데몬(`--helper hotspot status|secret|start|stop`)이 시스템 버스의 NetworkManager에 직접 요청하며, 데몬이 없으면 카드를 표시하지 않습니다. Marshmallow는 고정 UUID의 프로필 하나("Marshmallow 핫스팟": `802-11-wireless` mode `ap`, `ipv4.method shared`, WPA2 개인용 RSN/CCMP, 자동 연결 끔)를 처음 켤 때 만들고 이후 재사용합니다. 이름이나 암호를 바꿀 때만 같은 프로필을 갱신하고, 끄기는 활성 연결만 해제해 NetworkManager가 이전 Wi-Fi에 다시 연결하게 합니다(프로필은 지우지 않음).
+
+- 장치: WirelessCapabilities의 AP 플래그가 있는 Wi-Fi 장치만 사용하며, 없으면 `ap-unsupported`, 장치가 없으면 `no-device`, Wi-Fi가 꺼져 있으면 `wifi-off`로 이유를 표시하고 켜지 않습니다. 쉬고 있는 AP 가능 장치를 우선하고, 연결 중인 장치를 써야 하면 켜기 전에 지금 연결이 끊긴다고 경고하며 버튼도 "연결 끊고 켜기"로 바뀝니다.
+- 이름과 암호: 기본 이름은 호스트 이름에서 만든 `Hotspot-<호스트>`(ASCII, 32바이트 이하)이고, 처음에는 데몬이 만든 12자 무작위 암호(`xxxx-xxxx-xxxx`, 혼동되는 0/o·1/l/i 제외)를 가린 채 채웁니다. **보기/숨김**으로 확인하고 바꿀 수 있으며, 이름은 UTF-8 1~32바이트, 암호는 인쇄 가능한 ASCII 8~63자만 보냅니다. 저장된 프로필이 있으면 암호 칸은 비어 있고(비워 두면 저장된 암호 유지), 사용자가 보기를 눌렀을 때만 `GetSecrets`로 읽습니다.
+- 암호 처리: 시작 요청의 암호는 helper 프로세스의 일회용 환경 변수로만 전달되고, 데몬은 읽자마자 지운 뒤 AddConnection/Update 한 번에만 실어 보냅니다. NetworkManager 프로필(psk-flags 0) 외에 셸 설정, 명령 인자, 응답, 로그에 남기지 않습니다.
+- 권한: 쓰기는 NetworkManager의 polkit 인증을 거칩니다. 거부되거나 인증 창을 닫으면 NetworkManager가 둘을 구분해 알려주지 않으므로 "권한이 확인되지 않아…"로 함께 알리고, 폼을 유지한 채 자동으로 다시 시도하지 않습니다.
+- 범위 밖: 접속 기기 수(NetworkManager가 제공하지 않음), WPA3(SAE) 전용 핫스팟, 802.1X, 공공망 로그인 안내는 후속 작업입니다. 검증은 `hotspot_tests.rs`의 private dbus-daemon 모의 NetworkManager와 QML·JS 테스트이며, 실제 드라이버의 AP 모드·동시 동작(STA+AP)과 polkit 창은 실기기에서 확인이 필요합니다.
+
 ### 네이티브 작업 관리자 배포
 
 독립 설치 번들은 네이티브 앱 코드·QML·디자인 토큰을 포함합니다. 배포판 시스템 Python(/usr/bin/python3)의 PySide6 Qt Quick/Controls2 런타임은 별도 준비해야 합니다. `python3 touch_session.py install --standalone --task-manager --apply`로 관리 런처를 선택적으로 설치하고, 기존 update/remove/recover로 관리합니다. 기존 독립 설치는 update 후 해당 install 옵션을 추가하세요. 수동 등록 및 수정된 런처는 보존되며 Plasma 번들은 변경하지 않습니다. `--session-bin-dir`를 함께 쓰는 설치(노트북 설치기)는 작업 관리자를 포함한 내장 앱 메뉴 항목도 같은 설치 기록으로 관리합니다. `--no-menu`는 등록을 끄고 이 선택을 설치 기록에 남기며, update에서는 설치기가 등록하고 수정되지 않은 항목만 제거합니다. `update --menu`로 다시 켭니다. 실행 중인 네이티브 앱은 종료 후 설치 변경을 적용하세요. 자세한 의존성과 제한: [네이티브 앱 README](../apps/native/README.ko.md).

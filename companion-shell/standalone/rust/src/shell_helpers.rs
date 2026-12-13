@@ -937,6 +937,7 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["app-permission-revoke", table, id, app, "--confirm"] => app_permissions::revoke(table, id, app),
         ["app-permission-revoke", ..] => Err(refusal("app-permission-confirm", "권한 철회는 확인한 요청에서만 실행합니다.")),
         ["device-usage"] => app_permissions::device_usage(),
+        ["hotspot", ref rest @ ..] => return hotspot::dispatch(rest),
         ["time-settings"] => time_settings(None),
         ["time-settings", kind, target, expected] => time_settings(Some((kind, target, expected))),
         ["recording", kind @ ("inspect" | "play"), path] => recording(kind, path),

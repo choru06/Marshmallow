@@ -73,6 +73,8 @@ mod wired;
 mod locale_time;
 #[path = "power_thermal.rs"]
 mod power_thermal;
+#[path = "hotspot.rs"]
+mod hotspot;
 #[path = "desktop_apps.rs"]
 mod desktop_apps;
 #[path = "printers.rs"]
