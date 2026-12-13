@@ -595,6 +595,10 @@ struct RawAccessibilityConfig {
     screen_reader: Option<Vec<String>>,
     #[serde(default)]
     screen_reader_autostart: bool,
+    #[serde(default)]
+    sticky_keys: bool,
+    #[serde(default)]
+    bounce_keys_ms: u32,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -908,10 +912,15 @@ fn parse_accessibility(raw: RawAccessibilityConfig) -> Result<crate::a11y_keyboa
     let screen_reader = raw.screen_reader.unwrap_or(defaults.screen_reader);
     validate_command(&screen_reader)
         .map_err(|reason| ConfigError::Toml(format!("accessibility.screen_reader: {reason}")))?;
+    if raw.bounce_keys_ms > crate::a11y_keys::MAX_BOUNCE_MS {
+        return Err(ConfigError::Toml(format!(
+            "accessibility.bounce_keys_ms must be 0..={} milliseconds", crate::a11y_keys::MAX_BOUNCE_MS)));
+    }
     Ok(crate::a11y_keyboard::AccessibilityConfig {
         keyboard_monitor,
         screen_reader,
         screen_reader_autostart: raw.screen_reader_autostart,
+        keys: crate::a11y_keys::Settings { sticky: raw.sticky_keys, bounce_ms: raw.bounce_keys_ms },
     })
 }
 
@@ -2798,6 +2807,27 @@ action = "snap-group-move-to-workspace-3""#,
         assert!(custom.accessibility.screen_reader_autostart);
         let bound = parse("default_bindings = false\n[[binding]]\nkeys = \"Ctrl+Alt+Z\"\naction = \"toggle-screen-reader\"").unwrap();
         assert_eq!(action_for(&bound, "Ctrl+Alt+Z"), Some(Action::ToggleScreenReader));
+    }
+
+    #[test]
+    fn sticky_and_bounce_keys_are_off_by_default_and_bounded() {
+        use crate::a11y_keys::{Settings, MAX_BOUNCE_MS};
+        let off = Settings { sticky: false, bounce_ms: 0 };
+        assert_eq!(parse("").unwrap().accessibility.keys, off);
+        assert_eq!(parse("[accessibility]\n").unwrap().accessibility.keys, off);
+        // The shipped example lists both keys at their defaults.
+        assert_eq!(parse(include_str!("../compositor.example.toml")).unwrap().accessibility.keys, off);
+
+        let config = parse("[accessibility]\nsticky_keys = true\nbounce_keys_ms = 300\n").unwrap();
+        assert_eq!(config.accessibility.keys, Settings { sticky: true, bounce_ms: 300 });
+        let limit = parse(&format!("[accessibility]\nbounce_keys_ms = {MAX_BOUNCE_MS}")).unwrap();
+        assert_eq!(limit.accessibility.keys, Settings { sticky: false, bounce_ms: 2000 });
+
+        let error = parse("[accessibility]\nbounce_keys_ms = 2001").unwrap_err();
+        assert!(error.to_string().contains("accessibility.bounce_keys_ms must be 0..=2000 milliseconds"), "{error}");
+        for bad in ["bounce_keys_ms = -1", "bounce_keys_ms = 1.5", "bounce_keys_ms = \"fast\"", "sticky_keys = 1"] {
+            assert!(parse(&format!("[accessibility]\n{bad}")).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -223,6 +223,9 @@ impl State {
         self.cancel_ssd_interaction();
         self.set_compositor_cursor_override(None);
         self.super_tap_armed = None;
+        // Latched and locked sticky modifiers never cross a lock or unlock.
+        // Released while the old focus is still there to be told.
+        self.reset_a11y_keys();
         let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
         self.cancel_client_gesture(time);
         self.cancel_all_tablets(time);

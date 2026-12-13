@@ -95,6 +95,9 @@ impl State {
             warn!("cannot reload config: no config path is available");
             return;
         };
+        // A latched or locked sticky modifier counts as a held key and would
+        // postpone the reload until the user happens to let go of it.
+        self.reset_a11y_keys();
         match self.config_reload.request(path, self.zone_profile_path.clone()) {
             Ok(true) => info!("config reload requested"),
             Ok(false) => debug!("config reload already pending"),
@@ -182,6 +185,7 @@ impl State {
         }
         // A changed trust policy ends every keyboard-monitor registration.
         self.a11y.set_trust(config.accessibility.keyboard_monitor.clone());
+        self.configure_a11y_keys(config.accessibility.keys);
         self.config = config;
         self.reapply_reduced_motion();
         if cursor_changed {
