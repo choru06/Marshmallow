@@ -110,6 +110,30 @@ fn output_period(output: &smithay::output::Output) -> Option<Duration> {
     output.current_mode().and_then(|mode| frame_clock::FrameClock::interval_for(mode.refresh))
 }
 
+/// A frame KMS shows straight from the fullscreen client's buffer.
+type DirectFrame = (ClientScanout, smithay::desktop::Window);
+
+/// Offer `scene`'s fullscreen client buffer to `backend`'s primary plane,
+/// for the primary and every secondary output alike. The planner judges the
+/// scene against this output's own mode and plane formats. `Ok(None)` means
+/// nothing was handed to KMS and the frame has to be composited as usual;
+/// `Err` is a failed flip and counts as a render error for this output only.
+fn offer_direct_scanout(backend: &mut headless::HeadlessBackend, scene: &Scene<'_>) -> Result<Option<DirectFrame>, String> {
+    // The planner runs on every native frame; only a native-session build
+    // can hand the buffer to KMS.
+    if !backend.is_native() || output_features::direct_scanout_verdict(scene, backend.plane_formats()).is_none() {
+        return Ok(None);
+    }
+    #[cfg(feature = "native-session")]
+    {
+        if let Some((window, buffer, dmabuf)) = output_features::direct_scanout_buffer(scene) {
+            let key = output_features::buffer_key(&buffer);
+            return Ok(backend.scanout_client(&dmabuf, key, Box::new(buffer))?.map(|outcome| (outcome, window)));
+        }
+    }
+    Ok(None)
+}
+
 fn refresh_for_rate(rate: Option<i32>) -> Refresh {
     rate.and_then(frame_clock::FrameClock::interval_for)
         // Smithay 0.7 casts Duration::as_nanos() to u32 at the wire
@@ -274,8 +298,7 @@ impl State {
         // A visible hardware cursor replaces the software element entirely.
         let hw_cursor = self.drive_hw_cursor(0);
         // A frame KMS shows straight from the fullscreen client's buffer.
-        #[allow(unused_mut)]
-        let mut direct: Option<(ClientScanout, smithay::desktop::Window)> = None;
+        let mut direct: Option<DirectFrame> = None;
         let render_started = Duration::from(self.clock.now());
         let result = {
             let mut scene = scene!(
@@ -285,36 +308,21 @@ impl State {
             );
             scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer_location));
             if hw_cursor { scene.named_cursor = None; }
-            #[allow(unused_mut)]
-            let mut direct_error: Option<String> = None;
-            // The planner runs on every native frame; only a native-session
-            // build can hand the buffer to KMS.
-            #[cfg_attr(not(feature = "native-session"), allow(unused_variables))]
-            let candidate = matches!(&self.backend, Backend::Headless(backend) if backend.is_native()
-                && output_features::direct_scanout_verdict(&scene, backend.plane_formats()).is_some());
-            #[cfg(feature = "native-session")]
-            {
-                if let (true, Backend::Headless(backend), Some((window, buffer, dmabuf))) =
-                    (candidate, &mut self.backend, output_features::direct_scanout_buffer(&scene))
-                {
-                    let key = output_features::buffer_key(&buffer);
-                    match backend.scanout_client(&dmabuf, key, Box::new(buffer)) {
-                        Ok(Some(outcome)) => direct = Some((outcome, window)),
-                        Ok(None) => {}
-                        Err(err) => direct_error = Some(err),
-                    }
+            let offered = match &mut self.backend {
+                Backend::Headless(backend) => offer_direct_scanout(backend, &scene),
+                Backend::Winit(_) => Ok(None),
+            };
+            match offered {
+                Err(err) => Err(err),
+                Ok(Some(frame)) => {
+                    // KMS shows (or already showed) the client's own buffer.
+                    direct = Some(frame);
+                    Ok(None)
                 }
-            }
-            if let Some(err) = direct_error {
-                Err(err)
-            } else if direct.is_some() {
-                // KMS shows (or already showed) the client's own buffer.
-                Ok(None)
-            } else {
-                match &mut self.backend {
+                Ok(None) => match &mut self.backend {
                     Backend::Winit(backend) => backend.render(&scene, pending_lock),
                     Backend::Headless(backend) => backend.render(&scene, pending_lock),
-                }
+                },
             }
         };
         let direct_queued = matches!(direct, Some((ClientScanout::Queued, _)));
@@ -1190,25 +1198,36 @@ impl State {
             wallpaper: Some(&self.wallpaper_paint),
             focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
         };
-        // Only the primary output hands client buffers to KMS so far.
-        extra.backend.direct_scanout = false;
+        // Same direct-scanout path as the primary output, judged against
+        // this output's own mode and plane formats.
+        let mut direct: Option<DirectFrame> = None;
+        let result = match offer_direct_scanout(&mut extra.backend, &scene) {
+            Err(err) => Err(err),
+            Ok(Some(frame)) => {
+                // KMS shows (or already showed) the client's own buffer.
+                direct = Some(frame);
+                Ok(None)
+            }
+            Ok(None) => extra.backend.render(&scene, pending && extra.lock_epoch != Some(epoch)),
+        };
+        extra.backend.direct_scanout = direct.is_some();
         let output_name = extra.output.name();
-        match extra.backend.render(&scene, pending && extra.lock_epoch != Some(epoch)) {
+        let submitted = match result {
             Ok(Some(states)) => {
                 let mark = self.frame_stats.rendered(&output_name, time, Duration::from(self.clock.now()));
                 render::update_primary_outputs(&scene, &states);
-                let mut feedback = render::take_presentation_feedback(&scene, &states);
-                if extra.backend.is_kms() {
-                    extra.backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch: pending.then_some(epoch), mark: Some(mark) });
-                } else {
-                    let refresh = output_refresh(&extra.output);
-                    feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
-                    self.frame_stats.presented(&output_name, mark, Presented::Submitted);
-                    if pending { extra.lock_epoch = Some(epoch); }
-                }
+                Some((render::take_presentation_feedback(&scene, &states), mark))
             }
             Ok(None) => {
                 if pending && extra.lock_epoch != Some(epoch) { extra.dirty = true; }
+                match &direct {
+                    Some((ClientScanout::Queued, window)) => {
+                        let mark = self.frame_stats.rendered(&output_name, time, Duration::from(self.clock.now()));
+                        // Every queued flip needs its presentation for the completion.
+                        Some((render::take_direct_scanout_feedback(&scene, window), mark))
+                    }
+                    _ => None,
+                }
             }
             Err(err) => {
                 self.frame_stats.render_failed(&output_name);
@@ -1224,6 +1243,16 @@ impl State {
                 extra.backend.reset_damage(&extra.output);
                 extra.dirty = true;
                 return;
+            }
+        };
+        if let Some((mut feedback, mark)) = submitted {
+            if extra.backend.is_kms() {
+                extra.backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch: pending.then_some(epoch), mark: Some(mark) });
+            } else {
+                let refresh = output_refresh(&extra.output);
+                feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
+                self.frame_stats.presented(&output_name, mark, Presented::Submitted);
+                if pending { extra.lock_epoch = Some(epoch); }
             }
         }
         render::send_frames(&scene, time);
@@ -1735,6 +1764,41 @@ mod tests {
         server.roundtrip(&mut locker);
         assert!(locker.data.locked, "both outputs must submit protected content");
         assert!(!server.state.extra_outputs[0].dirty);
+    }
+
+    #[test]
+    fn secondary_output_keeps_its_own_direct_scanout_state() {
+        let mut server = TestServer::new();
+        let outputs = headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+        server.state.add_extra_outputs(outputs);
+        let mut client = server.connect();
+        let extra = server.state.extra_outputs[0].output.clone();
+        let window = server.window(&mut client, 200, 150);
+        server.state.activate_window(&window.window);
+        server.state.set_fullscreen_on(&window.window, true, Some(&extra));
+        assert_eq!(server.state.fullscreen_window_on(&extra), Some(window.window.clone()));
+        // Both outputs claim direct scanout from an earlier frame.
+        if let Backend::Headless(backend) = &mut server.state.backend { backend.direct_scanout = true; }
+        server.state.extra_outputs[0].backend.direct_scanout = true;
+
+        window.surface.frame(&client.queue.handle(), 7);
+        window.surface.commit();
+        server.roundtrip(&mut client);
+        server.state.extra_outputs[0].dirty = true;
+        server.state.render_virtual(0);
+        server.roundtrip(&mut client);
+
+        // A virtual output has no KMS plane: the secondary frame is
+        // composited as before and only its own flag follows that frame.
+        assert!(!server.state.extra_outputs[0].backend.direct_scanout);
+        assert!(!server.state.extra_outputs[0].dirty);
+        assert!(!server.state.extra_outputs[0].backend.failed());
+        assert!(matches!(&server.state.backend, Backend::Headless(backend) if backend.direct_scanout),
+            "a secondary frame must not touch the primary output's state");
+        assert!(client.data.overlay_frames.contains(&7), "the fullscreen client still gets its frame callback");
+        let json = server.state.handle_ipc_request(crate::ipc::IpcRequest::Outputs);
+        assert_eq!(json.matches("\"direct_scanout\":true").count(), 1, "{json}");
+        assert_eq!(json.matches("\"direct_scanout\":false").count(), 1, "{json}");
     }
 
     #[test]
