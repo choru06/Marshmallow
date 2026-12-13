@@ -25,7 +25,7 @@ jobs:
           persist-credentials: false
       - name: Install optional Gio transport
         run: |
-          sudo apt-get update -qq
+          bash .github/scripts/apt-update.sh -qq
           sudo apt-get install -y --no-install-recommends python3-gi gir1.2-glib-2.0 dbus-daemon
       - name: Private D-Bus FileChooser protocol
         run: /usr/bin/python3 -B tests/test_portal_picker_bus.py
@@ -198,6 +198,9 @@ jobs:
       - name: 테스트 목록과 Python 3.9 문법 / Test inventory and Python 3.9 syntax
         run: python3 -B tests/test_ci_coverage.py
 
+      - name: CI 패키지 목록 갱신 / CI package index refresh
+        run: python3 -B tests/test_apt_update.py
+
   shell-components:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -208,7 +211,7 @@ jobs:
           persist-credentials: false
       - name: Qt Quick 테스트 런타임 / Qt Quick test runtime
         run: |
-          sudo apt-get update
+          bash .github/scripts/apt-update.sh
           # The VirtualKeyboard Components plugin also links libva-drm.so.2 and,
           # through QtMultimedia, libpulse.so.0.
           sudo apt-get install --no-install-recommends -y libgl1 libegl1 libva-drm2 libpulse0 qt6-shader-baker
@@ -293,7 +296,7 @@ jobs:
           # native-JIT backtrace if this lane ever crashes.
           QV4_FORCE_INTERPRETER: "1"
         run: |
-          sudo apt-get update
+          bash .github/scripts/apt-update.sh
           sudo apt-get install --no-install-recommends -y libgl1 libegl1
           qt_environment="$RUNNER_TEMP/marshmallow-qt610"
           python3 -m venv "$qt_environment"
@@ -387,7 +390,7 @@ jobs:
           persist-credentials: false
       - name: Mesa OpenGL 및 Qt / Mesa OpenGL and Qt
         run: |
-          sudo apt-get update
+          bash .github/scripts/apt-update.sh
           sudo apt-get install --no-install-recommends -y libgl1 libegl1 qt6-shader-baker xvfb xauth libgl1-mesa-dri libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0
           python3 -m venv "$RUNNER_TEMP/marshmallow-shaders-qt"
           "$RUNNER_TEMP/marshmallow-shaders-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1

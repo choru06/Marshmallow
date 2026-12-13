@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Install headless Wayland and Qt client dependencies
         run: |
-          sudo apt-get update
+          bash .github/scripts/apt-update.sh
           sudo apt-get install --no-install-recommends -y pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data libgl1 libegl1 libxkbcommon-x11-0 python3-venv
           python3 -m venv "$RUNNER_TEMP/window-contract-qt"
           "$RUNNER_TEMP/window-contract-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
