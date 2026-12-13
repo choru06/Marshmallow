@@ -1,12 +1,12 @@
 # 마시멜로 기술 흡수·독립 데스크톱 확장 전략
 
 > **2026-12-06 상태 갱신 (`df8ca143`)**: 이 문서는 2026-12-04 기준의 초기 전략 제안서로 작성되었으나, 이후 핵심 방향이 다음과 같이 구체화되었습니다.
-> 1. **전용 컴포지터 자체 개발 확정**: 아래 1절의 "자체 커널/컴포지터는 필수 목표가 아니다" 및 6절의 "6단계 독자 컴포지터는 조건부 RFC" 계획은 **폐기·상향**되었습니다. 현재 저장소의 [`compositor/`](../compositor/) (`marshmallow-compositor`, Smithay 0.7 · GPL-3.0-or-later)가 0단계로 구현되었으며, **차기적으로 전용 컴포지터를 완성해 주력 컴포지터로 사용할 예정입니다([COMPOSITOR.ko.md](COMPOSITOR.ko.md)).**
+> 1. **전용 컴포지터 자체 개발 확정**: 아래 1절의 "자체 커널/컴포지터는 필수 목표가 아니다" 및 6절의 "6단계 독자 컴포지터는 조건부 RFC" 계획은 **폐기·상향**되었습니다. 현재 저장소의 [`compositor/`](../compositor) (`marshmallow-compositor`, Smithay 0.7 · GPL-3.0-or-later)가 0단계로 구현되었으며, **차기적으로 전용 컴포지터를 완성해 주력 컴포지터로 사용할 예정입니다([COMPOSITOR.ko.md](COMPOSITOR.ko.md)).**
 > 2. **현재 과도기 기준과 Plasma 제거 예정**: 독립 Wayland 세션(`companion-shell/standalone/` + Rust 데몬)이 현행 개발·검증 기준이며, Plasma 6 경로는 곧 제거할 예정입니다.
-> 3. **PR #9–#18 통합 반영**: 아래 표에서 "열린 PR"로 적힌 초기 기초(#9 RDP, #10 안정화, #11 모션, #12 그래픽/재질, #13 편의/입력, #14 standalone, #15 Mallow AI, #16 MallowKit, #18 Mallow Compat)는 모두 `main`에 통합·확장되었습니다(현재 PR #297 기준, [`HANDOFF.ko.md`](../HANDOFF.ko.md)).
+> 3. **PR #9–#18 통합 반영**: 아래 표에서 "열린 PR"로 적힌 초기 기초(#9 RDP, #10 안정화, #11 모션, #12 그래픽/재질, #13 편의/입력, #14 standalone, #15 Mallow AI, #16 MallowKit, #18 Mallow Compat)는 모두 `main`에 통합·확장되었습니다(현재 PR #297 기준, [`HANDOFF.ko.md`](archive/HANDOFF-2026-12-06.ko.md)).
 
 초기 기준일: **2026-12-04** · 초기 main `4c5c224cfbe725c6f09cb2514af867ab9d40baf3`.
-관련: [제품 방향](PRODUCT-DIRECTION.ko.md) · [디자인](DESIGN.ko.md) · [전용 컴포지터](COMPOSITOR.ko.md) · [현대 OS 확장](MODERN-OS-FOUNDATION.ko.md) · [검증](../VERIFICATION.md) · [기술 연구 리포트](OS-TECHNOLOGY-RESEARCH-20261204.ko.md).
+관련: [제품 방향](PRODUCT-DIRECTION.ko.md) · [디자인](DESIGN.ko.md) · [전용 컴포지터](COMPOSITOR.ko.md) · [현대 OS 확장](MODERN-OS-FOUNDATION.ko.md) · [검증](../VERIFICATION.md) · [기술 연구 리포트](archive/OS-TECHNOLOGY-RESEARCH-20261204.ko.md).
 
 ## 1. 제품 목표 및 결정 요청
 
@@ -187,4 +187,4 @@ UI가 권한을 부여하거나 서비스 상태를 추측하지 않는다. 실�
 4. AI-01/KIT-01: #15/#16 계산기 preview만 통과하는 인증 broker 실험; 기존 UI-only 승인 계약 유지.
 5. SRCH-01/EXT-01/REC-01: 읽기 전용 검색, 선언형 테마 패키지, 안전 모드의 작은 RFC부터 시작.
 
-상세 근거, PR 파일 교차 분석, 측정 모델 및 실험 방법: [기술 연구 리포트](OS-TECHNOLOGY-RESEARCH-20261204.ko.md).
+상세 근거, PR 파일 교차 분석, 측정 모델 및 실험 방법: [기술 연구 리포트](archive/OS-TECHNOLOGY-RESEARCH-20261204.ko.md).

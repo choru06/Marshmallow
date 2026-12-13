@@ -6,7 +6,7 @@
 
 ## 개발 에이전트 스킬 · Development agent skills
 
-`.agents/skills/`에는 Qt 공식 `TheQtCompanyRnD/agent-skills`의 QML 작성·테스트·UI 설계·프로파일링 스킬 4개(BSD-3-Clause, Copyright 2026 The Qt Company Ltd.), `obra/superpowers`의 디버깅·TDD·완료 검증 스킬 3개(MIT, Copyright 2025 Jesse Vincent), `apollographql/skills`의 Rust 지침 1개(MIT, Copyright 2024 Apollo Graph, Inc.)를 포함합니다. 각 스킬에 원본 라이선스 고지를 동봉했습니다. 프로젝트 경로·도구 호환성을 위한 변경, 고정 커밋, 스킬별 변경일과 원본·설치본 SHA-256은 [스킬 안내](.agents/README.ko.md)와 [잠금 파일](.agents/skills.lock.json)에 기록합니다. `.claude/skills/`와 `.agent/skills/`의 링크는 이 파일들을 공유합니다. [Qt 원본](https://github.com/TheQtCompanyRnD/agent-skills) · [Superpowers 원본](https://github.com/obra/superpowers) · [Apollo 원본](https://github.com/apollographql/skills)
+`.agents/skills/`에는 Qt 공식 `TheQtCompanyRnD/agent-skills`의 QML 작성·테스트·UI 설계·프로파일링·코드 리뷰 스킬 5개(BSD-3-Clause, Copyright 2026 The Qt Company Ltd.), `obra/superpowers`의 디버깅·TDD·완료 검증 스킬 3개(MIT, Copyright 2025 Jesse Vincent), `apollographql/skills`의 Rust 지침 1개(MIT, Copyright 2024 Apollo Graph, Inc.), `emilkowalski/skills`의 디자인·모션 감사/리뷰 스킬 3개(MIT, Copyright Emil Kowalski), `heydamir/unslop`의 화면 점검 스킬 1개(CC BY 4.0, Copyright Damir Sokolovsky)까지 총 **13개** 스킬을 포함합니다. 각 스킬에 원본 라이선스 고지를 동봉했습니다. 프로젝트 경로·도구 호환성을 위한 변경, 고정 커밋, 스킬별 변경일과 원본·설치본 SHA-256은 [스킬 안내](.agents/README.ko.md)와 [잠금 파일](.agents/skills.lock.json)에 기록합니다. `.claude/skills/`와 `.agent/skills/`의 링크는 이 파일들을 공유합니다. [Qt 원본](https://github.com/TheQtCompanyRnD/agent-skills) · [Superpowers 원본](https://github.com/obra/superpowers) · [Apollo 원본](https://github.com/apollographql/skills) · [Emil Kowalski 원본](https://github.com/emilkowalski/skills) · [unslop 원본](https://github.com/heydamir/unslop)
 
 ## SUIT Variable
 

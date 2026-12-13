@@ -1,6 +1,6 @@
 # 공개 기술 연구 13 — 최신 PR 통합 위험 재조사
 
-2026-12-04 · P0 / INT-01 · [최초 교집합 조사](../OS-TECHNOLOGY-RESEARCH-20261204.ko.md)
+2026-12-04 · P0 / INT-01 · [최초 교집합 조사](../archive/OS-TECHNOLOGY-RESEARCH-20261204.ko.md)
 조사 시작 시 PR #17은 18 commits, main은 4c5c224. 아래는 GitHub REST pull files 페이지의 실제 경로 및 줄 수를 재수집한 결과다. Git merge, CI 실행, 전체 코드 감사는 하지 않았다.
 
 | PR | 고정 head | 파일 | 추가/삭제 |

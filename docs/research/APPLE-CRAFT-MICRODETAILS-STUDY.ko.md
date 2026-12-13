@@ -26,7 +26,7 @@ Apple의 디테일을 맹목적으로 나열하기 전에, Marshmallow가 **이�
 | **연속 곡률 (Squircle)** | [SquircleSurface.qml](../../companion-shell/SquircleSurface.qml)에 2-세그먼트 큐빅 근사가 있으나 [ScreenShell.qml](../../companion-shell/ScreenShell.qml#L2778) 1곳만 사용. [MaterialSurface.qml](../../companion-shell/MaterialSurface.qml)과 [PressSurface.qml](../../companion-shell/PressSurface.qml)은 Qt `Rectangle.radius`(G1 원호) 사용. [rounded_geometry.py](../../source/rounded_geometry.py)는 Plasma SVG용 $x^4+y^4=1$ 근사(`0.5624`). | 셸 UI의 95%가 G1 원호(`Rectangle`). 셰이더([surface-glass.frag](../../companion-shell/shaders/surface-glass.frag), [glass.frag](../../companion-shell/shaders/glass.frag))의 SDF도 원호 기반(`length(max(q,0.0))-r`). |
 | **동심원 모서리** | [Surface.qml](../../companion-shell/Surface.qml#L134)에서 `surfaceRoundness + 12`, [ScreenShell.qml](../../companion-shell/ScreenShell.qml#L3063)에서 `panelRadius + pad`로 수동 합산. | 중첩 카드·그룹·버튼·인셋 간 공용 `concentricRadius(outer, pad)` 계약 부재로 일부 컴포넌트 모서리 불일치. |
 | **광학 정렬 & 숫자** | [ShellGlyph.qml](../../companion-shell/ShellGlyph.qml)이 `Image { anchors.fill: parent }`로 단순 중앙 배치. [Format.js](../../companion-shell/Format.js), [Island.qml](../../companion-shell/Island.qml), [LevelBar.qml](../../companion-shell/LevelBar.qml), [MediaSeekBar.qml](../../companion-shell/MediaSeekBar.qml)에서 `font.features`(`tnum`) 미사용. | 재생 삼각형 좌측 쏠림 현상, 타이머/시계/미디어 탐색/퍼센트 카운트 시 수평 미세 떨림(jitter) 잔존. |
-| **스페큘러 림 & Vibrancy** | [surface-glass.frag](../../companion-shell/shaders/surface-glass.frag)가 `exp(-depth/1.8)` 상좌측 림 + 반대편 틴트 림을 이미 구현. [MaterialDecoration.qml](../../companion-shell/MaterialDecoration.qml)은 `Canvas`로 `topGlint`·`outline` 렌더. | 일반 카드/다크모드에 물리 1px(`1 / DPR`) 외곽 헤어라인 + 상단 스페큘러 구분이 표준화되지 않음. Vibrancy(배경 색 침투 보정) 없이 단순 알파 혼합 시 `muted`/`accent` 대비 4.5:1 미만 하락([MALLOWKIT-THEME-CONTRACT.ko.md](../../docs/research/MALLOWKIT-THEME-CONTRACT.ko.md#L55)). |
+| **스페큘러 림 & Vibrancy** | [surface-glass.frag](../../companion-shell/shaders/surface-glass.frag)가 `exp(-depth/1.8)` 상좌측 림 + 반대편 틴트 림을 이미 구현. [MaterialDecoration.qml](../../companion-shell/MaterialDecoration.qml)은 `Canvas`로 `topGlint`·`outline` 렌더. | 일반 카드/다크모드에 물리 1px(`1 / DPR`) 외곽 헤어라인 + 상단 스페큘러 구분이 표준화되지 않음. Vibrancy(배경 색 침투 보정) 없이 단순 알파 혼합 시 `muted`/`accent` 대비 4.5:1 미만 하락([MALLOWKIT-THEME-CONTRACT.ko.md](MALLOWKIT-THEME-CONTRACT.ko.md#L55)). |
 | **유체 물리 · 아일랜드** | [motion.js](../../companion-shell/motion.js)에 C1 유리식 러버밴드(`dragResponse`), 재접촉 역산(`anchoredDragResponse`), C1 소프트 스톱(`boundaryPose`), 해석적 스프링(`KineticDriver`) 구현 완료. [Island.qml](../../companion-shell/Island.qml)은 단일 `pill` 컨테이너 + `contentMix` 스케일/이동 안무 구현. | `project(v, 0.998)` 감속 착지 예측기 부재. 아일랜드 콘텐츠 전환 시 블러 크로스페이드 부재, 음량/밝기 0%·100% 끝단 탄성 스쿼시·스트레치 부재. 제스처 진행률(`pullProgress`)에 비례한 배경 블러/딤/스케일 램프 미흡. |
 | **포인터 · 터치 · 메뉴** | [PointerPull.qml](../../companion-shell/PointerPull.qml)이 눌림(`pressed`) 시 최대 6px 따라 끌림 + 조상 스크롤 락(`acquireScrollLock`) 구현. [LevelBar.qml](../../companion-shell/LevelBar.qml)이 에코 대기·롤백(`unconfirmed`, `echoWait`) 구현. | `PointerPull`이 **호버(Hover)**에는 무반응(마그네틱 자석 끌림 + 실시간 광택 이동 없음). 슬라이더에 **Fine Scrubbing**(수직 거리 감속) 없음. 서브메뉴 **Safe Triangle** 없음. 인접 버튼 **Dead Zone** 존재. |
 
@@ -161,14 +161,14 @@ Apple macOS / iOS / visionOS의 카드·팝오버·시트가 평면(flat)처럼 
 > - `MaterialDecoration.qml` 또는 경량 `Border` 레이어에서 `width: 1 / Screen.devicePixelRatio` 단위의 방향성 상단 스페큘러 + 다크모드 외곽 헤어라인을 기본 장착해야 한다(GPU 셰이더가 꺼진 `"simple"` 제외한 표준 품질에서도 동작 가능).
 
 #### (2) Vibrancy (배경 색 침투 보정)
-Apple의 `UIVibrancyEffect` / `NSVisualEffectView`는 단순히 텍스트에 `opacity: 0.6`을 주지 않는다. 반투명 유리 위에 회색 글씨(`#666` + `alpha`)를 올리면 배경의 채도 높은 색이 비쳐 글씨가 탁한 진흙색이 되거나([MALLOWKIT-THEME-CONTRACT.ko.md](../../docs/research/MALLOWKIT-THEME-CONTRACT.ko.md#L55)의 실험 결과처럼 `muted`/`accent` 대비가 4.5:1 아래로 붕괴), 반대로 흰 배경에선 안 보인다.
+Apple의 `UIVibrancyEffect` / `NSVisualEffectView`는 단순히 텍스트에 `opacity: 0.6`을 주지 않는다. 반투명 유리 위에 회색 글씨(`#666` + `alpha`)를 올리면 배경의 채도 높은 색이 비쳐 글씨가 탁한 진흙색이 되거나([MALLOWKIT-THEME-CONTRACT.ko.md](MALLOWKIT-THEME-CONTRACT.ko.md#L55)의 실험 결과처럼 `muted`/`accent` 대비가 4.5:1 아래로 붕괴), 반대로 흰 배경에선 안 보인다.
 
 Apple식 **Vibrancy 블렌드 수학**:
 1. 배경 색 $B$(블러된 월페이퍼/창 샘플)의 상대 휘도 $L(B)$를 계산하고, 전경(아이콘/보조 텍스트)을 단순 `SrcOver`가 아니라:
    - 어두운 배경 위 밝은 보조 요소: `plusLighter`(Additive) 또는 $C_{\text{out}} = \text{clamp}(B \cdot k_{\text{sat}} + F \cdot (1 - \alpha_{\text{bg}}))$로 배경 색조를 전경에 끌어들여 **유리 안에 각인된 듯한 발광감** 생성.
    - 밝은 배경 위 어두운 보조 요소: `plusDarker`(Multiply/ColorBurn 혼합)로 배경의 채도를 유지하면서 휘도만 내려 가독성 확보.
 2. **Marshmallow 적용 주의 (WCAG 4.5:1 가드 유지)**:
-   - 본문(primary `ink`)은 절대 Vibrancy만으로 가독성을 맡기지 않고 [MALLOWKIT-THEME-CONTRACT.ko.md](../../docs/research/MALLOWKIT-THEME-CONTRACT.ko.md)의 대비 안전 backing을 유지한다.
+   - 본문(primary `ink`)은 절대 Vibrancy만으로 가독성을 맡기지 않고 [MALLOWKIT-THEME-CONTRACT.ko.md](MALLOWKIT-THEME-CONTRACT.ko.md)의 대비 안전 backing을 유지한다.
    - 보조 캡션(`secondary`/`muted`), 아이콘(`ShellGlyph`), 구분선(`divider`), 슬라이더 비활성 트랙(`MediaSeekBar` track)에만 `L_bg` 기반 Vibrancy 틴트 보정(채도 보존 + 최소 대비 3.0:1/4.5:1 자동 클램프)을 적용한다.
 
 ---
@@ -180,7 +180,7 @@ Apple식 **Vibrancy 블렌드 수학**:
 #### 원칙 1: 100% 중단 가능성 (Interruptibility & Velocity Continuity)
 애니메이션이 진행 중인 UI는 "잠긴 상태"가 아니라 언제든 손가락/포인터로 다시 낚아챌(catch) 수 있어야 하며, 방향이 반전(retarget)되더라도 **위치($C^0$)와 속도($C^1$)가 모두 연속**이어야 한다.
 - **속도(Velocity)의 물리적 의미**: 방향이 바뀔 때 현재 속도를 0으로 리셋하거나 강제로 뒤집으면 "유리벽에 부딪힌 느낌"이 난다. 현재 위치 $x(t)$와 현재 속도 $v(t)$를 그대로 새 목표 $X_{\text{new}}$를 향한 감쇠 스프링의 초기 조건 $(x_0, v_0)$로 넘기면, 관성에 의해 잠깐 기존 방향으로 더 흘렀다가 부드럽게 곡선을 그리며 돌아온다.
-- Marshmallow는 [RENDER-MOTION-PRECISION.ko.md](../../docs/research/RENDER-MOTION-PRECISION.ko.md#L12-L48) 및 [motion.js](../../companion-shell/motion.js)에서 이미 해석적 스프링 해와 속도 인계를 검증·구현하고 있다. 단, `PressSurface.qml`과 `Island.qml`의 `ActionSurface`처럼 `NumberAnimation` + cubic-bezier `Behavior`를 쓰는 작은 컨트롤은 중간 재눌림 시 속도 인계가 끊기는 틈이 남아 있다.
+- Marshmallow는 [RENDER-MOTION-PRECISION.ko.md](RENDER-MOTION-PRECISION.ko.md#L12-L48) 및 [motion.js](../../companion-shell/motion.js)에서 이미 해석적 스프링 해와 속도 인계를 검증·구현하고 있다. 단, `PressSurface.qml`과 `Island.qml`의 `ActionSurface`처럼 `NumberAnimation` + cubic-bezier `Behavior`를 쓰는 작은 컨트롤은 중간 재눌림 시 속도 인계가 끊기는 틈이 남아 있다.
 
 #### 원칙 2: 감속 착지 예측 공식 (`project(velocity, decelerationRate)`)
 사용자가 PiP 창, 드로어, 카드, 아일랜드를 "던졌을(fling)" 때, Apple은 무거운 적분 루프나 물리 마찰력 공식($v^2 / 2\mu g$) 대신 **1밀리초마다 속도가 비율 $d$로 감쇠하는 등비급수의 무한 합(Closed-form Exponential Decay Projection)**을 사용한다:

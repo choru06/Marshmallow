@@ -1,6 +1,6 @@
 # 공개 기술 연구 03 — 모션 정밀도·Wayland 렌더링·색 관리
 
-2026-12-04 · R-MOT-02 / R-MAT-02 · [전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [기존 연구](../OS-TECHNOLOGY-RESEARCH-20261204.ko.md)
+2026-12-04 · R-MOT-02 / R-MAT-02 · [전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [기존 연구](../archive/OS-TECHNOLOGY-RESEARCH-20261204.ko.md)
 범위: 공개 AndroidX/Qt/Wayland 문서와 마시멜로 계획 비교, 독립 수학·픽셀 계산. REA, 실제 GPU/Qt 렌더링 미실행.
 
 ## 1. 이미 구현된 모션을 보존한다

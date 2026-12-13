@@ -54,7 +54,7 @@
 `activation.rs`, `handlers/activation.rs`, `reload.rs`, `touch.rs`와 입력·layer·resize 정책 및
 회귀 테스트는 이 프로젝트에서 작성했습니다. Niri·Sway·Hyprland·KWin은 공식 기능
 문서로 비교했으며 구현 코드를 복사하지 않았습니다. 비교와 범위는
-[`docs/COMPOSITOR-INTERACTION-QUALITY.ko.md`](../docs/COMPOSITOR-INTERACTION-QUALITY.ko.md)에 기록합니다.
+[`docs/COMPOSITOR-INTERACTION-QUALITY.ko.md`](../docs/archive/COMPOSITOR-INTERACTION-QUALITY.ko.md)에 기록합니다.
 
 API와 상태 수명은 Smithay **v0.7.0**의 고정 커밋
 `a166cf4c94b5aedc332a65aa1dd753e8148829c3`(MIT)에서 확인했습니다.
@@ -101,7 +101,7 @@ upstream 구현을 새로 복사한 부분은 없습니다.
 private socketpair 초기화 분리는 기존 calloop/Smithay API를 사용해 작성했습니다.
 Niri·Hyprland·Sway·KWin은 공식 README·사용 문서·기능 수용 기준으로 비교했습니다.
 비교표, 수정 동작, 검증 범위와 남은 단계는
-[`docs/COMPOSITOR-DESKTOP-QUALITY.ko.md`](../docs/COMPOSITOR-DESKTOP-QUALITY.ko.md)에 있습니다.
+[`docs/COMPOSITOR-DESKTOP-QUALITY.ko.md`](../docs/archive/COMPOSITOR-DESKTOP-QUALITY.ko.md)에 있습니다.
 
 ## 포인터 제약·팝업·중첩 렌더링 개선의 근거
 
@@ -111,7 +111,7 @@ Niri·Hyprland·Sway·KWin은 공식 README·사용 문서·기능 수용 기준
 확인했습니다. 이는 외부 소스를 보지 않았다는 의미의 클린룸 구현 주장이 아닙니다.
 기존 Smithay 유래 코드와 MIT 고지는 그대로 유지합니다. 공식 기능 문서에 따른
 비교 범위와 실행별 검증 결과는
-[`docs/COMPOSITOR-RUNTIME-QUALITY.ko.md`](../docs/COMPOSITOR-RUNTIME-QUALITY.ko.md)에 기록합니다.
+[`docs/COMPOSITOR-RUNTIME-QUALITY.ko.md`](../docs/archive/COMPOSITOR-RUNTIME-QUALITY.ko.md)에 기록합니다.
 
 | 이 저장소 | 새로 작성한 부분과 확인한 근거 |
 | --- | --- |

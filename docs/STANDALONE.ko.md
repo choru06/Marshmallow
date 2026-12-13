@@ -133,7 +133,7 @@ Plasma taskmanager 또는 plasmashell 대신 KWin의 org_kde_plasma_window_manag
 
 ## 전용 컴포지터 (`compositor/`, 차기 주력 예정)
 
-외부 컴포지터 5종 어댑터와 별도로, **차기적으로 마시멜로의 주력 컴포지터로 사용할 전용 Smithay 0.7 컴포지터 [`compositor/`](../compositor/) (`marshmallow-compositor`)를 개발하고 있습니다.** 현재 0단계는 중첩(`winit`)·`headless` 모드로 동작하며 9개 번호 작업 공간, 좌우·4분할 스냅, 드래그 미리보기, `ext-session-lock-v1`을 지원합니다. 셸은 `MARSHMALLOW_COMPOSITOR=ext-toplevel` 모드(`ext-foreign-toplevel-list-v1` + `ext-workspace-v1` + `marshmallow-window-workspace-v1`)로 그 위에서 연결됩니다. 컴포지터만 GPL-3.0-or-later이고 셸·데몬은 MIT입니다. 구조·프로토콜·실행 방법·1~6단계 계획은 [COMPOSITOR.ko.md](COMPOSITOR.ko.md)에 있습니다.
+외부 컴포지터 5종 어댑터와 별도로, **차기적으로 마시멜로의 주력 컴포지터로 사용할 전용 Smithay 0.7 컴포지터 [`compositor/`](../compositor) (`marshmallow-compositor`)를 개발하고 있습니다.** 현재 0단계는 중첩(`winit`)·`headless` 모드로 동작하며 9개 번호 작업 공간, 좌우·4분할 스냅, 드래그 미리보기, `ext-session-lock-v1`을 지원합니다. 셸은 `MARSHMALLOW_COMPOSITOR=ext-toplevel` 모드(`ext-foreign-toplevel-list-v1` + `ext-workspace-v1` + `marshmallow-window-workspace-v1`)로 그 위에서 연결됩니다. 컴포지터만 GPL-3.0-or-later이고 셸·데몬은 MIT입니다. 구조·프로토콜·실행 방법·1~6단계 계획은 [COMPOSITOR.ko.md](COMPOSITOR.ko.md)에 있습니다.
 
 ## 후보 선택 정책
 

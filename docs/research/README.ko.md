@@ -1,6 +1,6 @@
-# 공개 기술 후속 연구 — 2026-12-04
+# 공개 기술 후속 연구 및 알고리즘 검증 색인 (`docs/research/`)
 
-[기술 흡수·독립 데스크톱 확장 전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [첫 기술 연구 리포트](../OS-TECHNOLOGY-RESEARCH-20261204.ko.md)
+[상위 문서 목차](../README.ko.md) · [기술 흡수·독립 데스크톱 확장 전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [첫 기술 연구 리포트](../archive/OS-TECHNOLOGY-RESEARCH-20261204.ko.md) · [병렬 PR 메모 통합 아카이브](../archive/README.ko.md)
 
 REA나 폐쇄 바이너리 없이 공개 소스, 공식 API, 명세 및 마시멜로의 실제 소스에서 조사한 결과다. 문서마다 출처, 현재 코드와의 중복 여부, 적용 계약, 구현 티켓, 재현 계산 및 검증 범위를 구분했다. 원본 OS 코드/자산을 복사하지 않는다.
 
@@ -81,9 +81,44 @@ REA나 폐쇄 바이너리 없이 공개 소스, 공식 API, 명세 및 마시�
 
 > **2026-12-07 연구 갱신:** #17 병합 이후 자체 Smithay 컴포지터 및 native 앱 개발이 급진전했습니다. 기존 12월 4일의 착수 순서는 역사적 기준이며, 이제 [최신 통합 기준](INTEGRATION-REFRESH-20261207.ko.md) 및 [백로그의 10~14차 섹션](NEXT-RESEARCH-BACKLOG.ko.md)을 우선합니다.
 
-> **최신 반영 안내 (`2026-12-06`, `df8ca143`)**: 위 초기 연구의 여러 영역(`companion-shell/standalone/`, `compositor/` 0단계, `apps/native/`, `apps/compat/`, `mallow_agent/`)이 이후 `main`에 구현·통합되었습니다. 최신 반영 현황은 [HANDOFF.ko.md](../../HANDOFF.ko.md)와 [VERIFICATION.md](../../VERIFICATION.md)를 함께 확인하세요.
+> **최신 반영 안내 (`2026-12-06`, `df8ca143`)**: 위 초기 연구의 여러 영역(`companion-shell/standalone/`, `compositor/` 0단계, `apps/native/`, `apps/compat/`, `mallow_agent/`)이 이후 `main`에 구현·통합되었습니다. 최신 반영 현황은 [HANDOFF.ko.md](../archive/HANDOFF-2026-12-06.ko.md)와 [VERIFICATION.md](../../VERIFICATION.md)를 함께 확인하세요.
 
 **[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 14차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
+
+## 후속 설계 · 프로토콜 연구 (4건)
+
+상위 설계 문서 및 Rust 통합 테스트에서 직접 참조하는 후속 연구 문서입니다.
+
+| 문서 | 다루는 내용 | 참조 위치 |
+| --- | --- | --- |
+| [STANDALONE-DESKTOP-DESIGN-2026.ko.md](STANDALONE-DESKTOP-DESIGN-2026.ko.md) | 마시멜로 독립 세션의 화면·개인화·입력 설계 및 UI 지연 실측 | [PERSONALIZATION.ko.md](../PERSONALIZATION.ko.md) |
+| [SCREENCOPY-DAMAGE-TRANSFORM.ko.md](SCREENCOPY-DAMAGE-TRANSFORM.ko.md) | 전용 컴포지터 `wlr-screencopy` 손상 대기와 회전 출력 좌표 변환 | [COMPOSITOR.ko.md](../COMPOSITOR.ko.md) |
+| [INPUT-REACHABILITY-AND-CONTROL-FOCUS.ko.md](INPUT-REACHABILITY-AND-CONTROL-FOCUS.ko.md) | 셸 한 손 조작 도달성과 제어 센터 포커스 소유권 | [TABLET-GESTURES.ko.md](../TABLET-GESTURES.ko.md) |
+| [WINDOW-ACTION-INGRESS.ko.md](WINDOW-ACTION-INGRESS.ko.md) | 독립 세션 데몬의 창 명령·장치 명령 수신 경로 분리 | `companion-shell/standalone/rust/tests/window_ingress.rs` |
+
+## 제3자 MIT 알고리즘 이식 · 동치 검증 기록 (`THIRD_PARTY.md` 연동 13건)
+
+[THIRD_PARTY.md](../../THIRD_PARTY.md)에 고지된 외부 MIT 공개 알고리즘 이식본의 고정 커밋, 변형 범위 및 동치 시험 증빙입니다.
+
+| 문서 | 원본 출처 (MIT) | 적용 대상 및 검증 내용 |
+| --- | --- | --- |
+| [MIT-CIVIL-CONVERSION.ko.md](MIT-CIVIL-CONVERSION.ko.md) | Howard Hinnant `date` v3.0.3 | `CivilDate.js` 그레고리력 정수 날짜 변환 동치 검증 |
+| [MIT-CALENDAR-DAY-INDEX.ko.md](MIT-CALENDAR-DAY-INDEX.ko.md) | Howard Hinnant `date` 파생 | `CalendarGrid.js` 연속 월 달력 셀 인덱스 직접 계산 |
+| [FAST-DEEP-EQUAL-SETTINGS.ko.md](FAST-DEEP-EQUAL-SETTINGS.ko.md) | `epoberezkin/fast-deep-equal` | `JsonValueEqual.js` JSON 설정 own-key 비교 이식 검증 |
+| [MIT-TEXT-CURSOR.ko.md](MIT-TEXT-CURSOR.ko.md) | `cometkim/unicode-segmenter` | `TextTools.js` UTF-16 grapheme 커서 순회 검증 |
+| [MIT-SEGMENT-CONTACT-RAY.ko.md](MIT-SEGMENT-CONTACT-RAY.ko.md) | `three.js` `Ray.intersectSphere` | `SegmentGeometry.js` 세그먼트 접촉 투영·클리핑 검증 |
+| [STB-PAETH-PREVIEW.ko.md](STB-PAETH-PREVIEW.ko.md) | `nothings/stb` `stb_image.h` | `files_png_preview.py` PNG Paeth 필터 threshold 이식 검증 |
+| [PNG-PAETH-UNIFORM-PREDECESSOR.ko.md](PNG-PAETH-UNIFORM-PREDECESSOR.ko.md) | 자체 후속 최적화 | 균일한 이전 행에서 Paeth→Sub 동치 최적화 검증 |
+| [MIT-BEZIER-INVERSION.ko.md](MIT-BEZIER-INVERSION.ko.md) | `gre/bezier-easing` v2.1.0 | `motion.js` 3차 Bézier 기울기·역산 수렴 검증 |
+| [MIT-SEARCH-LETTER-MASK.ko.md](MIT-SEARCH-LETTER-MASK.ko.md) | `farzher/fuzzysort` v4.0.2 | `LauncherLogic.js`·`TasksLogic.js` ASCII 문자 비트마스크 가속 |
+| [MIT-FOCUS-RECT-CLIP.ko.md](MIT-FOCUS-RECT-CLIP.ko.md) | `three.js` r180 `Box2` | `FocusGeometry.js` 축 정렬 포커스 사각형 클리핑 검증 |
+| [MIT-LIST-LIS.ko.md](MIT-LIST-LIS.ko.md) | `vuejs/core` v3.5.26 `getSequence` | `ListSync.js` 리스트 모델 LIS tail append 최적화 검증 |
+| [MIT-HEX-NIBBLES.ko.md](MIT-HEX-NIBBLES.ko.md) | `@kurkle/color` | `ThemeCatalog.js` 6자리 HEX 색상 nibble 변환 검증 |
+| [MIT-CONTRAST-LOWER-BOUND.ko.md](MIT-CONTRAST-LOWER-BOUND.ko.md) | `lodash` `baseSortedIndexBy` | `ThemeCatalog.js` 고정 배경 명도 대비 하한 탐색 검증 |
+
+## 병렬 PR 설계·검증 메모 통합 안내
+
+2026-12-08~12-10 병렬 PR 작업 중 이 폴더에 개별 초단문 파일로 추가되었던 PR별 구현·회귀 메모 335건은 [과거 리뷰·PR 기록 아카이브 (`docs/archive/`)](../archive/README.ko.md)의 도메인별 통합 문서 7종으로 병합했습니다.
 
 ## 착수 순서
 
