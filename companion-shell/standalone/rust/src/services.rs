@@ -67,6 +67,8 @@ mod wifi_portal;
 mod desktop_apps;
 #[path = "printers.rs"]
 mod printers;
+#[path = "flatpak.rs"]
+mod flatpak;
 #[path = "session_diagnostics.rs"]
 mod session_diagnostics;
 const LOGIN: &str = "org.freedesktop.login1";

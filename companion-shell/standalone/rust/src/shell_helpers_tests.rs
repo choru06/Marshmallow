@@ -249,6 +249,36 @@ fn helper_exit_rechecks_boot_deadline_after_eof() {
 }
 
 #[test]
+fn flatpak_requests_are_checked_before_flatpak_runs() {
+    let ask = |words: &[&str]| dispatch(&words.iter().map(|word| word.to_string()).collect::<Vec<_>>());
+    for bad in [&["flatpak-permissions"][..], &["flatpak-permissions", "org.example.App", "user", "x"], &["apps-store-status", "x"]] {
+        assert!(ask(bad).is_none(), "{bad:?}");
+    }
+    let code = |words: &[&str]| ask(words).expect("dispatched").expect_err("refused").code;
+    let long = format!("org.example.{}", "a".repeat(250));
+    for id in ["", "org.example", "org..example.App", "org.example.1App", "-org.example.App", "org.ex-ample.App", ".org.example.App",
+               "org.example.App.", "org/example.App.x", "org.example.App;x", "org.example.Äpp", "org.example.App\n", "org.example.App x", long.as_str()] {
+        assert_eq!(code(&["flatpak-permissions", id]), "flatpak-app-invalid", "{id:?}");
+    }
+    for bad in [&["flatpak-permissions", "org.example.App", "both"][..], &["flatpak-permissions", "org.example.App", "--user"],
+                &["flatpak-apps", "--refresh"], &["flatpak-apps", "--online", "x"], &["flatpak-apps", ""]] {
+        assert_eq!(code(bad), "flatpak-option-invalid", "{bad:?}");
+    }
+}
+
+#[test]
+fn helper_tools_run_in_the_c_locale_unless_asked() {
+    let locale = |chosen: Option<&str>| {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf %s \"$LC_ALL\""]).stdin(Stdio::null());
+        if let Some(chosen) = chosen { command.env("LC_ALL", chosen); }
+        run_tool(command, Duration::from_secs(2), 64).map(|(code, raw)| (code, String::from_utf8(raw).unwrap()))
+    };
+    assert_eq!(locale(None), Some((0, "C".into())));
+    assert_eq!(locale(Some("C.UTF-8")), Some((0, "C.UTF-8".into())));
+}
+
+#[test]
 fn helper_collects_complete_output_and_bounds_post_eof_wait() {
     let command = |body: &str| {
         let mut command = Command::new("/bin/sh");
