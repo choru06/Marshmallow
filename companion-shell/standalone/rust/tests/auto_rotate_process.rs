@@ -427,3 +427,101 @@ fn private_bus_auto_rotate_leaves_external_screens_alone() {
         helper.finish().await;
     });
 }
+
+/// Passes the daemon's commands to the real wlr-randr, under the built-in
+/// panel name the headless compositor cannot give its output.
+const WLR_RANDR_RENAME: &str = r#"#!/bin/sh
+echo "$*" >> "$XDG_RUNTIME_DIR/wlr-calls"
+if [ "$#" -eq 0 ]; then
+    rows=$("$MM_REAL_WLR_RANDR") || exit 1
+    printf '%s\n' "$rows" | sed 's/^HEADLESS-1 /eDP-1 /'
+    exit 0
+fi
+[ "$#" -eq 6 ] && [ "$1" = --output ] && [ "$2" = eDP-1 ] || exit 2
+shift 2
+exec "$MM_REAL_WLR_RANDR" --output HEADLESS-1 "$@"
+"#;
+
+fn real_transform(wlr_randr: &str, session: &Session, socket: &str) -> String {
+    let output = Command::new(wlr_randr)
+        .env("XDG_RUNTIME_DIR", &session.0)
+        .env("WAYLAND_DISPLAY", socket)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let mut heads = text.split('\n').skip_while(|line| !line.starts_with("HEADLESS-1 "));
+    assert!(heads.next().is_some(), "HEADLESS-1 missing from {text:?}");
+    heads
+        .take_while(|line| line.starts_with(char::is_whitespace))
+        .find_map(|line| line.trim().strip_prefix("Transform: "))
+        .unwrap_or_else(|| panic!("no transform in {text:?}"))
+        .to_owned()
+}
+
+/// The headless compositor applies what the helper asks over
+/// wlr-output-management. Its output is HEADLESS-1, so a wrapper presents it
+/// to the helper as eDP-1; everything else is the real compositor.
+#[test]
+#[ignore = "requires dbus-daemon, wlr-randr and MARSHMALLOW_COMPOSITOR_BIN"]
+fn headless_auto_rotate_turns_the_compositor_output() {
+    let compositor = env::var("MARSHMALLOW_COMPOSITOR_BIN").expect("MARSHMALLOW_COMPOSITOR_BIN");
+    let wlr_randr = ["/usr/bin/wlr-randr", "/usr/local/bin/wlr-randr"]
+        .into_iter()
+        .find(|path| fs::metadata(path).is_ok())
+        .expect("wlr-randr is not installed");
+    run(async {
+        let session = Session::new("headless");
+        let tool = session.0.join("wlr-randr");
+        fs::write(&tool, WLR_RANDR_RENAME).unwrap();
+        let socket = "wayland-rotate";
+        fs::create_dir(session.0.join("marshmallow")).unwrap();
+        let mut server = Process(
+            Command::new(&compositor)
+                .args(["--backend", "headless", "--no-autostart", "--socket", socket])
+                .env("XDG_RUNTIME_DIR", &session.0)
+                .env("XDG_CONFIG_HOME", &session.0)
+                .env_remove("WAYLAND_DISPLAY")
+                .env_remove("WAYLAND_SOCKET")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        until("the compositor socket", || {
+            assert!(matches!(server.0.try_wait(), Ok(None)), "compositor exited early");
+            session.0.join(socket).exists()
+        })
+        .await;
+        assert_eq!(real_transform(wlr_randr, &session, socket), "normal");
+
+        let (control, _probes) = session.supervisor();
+        let bus = Bus::start(true, "normal").await;
+        let mut cmd = session.daemon(&bus.address);
+        cmd.env("MARSHMALLOW_SESSION_CONTROL", &control)
+            .env("WAYLAND_DISPLAY", socket)
+            .env("MM_REAL_WLR_RANDR", wlr_randr);
+        let mut helper = Helper::spawn(cmd);
+        assert_eq!(helper.record().await, json!({"state": "locked"}));
+        helper.send("unlock");
+        assert_eq!(helper.record().await, json!({"state": "watching"}));
+
+        bus.change(true, "left-up").await;
+        assert_eq!(helper.record().await, json!({"state": "rotated", "output": "eDP-1", "rotation": "90"}));
+        assert_eq!(real_transform(wlr_randr, &session, socket), "90");
+
+        helper.send("lock");
+        assert_eq!(helper.record().await, json!({"state": "locked"}));
+        let reads = bus.change(true, "bottom-up").await;
+        bus.handled(reads).await;
+        assert_eq!(real_transform(wlr_randr, &session, socket), "90");
+
+        helper.send("unlock");
+        assert_eq!(helper.record().await, json!({"state": "watching"}));
+        assert_eq!(helper.record().await, json!({"state": "rotated", "output": "eDP-1", "rotation": "180"}));
+        assert_eq!(real_transform(wlr_randr, &session, socket), "180");
+        assert_eq!(session.writes(), 2);
+
+        helper.finish().await;
+    });
+}
