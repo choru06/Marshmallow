@@ -259,6 +259,13 @@ ShellRoot {
             value: palette.doNotDisturb
             when: notifyCenter.item !== null
         }
+        // Per-app popup choices are kept in the shell settings file.
+        Binding {
+            target: notifyCenter.item
+            property: "settings"
+            value: palette
+            when: notifyCenter.item !== null
+        }
     }
     SystemClock { id: minuteClock; precision: SystemClock.Minutes }
     // ---- Marshmallow lock screen (standalone only, opt-in) ------------------

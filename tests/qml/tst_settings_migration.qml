@@ -39,6 +39,18 @@ TestCase {
         }
         compare(config.optionsSaving, false);
     }
+    function test_saved_app_popup_choices_load_and_older_files_load_without_them() {
+        verify(config.loadSettings(JSON.stringify({schemaVersion: 5,
+            notificationMutedApps: [" 메일   앱 ", "메일 앱", 7, "bad\u0000name", "메신저"]}), "loaded"));
+        compare(config.notificationMutedApps, ["메일 앱", "메신저"]);
+        compare(config.editingOptions.notificationMutedApps, ["메일 앱", "메신저"]);
+        compare(store.writeCount, 0, "loading never rewrites the settings file");
+        verify(config.loadSettings(JSON.stringify({schemaVersion: 5, flavour: "Mint"}), "loaded"));
+        compare(config.notificationMutedApps, []);
+        compare(config.editingOptions.notificationMutedApps, []);
+        compare(store.writeCount, 0);
+        verify(config.loadSettings("{}", "loaded"));
+    }
     function test_legacy_aliases_share_one_queued_contract() {
         config.setOptions({accentMode: "custom", customAccent: "#3978ba", surfaceRadius: 8,
             tasks: [{id: "private", text: "남겨 둘 할 일", done: true}], touchGesturesEnabled: false});

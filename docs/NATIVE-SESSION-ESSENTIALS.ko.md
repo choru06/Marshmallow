@@ -117,7 +117,7 @@
 | 36 | P0 | 첫 사용 안내·빠른 설정 | 부분 · [처음 쓰는 법](../companion-shell/Tips.qml)과 [제어 센터](../companion-shell/Controls.qml) 존재. 설치 방식에 따라 안내 키와 실제 동작이 다름 | 새 계정에서 안내만 보고 앱·소리·네트워크·설정 검색·원복까지 완료 |
 | 37 | P0 | 앱 실행·통합 검색 | 연결 · [런처](../companion-shell/Launcher.qml)가 앱·설정·창·최근 파일·즐겨찾기 검색 | 한글 초성·영어로 검색하고 실행 중인 창에 복귀. 결과 없음과 검색 실패 구분 |
 | 38 | P1 | 파일 검색·미리보기 | 부분 · [파일 검색](../companion-shell/standalone/rust/src/file_search.rs)과 [미리보기](../companion-shell/standalone/rust/src/file_preview.rs)에 범위 제한 | 선택한 폴더만 검색. 범위와 결과 잘림을 안내하고 삭제·이동된 파일은 다시 확인 |
-| 39 | P1 | 알림 센터·앱별 정책 | 부분 · [알림 서버](../companion-shell/NotifierState.qml)와 [검색·음소거](../companion-shell/NotifyCenter.qml) 지원. 앱별 음소거는 세션 한정 | 앱별 허용·차단과 보존 기간을 선택. 재시작 후 정책 유지, 잠금 중 본문 보호 |
+| 39 | P1 | 알림 센터·앱별 정책 | 부분 · [알림 서버](../companion-shell/NotifierState.qml)와 [검색·음소거](../companion-shell/NotifyCenter.qml) 지원. 앱별 팝업 끄기는 [설정 파일](../companion-shell/SettingsSchema.js)에 저장해 재시작 후에도 유지하고, 화면 동작 탭에서 확인·해제. 보존 기간 선택과 잠금 중 본문 보호는 없음 | 앱별 허용·차단과 보존 기간을 선택. 재시작 후 정책 유지, 잠금 중 본문 보호 |
 | 40 | P1 | 집중·방해 금지 | 연결 · [타이머](../companion-shell/TimerState.qml)와 [긴급 알림 예외](../companion-shell/NotificationPolicy.js) 구현 | 회의·집중 종료 후 수동 변경 보존. 배터리 등 긴급 경고 전달 |
 | 41 | P1 | 상태 표시줄·트레이·위젯 | 조건부 · [트레이 모듈](../companion-shell/TrayCollection.qml)과 [위젯 보드](../companion-shell/WidgetBoard.qml) 사용 | 모듈 누락 시 복구 안내. 가로·세로에서 한글이 잘리지 않고 주요 터치 영역 48×48 논리 px 이상 |
 | 42 | P1 | 날짜·시간·언어·지역 | 부분 · [시간대·NTP](../companion-shell/bridge.py) 경로 존재. 시스템 언어와 지역 형식 통합 변경은 미확인 | 시각 동기화 여부, 표준 시간대, 언어·날짜 형식, 재로그인 필요 여부 구분 |
