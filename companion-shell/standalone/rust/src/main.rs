@@ -10,6 +10,7 @@ mod idle;
 mod kimpanel;
 mod session_lifecycle;
 mod native_sleep_guard;
+mod auto_rotate;
 mod shell_bus;
 mod audio_spectrum;
 mod window_actions;
@@ -85,6 +86,9 @@ fn run() -> io::Result<u8> {
     }
     if args.first().is_some_and(|arg| arg == "--native-sleep-guard") {
         return if args.len() == 1 { native_sleep_guard::run(emit) } else { Ok(2) };
+    }
+    if args.first().is_some_and(|arg| arg == "--auto-rotate") {
+        return auto_rotate::run(&args[1..], emit);
     }
     if args.first().is_some_and(|arg| arg == "--session-watch") {
         return if args.len() == 1 { session_lifecycle::run(emit) } else { Ok(2) };
