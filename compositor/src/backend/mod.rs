@@ -1739,6 +1739,9 @@ impl State {
 }
 
 #[cfg(test)]
+mod direct_scanout_facts_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::TestServer;
