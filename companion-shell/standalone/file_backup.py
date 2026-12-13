@@ -346,17 +346,33 @@ def _target_problem(config):
     return None
 
 
-def _read_repo_id(target):
+def _read_repo_id_fd(repo):
     try:
-        fd = os.open(os.path.join(target, REPO, REPO_ID), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(REPO_ID, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                     dir_fd=repo)
     except OSError:
         return None
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
         raw = os.read(fd, 64).strip()
+    except OSError:
+        return None
     finally:
         os.close(fd)
     text = raw.decode('ascii', 'replace')
     return text if re.fullmatch(r'[0-9a-f]{32}', text) else None
+
+
+def _read_repo_id(target):
+    try:
+        repo = os.open(os.path.join(target, REPO), DIR_FLAGS)
+    except OSError:
+        return None
+    try:
+        return _read_repo_id_fd(repo)
+    finally:
+        os.close(repo)
 
 
 def _open_repo(paths, config):
@@ -373,7 +389,7 @@ def _open_repo(paths, config):
     finally:
         os.close(target_fd)
     try:
-        existing = _read_repo_id(target)
+        existing = _read_repo_id_fd(repo)
         if config['targetId'] is None:
             if existing is None:
                 existing = uuid.uuid4().hex
@@ -769,11 +785,19 @@ def _fill_snapshot(snapshots_fd, partial, previous_name, previous_index, config,
 def list_snapshots(config):
     if _target_problem(config) is not None or config['targetId'] is None:
         return None
-    path = os.path.join(config['target'], REPO, SNAPSHOTS)
     try:
-        snapshots_fd = os.open(path, DIR_FLAGS)
+        repo = os.open(os.path.join(config['target'], REPO), DIR_FLAGS)
     except OSError:
         return []
+    try:
+        if _read_repo_id_fd(repo) != config['targetId']:
+            return None
+        try:
+            snapshots_fd = os.open(SNAPSHOTS, DIR_FLAGS, dir_fd=repo)
+        except OSError:
+            return []
+    finally:
+        os.close(repo)
     rows = []
     try:
         for name in reversed(_complete_snapshots(snapshots_fd)):
@@ -1054,6 +1078,8 @@ def restore(paths, snapshot, path, destination):
     repo_path = os.path.join(config['target'], REPO)
     repo = os.open(repo_path, DIR_FLAGS)
     try:
+        if _read_repo_id_fd(repo) != config['targetId']:
+            raise BackupError('target changed while opening')
         with _repo_lock(repo):
             snapshots_fd = os.open(SNAPSHOTS, DIR_FLAGS, dir_fd=repo)
             try:
