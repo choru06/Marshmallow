@@ -7,14 +7,21 @@ use std::hash::{Hash, Hasher};
 
 use smithay::{
     backend::{
-        allocator::{Buffer as _, Fourcc},
-        renderer::utils::with_renderer_surface_state,
+        allocator::{dmabuf::Dmabuf, format::FormatSet, Buffer as _, Format, Fourcc, Modifier},
+        drm::DrmNode,
+        renderer::utils::{with_renderer_surface_state, Buffer as RendererBuffer, RendererSurfaceStateUserData},
     },
-    desktop::layer_map_for_output,
+    desktop::{layer_map_for_output, Window},
     input::pointer::CursorImageStatus,
     output::Output,
-    utils::Transform,
-    wayland::{dmabuf::get_dmabuf, seat::WaylandFocus, shell::wlr_layer::Layer},
+    utils::{Rectangle, Transform},
+    reexports::wayland_server::Resource,
+    reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags,
+    wayland::{
+        dmabuf::{get_dmabuf, DmabufFeedback, DmabufFeedbackBuilder},
+        seat::WaylandFocus,
+        shell::wlr_layer::Layer,
+    },
 };
 use tracing::{debug, warn};
 
@@ -164,7 +171,7 @@ impl State {
                 size: (image.width, image.height),
                 transformed: output.current_transform() != Transform::Normal,
                 confined_or_zoomed: self.pointer_constrained() || self.pointer_locked()
-                    || crate::zoom::is_zoomed(self.zoom_factor),
+                    || self.zoom_scene_on(&output).is_some(),
                 forced_software: std::env::var_os("MARSHMALLOW_SOFTWARE_CURSOR").is_some_and(|value| value != "0"),
             })
         });
@@ -198,8 +205,10 @@ fn is_opaque_format(fourcc: u32) -> bool {
 
 /// Collect the planner's inputs from the scene that would be composited.
 pub(crate) fn scanout_facts(scene: &Scene<'_>) -> (SceneFacts, Option<WindowFacts>) {
+    // Top layers (panels) are drawn below fullscreen windows; only the
+    // Overlay layer can show above a fullscreen window.
     let overlay_layers = layer_map_for_output(scene.output).layers()
-        .filter(|layer| matches!(layer.layer(), Layer::Top | Layer::Overlay)).count();
+        .filter(|layer| layer.layer() == Layer::Overlay).count();
     let fades = &scene.window_fades;
     let facts = SceneFacts {
         locked: scene.lock.is_some(),
@@ -216,37 +225,60 @@ pub(crate) fn scanout_facts(scene: &Scene<'_>) -> (SceneFacts, Option<WindowFact
         software_cursor_on_primary: scene.named_cursor.is_some() || scene.cursor.is_some() || scene.dnd_icon.is_some(),
         zoomed: scene.zoom.is_some_and(|(factor, _)| crate::zoom::is_zoomed(factor)),
     };
-    let window = scene.fullscreen.first().and_then(|window| {
-        let surface = window.wl_surface()?;
-        let (buffer, size, transform, buffer_scale) = with_renderer_surface_state(&surface, |state| {
-            (state.buffer().cloned(), state.buffer_size(), state.buffer_transform(), state.buffer_scale())
-        })?;
-        let dmabuf = buffer.as_ref().and_then(|buffer| get_dmabuf(buffer).ok()).map(|dmabuf| DmabufFacts {
-            fourcc: dmabuf.format().code as u32,
-            modifier: u64::from(dmabuf.format().modifier),
-        });
-        let output_scale = scene.output.current_scale();
-        let covers = scene.space.element_geometry(window).zip(scene.space.output_geometry(scene.output))
-            .is_some_and(|(window, output)| window.contains_rect(output));
-        let size = size?;
-        Some(WindowFacts {
-            fullscreen: true,
-            opacity: 1.0,
-            opaque: dmabuf.is_some_and(|dmabuf| is_opaque_format(dmabuf.fourcc)),
-            covers_output: covers,
-            buffer_size: (size.w.saturating_mul(buffer_scale), size.h.saturating_mul(buffer_scale)),
-            transform_matches: transform == Transform::Normal
-                && scene.output.current_transform() == Transform::Normal
-                && f64::from(buffer_scale) == output_scale.fractional_scale(),
-            dmabuf,
-        })
-    });
+    let window = scene.fullscreen.first().and_then(|window| window_facts(scene, window));
     (facts, window)
 }
 
-/// Planner verdict for the frame about to be composited. The KMS client
-/// buffer commit is not wired yet, so this is telemetry and a regression
-/// guard: composition remains the only presentation path.
+fn window_facts(scene: &Scene<'_>, window: &Window) -> Option<WindowFacts> {
+    let surface = window.wl_surface()?;
+    let (buffer, size, transform, buffer_scale, view) = with_renderer_surface_state(&surface, |state| {
+        (state.buffer().cloned(), state.buffer_size(), state.buffer_transform(), state.buffer_scale(), state.view())
+    })?;
+    let dmabuf = buffer.as_ref().and_then(|buffer| get_dmabuf(buffer).ok()).map(|dmabuf| DmabufFacts {
+        fourcc: dmabuf.format().code as u32,
+        modifier: u64::from(dmabuf.format().modifier),
+    });
+    let size = size?;
+    let output_scale = scene.output.current_scale();
+    // The root buffer must start exactly at the output's corner; with the
+    // size check below it then covers every pixel and nothing more.
+    let covers = scene.space.output_geometry(scene.output)
+        .zip(crate::render::scene_window_root_origin(scene, window))
+        .is_some_and(|(output, origin)| origin == output.loc);
+    // Any other surface with content (subsurface, popup, dialog) would be
+    // drawn over or beside the root buffer, which KMS cannot show.
+    let mut drawn_surfaces = 0usize;
+    window.with_surfaces(|_, data| {
+        // The traversal already holds this surface's state; read it from
+        // `data` rather than locking it a second time.
+        let has_buffer = data.data_map.get::<RendererSurfaceStateUserData>()
+            .and_then(|state| state.lock().ok().map(|state| state.buffer().is_some()))
+            .unwrap_or(false);
+        if has_buffer { drawn_surfaces += 1; }
+    });
+    // `buffer_size` is already the logical size after scale and transform.
+    let logical_buffer = size;
+    // A viewport that crops or scales the buffer changes the picture.
+    let plain_view = view.is_some_and(|view| view.offset.x == 0 && view.offset.y == 0
+        && view.dst == logical_buffer
+        && view.src == Rectangle::from_size(logical_buffer.to_f64()));
+    Some(WindowFacts {
+        fullscreen: true,
+        opacity: crate::shell::window_rule_opacity(window),
+        opaque: dmabuf.is_some_and(|dmabuf| is_opaque_format(dmabuf.fourcc)),
+        covers_output: covers,
+        extra_surfaces: scene.fullscreen.len() > 1 || drawn_surfaces != 1,
+        decorated: crate::ssd::window_has_ssd(window, true) || !plain_view,
+        buffer_size: (size.w.saturating_mul(buffer_scale), size.h.saturating_mul(buffer_scale)),
+        transform_matches: transform == Transform::Normal
+            && scene.output.current_transform() == Transform::Normal
+            && f64::from(buffer_scale) == output_scale.fractional_scale(),
+        dmabuf,
+    })
+}
+
+/// Planner verdict for the frame about to be presented: `Some` means the
+/// fullscreen window's own buffer may be shown by KMS without composition.
 pub(crate) fn direct_scanout_verdict(
     scene: &Scene<'_>,
     plane_formats: &[(u32, u64)],
@@ -256,6 +288,66 @@ pub(crate) fn direct_scanout_verdict(
     evaluate_direct_scanout(&facts, window.as_ref(), (mode.size.w, mode.size.h), plane_formats)
 }
 
+/// Dmabuf feedback for the primary output of a native KMS session. Every
+/// surface gets `render` (the render node's formats). The fullscreen window
+/// gets `scanout`, which first offers the formats the primary plane can show
+/// so the client allocates a buffer the planner can hand to KMS.
+pub(crate) struct ScanoutFeedback {
+    pub(crate) render: DmabufFeedback,
+    pub(crate) scanout: DmabufFeedback,
+}
+
+/// Primary-plane formats the renderer can also import. A client buffer in
+/// the scanout tranche has to work on both paths, because any frame with an
+/// overlay is composited from it.
+pub(crate) fn scanout_tranche(plane_formats: &[(u32, u64)], renderer_accepts: impl Fn(&Format) -> bool) -> Vec<Format> {
+    let mut tranche: Vec<Format> = Vec::new();
+    for &(code, modifier) in plane_formats {
+        let Ok(code) = Fourcc::try_from(code) else { continue };
+        let format = Format { code, modifier: Modifier::from(modifier) };
+        if renderer_accepts(&format) && !tranche.contains(&format) {
+            tranche.push(format);
+        }
+    }
+    tranche
+}
+
+/// Build both feedbacks. `None` when the plane shares no format with the
+/// renderer, so clients keep the default feedback alone.
+pub(crate) fn scanout_feedback(render_node: &DrmNode, kms_node: &DrmNode, renderer_formats: &FormatSet, plane_formats: &[(u32, u64)]) -> Option<ScanoutFeedback> {
+    let tranche = scanout_tranche(plane_formats, |format| renderer_formats.indexset().contains(format));
+    if tranche.is_empty() {
+        return None;
+    }
+    let render = DmabufFeedbackBuilder::new(render_node.dev_id(), renderer_formats.clone()).build().ok()?;
+    let scanout = DmabufFeedbackBuilder::new(render_node.dev_id(), renderer_formats.clone())
+        .add_preference_tranche(kms_node.dev_id(), Some(TrancheFlags::Scanout), tranche)
+        .build()
+        .ok()?;
+    Some(ScanoutFeedback { render, scanout })
+}
+
+/// Identity of a client buffer. The object id includes the protocol
+/// object's serial, so a destroyed buffer whose number is reused differs.
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub(crate) fn buffer_key(buffer: &RendererBuffer) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    buffer.id().hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The fullscreen window and its current client buffer for a frame the
+/// planner accepted. The returned `Buffer` keeps the client from reusing the
+/// buffer until it is dropped, which must not happen while KMS shows it.
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub(crate) fn direct_scanout_buffer(scene: &Scene<'_>) -> Option<(Window, RendererBuffer, Dmabuf)> {
+    let window = scene.fullscreen.first()?;
+    let surface = window.wl_surface()?;
+    let buffer = with_renderer_surface_state(&surface, |state| state.buffer().cloned()).flatten()?;
+    let dmabuf = get_dmabuf(&buffer).ok()?.clone();
+    Some(((*window).clone(), buffer, dmabuf))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +355,19 @@ mod tests {
 
     fn config(name: &str, mode: Option<AdaptiveSyncMode>) -> OutputConfig {
         OutputConfig { name: name.into(), scale: None, transform: None, position: None, mode: None, adaptive_sync: mode }
+    }
+
+    #[test]
+    fn scanout_tranche_keeps_plane_formats_the_renderer_imports_once() {
+        let xrgb = Fourcc::Xrgb8888 as u32;
+        let argb = Fourcc::Argb8888 as u32;
+        let linear = u64::from(Modifier::Linear);
+        let plane = [(xrgb, linear), (argb, linear), (xrgb, linear), (0xdead_beef, linear), (xrgb, 7)];
+        // The renderer imports linear buffers only, and not ARGB.
+        let tranche = scanout_tranche(&plane, |format| format.modifier == Modifier::Linear && format.code != Fourcc::Argb8888);
+        assert_eq!(tranche, vec![Format { code: Fourcc::Xrgb8888, modifier: Modifier::Linear }]);
+        assert!(scanout_tranche(&plane, |_| false).is_empty());
+        assert!(scanout_tranche(&[], |_| true).is_empty());
     }
 
     #[test]

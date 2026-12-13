@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Prototype login/session launcher for marshmallow-compositor.
 # Display managers run it via companion-shell/standalone/marshmallow.desktop
-# (Exec=marshmallow-session --native, so install it on PATH under that name).
+# (Exec=marshmallow-session --native, so install it on PATH under that name)
+# and marshmallow-safe-mode.desktop (Exec=marshmallow-session --native --safe-mode).
 set -eu
 base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 
@@ -30,6 +31,10 @@ Usage: marshmallow-session.sh [--nested | --native] [options]
              print the recorded native start failures and the next start mode as JSON
   --reset-recovery
              forget recorded start failures so the next login uses your settings again
+  --report   print a shareable, read-only diagnostic report (user paths, names, window
+             titles, network names, addresses and secrets masked; nothing is uploaded)
+  --output PATH
+             with --report, save it to a new file with mode 0600 instead (never overwrites)
   --check    report required and optional runtime tools, then exit without starting
              --native also requires DRM card/render nodes, seat access and start recovery
   --dry-run  print the environment and command, execute nothing
@@ -49,6 +54,8 @@ takeover=0
 check=0
 safe=0
 recovery=
+report=0
+output=
 xwayland=1
 transform=
 log_path=
@@ -61,7 +68,8 @@ while [ "$#" -gt 0 ]; do
         --safe-mode) safe=1 ;;
         --recovery-status) recovery=status ;;
         --reset-recovery) recovery=reset ;;
-        --transform|--log)
+        --report) report=1 ;;
+        --transform|--log|--output)
             option=$1
             [ "$#" -ge 2 ] || { printf '%s requires a value.\n' "$option" >&2; exit 2; }
             case "$2" in
@@ -70,6 +78,7 @@ while [ "$#" -gt 0 ]; do
             case "$option" in
                 --transform) transform=$2 ;;
                 --log) log_path=$2 ;;
+                --output) output=$2 ;;
             esac
             shift
             ;;
@@ -86,6 +95,10 @@ if [ "$takeover" = 1 ] && [ "$mode" != native ]; then
 fi
 if [ "$safe" = 1 ] && [ "$mode" != native ]; then
     echo '--safe-mode requires --native.' >&2
+    exit 2
+fi
+if [ -n "$output" ] && [ "$report" = 0 ]; then
+    echo '--output requires --report.' >&2
     exit 2
 fi
 
@@ -151,6 +164,15 @@ if [ -n "$recovery" ]; then
     [ -n "$start_guard" ] || { echo 'Start recovery helper not found (set MARSHMALLOW_SHELL_DIR).' >&2; exit 1; }
     command -v python3 >/dev/null 2>&1 || { echo 'python3 is required for start recovery.' >&2; exit 1; }
     exec python3 -B "$start_guard" "$recovery"
+fi
+if [ "$report" = 1 ]; then
+    report_tool=$shell_dir/standalone/diagnostic_report.py
+    if [ -z "$SHELL_START" ] || [ ! -f "$report_tool" ] || [ ! -r "$report_tool" ]; then
+        echo 'Diagnostic report helper not found (set MARSHMALLOW_SHELL_DIR).' >&2
+        exit 1
+    fi
+    command -v python3 >/dev/null 2>&1 || { echo 'python3 is required for the diagnostic report.' >&2; exit 1; }
+    exec python3 -B "$report_tool" ${output:+--output "$output"}
 fi
 
 resolve_compositor() {

@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
       - name: Install PDF preview test renderer
         run: |
-          sudo apt-get update -qq
+          bash .github/scripts/apt-update.sh -qq
           sudo apt-get install -y --no-install-recommends poppler-utils
       - name: Protocols, recovery records, desktop integration and original icons
         run: |
@@ -81,6 +81,7 @@ jobs:
           python3 -B tests/test_compositor_binary_identity.py
           python3 -B tests/test_sleep_guard.py
           python3 -B tests/test_session_diagnostics.py
+          python3 -B tests/test_diagnostic_report.py
           python3 -B tests/test_session_supervisor.py
           python3 -B tests/test_session_supervisor_admission.py
           python3 -B tests/test_session_control_concurrency.py
@@ -99,6 +100,7 @@ jobs:
           python3 -B tests/test_settings_snapshots.py
           python3 -B tests/test_snapshot_capacity.py
           python3 -B tests/test_snapshot_ui_model.py
+          python3 -B tests/test_file_backup.py
           python3 -B tests/test_shared_launcher.py
           sh -n companion-shell/standalone/gesture.sh
           sh -n companion-shell/standalone/start.sh
@@ -114,7 +116,7 @@ jobs:
           persist-credentials: false
       - name: Install Qt runtime
         run: |
-          sudo apt-get update -qq
+          bash .github/scripts/apt-update.sh -qq
           sudo apt-get install -y --no-install-recommends libgl1 libegl1
           python3 -m venv "$RUNNER_TEMP/marshmallow-recovery-qt"
           "$RUNNER_TEMP/marshmallow-recovery-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1

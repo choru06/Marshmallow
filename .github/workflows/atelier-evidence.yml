@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
       - name: Install fixture runtime
         run: |
-          sudo apt-get update
+          bash candidate/.github/scripts/apt-update.sh
           sudo apt-get install -y --no-install-recommends libgl1 libegl1
           python3 -m venv "$RUNNER_TEMP/atelier-qt"
           "$RUNNER_TEMP/atelier-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1

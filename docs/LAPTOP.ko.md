@@ -84,8 +84,11 @@ python3 -B laptop.py nested
 - `smoke`는 일회용 홈과 별도 D-Bus에서 가상 모니터 두 대와 실제 셸·데몬·계산기를 실행합니다.
   이 명령에는 PySide6와 dbus-daemon이 필요합니다.
 - `install`은 아래 사용자 전용 폴더에 두 실행 파일, 셸, 앱, 복구 도구를 한 번에 설치합니다.
-  내장 앱은 사용자 앱 메뉴에 등록하며 같은 이름의 기존 항목과 기본 앱 지정은 유지합니다.
+  작업 관리자를 포함한 내장 앱은 사용자 앱 메뉴에 등록하며 같은 이름의 기존 항목과 기본 앱 지정은 유지합니다.
+  설치·업데이트 결과에 등록한 앱, 보존한 항목과 앱별 누락 의존성을 표시합니다. 패키지는 설치하지 않습니다.
   `check`가 알린 앱별 의존성을 설치해야 해당 앱을 실행할 수 있습니다.
+  메뉴 등록을 원하지 않으면 `install --no-apps`를 사용하세요. 이 선택은 설치 기록에 남아 이후 업데이트에도
+  적용되며 `update --no-apps`는 설치기가 등록하고 수정되지 않은 항목만 제거합니다. 다시 켜려면 `update --apps`를 사용합니다.
   `~/.config/marshmallow/compositor.toml`과 포털 설정은 없을 때만 만듭니다.
   기존 설정이 있다면 아래 단축키와 다를 수 있습니다.
 - `nested`는 기존 데스크톱 안에 창으로 열며 컴포지터의 자동 시작 목록은 실행하지 않습니다.
@@ -147,6 +150,7 @@ python3 -B laptop.py native
 화면이 뜨지 않으면 다른 TTY로 전환해 사용자 세션 로그를 확인하세요.
 안전 모드는 설정·자동 시작·XWayland를 건너뛰고 화면 한 대와 소프트웨어 커서를 사용합니다.
 GPU 드라이버나 좌석 오류는 안전 모드로도 남을 수 있습니다.
+업데이트한 뒤부터 시작하지 못한다면 아래 [업데이트 전 설치본으로 되돌리기](#업데이트-전-설치본으로-되돌리기)를 따르세요.
 
 ```sh
 cd "$HOME/.local/share/marshmallow-laptop/marshmallow-standalone/0.1.0"
@@ -154,6 +158,21 @@ sh companion-shell/standalone/marshmallow-session.sh --recovery-status
 tail -80 "${XDG_STATE_HOME:-$HOME/.local/state}/marshmallow/compositor.log"
 python3 -B laptop.py safe
 ```
+
+문제를 알릴 때는 공유용 진단 보고서를 만드세요. 그래픽 세션 없이 TTY에서도 실행할 수 있습니다.
+
+```sh
+python3 -B laptop.py report --output marshmallow-report.md
+# 또는: sh companion-shell/standalone/marshmallow-session.sh --report --output marshmallow-report.md
+```
+
+보고서는 맨 위에 **사용 불가 이유와 복구 방법**을 요약하고, 버전·운영체제·커널·GPU 드라이버,
+세션 종류(값 대신 설정 여부), `--native --check` 결과, 시작 복구 기록, 세션 진단, 설치 복구 상태,
+컴포지터 로그 끝부분을 한국어 제목과 JSON 블록으로 담습니다. 홈 폴더와 다른 사용자 경로, 사용자·호스트
+이름, 창·앱 제목, Wi-Fi·네트워크 이름, MAC·IP 주소, 이메일, 토큰·비밀번호·쿠키 같은 비밀값은
+가리고 몇 건을 가렸는지 맨 위에 적습니다. 메모·파일 내용, 창 목록, 클립보드는 수집하지 않습니다.
+읽기 전용이며 아무것도 업로드하지 않습니다. `--output` 파일은 본인만 읽을 수 있게(0600) 새로 만들고
+기존 파일은 덮어쓰지 않습니다. 로그 문장에 그대로 섞인 이름은 놓칠 수 있으니 공유 전에 직접 읽어 보세요.
 
 ## 4. 선택적인 로그인 메뉴
 
@@ -173,10 +192,60 @@ sudo install -Dm644 companion-shell/standalone/marshmallow-laptop.desktop /usr/s
 `python3 -B laptop.py update` 또는 `python3 -B laptop.py update --build`를 사용합니다.
 중단된 설치는 `python3 -B laptop.py recover`로 복구할 수 있습니다.
 
+`update`는 점검을 마친 뒤 설치본을 바꾸기 직전에 지금 설치본을 복원 지점
+(`~/.local/share/marshmallow-laptop/marshmallow-standalone/.0.1.0.rollback-checkpoint`)에 보관합니다.
+복원 지점은 하나뿐이며 매번 업데이트 직전 설치본으로 바뀝니다. 새 복사본을 검증한 뒤에만
+기존 복원 지점과 한 번에 맞바꾸므로 도중에 멈춰도 검증된 복원 지점 하나는 남습니다.
+설치본 크기만큼 디스크 공간이 더 필요합니다.
+
+- 설치본이 설치 기록과 다르거나 기존 복원 지점을 검증할 수 없으면 아무것도 바꾸지 않고 멈춥니다.
+  `status`로 바뀐 파일을 확인하세요. 복원 지점 없이 진행하려면 `update --no-checkpoint`를 사용합니다.
+- 복원 지점이 지금 설치본과 같으면 그대로 둡니다. 처음 설치할 때는 만들지 않습니다.
+- `~/.config/marshmallow-touch.json`이 있으면 기존 [설정 스냅샷](STANDALONE.ko.md#수동-설정-스냅샷-및-선택적-복원-os-08-3단계) 도구로 셸 설정도
+  함께 보관합니다. Quickshell이 실행 중이거나 스냅샷이 32개로 찼으면 안내만 남기고 업데이트는 계속합니다.
+  `compositor.toml`은 업데이트가 바꾸지 않으며 안전 모드는 이 파일을 쓰지 않습니다.
+
+### 업데이트 전 설치본으로 되돌리기
+
+업데이트 뒤 세션이 시작되지 않으면 그래픽 세션을 열지 말고 다른 TTY(예: Ctrl+Alt+F3)에 로그인합니다.
+먼저 미리보기로 바뀔 파일과 확인 토큰을 보고, 그 토큰으로 적용합니다. 미리보기는 아무것도 쓰지 않습니다.
+
+```sh
+cd "$HOME/.local/share/marshmallow-laptop/marshmallow-standalone/0.1.0"
+python3 -B laptop.py rollback --details
+python3 -B laptop.py rollback --rollback-token 미리보기의_토큰 --apply
+```
+
+- 설치된 번들은 자기 자신을 교체할 수 없습니다. 설치 폴더에서 실행하면 복원 지점에 보관된
+  이전 버전의 복구 도구로 실행합니다. 이전 도구가 새 설치 기록을 읽지 못하면 아무것도 바꾸지 않으니
+  받은 배포 폴더에서 같은 명령을 실행하세요.
+- 마시멜로 셸과 내장 앱이 실행 중이면 멈춥니다. 설치본만 되돌리고 복원 지점은 남깁니다.
+  앱 메뉴 등록, `compositor.toml`, 셸 설정은 바꾸지 않습니다.
+- 셸 설정은 `settings_snapshots.py list`로 업데이트 전 스냅샷을 찾은 뒤 `preview`와
+  `restore ... --apply`로 모양·접근성·그래픽 묶음을 되돌립니다.
+- 안전 모드 대기 기록은 `sh companion-shell/standalone/marshmallow-session.sh --reset-recovery`로 지웁니다.
+- 되돌린 버전은 설치 경로에서 지워집니다. 다시 업데이트하려면 받은 배포 폴더를 보관하세요.
+
 로그인 메뉴를 등록했다면 위의 두 시스템 파일이 직접 설치한 것과 같은지 확인하고 먼저 제거하세요.
 아래 사용자 설치 제거 명령은 시스템 파일, 사용자가 편집한 파일과 개인 설정을 보존합니다.
 
 ```sh
 python3 -B laptop.py status
 python3 -B laptop.py remove
+```
+
+## 6. 개인 파일 예약 백업 (선택)
+
+외장 디스크 등에 문서·사진 폴더를 매일 또는 매주 스냅샷으로 보관하려면 배포 폴더에서
+일반 사용자로 아래처럼 설정합니다. 디스크가 분리되어 있으면 백업하지 않고 "대상 연결 누락"으로
+기록하며, 복원은 항상 다른 폴더로만 하고 원본과의 차이를 JSON으로 보여 줍니다.
+`install-timer`는 유닛 파일만 쓰므로 출력에 나온 systemctl 명령은 직접 실행하세요.
+자세한 동작과 제한은 [독립 세션 문서](STANDALONE.ko.md#개인-파일-예약-백업과-다른-위치-복원-60번)를 참고하세요.
+
+```sh
+python3 -B companion-shell/standalone/file_backup.py configure --source "$HOME/Documents" \
+    --target "/run/media/$USER/BACKUP" --schedule weekly --keep 8
+python3 -B companion-shell/standalone/file_backup.py run
+python3 -B companion-shell/standalone/file_backup.py status
+python3 -B companion-shell/standalone/file_backup.py install-timer
 ```

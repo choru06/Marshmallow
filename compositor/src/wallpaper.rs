@@ -363,7 +363,7 @@ mod tests {
         let mut scene = Scene {
             ssd_titlebars: None, ssd_hover: None,
             output: &output, space: &space, usable: Rectangle::from_size((32, 16).into()),
-            viewport_offset: 0, strip_settle_offsets: vec![], window_fades: Default::default(),
+            viewport_offset: 0, secondary_strips: Vec::new(), strip_settle_offsets: vec![], window_fades: Default::default(),
             close_frames: vec![], windows: vec![], fullscreen: vec![], lock: None,
             cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 32, cursor_theme: None,
             dnd_icon: None, previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom: None, assist_cards: vec![], thumbnail_paint: &thumbnails,

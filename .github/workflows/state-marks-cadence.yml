@@ -43,7 +43,7 @@ jobs:
         run: python3 -B runner/tests/test_compare_frame_cadence.py
       - name: Install exact historical Qt runtime
         run: |
-          sudo apt-get update
+          bash runner/.github/scripts/apt-update.sh
           sudo apt-get install -y --no-install-recommends libgl1 libegl1
           python3 -m venv "$RUNNER_TEMP/state-marks-cadence-qt"
           "$RUNNER_TEMP/state-marks-cadence-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1

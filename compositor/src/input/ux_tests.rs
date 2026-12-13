@@ -111,20 +111,53 @@ fn zoom_actions_clamp_report_osd_and_reset() {
 #[test]
 fn zoom_scene_follows_the_pointer_and_lock_bypasses_it() {
     let mut server = TestServer::new();
-    assert!(server.state.zoom_scene().is_none(), "100% draws the plain scene");
+    assert!(server.state.zoom_scene_on(&server.state.output).is_none(), "100% draws the plain scene");
     server.state.run_action(Action::ZoomIn);
     server.state.run_action(Action::ZoomIn);
     move_to(&mut server, 321.0, 123.0, 1);
-    let (factor, pointer) = server.state.zoom_scene().expect("zoomed");
+    let (factor, pointer) = server.state.zoom_scene_on(&server.state.output).expect("zoomed");
     assert_eq!((factor, pointer.x, pointer.y), (1.5, 321.0, 123.0));
     assert!(server.state.needs_redraw);
 
     server.state.lock = crate::state::LockState::Locked;
-    assert!(server.state.zoom_scene().is_none(), "the lock screen is drawn at 100%");
+    assert!(server.state.zoom_scene_on(&server.state.output).is_none(), "the lock screen is drawn at 100%");
     server.state.run_action(Action::ZoomIn);
     assert_eq!(server.state.zoom_factor, 1.5, "zoom keys are inert while locked");
     server.state.lock = crate::state::LockState::Unlocked;
-    assert!(server.state.zoom_scene().is_some(), "zoom resumes after unlock");
+    assert!(server.state.zoom_scene_on(&server.state.output).is_some(), "zoom resumes after unlock");
+}
+
+#[test]
+fn zoom_follows_the_pointer_to_another_output() {
+    let mut server = TestServer::new();
+    let extra = crate::backend::headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)])
+        .expect("second output");
+    server.state.add_extra_outputs(extra);
+    let primary = server.state.output.clone();
+    let second = server.state.extra_outputs[0].output.clone();
+    server.state.run_action(Action::ZoomIn);
+    server.state.run_action(Action::ZoomIn);
+    move_to(&mut server, 321.0, 123.0, 1);
+    assert_eq!(server.state.zoom_scene_on(&primary).map(|(factor, _)| factor), Some(1.5));
+    assert!(server.state.zoom_scene_on(&second).is_none(), "only the pointer's output is magnified");
+
+    server.state.needs_redraw = false;
+    move_to(&mut server, 1000.0, 200.0, 2);
+    let (factor, pointer) = server.state.zoom_scene_on(&second).expect("the zoom moves with the pointer");
+    assert_eq!((factor, pointer.x, pointer.y), (1.5, 1000.0, 200.0));
+    assert!(server.state.zoom_scene_on(&primary).is_none(), "the output left behind is back at 100%");
+    assert!(server.state.needs_redraw, "both outputs repaint when the pointer crosses");
+
+    server.state.run_action(Action::ZoomIn);
+    assert_eq!(server.state.zoom_scene_on(&second).map(|(factor, _)| factor), Some(1.75),
+        "zoom keys change the output under the pointer");
+    server.state.lock = crate::state::LockState::Locked;
+    assert!(server.state.zoom_scene_on(&second).is_none(), "every lock screen is drawn at 100%");
+    server.state.lock = crate::state::LockState::Unlocked;
+    move_to(&mut server, 10.0, 10.0, 3);
+    assert_eq!(server.state.zoom_scene_on(&primary).map(|(factor, _)| factor), Some(1.75),
+        "one zoom level travels back with the pointer");
+    assert!(server.state.zoom_scene_on(&second).is_none());
 }
 
 #[test]

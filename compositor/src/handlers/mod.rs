@@ -26,14 +26,17 @@ use smithay::{
     delegate_keyboard_shortcuts_inhibit, delegate_output,
     delegate_presentation, delegate_primary_selection, delegate_relative_pointer, delegate_pointer_gestures, delegate_seat, delegate_security_context,
     delegate_single_pixel_buffer, delegate_text_input_manager, delegate_viewporter,
-    delegate_virtual_keyboard_manager, delegate_xdg_foreign, delegate_xdg_system_bell,
+    delegate_virtual_keyboard_manager, delegate_xdg_dialog, delegate_xdg_foreign, delegate_xdg_system_bell,
     delegate_xdg_toplevel_icon, delegate_xdg_toplevel_tag,
     backend::renderer::utils::RendererSurfaceStateUserData,
     desktop::{find_popup_root_surface, layer_map_for_output, utils::with_surfaces_surface_tree, PopupKind, PopupManager},
     input::{pointer::CursorImageStatus, Seat, SeatHandler, SeatState},
-    reexports::wayland_server::{
-        protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
-        Resource,
+    reexports::{
+        wayland_protocols::xdg::shell::server::xdg_toplevel::XdgToplevel,
+        wayland_server::{
+            protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
+            Resource,
+        },
     },
     utils::{Logical, Rectangle},
     wayland::{
@@ -62,6 +65,7 @@ use smithay::{
             },
             SelectionHandler,
         },
+        shell::xdg::{dialog::XdgDialogHandler, ToplevelSurface},
         xdg_foreign::{XdgForeignHandler, XdgForeignState},
         xdg_system_bell::XdgSystemBellHandler,
         xdg_toplevel_icon::XdgToplevelIconHandler,
@@ -155,6 +159,8 @@ impl OutputHandler for State {}
 delegate_output!(State);
 
 delegate_presentation!(State);
+smithay::delegate_fifo!(State);
+smithay::delegate_commit_timing!(State);
 delegate_viewporter!(State);
 delegate_single_pixel_buffer!(State);
 delegate_cursor_shape!(State);
@@ -363,11 +369,27 @@ impl XdgSystemBellHandler for State {
 }
 delegate_xdg_system_bell!(State);
 
-impl XdgToplevelIconHandler for State {}
+impl XdgToplevelIconHandler for State {
+    /// The icon (or its removal) becomes current with the next surface
+    /// commit; the paints pick it up from there.
+    fn set_icon(&mut self, _toplevel: XdgToplevel, wl_surface: WlSurface) {
+        crate::toplevel_icon::icon_set(&wl_surface);
+    }
+}
 delegate_xdg_toplevel_icon!(State);
 
 impl XdgToplevelTagHandler for State {}
 delegate_xdg_toplevel_tag!(State);
+
+/// xdg-dialog-v1: Smithay stores the modal hint on the toplevel's role data,
+/// where `shell::transient` reads it. Focus is re-evaluated on each change.
+impl XdgDialogHandler for State {
+    fn modal_changed(&mut self, toplevel: ToplevelSurface, is_modal: bool) {
+        debug!(is_modal, "xdg dialog modal hint");
+        self.toplevel_modal_changed(&toplevel);
+    }
+}
+delegate_xdg_dialog!(State);
 
 impl SecurityContextHandler for State {
     fn context_created(&mut self, source: SecurityContextListenerSource, context: SecurityContext) {

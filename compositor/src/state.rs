@@ -47,7 +47,7 @@ use smithay::{
         session_lock::{LockSurface, SessionLockManagerState, SessionLocker},
         shell::{
             wlr_layer::WlrLayerShellState,
-            xdg::{decoration::XdgDecorationState, XdgShellState},
+            xdg::{decoration::XdgDecorationState, dialog::XdgDialogState, XdgShellState},
         },
         shm::ShmState,
         single_pixel_buffer::SinglePixelBufferState,
@@ -118,6 +118,7 @@ struct IpcStateKey {
     locked: bool,
     window_count: usize,
     output_count: usize,
+    input: crate::input_state::InputFacts,
 }
 
 pub struct State {
@@ -132,6 +133,8 @@ pub struct State {
     pub zone_profile_path: Option<std::path::PathBuf>,
     pub zone_profile_monitor: Option<crate::zone_profile::Monitor>,
     pub config_reload: crate::reload::ReloadTask,
+    /// Runtime reduced-motion override; hides the motion fields of `config` while on.
+    pub(crate) reduced_motion: crate::wm::reduced_motion::ReducedMotion,
 
     // Window model
     pub output: Output,
@@ -155,6 +158,9 @@ pub struct State {
     pub(crate) deferred_evacuation: Option<(smithay::output::WeakOutput, Rectangle<i32, Logical>)>,
     pub space: Space<Window>,
     pub stack: Stack<Window>,
+    /// Output name of each screen with its own workspaces, by screen number.
+    /// A screen keeps its number while its output is unplugged.
+    pub(crate) screen_names: Vec<String>,
     /// Coalesce membership/geometry changes until event-loop refresh.
     pub auto_layout_dirty: bool,
     pub viewport_slide_requested: bool,
@@ -169,6 +175,12 @@ pub struct State {
     pub desktop_swipe: Option<crate::wm::gesture::DesktopSwipe>,
     pub viewport_slide: Option<crate::wm::animation::ViewportSlide>,
     pub(crate) viewport_slide_clock: crate::wm::animation::AnimationClock,
+    /// Output whose scrolling layout the slide, swipe or reorder drag above
+    /// moves; `None` is the primary output.
+    pub(crate) viewport_motion_output: Option<smithay::output::Output>,
+    /// A scrolling layout tile on its way to another output's layout,
+    /// honoured by the layout pass that `move_focused_to_output` runs.
+    pub(crate) viewport_tile_move: Option<(Window, smithay::output::Output)>,
     pub workspace_subscribers: Vec<crate::handlers::workspace::Subscription>,
     pub(crate) background_effect_global: Option<smithay::reexports::wayland_server::backend::GlobalId>,
     pub(crate) background_effect_managers: Vec<crate::handlers::background_effect::Manager>,
@@ -246,6 +258,8 @@ pub struct State {
     pub(crate) focus_ring_paint: crate::focus_ring::FocusRingPaint,
     pub(crate) super_tap_armed: Option<smithay::input::keyboard::Keycode>,
     pub dnd_icon: Option<WlSurface>,
+    /// Wake-up for a held fifo or commit-timing barrier, with its monotonic time.
+    pub(crate) barrier_wake: Option<(smithay::reexports::calloop::RegistrationToken, std::time::Duration)>,
     /// Key codes whose press was consumed by a compositor binding; their
     /// release must not reach clients either.
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
@@ -253,6 +267,8 @@ pub struct State {
     pub a11y: Arc<crate::a11y_keyboard::Shared>,
     /// `org.freedesktop.a11y.Manager` service; only on native sessions.
     pub a11y_bus: Option<crate::a11y_dbus::A11yBus>,
+    /// Sticky and bounce keys (`input/sticky_keys.rs`).
+    pub(crate) a11y_keys: crate::a11y_keys::KeyFilter,
     pub screen_reader: crate::screen_reader::ScreenReader,
     // Focus loss can discard a release at the host. Keep tombstones for
     // consumed contacts until their next release or a fresh press.
@@ -265,6 +281,8 @@ pub struct State {
     pub(crate) physical_touches: crate::physical_touches::PhysicalTouches,
     /// Connected input devices and the output each direct device maps to.
     pub(crate) direct_input: crate::input_mapping::DirectInputDevices,
+    /// Tablet mode, touch screens and the last pointing device kind, for IPC.
+    pub(crate) input_state: crate::input_state::InputState,
     pub(crate) pointer_constraint_state: crate::pointer_constraints::ConstraintState,
     pub activation_ledger: crate::activation::ActivationLedger<
         ClientId, WlSurface, smithay::wayland::xdg_activation::XdgActivationToken,
@@ -282,8 +300,14 @@ pub struct State {
     /// Live Alt+Tab window switcher HUD, `Some` while the chord is held.
     pub switcher: Option<crate::switcher::WindowSwitcher>,
     pub switcher_paint: crate::switcher::SwitcherPaint,
+    /// Output under the pointer when the switcher opened. The HUD stays
+    /// there while it is open; see [`State::switcher_host`].
+    pub(crate) switcher_output: Option<Output>,
     /// Transient frosted OSD capsule (workspace, layout, reload, pin, floating).
     pub osd: Option<crate::osd::Osd>,
+    /// Output under the pointer when the visible OSD appeared. It stays
+    /// there until it fades out; see [`State::osd_host`].
+    pub(crate) osd_output: Option<Output>,
     pub osd_paint: crate::osd::OsdPaint,
     pub hot_corner: crate::hot_corner::HotCorner,
     /// Physical pointer buttons currently held, for the hot corner.
@@ -291,6 +315,10 @@ pub struct State {
     /// Accessibility magnification, `1.0..=4.0`; runtime-only, bypassed while locked.
     pub zoom_factor: f64,
     pub overview: Option<crate::overview::Overview<Window>>,
+    /// The output the Overview opened on (the one under the pointer). Only
+    /// it draws the Overview and its exit transition; it stays set after a
+    /// close so the exit transition keeps its output.
+    pub(crate) overview_output: Option<Output>,
     /// Invalidates physical navigation ownership on another input or modal lifecycle.
     pub(crate) overview_input_epoch: u64,
     pub overview_exit: Option<crate::render::OverviewExit>,
@@ -323,6 +351,10 @@ pub struct State {
     pub dmabuf_state: DmabufState,
     /// Only the GLES backend can import dmabufs; headless has no global.
     pub dmabuf_global: Option<DmabufGlobal>,
+    /// Feedback with a scanout tranche for the primary output's fullscreen
+    /// window; only a native KMS output whose plane shares formats with the
+    /// renderer has one.
+    pub(crate) scanout_feedback: Option<crate::backend::ScanoutFeedback>,
     /// Explicit sync; only when a GLES renderer's render node supports
     /// timeline syncobjs (`handlers/drm_syncobj.rs`).
     pub drm_syncobj_state: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
@@ -451,6 +483,7 @@ impl State {
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         XdgDecorationState::new::<Self>(&dh);
+        XdgDialogState::new::<Self>(&dh);
         let layer_shell_state = WlrLayerShellState::new_with_filter::<Self, _>(&dh, is_trusted);
         let shm_state = ShmState::new::<Self>(&dh, Vec::new());
         OutputManagerState::new_with_xdg_output::<Self>(&dh);
@@ -484,6 +517,9 @@ impl State {
         SecurityContextState::new::<Self, _>(&dh, is_trusted);
         AlphaModifierState::new::<Self>(&dh);
         ContentTypeState::new::<Self>(&dh);
+        // Managed: Smithay holds back the commits; frame_barriers releases them.
+        smithay::wayland::fifo::FifoManagerState::new::<Self>(&dh);
+        smithay::wayland::commit_timing::CommitTimingManagerState::new::<Self>(&dh);
         XdgSystemBellState::new::<Self>(&dh);
         XdgToplevelIconManager::new::<Self>(&dh);
         XdgToplevelTagManager::new::<Self>(&dh);
@@ -534,12 +570,18 @@ impl State {
 
         let config_reload = crate::reload::ReloadTask::with_wakeup(loop_signal.clone());
         let stack = Stack::with_auto_layout(config.auto_layout_workspaces, config.viewport_workspaces, config.strip_workspaces, config.viewport_columns);
+        // The primary output starts as screen 0, the stack's layout screen.
+        let screen_names = vec![output.name()];
         info!(socket = ?socket_name, "listening");
 
         let a11y = crate::a11y_keyboard::Shared::new(config.accessibility.keyboard_monitor.clone());
+        // One app icon cache for the Overview and the Alt+Tab switcher.
+        let app_icons = std::rc::Rc::new(crate::app_icons::AppIcons::default());
+        let a11y_keys = crate::a11y_keys::KeyFilter::new(config.accessibility.keys);
         let mut state = Self {
             a11y,
             a11y_bus: None,
+            a11y_keys,
             screen_reader: crate::screen_reader::ScreenReader::default(),
             display_handle: dh,
             loop_handle,
@@ -552,6 +594,7 @@ impl State {
             zone_profile_path: None,
             zone_profile_monitor: None,
             config_reload,
+            reduced_motion: Default::default(),
             output,
             extra_outputs: Vec::new(),
             output_globals: Default::default(),
@@ -564,6 +607,7 @@ impl State {
             deferred_evacuation: None,
             space,
             stack,
+            screen_names,
             auto_layout_dirty: false,
             viewport_slide_requested: false,
             strip_reorder_drag: None,
@@ -577,6 +621,8 @@ impl State {
             desktop_swipe: None,
             viewport_slide: None,
             viewport_slide_clock: crate::wm::animation::AnimationClock::new(std::time::Instant::now()),
+            viewport_motion_output: None,
+            viewport_tile_move: None,
             workspace_subscribers: Vec::new(),
             background_effect_global,
             background_effect_managers: Vec::new(),
@@ -627,6 +673,7 @@ impl State {
             wallpaper_paint: Default::default(),
             super_tap_armed: None,
             dnd_icon: None,
+            barrier_wake: None,
             suppressed_keys: Vec::new(),
             discarded_overview_buttons: Vec::new(),
             discarded_overview_touches: Vec::new(),
@@ -636,6 +683,7 @@ impl State {
             tablet_input: Default::default(),
             physical_touches: Default::default(),
             direct_input: Default::default(),
+            input_state: Default::default(),
             pointer_constraint_state: Default::default(),
             activation_ledger: crate::activation::ActivationLedger::default(),
             needs_redraw: true,
@@ -647,17 +695,20 @@ impl State {
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
             switcher: None,
-            switcher_paint: crate::switcher::SwitcherPaint::default(),
+            switcher_paint: crate::switcher::SwitcherPaint::with_icons(app_icons.clone()),
+            switcher_output: None,
             osd: None,
+            osd_output: None,
             osd_paint: crate::osd::OsdPaint::default(),
             hot_corner: crate::hot_corner::HotCorner::default(),
             buttons_down: Vec::new(),
             zoom_factor: 1.0,
             overview: None,
+            overview_output: None,
             overview_input_epoch: 0,
             overview_exit: None,
             overview_editing: false,
-            overview_paint: crate::render::OverviewPaint::default(),
+            overview_paint: crate::render::OverviewPaint::with_icons(app_icons),
             overview_scroll: crate::overview::OverviewScroll::default(),
             overview_buttons: Vec::new(),
             overview_pointer_press: None,
@@ -681,6 +732,7 @@ impl State {
             shm_state,
             dmabuf_state: DmabufState::new(),
             dmabuf_global: None,
+            scanout_feedback: None,
             drm_syncobj_state: None,
             seat_state,
             data_device_state,
@@ -819,6 +871,7 @@ impl State {
         self.foreign_toplevel_state.cleanup_closed_handles();
         crate::handlers::image_copy_capture::prune_closed(self);
         self.refresh_idle_inhibition();
+        self.reconcile_window_screens();
         self.refresh_auto_layout();
         self.advance_strip_reorder();
         self.advance_strip_settle();
@@ -1045,6 +1098,7 @@ impl State {
             locked: self.lock.is_locked(),
             window_count: self.stack.all().count(),
             output_count: self.outputs().count(),
+            input: self.input_facts(),
         };
         let Some(previous) = &self.ipc_last else {
             self.ipc_last = Some(current);
@@ -1069,6 +1123,9 @@ impl State {
         }
         if previous.output_count != current.output_count {
             self.emit_ipc_event(IpcEvent::OutputsChanged { count: current.output_count });
+        }
+        if previous.input != current.input {
+            self.emit_ipc_event(IpcEvent::Input(current.input));
         }
         self.ipc_last = Some(current);
     }
@@ -1135,6 +1192,7 @@ impl State {
                     window_count: self.stack.all().count(),
                     output_count: self.outputs().count(),
                     keyboard_layout: self.active_keyboard_layout_name(),
+                    input: self.input_facts(),
                 };
                 snap.to_json()
             }
@@ -1236,6 +1294,7 @@ impl State {
                     .collect();
                 workspaces_to_json(&workspaces)
             }
+            IpcRequest::Binds => crate::binds::BindsSnapshot::of(&self.config).to_json(),
             IpcRequest::Stats => {
                 let outputs: Vec<(String, i32)> = self
                     .outputs()

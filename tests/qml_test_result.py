@@ -6,6 +6,34 @@ import signal
 
 CASE_PATTERN = re.compile(r"[A-Za-z_]\w*::test_[A-Za-z_]\w*", re.ASCII)
 
+# The only Qt message tolerated after "QWARN  : <function>()". It is an
+# ordering race inside Qt (qtbase QUnifiedTimer, qtdeclarative
+# QQmlAnimationTimer; Qt 6.10.3 and 6.12.1), not a QML defect:
+#   1. A top-level animation job starts and is cancelled before the queued
+#      QQmlAnimationTimer::startAnimations runs, so startAnimationPending
+#      stays true while animationsToStart is empty again.
+#   2. The last running animation finishes. The queued
+#      QQmlAnimationTimer::stopTimer sees no pending start, unregisters from
+#      QUnifiedTimer and queues QUnifiedTimer::stopTimer.
+#   3. Before that call, a pause-only job (a QML Timer or PauseAnimation)
+#      starts and the pending startAnimations runs: restartAnimationTimer
+#      calls QUnifiedTimer::pauseAnimationTimer, whose localRestart stops the
+#      driver and arms the pause timer.
+#   4. The queued QUnifiedTimer::stopTimer finds animationTimers empty (the
+#      timer is still only in animationTimersToStart) and calls
+#      stopAnimationDriver() on the stopped driver, which prints this. The
+#      queued startTimers then re-arms the pause timer; the Timer still fires.
+# tests/qml/tst_qt_animation_timer_race.qml reproduces it deterministically.
+# Exact text only: every other QWARN, file: and qrc: line still fails.
+TOLERATED_QT_WARNING = "QUnifiedTimer::stopAnimationDriver: driver is not running"
+_TOLERATED_LINE = re.compile(r"QWARN  : [A-Za-z_]\w*(?:::[A-Za-z_]\w*)+\([^()\n]*\) "
+                             + re.escape(TOLERATED_QT_WARNING), re.ASCII)
+
+
+def tolerated_warning(line):
+    """Whether a line is the known Qt-internal animation-timer warning."""
+    return _TOLERATED_LINE.fullmatch(line) is not None
+
 
 def valid_case(case):
     return CASE_PATTERN.fullmatch(case) is not None
@@ -24,7 +52,7 @@ def inspect_result(returncode, output, cases=()):
             failures.append(f"Qt Quick Test terminated by {name} (exit {returncode}).")
         else:
             failures.append(f"Qt Quick Test returned exit {returncode}.")
-    if any(line.startswith(("QWARN", "file:", "qrc:")) for line in lines):
+    if any(line.startswith(("QWARN", "file:", "qrc:")) and not tolerated_warning(line) for line in lines):
         failures.append("QML warnings are regressions even when QtTest reports a pass.")
     if any(re.match(r"^FAIL!\s*:", line) for line in lines):
         failures.append("Qt Quick Test reported a failed test.")

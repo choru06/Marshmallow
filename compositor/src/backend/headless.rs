@@ -31,6 +31,8 @@ use smithay::{
 use super::{buffer_age::BufferAges, kms_recovery::RecoveryBudget, Backend, PendingPresentation};
 use crate::{drm_probe::{plan::OfferedMode, FlipCompletion, VkmsOutput}, render, state::State};
 #[cfg(feature = "native-session")]
+use crate::drm_probe::client_scanout::ClientScanout;
+#[cfg(feature = "native-session")]
 use crate::drm_probe::plan::{fallback_mode, ConnectorStatus, FallbackReason, ModeSpec, ModeWish};
 
 /// A display mode chosen after the display stopped offering the previous one.
@@ -486,6 +488,27 @@ impl HeadlessBackend {
         self.vkms.as_ref().map_or(&[], VkmsOutput::plane_formats)
     }
 
+    /// Offer the fullscreen client's own buffer to the primary plane of a
+    /// native GBM output. `Ok(None)` means nothing was queued and the frame
+    /// has to be composited as usual.
+    #[cfg(feature = "native-session")]
+    pub(crate) fn scanout_client(&mut self, dmabuf: &Dmabuf, key: u64, hold: Box<dyn std::any::Any>)
+        -> Result<Option<ClientScanout>, String>
+    {
+        if !matches!(self.target, RenderTarget::GlesDirect { .. }) { return Ok(None); }
+        let Some(vkms) = self.vkms.as_mut().filter(|vkms| vkms.is_native() && vkms.uses_gbm()) else { return Ok(None); };
+        match vkms.present_client(dmabuf, key, hold).map_err(|err| err.to_string())? {
+            ClientScanout::Declined => Ok(None),
+            ClientScanout::Queued => {
+                // Our own scanout buffers fall behind the screen while the
+                // client's buffer is shown; draw the next composited frame in full.
+                self.buffer_ages.invalidate();
+                Ok(Some(ClientScanout::Queued))
+            }
+            ClientScanout::Unchanged => Ok(Some(ClientScanout::Unchanged)),
+        }
+    }
+
     pub fn vrr_capable(&self) -> bool {
         self.vkms.as_ref().is_some_and(VkmsOutput::vrr_capable)
     }
@@ -540,6 +563,18 @@ impl HeadlessBackend {
         if vkms.is_poisoned() {
             vkms.reactivate().map_err(|err| err.to_string())?;
         }
+        self.pending_presentation = None;
+        self.reset_damage(output);
+        Ok(())
+    }
+
+    /// The system woke from sleep: commit the mode again with the last
+    /// presented buffer, whatever state the kernel restored, and drop the
+    /// frame that was waiting for a flip before the suspend.
+    #[cfg(feature = "native-session")]
+    pub(super) fn refresh_after_sleep(&mut self, output: &Output) -> Result<(), String> {
+        let vkms = self.vkms.as_mut().filter(|kms| kms.is_native()).ok_or("missing native KMS output")?;
+        vkms.reactivate().map_err(|err| err.to_string())?;
         self.pending_presentation = None;
         self.reset_damage(output);
         Ok(())
@@ -1043,6 +1078,9 @@ fn register_with_handle(state: &mut State, handle: &LoopHandle<'static, State>) 
     // Explicit sync needs the GLES renderer's DRM node; decided after the
     // backend borrow ends.
     let mut syncobj_node = None;
+    // The primary plane of a native output, for the scanout tranche.
+    let kms_plane = backend.vkms.as_ref().and_then(|vkms| Some((vkms.kms_node()?, vkms.plane_formats().to_vec())));
+    let mut scanout_feedback = None;
     match &mut backend.target {
         RenderTarget::Pixman { renderer, .. } => state.shm_state.update_formats(renderer.shm_formats()),
         RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } => {
@@ -1051,6 +1089,9 @@ fn register_with_handle(state: &mut State, handle: &LoopHandle<'static, State>) 
             if !formats.indexset().is_empty() {
                 let node = EGLDevice::device_for_display(renderer.egl_context().display())
                     .and_then(|device| device.try_get_render_node()).ok().flatten();
+                if let (Some(render_node), Some((kms_node, plane_formats))) = (node.as_ref(), kms_plane.as_ref()) {
+                    scanout_feedback = super::output_features::scanout_feedback(render_node, kms_node, &formats, plane_formats);
+                }
                 let global = match node.as_ref().and_then(|node| DmabufFeedbackBuilder::new(node.dev_id(), formats.clone()).build().ok()) {
                     Some(feedback) => state.dmabuf_state.create_global_with_default_feedback::<State>(&state.display_handle, &feedback),
                     None => state.dmabuf_state.create_global::<State>(&state.display_handle, formats),
@@ -1081,6 +1122,7 @@ fn register_with_handle(state: &mut State, handle: &LoopHandle<'static, State>) 
     if let Some(node) = syncobj_node {
         state.advertise_drm_syncobj(node);
     }
+    state.scanout_feedback = scanout_feedback;
 
     Ok(())
 }

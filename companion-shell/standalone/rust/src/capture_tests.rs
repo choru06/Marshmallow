@@ -615,10 +615,9 @@ fn live_opener_is_detached_and_immediate_failure_is_reported() {
     let dir = TestDir::new();
     let marker = dir.0.join("opener");
     let opener = dir.0.join("xdg-open");
-    fs::write(&opener, format!(
+    crate::test_support::write_script(&opener, &format!(
         "#!/bin/sh\nprintf '%s %s %s %s %s\\n' $$ \"$(cut -d' ' -f6 /proc/$$/stat)\" \"$(readlink /proc/$$/fd/0)\" \"$(readlink /proc/$$/fd/1)\" \"$(readlink /proc/$$/fd/2)\" > '{}'\necho viewer output\nexec sleep 30\n",
-        marker.display())).unwrap();
-    fs::set_permissions(&opener, fs::Permissions::from_mode(0o700)).unwrap();
+        marker.display()));
     let started = Instant::now();
     hand_off(&[opener.display().to_string(), "file:///x".into()]).unwrap();
     assert!(started.elapsed() < Duration::from_secs(2));
@@ -641,7 +640,7 @@ fn live_opener_is_detached_and_immediate_failure_is_reported() {
         libc::waitpid(pid, std::ptr::null_mut(), 0);
     }
 
-    fs::write(&opener, "#!/bin/sh\nexit 4\n").unwrap();
+    crate::test_support::write_script(&opener, "#!/bin/sh\nexit 4\n");
     assert!(hand_off(&[opener.display().to_string(), "file:///x".into()]).is_err());
 }
 

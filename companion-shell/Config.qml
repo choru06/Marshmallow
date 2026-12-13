@@ -58,6 +58,13 @@ Scope {
     signal refreshIconThemes()
     property bool dockAutoHide: true
     property bool touchGesturesEnabled: true
+    // 화면 자판 for apps (standalone/TouchKeyboardHost.qml), a device choice:
+    // "auto" (on while there is a touch screen), "on" or "off".
+    property string touchKeyboardMode: "auto"
+    // Open it when a text field is tapped and close it again afterwards.
+    property bool touchKeyboardAutoShow: true
+    // The switch from before there was a mode, kept in step: true only for "on".
+    property bool touchKeyboardEnabled: false
     property string reachHand: "off"
     property var pinnedApps: defaultPinned
     property var recentApps: []
@@ -65,6 +72,9 @@ Scope {
     // The shell draws notifications itself instead of handing them to Plasma.
     property bool shellNotifications: false
     property bool doNotDisturb: false
+    // Display names whose ordinary popups the user turned off (NotifyCenter).
+    // Changed only by an explicit choice; never part of an appearance profile.
+    property var notificationMutedApps: []
     // Shared by the widget board, control center, and dynamic island.
     property bool desktopWidget: true
     property var controlCenterShortcuts: SettingsSchema.defaultShortcuts.slice()
@@ -113,6 +123,7 @@ Scope {
     property int breakMinutes: 5
     property bool timerCompletionSound: false
     property bool autoPowerMode: false
+    property bool rotationLock: false
     property int autoLockMinutes: 0
     property bool islandEnabled: true
     property bool islandShowMedia: true

@@ -54,6 +54,26 @@ impl<T: Clone + PartialEq> Stack<T> {
             .map(move |index| &self.entries[index].item)
     }
 
+    /// The window that owns input for `item`: while `item` has a mapped modal
+    /// child (xdg-dialog-v1), its topmost one, followed down nested modal
+    /// dialogs. Otherwise `item` itself. Minimized and other-workspace
+    /// dialogs still block their parent; the caller decides how to show them.
+    pub fn modal_target(&self, item: &T, is_modal: impl Fn(&T) -> bool) -> T {
+        let mut current = item.clone();
+        for _ in 0..self.entries.len() {
+            let child = self
+                .entries
+                .iter()
+                .rev()
+                .find(|entry| entry.parent.as_ref() == Some(&current) && is_modal(&entry.item));
+            match child {
+                Some(entry) => current = entry.item.clone(),
+                None => break,
+            }
+        }
+        current
+    }
+
     /// Membership is local to a workspace; a parent on another workspace must
     /// not preserve focus when a different foreground window becomes active.
     pub fn same_transient_family(&self, first: &T, second: &T) -> bool {
@@ -68,7 +88,7 @@ impl<T: Clone + PartialEq> Stack<T> {
     pub fn visible_transient_tree<'a>(&'a self, root: &T) -> Vec<&'a T> {
         let mut tree = Vec::new();
         for entry in &self.entries {
-            if entry.workspace == self.active_workspace
+            if self.on_active(entry)
                 && !entry.minimized
                 && (&entry.item == root
                     || entry
@@ -190,7 +210,7 @@ impl<T: Clone + PartialEq> Stack<T> {
             .iter()
             .enumerate()
             .filter_map(|(index, entry)| {
-                (entry.workspace == self.active_workspace
+                (self.on_active(entry)
                     && !entry.minimized
                     && matches(&entry.item))
                 .then_some(index)

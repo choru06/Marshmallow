@@ -2,6 +2,7 @@
 .import "JsonValueEqual.js" as JsonValueEqual
 .import "motion.js" as Motion
 .import "FavoriteFolderLogic.js" as Folders
+.import "NotificationPolicy.js" as NotificationPolicy
 
 // Shared by Config.qml and the headless migration/backup tests. Keep this module pure.
 var schemaVersion = 5;
@@ -131,6 +132,9 @@ function normalizePatch(values) {
         result.surfaceRoundness = resolveRoundness(values);
         result.surfaceRadius = result.surfaceRoundness;
     }
+    // The old keyboard switch, flipped by hand, is a choice of its own.
+    if (typeof values.touchKeyboardEnabled === "boolean" && own(values, "touchKeyboardEnabled") && !own(values, "touchKeyboardMode"))
+        result.touchKeyboardMode = values.touchKeyboardEnabled ? "on" : "off";
     return result;
 }
 function unique(values, allowed, limit = allowed.length) {
@@ -170,6 +174,8 @@ var wallpaperModes = ["theme", "weather", "media"];
 var nightLightSchedules = ["off", "custom", "sun"];
 // The standalone lock provider. Never exported in a profile.
 var lockProviders = ["swaylock", "native"];
+// On-screen keyboard for apps: with a touch screen, always, or never.
+var touchKeyboardModes = ["auto", "on", "off"];
 function wallpaperPath(value) {
     if (typeof value !== "string") return "";
     var path = value.trim();
@@ -270,6 +276,20 @@ function favoriteIds(values) {
     }
     return result;
 }
+// Per-app popup choices of the shell's own notification service, kept across
+// restarts. Each key is a sender-supplied display name (NotificationPolicy.muteKey),
+// not an authenticated app ID. Private, never part of an appearance profile.
+function notificationMutedApps(values) {
+    if (!Array.isArray(values)) return [];
+    var seen = new Set(), result = [];
+    for (var index = 0; index < values.length && result.length < NotificationPolicy.mutedAppLimit; index++) {
+        var key = NotificationPolicy.muteKey(values[index]);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        result.push(key);
+    }
+    return result;
+}
 function isNightHour(hour, start, end) {
     if (start === end) return false;
     return start > end ? hour >= start || hour < end : hour >= start && hour < end;
@@ -328,6 +348,10 @@ function normalize(data, design) {
     var legacyLayout = isLegacyWidgetOrder(data.widgetOrder) && enabled.every(function (id) { return weatherWidgetIds.indexOf(id) >= 0; });
     order = completeWidgetOrder(order, legacyLayout ? weatherWidgetIds : widgetIds);
     var mode = resolveColorMode(data);
+    // Before there was a mode the keyboard was a switch, off by default. Only
+    // a stored "on" is certainly a choice; a stored "off" may be that default,
+    // so it becomes the new one.
+    var keyboardMode = choice(data.touchKeyboardMode, touchKeyboardModes, data.touchKeyboardEnabled === true ? "on" : "auto");
     var roundness = resolveRoundness(data);
     var locationValid = typeof data.weatherLocationName === "string" && data.weatherLocationName.trim().length > 0
         && data.weatherLocationName.length <= 160 && !/[\u0000-\u001f]/.test(data.weatherLocationName)
@@ -373,9 +397,15 @@ function normalize(data, design) {
         appIconOverlay: flag(data.appIconOverlay, false),
         dockAutoHide: flag(data.dockAutoHide, true),
         touchGesturesEnabled: flag(data.touchGesturesEnabled, true),
+        // On-screen keyboard for apps. A device choice, never part of a profile.
+        touchKeyboardMode: keyboardMode,
+        touchKeyboardAutoShow: flag(data.touchKeyboardAutoShow, true),
+        // The switch from before there was a mode, for an older shell.
+        touchKeyboardEnabled: keyboardMode === "on",
         reachHand: choice(data.reachHand, ["off", "left", "right"], "off"),
         shellNotifications: flag(data.shellNotifications, false),
         doNotDisturb: flag(data.doNotDisturb, false),
+        notificationMutedApps: notificationMutedApps(data.notificationMutedApps),
         desktopWidget: flag(data.desktopWidget, true),
         controlCenterShortcuts: Array.isArray(data.controlCenterShortcuts) ? unique(data.controlCenterShortcuts, shortcutIds) : defaultShortcuts.slice(),
         controlCenterHidden: Array.isArray(data.controlCenterHidden) ? unique(data.controlCenterHidden, shortcutIds).filter(function (id) {
@@ -430,6 +460,8 @@ function normalize(data, design) {
         // Local auditory preference, never imported or exported by look profiles.
         timerCompletionSound: flag(data.timerCompletionSound, false),
         autoPowerMode: flag(data.autoPowerMode, false),
+        // Rotation lock for this device's screen; never part of a profile.
+        rotationLock: flag(data.rotationLock, false),
         // A security policy is private, not part of exported appearance presets.
         autoLockMinutes: choice(data.autoLockMinutes, [0, 5, 10, 15, 30], 0),
         islandEnabled: flag(data.islandEnabled, true),

@@ -153,3 +153,179 @@ fn unsuitable_or_contradictory_devices_are_never_guessed() {
         assert_eq!(code(open_external(device, &token)), "storage-device");
     }
 }
+
+// ---- encrypted volumes and safe removal ------------------------------------------
+
+const VAULT: &str = "/org/freedesktop/UDisks2/drives/v";
+fn at(path: &str) -> OwnedObjectPath { OwnedObjectPath::try_from(path).unwrap() }
+fn object(path: &str) -> OwnedValue { own(ObjectPath::try_from(path).unwrap()) }
+fn mounts(points: &[&str]) -> OwnedValue { own(points.iter().map(|point| [point.as_bytes(), b"\0"].concat()).collect::<Vec<Vec<u8>>>()) }
+fn add(objects: &mut Objects, path: &str, interface: &str, rows: Vec<(&str, OwnedValue)>) {
+    objects.entry(at(path)).or_default().insert(interface.to_owned(), fields(rows));
+}
+/// A USB drive with one encrypted partition, locked or unlocked with these mount points.
+fn vault(kind: &str, cleartext: Option<&[&str]>) -> Objects {
+    let (container, opened) = (format!("{BLOCKS}sdc1"), format!("{BLOCKS}dm_2d0"));
+    let mut objects = Objects::new();
+    add(&mut objects, VAULT, DRIVE, vec![("ConnectionBus", own("usb")), ("Removable", own(true)), ("MediaAvailable", own(true)),
+                                         ("Id", own("V")), ("CanPowerOff", own(true))]);
+    add(&mut objects, &container, BLOCK, vec![("HintSystem", own(false)), ("HintIgnore", own(false)), ("Drive", object(VAULT)),
+        ("IdLabel", own("")), ("IdType", own(kind)), ("Id", own("by-uuid-luks")), ("IdUUID", own("L")), ("DeviceNumber", own(2081u64)),
+        ("CryptoBackingDevice", object("/"))]);
+    add(&mut objects, &container, ENCRYPTED, vec![("CleartextDevice", object(if cleartext.is_some() { opened.as_str() } else { "/" }))]);
+    if let Some(points) = cleartext {
+        // A cleartext device has no drive of its own and may be hinted as a system device.
+        add(&mut objects, &opened, BLOCK, vec![("HintSystem", own(true)), ("HintIgnore", own(false)), ("Drive", object("/")),
+            ("IdLabel", own("비밀")), ("Id", own("by-uuid-fs")), ("IdUUID", own("F")), ("DeviceNumber", own(64768u64)),
+            ("CryptoBackingDevice", object(&container))]);
+        add(&mut objects, &opened, FILESYSTEM, vec![("MountPoints", mounts(points))]);
+    }
+    objects
+}
+fn vault_rows(kind: &str, cleartext: Option<&[&str]>) -> Vec<Value> {
+    list_drives(&vault(kind, cleartext), "me").unwrap().value()["rows"].as_array().unwrap().clone()
+}
+fn find(rows: &[Value], device: &str) -> Value { rows.iter().find(|row| row["device"] == device).unwrap().clone() }
+
+#[test]
+fn encrypted_volumes_offer_unlock_lock_and_removal_by_state() {
+    let locked = vault_rows("crypto_LUKS", None);
+    assert_eq!(locked.len(), 1);
+    let row = &locked[0];
+    assert_eq!((row["device"].as_str(), row["label"].as_str(), row["encrypted"].as_bool(), row["encryption"].as_str(),
+                row["locked"].as_bool(), row["mounted"].as_bool(), row["url"].as_str()),
+               (Some("sdc1"), Some("sdc1"), Some(true), Some("luks"), Some(true), Some(false), Some("")));
+    assert!(row["unlockToken"].is_string() && row["lockToken"].is_null() && row["mountToken"].is_null()
+        && row["cleartextDevice"].is_null() && row["cleartextMounted"].is_null() && row["backingDevice"].is_null());
+    assert!(row["canPowerOff"] == true && row["readyToRemove"] == true && row["powerOffToken"].is_string());
+    assert_ne!(row["unlockToken"], row["powerOffToken"]);
+
+    let opened = vault_rows("crypto_LUKS", Some(&[]));
+    let (container, cleartext) = (find(&opened, "sdc1"), find(&opened, "dm_2d0"));
+    assert_eq!((container["locked"].as_bool(), container["cleartextDevice"].as_str(), container["cleartextMounted"].as_bool()),
+               (Some(false), Some("dm_2d0"), Some(false)));
+    assert!(container["unlockToken"].is_null() && container["lockToken"].is_string());
+    assert_eq!((cleartext["backingDevice"].as_str(), cleartext["encryption"].as_str(), cleartext["label"].as_str(), cleartext["encrypted"].as_bool()),
+               (Some("sdc1"), Some("luks"), Some("비밀"), Some(true)));
+    assert!(cleartext["locked"].is_null() && cleartext["mountToken"].is_string() && cleartext["unlockToken"].is_null()
+        && cleartext["lockToken"].is_null());
+    // An unlocked volume is in use: the drive cannot be powered off yet.
+    for row in [&container, &cleartext] {
+        assert!(row["readyToRemove"] == false && row["powerOffToken"].is_null() && row["driveKey"] == locked[0]["driveKey"], "{row}");
+    }
+
+    let mounted = vault_rows("crypto_LUKS", Some(&["/run/media/me/비밀"]));
+    let container_mounted = find(&mounted, "sdc1");
+    assert!(container_mounted["cleartextMounted"] == true && container_mounted["lockToken"].is_string());
+    assert_ne!(container_mounted["lockToken"], container["lockToken"]);
+    assert!(find(&mounted, "dm_2d0")["unmountToken"].is_string());
+    // Another user's mount, or more than one: locking never unmounts those.
+    for points in [&["/mnt/x"][..], &["/run/media/me/a", "/run/media/me/b"]] {
+        assert!(find(&vault_rows("crypto_LUKS", Some(points)), "sdc1")["lockToken"].is_null(), "{points:?}");
+    }
+}
+
+#[test]
+fn only_known_encryption_is_unlocked_and_nothing_is_guessed() {
+    let bitlocker = &vault_rows("BitLocker", None)[0];
+    assert!(bitlocker["encryption"] == "bitlocker" && bitlocker["unlockToken"].is_string());
+    let other = &vault_rows("crypto_TCRYPT", None)[0];
+    assert!(other["encryption"] == "other" && other["unlockToken"].is_null() && other["locked"] == true);
+    // A system container hides its unlocked filesystem too, whatever the cleartext's own hints say.
+    let mut system = vault("crypto_LUKS", Some(&[]));
+    system.get_mut(&at(&format!("{BLOCKS}sdc1"))).unwrap().get_mut(BLOCK).unwrap().insert("HintSystem".into(), own(true));
+    assert_eq!(list_drives(&system, "me").unwrap().drives, []);
+    let mut mistyped = vault("crypto_LUKS", None);
+    mistyped.get_mut(&at(&format!("{BLOCKS}sdc1"))).unwrap().get_mut(ENCRYPTED).unwrap().insert("CleartextDevice".into(), own("/"));
+    assert_eq!(list_drives(&mistyped, "me"), None);
+    let mut untyped = vault("crypto_LUKS", None);
+    untyped.get_mut(&at(&format!("{BLOCKS}sdc1"))).unwrap().get_mut(BLOCK).unwrap().remove("IdType");
+    assert_eq!(list_drives(&untyped, "me"), None);
+}
+
+#[test]
+fn a_drive_is_ready_to_remove_only_when_nothing_of_it_is_in_use() {
+    let powered = |points: &[&str]| {
+        let mut objects = objects(points);
+        objects.values_mut().find_map(|interfaces| interfaces.get_mut(DRIVE)).unwrap().insert("CanPowerOff".into(), own(true));
+        objects
+    };
+    let first = |objects: &Objects| list_drives(objects, "me").unwrap().value()["rows"][0].clone();
+    let plain = first(&objects(&[]));
+    assert!(plain["encrypted"] == false && plain["canPowerOff"] == false && plain["readyToRemove"] == true && plain["powerOffToken"].is_null());
+    let ready = first(&powered(&[]));
+    assert!(ready["canPowerOff"] == true && ready["readyToRemove"] == true && ready["powerOffToken"].is_string());
+    let mounted = first(&powered(&["/run/media/me/x"]));
+    assert!(mounted["readyToRemove"] == false && mounted["powerOffToken"].is_null());
+    // A hidden partition of the same drive still counts: mounted, swapping or unreadable.
+    let hidden = format!("{BLOCKS}sdb2");
+    let partition = || vec![("HintSystem", own(false)), ("HintIgnore", own(true)), ("Drive", object("/org/freedesktop/UDisks2/drives/d"))];
+    for (interface, state, ready) in [(FILESYSTEM, vec![("MountPoints", mounts(&["/boot"]))], false),
+                                      (SWAPSPACE, vec![("Active", own(true))], false),
+                                      (FILESYSTEM, vec![("MountPoints", own("x"))], false),
+                                      (SWAPSPACE, vec![("Active", own(false))], true),
+                                      (FILESYSTEM, vec![("MountPoints", mounts(&[]))], true)] {
+        let mut objects = powered(&[]);
+        add(&mut objects, &hidden, BLOCK, partition());
+        add(&mut objects, &hidden, interface, state);
+        let row = first(&objects);
+        assert!(row["device"] == "sdb1" && row["readyToRemove"] == ready && row["powerOffToken"].is_string() == ready, "{interface} {ready}");
+    }
+}
+
+#[test]
+fn udisks_errors_are_explained_without_guessing() {
+    let udisks = |name: &str| format!("org.freedesktop.UDisks2.Error.{name}");
+    for (name, message, unlocking, kind) in [
+        (udisks("Failed"), "Error unlocking /dev/sdc1: Failed to activate device: Operation not permitted", true, "wrong-passphrase"),
+        (udisks("Failed"), "cryptsetup exited with non-zero exit status 2: No key available with this passphrase.", true, "wrong-passphrase"),
+        (udisks("Failed"), "Failed to activate device: Operation not permitted", false, "failed"),
+        (udisks("Failed"), "Device /dev/sdc1 is already unlocked as /dev/dm-0", true, "already-unlocked"),
+        (udisks("Failed"), "Device /dev/sdc1 is not unlocked", false, "already-locked"),
+        (udisks("Failed"), "Error locking /dev/dm-0: Device or resource busy", false, "busy"),
+        (udisks("Failed"), "Error unmounting /dev/dm-0: target is busy", false, "busy"),
+        (udisks("DeviceBusy"), "", false, "busy"),
+        (udisks("NotAuthorizedCanObtain"), "", true, "not-authorized"),
+        (udisks("NotAuthorized"), "", false, "not-authorized"),
+        ("org.freedesktop.DBus.Error.AccessDenied".into(), "", false, "not-authorized"),
+        (udisks("NotAuthorizedDismissed"), "", true, "auth-cancelled"),
+        (udisks("Cancelled"), "", false, "auth-cancelled"),
+        (udisks("Timedout"), "", false, "timeout"),
+        ("org.freedesktop.DBus.Error.NoReply".into(), "", true, "timeout"),
+        (udisks("NotMounted"), "", false, "not-mounted"),
+        (udisks("Failed"), "something else", true, "failed"),
+        ("org.example.Error.Failed".into(), "passphrase", true, "failed"),
+    ] {
+        assert_eq!(classify(&name, message, unlocking), kind, "{name} {message}");
+    }
+    for (kind, expected) in [("wrong-passphrase", "storage-wrong-passphrase"), ("already-unlocked", "storage-already-unlocked"),
+                             ("already-locked", "storage-already-locked"), ("not-authorized", "storage-not-authorized"),
+                             ("auth-cancelled", "storage-auth-cancelled"), ("busy", "storage-busy"), ("timeout", "storage-timeout"),
+                             ("not-mounted", "storage-lock-failed"), ("failed", "storage-lock-failed")] {
+        assert_eq!(refused(kind, LOCK_FAILED).code, expected, "{kind}");
+    }
+    assert_eq!(failure(None, true), Failure::TimedOut);
+}
+
+#[test]
+fn a_passphrase_is_one_bounded_line_and_never_printed() {
+    let read = |raw: &[u8]| read_passphrase(&mut io::Cursor::new(raw.to_vec())).map(|secret| secret.as_str().to_owned());
+    assert_eq!(read(b"correct horse \n").as_deref(), Some("correct horse "));
+    assert_eq!(read("비밀 번호\n".as_bytes()).as_deref(), Some("비밀 번호"));
+    let longest = "x".repeat(PASSPHRASE_MAX);
+    assert_eq!(read(format!("{longest}\n").as_bytes()).as_deref(), Some(longest.as_str()));
+    let too_long = format!("{longest}x\n");
+    for bad in [&b""[..], b"\n", b"no newline", b"a\0b\n", b"\xff\xfe\n", too_long.as_bytes()] {
+        assert_eq!(read(bad), None, "{bad:?}");
+    }
+    // Only the first line is taken; nothing after it is read.
+    let mut input = io::Cursor::new(b"one\ntwo\n".to_vec());
+    assert_eq!(read_passphrase(&mut input).unwrap().as_str(), "one");
+    assert_eq!(input.position(), 4);
+    assert_eq!(format!("{:?}", read_passphrase(&mut io::Cursor::new(b"secret\n".to_vec())).unwrap()), "Passphrase(<redacted>)");
+    for (device, token) in [("../x", "0".repeat(64)), ("sdb1", "x".into())] {
+        for reply in [unlock(device, &token), lock(device, &token), power_off(device, &token)] {
+            assert_eq!(code(reply), "storage-device");
+        }
+    }
+}

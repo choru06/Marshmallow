@@ -489,7 +489,7 @@ mod tests {
         let size = output.current_mode().unwrap().size;
         let upright = output.current_transform().transform_size(size);
         Scene {
-            usable: Rectangle::from_size((upright.w, upright.h).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((upright.w, upright.h).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output, space, windows: vec![], fullscreen: vec![],
             lock: None, cursor: None, named_cursor: None, cursor_paint: cursor, cursor_size: 32, cursor_theme: None,

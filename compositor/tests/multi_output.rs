@@ -73,6 +73,8 @@ mod membership_protocol {
     wayland_scanner::generate_client_code!("../protocols/marshmallow-window-workspace-v1.xml");
 }
 use membership_protocol::marshmallow_window_workspace_manager_v1 as membership;
+#[path = "multi_output/per_screen_windows.rs"]
+mod per_screen_windows;
 
 const OUTPUT_SIZE: (i32, i32) = (1280, 800);
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -840,6 +842,67 @@ fn settle_feedback(queue: &mut EventQueue<Client>, client: &mut Client) {
     });
 }
 
+/// Stands in for logind on a private bus, so the test can announce system
+/// sleep (`PrepareForSleep`) to the compositor it starts next.
+#[cfg(feature = "native-session")]
+struct FakeLogind {
+    daemon: Child,
+    runtime: tokio::runtime::Runtime,
+    connection: Option<zbus::Connection>,
+}
+
+#[cfg(feature = "native-session")]
+impl FakeLogind {
+    fn start() -> Self {
+        use std::io::{BufRead, BufReader};
+        let mut daemon = Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start dbus-daemon for the fake logind");
+        let mut line = String::new();
+        BufReader::new(daemon.stdout.take().expect("dbus-daemon stdout")).read_line(&mut line).expect("dbus-daemon address");
+        let address = line.trim().to_owned();
+        assert!(!address.is_empty(), "dbus-daemon printed no address");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+        let connection = runtime.block_on(async {
+            zbus::connection::Builder::address(address.as_str())?.name("org.freedesktop.login1")?.build().await
+        }).expect("own org.freedesktop.login1 on the private bus");
+        // A compositor started after this follows the private bus instead of
+        // the system bus (the test runs single-threaded).
+        std::env::set_var("MARSHMALLOW_LOGIND_BUS_ADDRESS", &address);
+        Self { daemon, runtime, connection: Some(connection) }
+    }
+
+    fn prepare_for_sleep(&self, start: bool) {
+        let connection = self.connection.as_ref().expect("fake logind connection");
+        self.runtime.block_on(connection.emit_signal(None::<&str>, "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager", "PrepareForSleep", &start)).expect("emit PrepareForSleep");
+    }
+}
+
+#[cfg(feature = "native-session")]
+impl Drop for FakeLogind {
+    fn drop(&mut self) {
+        std::env::remove_var("MARSHMALLOW_LOGIND_BUS_ADDRESS");
+        {
+            let _context = self.runtime.enter();
+            self.connection.take();
+        }
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+    }
+}
+
+/// The CRTC the native test drives still shows a framebuffer the
+/// compositor made, read from the DRM debugfs state the harness exports.
+#[cfg(feature = "native-session")]
+fn crtc_shows_compositor_framebuffer() -> bool {
+    let Ok(path) = std::env::var("MM_VM_STATE") else { return true };
+    let state = fs::read_to_string(path).unwrap_or_default();
+    state.contains("active=1") && state.lines().any(|line| line.contains("allocated by") && line.contains("marshmallow"))
+}
+
 /// Regression scenario for native start-up takeover, VT round trips, session
 /// lock across VT switches and primary connector unplug/replug. CI runs it in
 /// a QEMU guest on virtio-gpu (`tests/native-session-vm.sh`), where fbcon
@@ -848,12 +911,13 @@ fn settle_feedback(queue: &mut EventQueue<Client>, client: &mut Client) {
 #[cfg(feature = "native-session")]
 #[test]
 #[ignore = "requires a seat daemon on an active VT, a test DRM device and MARSHMALLOW_TEST_NATIVE_CONTROL"]
-fn native_session_survives_vt_switches_lock_and_hotplug() {
+fn native_session_survives_vt_switches_lock_hotplug_and_sleep() {
     let device = std::env::var("MARSHMALLOW_TEST_NATIVE_DEVICE").expect("set DRM primary node");
     let connector = std::env::var("MARSHMALLOW_TEST_NATIVE_CONNECTOR").expect("set native connector");
     let render = std::env::var("MARSHMALLOW_TEST_RENDER_NODE").expect("set render node");
     let log = std::env::temp_dir().join(format!("mm-native-session-{}.log", std::process::id()));
     let _dump = LogOnPanic(log.clone());
+    let logind = FakeLogind::start();
     let compositor = Compositor::start_logged(&["--native-output", &device, &connector, "--headless-gles",
         "--render-node", &render, "--native-resume", "--exit-after", "300"], &log);
     let (_connection, mut queue, mut client) = compositor.connect();
@@ -945,8 +1009,26 @@ fn native_session_survives_vt_switches_lock_and_hotplug() {
     let presented = client.presentation_sequences.len();
     present_color(&mut queue, &mut client, &window.surface, (320, 240), 0xff_ff_ff_ff);
     wait_until(&mut queue, &mut client, "final presentation", |c| c.presentation_sequences.len() > presented);
+
+    // 6. Two simulated system sleeps, as logind announces them. The session
+    //    stays active across a suspend, so the wake is the only hint that the
+    //    display may have lost its state: the lit output gets a full modeset
+    //    with its last frame and keeps presenting new ones.
+    for round in 1..=2 {
+        settle_feedback(&mut queue, &mut client);
+        logind.prepare_for_sleep(true);
+        wait_for_log(&mut queue, &mut client, &log, "system is going to sleep", round);
+        thread::sleep(Duration::from_millis(500));
+        logind.prepare_for_sleep(false);
+        wait_for_log(&mut queue, &mut client, &log, "outputs refreshed after system sleep outputs=1", round);
+        let presented = client.presentation_sequences.len();
+        present_color(&mut queue, &mut client, &window.surface, (320, 240), 0xff_80_40_20);
+        wait_until(&mut queue, &mut client, "presentation after system sleep", |c| c.presentation_sequences.len() > presented);
+        assert!(crtc_shows_compositor_framebuffer(), "the CRTC does not show the compositor's frame after the wake");
+    }
     assert!(client.presentation_sequences.windows(2).all(|pair| pair[0] < pair[1]), "presentation sequence went backwards");
     drop(compositor);
+    drop(logind);
     let _ = fs::remove_file(&log);
 }
 
@@ -994,6 +1076,23 @@ fn virtual_output_has_own_mode_layer_presentation_and_pixels() {
     assert_ne!(png.pixel(10,590), [0,255,0,255]);
     drop(compositor);
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn each_virtual_output_has_its_own_workspace_group() {
+    let compositor = Compositor::start(&["--headless-output", "800x600@144000"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    wait_until(&mut queue, &mut client, "a workspace group per display", |c| {
+        c.workspace_ids.len() == 18
+            && c.workspace_committed == ["marshmallow:HEADLESS-1:1", "marshmallow:HEADLESS-2:1"]
+    });
+    // Activating a workspace of the second display leaves the first as it is.
+    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:HEADLESS-2:3").unwrap().0;
+    client.workspace_handles.get(&key).unwrap().activate();
+    Client::global(&client.workspace_manager, "ext_workspace_manager_v1").commit();
+    wait_until(&mut queue, &mut client, "only the second display switches", |c| {
+        c.workspace_committed == ["marshmallow:HEADLESS-1:1", "marshmallow:HEADLESS-2:3"]
+    });
 }
 
 #[test]
@@ -1093,3 +1192,6 @@ fn assert_multi_output_commits(args: &[&str], names: [&str; 2]) {
     wait_until(&mut queue, &mut client, "all live outputs locked", |c| c.locked);
     compositor.wait();
 }
+
+#[path = "multi_output/sleep_extras.rs"]
+mod sleep_extras;

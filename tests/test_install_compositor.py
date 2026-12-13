@@ -290,6 +290,10 @@ class InstallTest(InstallBase):
                 manifest = self.prefix / "share" / ic.SHARE_NAME / ic.MANIFEST_NAME
                 current = json.loads(manifest.read_bytes())
                 legacy = {key: current[key] for key in ("version", "timestamp", "prefix", "files")}
+                # Legacy installers predate the safe mode login entry.
+                safe = self.prefix / "share" / ic.SHARE_NAME / ic.SAFE_DESKTOP_NAME
+                legacy["files"].remove(str(safe))
+                safe.unlink()
                 msg = self.prefix / "bin" / "marshmallow-msg"
                 if count == 5:
                     legacy["files"].remove(str(msg))
@@ -309,6 +313,33 @@ class InstallTest(InstallBase):
                 self.assertEqual(run(["uninstall", "--prefix", str(self.prefix)])[0], 0)
                 self.assertFalse(daemon.exists())
 
+    def test_install_before_safe_mode_entry_upgrades_and_uninstalls(self):
+        self.assertEqual(self.install()[0], 0)
+        share = self.prefix / "share" / ic.SHARE_NAME
+        manifest_path = share / ic.MANIFEST_NAME
+        safe = share / ic.SAFE_DESKTOP_NAME
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest["files"].remove(str(safe))
+        del manifest["ownership"][str(safe.relative_to(self.prefix))]
+        manifest_path.write_text(json.dumps(manifest))
+        safe.unlink()
+        # A format-2 manifest without the safe mode entry is still owned.
+        self.assertEqual(self.install()[0], 0)
+        self.assertTrue(safe.is_file())
+        self.assertIn(str(safe), json.loads(manifest_path.read_bytes())["files"])
+        self.assertEqual(run(["uninstall", "--prefix", str(self.prefix)])[0], 0)
+        self.assertFalse(safe.exists())
+        # Uninstalling such an older install directly also works.
+        self.assertEqual(self.install()[0], 0)
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest["files"].remove(str(safe))
+        del manifest["ownership"][str(safe.relative_to(self.prefix))]
+        manifest_path.write_text(json.dumps(manifest))
+        safe.unlink()
+        self.assertEqual(run(["uninstall", "--prefix", str(self.prefix)])[0], 0)
+        self.assertFalse(manifest_path.exists())
+        self.assertFalse((self.prefix / "bin" / self.comp.name).exists())
+
     def test_install_creates_files(self):
         code, out, err = self.install()
         self.assertEqual(code, 0, err)
@@ -324,7 +355,14 @@ class InstallTest(InstallBase):
         manifest = json.loads((share / "install-manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["version"], ic.VERSION)
         self.assertTrue(manifest["timestamp"])
-        self.assertEqual(len(manifest["files"]), 6)
+        self.assertEqual(len(manifest["files"]), 7)
+        safe = (share / "marshmallow-safe-mode.desktop").read_text(encoding="utf-8")
+        self.assertIn("Exec=%s --native --safe-mode" % (bindir / "marshmallow-session").as_posix(), safe)
+        self.assertIn("Name[ko]=Marshmallow (안전 모드)", safe)
+        self.assertEqual(ic.session_entry_problems(safe, self.prefix, safe_mode=True), [])
+        self.assertIn((share / "marshmallow-safe-mode.desktop").as_posix(),
+                      [Path(f).as_posix() for f in manifest["files"]])
+        self.assertIn(ic.WAYLAND_SESSION_SAFE_DESKTOP, out)
         self.assertIn((bindir / "marshmallow-msg").as_posix(),
                       [Path(f).as_posix() for f in manifest["files"]])
         self.assertIn((share / "marshmallow-portals.conf").as_posix(),
@@ -523,6 +561,9 @@ class LegacyUninstallTest(InstallBase):
         self.assertEqual(self.install()[0], 0)
         current = json.loads(self.manifest.read_bytes())
         manifest = {key: current[key] for key in ("version", "timestamp", "prefix", "files")}
+        # Legacy installers predate the safe mode login entry.
+        manifest["files"].remove(str(self.share / ic.SAFE_DESKTOP_NAME))
+        (self.share / ic.SAFE_DESKTOP_NAME).unlink()
         if count == 5:
             manifest["files"].remove(str(self.bin / "marshmallow-msg"))
         self.manifest.write_text(json.dumps(manifest))
@@ -651,6 +692,7 @@ class UninstallTest(InstallBase):
             self.assertFalse((bindir / name).exists())
         share = self.prefix / "share" / "marshmallow-compositor"
         self.assertFalse((share / "marshmallow.desktop").exists())
+        self.assertFalse((share / "marshmallow-safe-mode.desktop").exists())
         self.assertFalse((share / "install-manifest.json").exists())
         self.assertTrue(unrelated.exists())
         self.assertEqual(self.config.read_text(encoding="utf-8"), "# user\n")

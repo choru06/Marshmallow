@@ -32,6 +32,42 @@ const nativeWindow = {id: "marshmallow:1", appId: "Contract.Editor", title: "Con
     output: "HEADLESS-1", workspace: null, active: true, minimized: false, minimizable: true,
     maximized: false, fullscreen: false};
 
+test("Marshmallow gives every display its own nine workspaces and label", () => {
+    const rowsFor = (output, active, focused) => Array.from({length: 9}, (_, i) => ({id: "marshmallow:" + output + ":" + (i + 1),
+        index: i + 1, name: String(i + 1), output, active: i + 1 === active, focused: focused && i + 1 === active}));
+    const workspaces = [...rowsFor("eDP-1", 2, true), ...rowsFor("HDMI-A-1", 5, false)];
+    const windows = [{...nativeWindow, workspaceRef: "marshmallow:eDP-1:2"},
+        {...nativeWindow, id: "marshmallow:2", output: "HDMI-A-1", active: false, workspaceRef: "marshmallow:HDMI-A-1:5"}];
+    const value = {...nativeSnapshot, outputs: ["eDP-1", "HDMI-A-1"], displays: undefined, windows, workspaces,
+        capabilities: nativeSnapshot.capabilities.filter(cap => cap !== "display-details")
+            .concat(["window-workspace-membership", "window-move-workspace-ref"])};
+    const result = decode(value);
+    assert.ok(result);
+    assert.equal(result.workspaces.length, 18);
+    assert.equal(context.activeWorkspaceLabel(result.workspaces, "eDP-1"), "2");
+    assert.equal(context.activeWorkspaceLabel(result.workspaces, "HDMI-A-1"), "5");
+    assert.equal(result.windows[1].workspaceRef, "marshmallow:HDMI-A-1:5");
+    // A window moves between its own display's workspaces only.
+    assert.deepEqual(Array.from(context.workspaceDestinationRows(result.windows[1], result.workspaces, result.capabilities), row => row.id),
+        [1, 2, 3, 4, 6, 7, 8, 9].map(n => "marshmallow:HDMI-A-1:" + n));
+    assert.equal(context.canMoveToWorkspace(result.windows[1], result.workspaces, "marshmallow:HDMI-A-1:1", result.capabilities), true);
+    assert.equal(context.canMoveToWorkspace(result.windows[1], result.workspaces, "marshmallow:eDP-1:1", result.capabilities), false);
+    assert.equal(context.canFocusWorkspace(result.workspaces, "marshmallow:HDMI-A-1:1", result.capabilities), true);
+    const broken = [
+        [...rowsFor("eDP-1", 2, true), ...rowsFor("HDMI-A-1", 5, false).slice(1)],
+        [...rowsFor("eDP-1", 2, true), ...rowsFor("HDMI-A-1", 5, true)],
+        [...rowsFor("eDP-1", 2, false), ...rowsFor("HDMI-A-1", 5, false)],
+        [...rowsFor("eDP-1", 2, true), ...rowsFor("HDMI-A-1", 5, false).map(row => ({...row, active: false}))],
+        [...rowsFor("eDP-1", 2, true), ...rowsFor("HDMI-A-1", 5, false).map(row => ({...row, id: row.id.replace("HDMI-A-1", "DP-2")}))],
+        [...rowsFor("eDP-1", 2, true).map(row => ({...row, output: null}))],
+        [...rowsFor("eDP 1", 2, true)],
+    ];
+    for (const rows of broken) assert.equal(decode({...value, workspaces: rows}).workspaces, undefined);
+    // The plain foreign-toplevel backend cannot tell displays apart.
+    assert.equal(decode({version: 1, backend: "ext-toplevel", ok: true, outputs: [], windows: [],
+        capabilities: ["window-list", "workspace-list"], workspaces}).workspaces, undefined);
+});
+
 test("Marshmallow empty snapshot exposes the nine workspaces and current display", () => {
     const result = decode(nativeSnapshot);
     assert.ok(result);
@@ -291,6 +327,36 @@ test("secured Wi-Fi joins name a scanned network and never carry the password ba
  assert.equal(context.radioResult({...failed,error:"target-unavailable"},"wifi-connect","Home").message,"저장된 연결 대상을 찾을 수 없습니다.", "saved-profile wording is unchanged");
 });
 
+test("hidden Wi-Fi joins name an SSID and a security choice, never a password",()=>{
+ for (const [name, problem] of [["", "empty"], [null, "empty"], ["Lab", ""], [" Lab ", ""], ["가".repeat(10), ""],
+        ["가".repeat(11), "long"], ["x".repeat(32), ""], ["x".repeat(33), "long"], ["bad\nname", "invalid"], ["줄\u0085바꿈", "invalid"]])
+  assert.equal(context.hiddenWifiNameProblem(name), problem, JSON.stringify(name));
+ assert.deepEqual(JSON.parse(JSON.stringify(context.hiddenWifiSetting("Lab","wpa3"))), {name:"Lab",security:"wpa3"});
+ for (const security of ["personal","wpa3","open"]) assert.ok(context.hiddenWifiSetting("Lab",security));
+ for (const security of ["wep","enterprise","",undefined]) assert.equal(context.hiddenWifiSetting("Lab",security), null);
+ const setting = {name:"Lab",security:"personal"};
+ assert.equal(context.validDeviceSetting("wifi-join-hidden", setting), true);
+ assert.equal(context.validDeviceSetting("wifi-join-hidden", {...setting, password:"12345678"}), false, "the pending setting holds no password");
+ assert.equal(context.validDeviceSetting("wifi-join-hidden", {...setting, bssid:"AA:BB:CC:DD:EE:0F"}), false);
+ assert.equal(context.validDeviceSetting("wifi-join-hidden", null), false);
+ assert.equal(context.radioService("wifi-join-hidden"), "network");
+ const joined = {version:1,kind:"device-action",service:"network",ok:true,error:"",value:{wifi:{enabled:true,name:"Lab"},hiddenJoinControl:true}};
+ assert.equal(context.radioResult(joined,"wifi-join-hidden",setting).ok,true);
+ assert.equal(context.radioResult({...joined,value:{wifi:{enabled:true,name:"Other"}}},"wifi-join-hidden",setting),null, "success needs the joined name");
+ const failed = {...joined, ok:false, value:{wifi:{enabled:true,name:""}}};
+ for (const [error, text] of [["not-found","이 이름의 네트워크를 찾지 못했습니다"],["wrong-password","암호가 맞지 않습니다"],
+        ["timeout","시간이 초과"],["unsupported-security","802.1X"],["security-mismatch","보안 방식을 확인"],
+        ["profile-exists","저장된 네트워크 목록"],["no-device","Wi-Fi 장치"],["ambiguous-device","여러 개"],["cleanup-failed","지우지 못했습니다"]]) {
+  const result = context.radioResult({...failed,error:error},"wifi-join-hidden",setting);
+  assert.equal(result.ok,false);
+  assert.equal(result.error,error);
+  assert.ok(result.message.includes(text), error + ": " + result.message);
+ }
+ assert.equal(context.radioResult({...failed,error:"surprise"},"wifi-join-hidden",setting).message,"Wi-Fi에 연결하지 못했습니다.");
+ assert.ok(context.radioResult({...failed,error:"not-found"},"wifi-join-secure",{name:"Home",bssid:"AA:BB:CC:DD:EE:0F"}).message.includes("다시 검색"),
+  "a scanned network that vanished keeps scan wording");
+});
+
 test("power profiles use advertised supported values",()=>{
  const r={version:1,kind:"device-action",service:"power-profiles",ok:true,value:{powerProfile:"balanced",powerProfiles:["balanced","power-saver"],profileControl:true}};
  assert.equal(context.radioResult(r,"power-profile","balanced").ok,true);
@@ -482,6 +548,18 @@ test("diagnostics only renders known observation fields and never service identi
     assert.equal(night.length,20);
     assert.deepEqual(JSON.parse(JSON.stringify(night.slice(-2))),[{label:"야간 모드 · hyprsunset",value:"설치됨"},{label:"야간 모드 · gammastep",value:"없음"}]);
     assert.equal(context.diagnosticRows({...v,tools:{...v.tools,wlsunset:"yes"}}),null);
+    const print=context.diagnosticRows({...v,tools:{...v.tools,lpstat:false,cancel:false}});
+    assert.deepEqual(JSON.parse(JSON.stringify(print.slice(-2))),[{label:"인쇄 · lpstat",value:"없음 · 프린터 항목 숨김"},
+        {label:"인쇄 · cancel",value:"없음 · 작업 취소 불가"}]);
+    assert.equal(context.diagnosticRows({...v,tools:{...v.tools,lpstat:true}}).at(-1).value,"설치됨");
+    assert.equal(context.diagnosticRows({...v,tools:{...v.tools,cancel:1}}),null);
+    const privacy={microphone:"pipewire",camera:"unavailable",screen:"pipewire",undetected:["direct-camera","screencopy"]};
+    const watched=context.diagnosticRows({...v,privacyIndicators:privacy});
+    assert.equal(watched.length,22);
+    assert.deepEqual(JSON.parse(JSON.stringify(watched.slice(-4).map(row=>row.value))),
+        ["PipeWire로 확인","확인할 수 없음","PipeWire로 확인","PipeWire를 거치지 않는 카메라·화면 캡처"]);
+    for (const bad of [null,"pipewire",{...privacy,camera:"maybe"},{...privacy,screen:{toString:null}},{...privacy,microphone:"__proto__"}])
+        assert.equal(context.diagnosticRows({...v,privacyIndicators:bad}),null);
 });
 
 
@@ -781,6 +859,109 @@ test("display draft rejects malformed or unsupported changes before starting the
         [{...original,rotation:"flipped"},1.25,"90"],[original,"1.25","90"],[original,0.75,"90"],
         [original,1.2,"90"],[original,1.25,"flipped"],[original,Infinity,"90"]])
         assert.equal(context.displayChange(row,scale,rotation),null);
+});
+
+test("display draft selects only a mode the output advertised",()=>{
+    const plain=x=>JSON.parse(JSON.stringify(x));
+    const original={name:"DP-2",scale:1,rotation:"90",mode:"1920x1080@60.000000",
+        modes:["3840x2160@59.997002","1920x1080@60.000000","1920x1080@50.000000"]};
+    assert.deepEqual(plain(context.displayChange(original,1,"90","1920x1080@50.000000")),
+        {scale:1,rotation:"90",args:["--mode","1920x1080@50.000000"],mode:"1920x1080@50.000000"});
+    assert.deepEqual(plain(context.displayChange(original,1.5,"normal","3840x2160@59.997002")).args,
+        ["--mode","3840x2160@59.997002","--scale","1.5","--rotation","normal"]);
+    assert.equal(context.displayChange(original,1,"90","1920x1080@60.000000"),null);
+    assert.equal(context.displayChange(original,1,"90",null),null);
+    assert.equal(plain(context.displayChange(original,2,"90",original.mode)).mode,undefined);
+    for (const mode of ["1280x720@60.000000","1920x1080@60","1920x1080@60.000000Hz",42])
+        assert.equal(context.displayChange(original,1,"90",mode),null,String(mode));
+    assert.equal(context.displayChange({name:"DP-1",scale:1,rotation:"normal"},1,"normal","1920x1080@60.000000"),null);
+});
+test("display preview keeps every output only when every row is usable",()=>{
+    const plain=x=>JSON.parse(JSON.stringify(x));
+    const panel={name:"eDP-1",scale:1.5,rotation:"normal",make:"BOE",model:"0x0BCA",mode:"2256x1504@59.999001",
+        modes:["2256x1504@59.999001","1920x1200@59.999001"]};
+    const monitor={name:"DP-2",scale:1,rotation:"90"};
+    const ready={canApply:true,canChangeMode:true,expectedState:"a".repeat(64),outputs:[panel,monitor]};
+    assert.deepEqual(plain(context.displayPreviewRows(ready)),[
+        {...panel,position:null},{name:"DP-2",scale:1,rotation:"90",make:"",model:"",mode:null,modes:[],position:null}]);
+    // Without the backend capability no mode is offered.
+    assert.deepEqual(plain(context.displayPreviewRows({...ready,canChangeMode:false}))[0].modes,[]);
+    for (const bad of [{...ready,canApply:false},{...ready,expectedState:"A".repeat(64)},{...ready,outputs:[]},
+        {...ready,outputs:[panel,{...monitor,scale:"1"}]},{...ready,outputs:[panel,{...panel}]},
+        {...ready,outputs:[{...monitor,name:"DP 2"}]},{...ready,outputs:Array(17).fill(monitor)}])
+        assert.equal(context.displayPreviewRows(bad),null);
+    // A malformed mode list drops modes, never the output.
+    for (const row of [{...panel,mode:"1024x768@60.000000"},{...panel,modes:[...panel.modes,"bad"]},
+        {...panel,modes:[...panel.modes,panel.mode]}])
+        assert.deepEqual(plain(context.displayOutputRow(row)).modes,[]);
+    assert.equal(context.displayOutputRow({...panel,model:"A\u202eB"}).model,"");
+});
+test("display mode choices read clearly and keep the advertised order",()=>{
+    const plain=x=>JSON.parse(JSON.stringify(x));
+    const row={mode:"1920x1080@60.000000",modes:["3840x2160@59.997002","1920x1080@60.000000","1920x1080@59.940002","1920x1080@59.999001","1280x720@50.000000"]};
+    // 60.000000 and 59.999001 would both read "60 Hz": both keep their digits.
+    assert.deepEqual(plain(context.displayModeChoices(row)).map(choice=>[choice.label,choice.current]),[
+        ["3840 × 2160 · 60 Hz",false],["1920 × 1080 · 60 Hz",true],["1920 × 1080 · 59.94 Hz",false],
+        ["1920 × 1080 · 59.999001 Hz",false],["1280 × 720 · 50 Hz",false]]);
+    assert.deepEqual(plain(context.displayModeChoices({mode:"1920x1080@60.000000",modes:["1920x1080@60.000000"]})),[]);
+    assert.equal(context.displayOutputTitle({name:"DP-2",make:"Dell Inc.",model:"DELL U2720Q"},2),"2 · DP-2 · Dell Inc. DELL U2720Q");
+    assert.equal(context.displayOutputTitle({name:"DP-2",make:"",model:""},0),"DP-2");
+});
+
+test("display arrangement places a screen beside another without overlap",()=>{
+    const plain=x=>JSON.parse(JSON.stringify(x));
+    const panel={name:"eDP-1",scale:1.5,rotation:"normal",mode:"2256x1504@59.999001",modes:["2256x1504@59.999001","1920x1200@59.999001"],position:"0x0"};
+    const monitor={name:"DP-2",scale:1,rotation:"90",mode:"1920x1080@60.000000",modes:["1920x1080@60.000000"],position:"1504x0"};
+    const ready={canApply:true,canChangeMode:true,canArrange:true,expectedState:"a".repeat(64),outputs:[panel,monitor]};
+    const rows=context.displayPreviewRows(ready);
+    assert.deepEqual(plain(rows.map(row=>row.position)),[{x:0,y:0},{x:1504,y:0}]);
+    // Without the helper's word, no position is kept and nothing is placed.
+    assert.ok(context.displayPreviewRows({...ready,canArrange:false}).every(row=>row.position===null));
+    for (const bad of ["0,0","1x","x1","99999999x0","1.5x0"]) assert.equal(context.displayPosition(bad),null,bad);
+    // Same sizes as the helper: 2256/1.5 = 1504, 1504/1.5 rounds to 1003; 90 degrees swaps.
+    assert.deepEqual(plain(context.displayLogicalRect(rows[0])),{name:"eDP-1",x:0,y:0,width:1504,height:1003});
+    assert.deepEqual(plain(context.displayLogicalRect(rows[1])),{name:"DP-2",x:1504,y:0,width:1080,height:1920});
+    assert.deepEqual(plain(context.displayLogicalRect(rows[1],{scale:2,rotation:"normal"})),{name:"DP-2",x:1504,y:0,width:960,height:540});
+    const where=placement=>Object.fromEntries(placement.layout.map(rect=>[rect.name,rect.x+"x"+rect.y]));
+    assert.deepEqual(where(context.displayPlacement(rows,"DP-2","left","eDP-1")),{"DP-2":"0x0","eDP-1":"1080x0"});
+    assert.deepEqual(where(context.displayPlacement(rows,"DP-2","above","eDP-1")),{"DP-2":"0x0","eDP-1":"0x1920"});
+    assert.deepEqual(where(context.displayPlacement(rows,"DP-2","below","eDP-1")),{"DP-2":"0x1003","eDP-1":"0x0"});
+    assert.deepEqual(plain(context.displayPlacement(rows,"DP-2","right","eDP-1").moved),[]);
+    assert.deepEqual(plain(context.displayRelation(rows,"DP-2")),{side:"right",anchor:"eDP-1",place:"right:eDP-1"});
+    assert.deepEqual(plain(context.displayRelation(rows,"eDP-1")),{side:"left",anchor:"DP-2",place:"left:DP-2"});
+    for (const args of [["DP-2","middle","eDP-1"],["DP-2","left","DP-2"],["DP-2","left","HDMI-A-1"],["HDMI-A-1","left","eDP-1"]])
+        assert.equal(context.displayPlacement(rows,...args),null,args.join(" "));
+    // Overlapping or stranded screens are never offered.
+    const square=(name,position)=>context.displayOutputRow({name:name,scale:1,rotation:"normal",mode:"1000x1000@60.000000",modes:["1000x1000@60.000000"],position:position});
+    const three=[square("A","0x0"),square("B","1000x0"),square("C","2000x0")];
+    assert.equal(context.displayPlacement(three,"B","below","A"),null);
+    assert.equal(context.displayLayoutProblem([{x:0,y:0,width:100,height:100},{x:99,y:0,width:100,height:100}]),"overlap");
+    assert.equal(context.displayLayoutProblem([{x:0,y:0,width:100,height:100},{x:100,y:100,width:100,height:100}]),"apart");
+    assert.equal(context.displayLayoutProblem([{x:-1,y:0,width:100,height:100}]),"range");
+    assert.equal(context.displayLayoutProblem([{x:0,y:0,width:100,height:100},{x:100,y:50,width:10,height:10}]),"");
+    const choices=plain(context.displayArrangeChoices(three,"B"));
+    assert.deepEqual(choices.map(group=>group.anchor),["A","C"]);
+    assert.deepEqual(choices[0].choices.map(choice=>[choice.place,choice.label,choice.valid]),
+        [["left:A","왼쪽",false],["right:A","오른쪽",true],["above:A","위",false],["below:A","아래",false]]);
+    assert.deepEqual(plain(context.displayArrangeChoices([rows[0],{...rows[1],position:null}],"DP-2")),[]);
+});
+test("display draft stages a placement only when it moves a screen",()=>{
+    const plain=x=>JSON.parse(JSON.stringify(x));
+    const rows=context.displayPreviewRows({canApply:true,canChangeMode:true,canArrange:true,expectedState:"a".repeat(64),outputs:[
+        {name:"eDP-1",scale:1.5,rotation:"normal",mode:"2256x1504@59.999001",modes:["2256x1504@59.999001"],position:"0x0"},
+        {name:"DP-2",scale:1,rotation:"90",mode:"1920x1080@60.000000",modes:["1920x1080@60.000000"],position:"1504x0"}]});
+    const change=plain(context.displayChange(rows[1],1,"90",null,"left:eDP-1",rows));
+    assert.deepEqual(change.args,["--place","left:eDP-1"]);
+    assert.equal(change.place,"left:eDP-1");
+    assert.deepEqual(change.layout.map(rect=>[rect.name,rect.x,rect.y]),[["DP-2",0,0],["eDP-1",1080,0]]);
+    // The new scale sizes the placed screen.
+    assert.deepEqual(plain(context.displayChange(rows[1],2,"90",null,"left:eDP-1",rows)).layout.map(rect=>rect.x),[0,540]);
+    // Already there: no placement; nothing else changed means no change.
+    assert.equal(context.displayChange(rows[1],1,"90",null,"right:eDP-1",rows),null);
+    assert.deepEqual(plain(context.displayChange(rows[1],2,"90",null,"right:eDP-1",rows)).args,["--scale","2"]);
+    for (const place of ["left","middle:eDP-1","left:DP-2","left:eDP 1",42])
+        assert.equal(context.displayChange(rows[1],1,"90",null,place,rows),null,String(place));
+    assert.equal(context.displayChange(rows[1],1,"90",null,"left:eDP-1",[rows[1]]),null);
 });
 
 test("selected window minimize and restore require observed state and capability", () => {
@@ -1536,4 +1717,65 @@ test("window request registration and retirement own one observation and one slo
     assert.equal(s.pendingCount,1);assert.equal(s.pendingOwner,"second");
     assert.equal(s.pendingVerb,"activate");assert.equal(s.deadline.running,true);
     assert.equal(s.helper.writes.length,2);
+});
+
+test("saved VPN profiles decode strictly and address one row by UUID", () => {
+    const plain = value => JSON.parse(JSON.stringify(value));
+    const home = {uuid: "0b1e8a4e-5c3d-4f6a-9b2c-1d2e3f4a5b6c", name: "Home OpenVPN", kind: "openvpn", state: "inactive"};
+    const office = {uuid: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", name: "office WireGuard", kind: "wireguard", state: "active"};
+    assert.deepEqual(plain(context.decodeVpnProfiles([home, office])), [home, office]);
+    assert.deepEqual(plain(context.decodeVpnProfiles([])), []);
+    for (const bad of [null, "x", [home, home], [{...home, uuid: home.uuid.toUpperCase()}], [{...home, name: ""}],
+        [{...home, name: "a‮b"}], [{...home, name: "a\nb"}], [{...home, name: "x".repeat(257)}],
+        [{...home, kind: "Open VPN"}], [{...home, state: "failed"}], Array.from({length: 65}, () => home)])
+        assert.equal(context.decodeVpnProfiles(bad), null);
+    assert.deepEqual(plain(context.decodeVpnProfiles([{...home, name: "한".repeat(256)}]))[0].name.length, 256);
+    assert.equal(context.vpnKindLabel("openvpn"), "OpenVPN");
+    assert.equal(context.vpnKindLabel("wireguard"), "WireGuard");
+    assert.equal(context.vpnKindLabel("other"), "VPN");
+    assert.equal(context.vpnKindLabel("__proto__"), "VPN");
+    assert.equal(context.vpnVerb(home), "vpn-connect");
+    assert.equal(context.vpnVerb(office), "vpn-disconnect");
+    assert.equal(context.vpnVerb({...home, state: "activating"}), "vpn-disconnect");
+    assert.equal(context.vpnVerb({...home, state: "deactivating"}), "");
+    assert.equal(context.vpnVerb(null), "");
+    // A tap made on a row that has since changed state does nothing.
+    assert.equal(context.vpnTarget([home, office], home), home);
+    assert.equal(context.vpnTarget([home, office], {...home, state: "active"}), null);
+    assert.equal(context.vpnTarget([office], home), null);
+    assert.equal(context.vpnTarget(null, home), null);
+    assert.equal(context.radioService("vpn-connect"), "network");
+    assert.equal(context.radioService("vpn-disconnect"), "network");
+    assert.equal(context.validDeviceSetting("vpn-connect", home.uuid), true);
+    assert.equal(context.validDeviceSetting("vpn-disconnect", home.uuid.toUpperCase()), false);
+    assert.equal(context.validDeviceSetting("vpn-connect", "Home OpenVPN"), false);
+});
+
+test("VPN action results need the daemon's own observation and name the failure in Korean", () => {
+    const uuid = "0b1e8a4e-5c3d-4f6a-9b2c-1d2e3f4a5b6c";
+    const value = state => ({wifi: {enabled: true, name: "Cafe"}, radioControl: true, radioSetting: true, vpnControl: true,
+        vpn: [{uuid, name: "Home", kind: "openvpn", state}]});
+    const r = (ok, error, state) => ({version: 1, kind: "device-action", service: "network", ok, error, value: value(state)});
+    assert.equal(context.radioResult(r(true, "", "active"), "vpn-connect", uuid).ok, true);
+    assert.equal(context.radioResult(r(true, "", "activating"), "vpn-connect", uuid), null);
+    assert.equal(context.radioResult(r(true, "", "inactive"), "vpn-disconnect", uuid).ok, true);
+    assert.equal(context.radioResult(r(true, "", "active"), "vpn-disconnect", uuid), null);
+    assert.equal(context.radioResult(r(true, "", "active"), "vpn-connect", "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"), null);
+    assert.equal(context.radioResult({...r(true, "", "active"), service: "bluetooth"}, "vpn-connect", uuid), null);
+    const secrets = context.radioResult(r(false, "no-secrets", "inactive"), "vpn-connect", uuid);
+    assert.equal(secrets.ok, false);
+    assert.equal(secrets.error, "no-secrets");
+    assert.match(secrets.message, /배포판의 네트워크 설정 도구/);
+    const timeout = context.radioResult(r(false, "timeout", "activating"), "vpn-connect", uuid);
+    assert.match(timeout.message, /취소/);
+    const odd = context.radioResult(r(false, "weird", "inactive"), "vpn-disconnect", uuid);
+    assert.equal(odd.error, "failed");
+    assert.equal(odd.message, "VPN 연결을 끊지 못했습니다.");
+    // A failed VPN read still lets a failure reply through.
+    const unreadable = {version: 1, kind: "device-action", service: "network", ok: false, error: "unavailable",
+        value: {wifi: {enabled: true, name: "Cafe"}, radioControl: true, radioSetting: true, vpnControl: false, vpn: null}};
+    assert.equal(context.radioResult(unreadable, "vpn-connect", uuid).message, "NetworkManager에 연결할 수 없습니다.");
+    for (const error of ["no-secrets", "login-failed", "vpn-timeout", "service-failed", "dependency-failed", "vpn-failed",
+        "timeout", "target-unavailable", "rejected", "unavailable", "expired", "unconfirmed", "invalid-action"])
+        assert.match(context.vpnResultMessage("vpn-connect", error), /[가-힣]/);
 });

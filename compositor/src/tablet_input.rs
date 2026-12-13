@@ -215,8 +215,9 @@ impl State {
         self.register_tablet(&device);
         let mapping = self.direct_mapping(&id);
         if !mapping.available() { return; }
-        let location = mapping.location::<B, _>(event);
-        let blocked = !self.tablet_allowed() || !inside(location, mapping.bounds);
+        let screen = mapping.location::<B, _>(event);
+        let blocked = !self.tablet_allowed() || !inside(screen, mapping.bounds);
+        let location = self.screen_to_scene(mapping.output(), screen);
         let dh = self.display_handle.clone();
         seat.add_tool::<Self>(self, &dh, &key);
         self.tablet_input.active.insert(key, Contact {
@@ -241,14 +242,17 @@ impl State {
         }
         let seat = self.seat.tablet_seat();
         let Some(tool) = seat.get_tool(&key) else { return; };
-        let location = contact.mapping.location::<B, _>(event);
-        if !self.tablet_allowed() || self.direct_mapping(&id) != contact.mapping || !inside(location, contact.mapping.bounds)
+        // Bounds apply to the panel as seen; focus and coordinates to the
+        // scene the magnifier shows there (the pointer stays the focal point).
+        let screen = contact.mapping.location::<B, _>(event);
+        if !self.tablet_allowed() || self.direct_mapping(&id) != contact.mapping || !inside(screen, contact.mapping.bounds)
             || contact.focus.as_ref().is_some_and(|(surface, _)| !surface.is_alive())
             || ((contact.down || !contact.buttons.is_empty()) && contact.root_geometry.as_ref()
                 .is_some_and(|(root, geometry)| self.surface_geometry(root) != Some(*geometry))) {
             release(&tool, &mut contact, time);
             contact.blocked_until_out = true;
         } else if let Some(tablet) = self.tablet_input.devices.get(&id).and_then(|desc| seat.get_tablet(desc)) {
+            let location = self.screen_to_scene(contact.mapping.output(), screen);
             // Keep an implicit stroke/side-button grab on its original surface.
             // Hover can move across surfaces, but drawing never starts on a peer.
             let focus = if contact.down || !contact.buttons.is_empty() {
@@ -798,5 +802,51 @@ mod tests {
         assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::ProximityOut)));
         assert!(!client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::Motion { .. })));
         assert!(!server.state.tablet_contact_active());
+    }
+
+    #[test]
+    fn pen_on_a_zoomed_output_targets_the_magnified_window_without_moving_the_focal_point() {
+        use smithay::backend::input::InputEvent;
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        // At 200% around the pointer (400, 300), screen (100, 100) shows
+        // scene (250, 200): inside `target`, while `decoy` is drawn there at 100%.
+        let decoy = server.window(&mut client, 160, 120);
+        server.state.space.map_element(decoy.window.clone(), (20, 20), false);
+        let target = server.window(&mut client, 120, 80);
+        server.state.space.map_element(target.window.clone(), (220, 170), false);
+        let _subscription = subscribe(&mut server, &mut client);
+        server.state.process_input_event::<Backend>(InputEvent::DeviceAdded { device: DeviceId("pen") });
+        server.pointer_motion((400.0, 300.0).into());
+        server.state.zoom_factor = 2.0;
+
+        let hover = Sample { device: DeviceId("pen"), time: 1, x: 100.0, y: 100.0,
+            pressure: 0.0, in_range: true, down: false };
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity { event: hover });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: Sample { time: 2, down: true, ..hover } });
+        // The stroke continues through the same inverse: (140, 120) shows (270, 210).
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolAxis {
+            event: Sample { time: 3, x: 140.0, y: 120.0, down: true, ..hover } });
+        server.roundtrip(&mut client);
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::ProximityIn { surface, .. } if surface == &target.surface)));
+        assert!(!client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::ProximityIn { surface, .. } if surface == &decoy.surface)));
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::Down { .. })));
+        let motions: Vec<_> = client.data.tablet_events.iter().filter_map(|e| match e {
+            protocol::Event::Motion { x, y } => Some((*x, *y)),
+            _ => None,
+        }).collect();
+        assert_eq!(motions.first(), Some(&(30.0, 30.0)), "{motions:?}");
+        assert_eq!(motions.last(), Some(&(50.0, 40.0)), "{motions:?}");
+        assert_eq!(server.state.seat.get_pointer().unwrap().current_location(), Point::<f64, Logical>::from((400.0, 300.0)),
+            "the pen never moves the pointer, which stays the focal point");
+
+        // At 100% the same panel point reaches the window drawn there again.
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: Sample { time: 4, ..hover } });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity { event: Sample { time: 5, in_range: false, ..hover } });
+        server.state.zoom_factor = 1.0;
+        client.data.tablet_events.clear();
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity { event: Sample { time: 6, ..hover } });
+        server.roundtrip(&mut client);
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::ProximityIn { surface, .. } if surface == &decoy.surface)));
     }
 }

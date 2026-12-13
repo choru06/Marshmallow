@@ -46,6 +46,7 @@ use smithay::{
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
     utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
+        dmabuf::DmabufFeedback,
         fractional_scale::with_fractional_scale, session_lock::LockSurface,
         seat::WaylandFocus,
         shell::wlr_layer::Layer,
@@ -100,8 +101,14 @@ pub(crate) struct ModalDimScene {
 pub struct Scene<'a> {
     pub output: &'a Output,
     pub space: &'a Space<Window>,
+    /// Primary output area left after exclusive zones; the primary
+    /// output's scrolling layout is laid out in it.
     pub usable: Rectangle<i32, Logical>,
+    /// Transient offset of the primary output's scrolling layout.
     pub viewport_offset: i32,
+    /// Tiles of other outputs' scrolling layouts with the usable area and
+    /// transient offset of their own layout.
+    pub(crate) secondary_strips: Vec<(Window, Rectangle<i32, Logical>, i32)>,
     pub(crate) strip_settle_offsets: Vec<(Window, i32)>,
     pub(crate) window_fades: WindowFadeScene,
     pub(crate) close_frames: Vec<crate::snapshot::CloseFrame>,
@@ -130,10 +137,13 @@ pub struct Scene<'a> {
     pub(crate) focus_ring: Option<(&'a crate::focus_ring::FocusRingPaint, &'a crate::focus_ring::AppearanceConfig, Option<Window>)>,
     pub(crate) ssd_titlebars: Option<&'a crate::ssd::Titlebars>,
     pub(crate) ssd_hover: Option<(Window, crate::ssd::SsdButton)>,
-    /// Live Alt+Tab HUD, drawn above windows and Top layers.
+    /// Live Alt+Tab HUD, drawn above windows and Top layers. Only the output
+    /// the HUD opened on has one.
     pub(crate) switcher: Option<(&'a crate::switcher::WindowSwitcher, &'a crate::switcher::SwitcherPaint)>,
-    /// Frosted OSD capsule with its current fade opacity, above windows and below the cursor.
-    pub(crate) osd: Option<(&'a crate::osd::OsdKind, &'a crate::osd::OsdPaint, f32)>,
+    /// Frosted OSD capsule with its current fade opacity and the usable area
+    /// of the output it appeared on, above windows and below the cursor.
+    /// Only that output has one.
+    pub(crate) osd: Option<(&'a crate::osd::OsdKind, &'a crate::osd::OsdPaint, f32, Rectangle<i32, Logical>)>,
     /// Frosted drag-snap drop zone, drawn just beneath the dragged window.
     pub(crate) drop_preview: Option<(Window, Rectangle<i32, Logical>)>,
     /// Accessibility magnification and the global pointer it is centred on.
@@ -237,6 +247,12 @@ impl ThumbnailPaint {
     fn elements<R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer>(&self, renderer: &mut R, scene: &Scene<'_>, scale: Scale<f64>)
         -> Vec<SceneElement<R>>
     where R::TextureId: Clone + Texture + Send + 'static {
+        // Every output's scene shares this paint, but only the output the
+        // chooser is on has cards. The others must not reset the identities,
+        // or that output would repaint its cards on every frame.
+        if scene.assist_cards.is_empty() {
+            return Vec::new();
+        }
         let mut previous = std::mem::take(&mut *self.ids.borrow_mut());
         let mut next = HashMap::new();
         let mut result = Vec::new();
@@ -445,12 +461,23 @@ where
     window.render_elements::<Element<R>>(renderer, render_location, scale, alpha)
 }
 
+/// Usable area and transient offset of the scrolling layout `window` is
+/// laid out in. Windows outside a scrolling layout ignore both.
+fn scene_strip(scene: &Scene<'_>, window: &Window) -> (Rectangle<i32, Logical>, i32) {
+    scene.secondary_strips.iter().find(|(candidate, _, _)| candidate == window)
+        .map_or((scene.usable, scene.viewport_offset), |(_, area, offset)| (*area, *offset))
+}
+
+fn scene_strip_area(scene: &Scene<'_>, window: &Window) -> Rectangle<i32, Logical> {
+    scene_strip(scene, window).0
+}
+
 fn scene_window_offset(scene: &Scene<'_>, window: &Window) -> Option<i32> {
     let extra = scene.strip_preview.as_ref().and_then(|(preview, _, _)| {
         preview.offsets.iter().find(|(candidate, _)| candidate == window).map(|(_, offset)| *offset)
     }).unwrap_or_else(|| scene.strip_settle_offsets.iter()
         .find(|(candidate, _)| candidate == window).map_or(0, |(_, offset)| *offset));
-    scene.viewport_offset.checked_add(extra)
+    scene_strip(scene, window).1.checked_add(extra)
 }
 
 /// Displacement and opacity of a window on the workspace being entered.
@@ -476,7 +503,7 @@ fn scene_opening_pose(scene: &Scene<'_>, window: &Window, location: Point<i32, L
     -> Option<(Point<i32, Physical>, f64)>
 {
     let offset = scene_window_offset(scene, window)?;
-    if crate::shell::viewport_clip(window, scene.usable, offset) != crate::wm::geometry::ViewportClip::Unrestricted {
+    if crate::shell::viewport_clip(window, scene_strip_area(scene, window), offset) != crate::wm::geometry::ViewportClip::Unrestricted {
         return None;
     }
     let factor = scene.window_fades.entering.iter().find(|(candidate, _)| candidate == window)
@@ -496,7 +523,7 @@ where
 {
     use crate::wm::geometry::ViewportClip;
     let Some(offset) = scene_window_offset(scene, window) else { return Vec::new(); };
-    let clip = crate::shell::viewport_clip(window, scene.usable, offset);
+    let clip = crate::shell::viewport_clip(window, scene_strip_area(scene, window), offset);
     if clip == ViewportClip::Hidden { return Vec::new(); }
     let Some(mut location) = scene.space.element_location(window) else { return Vec::new(); };
     let (glide_dx, glide_alpha) = incoming_glide(scene, window);
@@ -575,6 +602,27 @@ where
         }
     };
     round_root(renderer, scene, window, location, scale, wrapped)
+}
+
+/// Logical position at which the native pass draws `window`'s root surface,
+/// with the same workspace, strip and glide offsets as
+/// `scene_window_elements`. `None` while the window is clipped, faded or
+/// still growing in, because the picture then differs from the bare buffer.
+pub(crate) fn scene_window_root_origin(scene: &Scene<'_>, window: &Window) -> Option<Point<i32, Logical>> {
+    let offset = scene_window_offset(scene, window)?;
+    if crate::shell::viewport_clip(window, scene_strip_area(scene, window), offset) != crate::wm::geometry::ViewportClip::Unrestricted {
+        return None;
+    }
+    let mut location = scene.space.element_location(window)?;
+    let (glide_dx, glide_alpha) = incoming_glide(scene, window);
+    if glide_alpha < 1.0 { return None; }
+    location.x = location.x
+        .checked_add(crate::shell::viewport_render_offset(window, offset))?
+        .checked_add(glide_dx)?;
+    let scale = Scale::from(scene.output.current_scale().fractional_scale());
+    if scene_opening_pose(scene, window, location, scale).is_some() { return None; }
+    let geometry = window.geometry().loc;
+    Some((location.x.checked_sub(geometry.x)?, location.y.checked_sub(geometry.y)?).into())
 }
 
 /// Clip the window's root surface to its rounded outline when
@@ -668,6 +716,8 @@ pub struct OverviewPaint {
     ids: [Id; 252],
     labels: crate::overview_text::Labels,
     skins: crate::overview_skin::Skins,
+    /// Shared with the switcher paint so each app ID is resolved once.
+    pub(crate) icons: std::rc::Rc<crate::app_icons::AppIcons>,
     // Fixed per-workspace slots: background, minimized badge, and two
     // identities per projected window (normal/selected).
     minimap_ids: [[Id; 2 + 2 * crate::overview::MINIMAP_WINDOWS]; 9],
@@ -678,6 +728,7 @@ pub struct OverviewPaint {
 impl Default for OverviewPaint {
     fn default() -> Self {
         Self { ids: std::array::from_fn(|_| Id::new()), labels: Default::default(), skins: Default::default(),
+            icons: Default::default(),
             minimap_ids: std::array::from_fn(|_| std::array::from_fn(|_| Id::new())),
             control_ids: std::array::from_fn(|_| std::array::from_fn(|_| Id::new())) }
     }
@@ -690,6 +741,18 @@ fn gallery_solid<R: Renderer + ImportAll + ImportMem + crate::render::rounded_cl
     if opacity <= 0.0 { return; }
     if let Some(rect) = preview_physical_rect(rect, scale) {
         elements.push(SolidColorRenderElement::new(id.clone(), rect, CommitCounter::default(), color * opacity, Kind::Unspecified).into());
+    }
+}
+
+impl OverviewPaint {
+    /// Paint sharing `icons` with the switcher, so each app ID is resolved once.
+    pub fn with_icons(icons: std::rc::Rc<crate::app_icons::AppIcons>) -> Self {
+        Self { icons, ..Self::default() }
+    }
+
+    #[cfg(test)]
+    fn with_icon_roots(roots: Vec<std::path::PathBuf>) -> Self {
+        Self::with_icons(std::rc::Rc::new(crate::app_icons::AppIcons::with_roots(roots)))
     }
 }
 
@@ -1009,6 +1072,46 @@ fn append_label<R>(
     }
 }
 
+/// Split a card's title row into an icon square and the remaining text row.
+/// Without room for a readable title beside it, the row is unchanged.
+fn card_title_layout(label: Rectangle<i32, Logical>) -> Option<(Rectangle<i32, Logical>, Rectangle<i32, Logical>)> {
+    const ICON: i32 = crate::app_icons::ICON_SIZE;
+    const GAP: i32 = 4;
+    const MIN_TEXT: i32 = 64;
+    let shift = ICON + GAP;
+    if label.size.h < 22 || label.size.w.checked_sub(shift)? < MIN_TEXT { return None; }
+    let icon = Rectangle::new((label.loc.x.checked_add(3)?, label.loc.y.checked_add((label.size.h - ICON) / 2)?).into(),
+        (ICON, ICON).into());
+    let text = Rectangle::new((label.loc.x.checked_add(shift)?, label.loc.y).into(), (label.size.w - shift, label.size.h).into());
+    Some((icon, text))
+}
+
+/// Card title with the window's icon: the one the client set through
+/// xdg-toplevel-icon, else the installed application's icon. A missing
+/// icon, an import failure or a narrow card keeps the plain title row.
+#[allow(clippy::too_many_arguments)]
+fn append_card_title<R>(
+    renderer: &mut R, elements: &mut Vec<SceneElement<R>>, paint: &OverviewPaint,
+    slot: usize, app_id: Option<&str>, client: Option<&dyn crate::app_icons::ClientIconSource>, text: &str,
+    rect: Rectangle<i32, Logical>, scale: Scale<f64>, opacity: f32,
+) where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
+    let mut text_rect = rect;
+    let wanted = opacity > 0.0 && (app_id.is_some() || client.is_some());
+    if let (Some((icon, shifted)), true) = (card_title_layout(rect), wanted) {
+        if let Some(physical) = preview_physical_rect(icon, scale) {
+            let loc = physical.loc.to_f64();
+            let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+            if let Some(Ok(element)) = paint.icons.with_window_buffer(app_id, client, crate::app_icons::ICON_SIZE,
+                raster_scale, |buffer|
+                MemoryRenderBufferRenderElement::from_buffer(renderer, loc, buffer, Some(opacity), None, None, Kind::Unspecified)) {
+                elements.push(SceneElement::Label(element));
+                text_rect = shifted;
+            }
+        }
+    }
+    append_label(renderer, elements, paint, slot, text, text_rect, scale, opacity);
+}
+
 /// Fit a whole output into a workspace tile while preserving its aspect
 /// ratio. A 22px header remains available for the number and minimized marker.
 fn minimap_frame(area: Rectangle<i32, Logical>, tab: Rectangle<i32, Logical>) -> Option<Rectangle<i32, Logical>> {
@@ -1153,7 +1256,9 @@ where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRen
             let label_rect = Rectangle::new((inner.loc.x, inner.loc.y + inner.size.h - 24).into(), (inner.size.w, 22).into());
             if let Some(label) = view.label(*index) {
                 let label = if armed { format!("Close? Repeat within 4s / Esc: {label}") } else { label };
-                append_label(renderer, &mut decorations, paint, slot, &label, label_rect, scale, opacity);
+                let client: &dyn crate::app_icons::ClientIconSource = &entry.window;
+                append_card_title(renderer, &mut decorations, paint, slot, view.app_id(*index), Some(client), &label,
+                    label_rect, scale, opacity);
             }
         }
         // Leave a highlighted placeholder at the source during a drag.
@@ -1347,13 +1452,13 @@ render_elements! {
 
 /// Output-local physical pivot for a magnified scene: the pointer, clamped
 /// into the output. `None` for 100%, the lock screen or an unusable mode.
+/// Built by [`crate::zoom::OutputZoom`], whose inverse maps touch and pen
+/// input, so what is drawn and what is hit never disagree.
 fn zoom_pivot(scene: &Scene<'_>, origin: Point<i32, Logical>, scale: Scale<f64>) -> Option<(f64, Point<i32, Physical>)> {
     let (factor, pointer) = scene.zoom?;
-    if scene.lock.is_some() || !crate::zoom::is_zoomed(factor) { return None; }
-    let size = scene.output.current_mode()?.size;
-    let local = ((pointer.x - f64::from(origin.x)) * scale.x, (pointer.y - f64::from(origin.y)) * scale.y);
-    let (x, y) = crate::zoom::pivot(local, (size.w, size.h));
-    Some((crate::zoom::clamp(factor), (x, y).into()))
+    if scene.lock.is_some() { return None; }
+    let zoom = crate::zoom::OutputZoom::for_output(scene.output, factor, pointer, origin, scale.x)?;
+    Some((zoom.magnifier.factor, zoom.magnifier.pivot.into()))
 }
 
 pub fn scene_elements<R>(renderer: &mut R, scene: &Scene<'_>) -> Vec<OutputElement<R>>
@@ -1477,11 +1582,42 @@ where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRen
     let zoom = zoom_logical_pivot(scene);
     let area = zoom.map_or(output_area, |(factor, pivot)| unzoomed_rect(output_area, factor, pivot));
     let raster_scale = (scale.x * zoom.map_or(1.0, |(factor, _)| factor)).ceil().clamp(1.0, 4.0) as i32;
-    paint.with_hud(switcher, raster_scale, |buffer, geometry| {
-        let (w, h) = geometry.size;
-        let x = area.loc.x.checked_add(((area.size.w - w) / 2).max(0))?;
-        let y = area.loc.y.checked_add(((area.size.h - h) / 2).max(0))?;
-        let bounds = Rectangle::new((x, y).into(), (w, h).into());
+    let mut elements = Vec::new();
+    append_switcher_hud(renderer, &mut elements, switcher, paint, area, scale, raster_scale);
+    elements
+}
+
+/// The HUD centered in `area`, with each visible card's app icon (from the
+/// cache shared with the Overview) over its badge slot. A card whose icon is
+/// missing or fails to import keeps its letter badge in the raster.
+fn append_switcher_hud<R, W: PartialEq + crate::app_icons::ClientIconSource>(
+    renderer: &mut R, elements: &mut Vec<SceneElement<R>>, switcher: &crate::switcher::WindowSwitcher<W>,
+    paint: &crate::switcher::SwitcherPaint, area: Rectangle<i32, Logical>, scale: Scale<f64>, raster_scale: i32,
+) where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
+    use crate::switcher::{badge_rect, hud_size, BADGE, MINIMIZED_DIM};
+    let range = switcher.visible_range();
+    let (w, h) = hud_size(range.len());
+    let (Some(x), Some(y)) = (area.loc.x.checked_add(((area.size.w - w) / 2).max(0)),
+        area.loc.y.checked_add(((area.size.h - h) / 2).max(0))) else { return; };
+    // Icons are in front of the HUD (earlier elements draw on top).
+    let start = elements.len();
+    let mut icons = Vec::with_capacity(range.len());
+    for (slot, index) in range.enumerate() {
+        let entry = &switcher.entries[index];
+        let (bx, by, _, _) = badge_rect(slot);
+        let drawn = Rectangle::<i32, Logical>::new((x.saturating_add(bx as i32), y.saturating_add(by as i32)).into(),
+            (BADGE, BADGE).into());
+        let alpha = if entry.minimized { MINIMIZED_DIM } else { 1.0 };
+        let element = preview_physical_rect(drawn, scale).and_then(|physical|
+            paint.icons.with_window_buffer(Some(entry.app_id.as_str()).filter(|app_id| !app_id.is_empty()),
+                Some(&entry.window as &dyn crate::app_icons::ClientIconSource), BADGE, raster_scale, |buffer|
+                MemoryRenderBufferRenderElement::from_buffer(renderer, physical.loc.to_f64(), buffer, Some(alpha),
+                    None, None, Kind::Unspecified).ok()).flatten());
+        icons.push(element.is_some());
+        elements.extend(element.map(SceneElement::Label));
+    }
+    let hud = paint.with_hud(switcher, raster_scale, &icons, |buffer, geometry| {
+        let bounds = Rectangle::new((x, y).into(), geometry.size.into());
         let physical = preview_physical_rect(bounds, scale)?;
         let (rw, rh) = geometry.raster;
         let element = MemoryRenderBufferRenderElement::from_buffer(
@@ -1492,7 +1628,12 @@ where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRen
         let panel = Rectangle::new((x + geometry.panel.loc.x, y + geometry.panel.loc.y).into(), geometry.panel.size);
         *paint.panel.borrow_mut() = Some((id, panel));
         Some(SceneElement::Label(element))
-    }).flatten().into_iter().collect()
+    }).flatten();
+    match hud {
+        Some(hud) => elements.push(hud),
+        // Without the panel, no icon floats on its own.
+        None => elements.truncate(start),
+    }
 }
 
 /// Bottom-center frosted OSD capsule. Records the capsule's identity and
@@ -1518,11 +1659,11 @@ fn unzoomed_rect(rect: Rectangle<i32, Logical>, factor: f64, pivot: Point<f64, L
 
 fn osd_elements<R>(renderer: &mut R, scene: &Scene<'_>, scale: Scale<f64>) -> Vec<SceneElement<R>>
 where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
-    let Some((kind, paint, opacity)) = scene.osd else { return Vec::new(); };
+    let Some((kind, paint, opacity, area)) = scene.osd else { return Vec::new(); };
     *paint.pill.borrow_mut() = None;
     if scene.lock.is_some() || !(opacity > 0.0) { return Vec::new(); }
     let zoom = zoom_logical_pivot(scene);
-    let usable = zoom.map_or(scene.usable, |(factor, pivot)| unzoomed_rect(scene.usable, factor, pivot));
+    let usable = zoom.map_or(area, |(factor, pivot)| unzoomed_rect(area, factor, pivot));
     let raster_scale = (scale.x * zoom.map_or(1.0, |(factor, _)| factor)).ceil().clamp(1.0, 4.0) as i32;
     paint.with_osd(kind, raster_scale, |buffer, geometry| {
         let (x, y) = crate::osd::buffer_origin(usable, &geometry)?;
@@ -1679,7 +1820,7 @@ fn append_live_titlebar<R>(renderer: &mut R, elements: &mut Vec<SceneElement<R>>
 where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
     use crate::wm::geometry::ViewportClip;
     let Some(offset) = scene_window_offset(scene, window) else { return; };
-    let clip = crate::shell::viewport_clip(window, scene.usable, offset);
+    let clip = crate::shell::viewport_clip(window, scene_strip_area(scene, window), offset);
     if clip == ViewportClip::Hidden { return; }
     let Some(mut location) = scene.space.element_location(window) else { return; };
     let (dx, glide_alpha) = incoming_glide(scene, window);
@@ -1793,7 +1934,7 @@ fn append_native_scene<R>(
                         let wants_shadow = crate::window_effects::shadow_applies(appearance, false, maximized, tiled);
                         if !tiled || wants_shadow {
                             if let (Some(offset), Some(mut location)) = (scene_window_offset(scene, window), scene.space.element_location(window)) {
-                                if matches!(crate::shell::viewport_clip(window, scene.usable, offset), crate::wm::geometry::ViewportClip::Unrestricted) {
+                                if matches!(crate::shell::viewport_clip(window, scene_strip_area(scene, window), offset), crate::wm::geometry::ViewportClip::Unrestricted) {
                                     let (glide_dx, glide_alpha) = incoming_glide(scene, window);
                                     if let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset))
                                         .and_then(|x| x.checked_add(glide_dx)) {
@@ -1957,7 +2098,7 @@ fn window_visible_in_scene(scene: &Scene<'_>, window: &Window) -> bool {
         && (scene.overview.is_some() || scene.overview_exit.is_some()
             || scene.strip_preview.as_ref().is_some_and(|(preview, _, _)| &preview.dragged == window)
             || scene_window_offset(scene, window).is_some_and(|offset|
-                crate::shell::viewport_clip(window, scene.usable, offset) != crate::wm::geometry::ViewportClip::Hidden))
+                crate::shell::viewport_clip(window, scene_strip_area(scene, window), offset) != crate::wm::geometry::ViewportClip::Hidden))
 }
 
 fn layer_visible_in_scene(scene: &Scene<'_>, layer: Layer) -> bool {
@@ -2021,6 +2162,52 @@ pub fn send_frames(scene: &Scene<'_>, time: Duration) {
     }
 }
 
+/// Release fifo and commit-timing barriers for the frame just submitted.
+/// Surfaces this frame shows follow the output's refresh; hidden ones fall
+/// back to the once-a-second release, the same split as `send_frames`.
+pub fn release_frame_barriers(scene: &Scene<'_>, time: Duration, period: Duration) -> crate::frame_barriers::Released {
+    use crate::frame_barriers::{release_surface, Frame, Released};
+    let frame = Frame { output: scene.output, target: time + period, period };
+    let mut out = Released::default();
+    for window in &scene.windows {
+        let frame = window_visible_in_scene(scene, window).then_some(frame);
+        window.with_surfaces(|surface, states| release_surface(surface, states, time, frame, &mut out));
+    }
+    for layer in layer_map_for_output(scene.output).layers() {
+        let frame = layer_visible_in_scene(scene, layer.layer()).then_some(frame);
+        layer.with_surfaces(|surface, states| release_surface(surface, states, time, frame, &mut out));
+    }
+    if let Some(Some(lock_surface)) = scene.lock {
+        with_surfaces_surface_tree(lock_surface.wl_surface(), |surface, states| {
+            release_surface(surface, states, time, Some(frame), &mut out);
+        });
+    }
+    for (root, _) in scene.pointer_overlays().into_iter().flatten() {
+        with_surfaces_surface_tree(root, |surface, states| {
+            release_surface(surface, states, time, Some(frame), &mut out);
+        });
+    }
+    out
+}
+
+/// Sends dmabuf feedback to the windows shown on this output. The
+/// fullscreen window gets `scanout`, everything else `default`, so a client
+/// leaving fullscreen goes back to the render node's formats. Smithay only
+/// resends feedback that changed, and only to surfaces that asked for it.
+pub fn send_dmabuf_feedback(scene: &Scene<'_>, default: &DmabufFeedback, scanout: &DmabufFeedback) {
+    let output = scene.output;
+    let fullscreen = scene.fullscreen.first().copied();
+    for window in &scene.windows {
+        let chosen = if fullscreen == Some(*window) { scanout } else { default };
+        window.send_dmabuf_feedback(output, surface_primary_scanout_output, |_, _| chosen);
+    }
+    if let Some(window) = fullscreen {
+        if !scene.windows.contains(&window) {
+            window.send_dmabuf_feedback(output, surface_primary_scanout_output, |_, _| scanout);
+        }
+    }
+}
+
 /// Collects wp_presentation feedback for surfaces drawn in this frame.
 pub fn take_presentation_feedback(
     scene: &Scene<'_>,
@@ -2058,6 +2245,16 @@ pub fn take_presentation_feedback(
             layer.take_presentation_feedback(&mut feedback, primary, flags);
         }
     }
+    feedback
+}
+
+/// Feedback for a frame in which KMS shows `window`'s own buffer instead of
+/// a composited image. Only that surface tree was presented, without a copy.
+pub fn take_direct_scanout_feedback(scene: &Scene<'_>, window: &Window) -> OutputPresentationFeedback {
+    let mut feedback = OutputPresentationFeedback::new(scene.output);
+    window.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |_, _| {
+        smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::ZeroCopy
+    });
     feedback
 }
 
@@ -2305,7 +2502,7 @@ mod tests {
         let paint = crate::focus_ring::FocusRingPaint::default();
         let appearance = crate::focus_ring::AppearanceConfig::default();
         let mut scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space,
             windows: vec![&csd.window, &ssd.window], fullscreen: vec![],
@@ -2419,7 +2616,7 @@ mod tests {
         let thumbnails = ThumbnailPaint::default();
         let titlebars = crate::ssd::Titlebars::default();
         let scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space,
             windows: vec![&csd.window, &ssd.window], fullscreen: vec![],
@@ -2450,7 +2647,7 @@ mod tests {
         let appearance = crate::focus_ring::AppearanceConfig::default();
         let rect = Rectangle::new((100, 100).into(), (100, 80).into());
         let mut scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space, windows: vec![], fullscreen: vec![],
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24, cursor_theme: None,
@@ -2523,7 +2720,7 @@ mod tests {
         let thumbnails = ThumbnailPaint::default();
         let titlebars = crate::ssd::Titlebars::default();
         let scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space, windows: windows.to_vec(), fullscreen,
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24, cursor_theme: None,
@@ -2704,7 +2901,7 @@ mod tests {
         let cursor_paint = CursorPaint::default();
         let thumbnails = ThumbnailPaint::default();
         let scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &output, space: &server.state.space, windows: vec![&window.window], fullscreen: vec![],
             lock: None, cursor: Some((&cursor, (870, -80).into())), named_cursor: None,
@@ -2741,7 +2938,7 @@ mod tests {
         let cursor_paint = CursorPaint::default();
         let thumbnails = ThumbnailPaint::default();
         let mut scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space, windows: vec![], fullscreen: vec![],
             lock: Some(Some(lock_surface)), cursor: None, named_cursor: Some((CursorIcon::Default, (50.0, 50.0).into())),
@@ -2778,7 +2975,7 @@ mod tests {
         let cursor_paint = CursorPaint::default();
         let thumbnail_paint = ThumbnailPaint::default();
         let mut scene = Scene {
-            usable: Rectangle::from_size((64, 64).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((64, 64).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &output, space: &space, windows: vec![], fullscreen: vec![],
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor_paint, cursor_size: 32, cursor_theme: None,
@@ -2883,6 +3080,225 @@ mod tests {
         let result = tracker.render_output(&mut renderer, &mut fb, 1, &changed,
             Color32F::new(0.0, 0.0, 0.0, 1.0)).unwrap();
         assert!(result.damage.is_some());
+    }
+
+    /// Composite the switcher HUD at the top-left of a `size` Pixman frame.
+    fn draw_switcher_hud(renderer: &mut smithay::backend::renderer::pixman::PixmanRenderer,
+        switcher: &crate::switcher::WindowSwitcher<u32>, paint: &crate::switcher::SwitcherPaint,
+        size: Size<i32, Physical>) -> (usize, Vec<u8>) {
+        use smithay::{backend::renderer::Bind, reexports::pixman::Image};
+        let mut elements = Vec::new();
+        append_switcher_hud(renderer, &mut elements, switcher, paint, Rectangle::from_size(size.to_logical(1)),
+            Scale::from(1.0), 1);
+        let mut target: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888,
+            size.to_logical(1).to_buffer(1, Transform::Normal)).unwrap();
+        let mut tracker = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        let mut fb = renderer.bind(&mut target).unwrap();
+        let clear = Color32F::new(0.0, 0.0, 0.0, 1.0);
+        assert!(tracker.render_output(renderer, &mut fb, 0, &elements, clear).unwrap().damage.is_some());
+        let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+        let mapping = renderer.copy_framebuffer(&fb, region, Fourcc::Abgr8888).unwrap();
+        let pixels = renderer.map_texture(&mapping).unwrap().to_vec();
+        (elements.len(), pixels)
+    }
+
+    fn switcher_entry(window: u32, app_id: &str, minimized: bool) -> crate::switcher::SwitcherEntry<u32> {
+        crate::switcher::SwitcherEntry { window, title: format!("Window {window}"), app_id: app_id.to_owned(),
+            minimized, workspace: 1 }
+    }
+
+    #[test]
+    fn pixman_switcher_draws_app_icon_in_place_of_the_letter_badge() {
+        use smithay::backend::renderer::pixman::PixmanRenderer;
+        use crate::app_icons::tests::{png, DataDir};
+        use crate::switcher::{badge_rect, hud_size, SwitcherPaint, WindowSwitcher, BADGE};
+        let data = DataDir::new();
+        data.desktop("org.example.Editor", "example-editor");
+        data.write("icons/hicolor/48x48/apps/example-editor.png", &png(48, [255, 0, 0, 255]));
+        let switcher = WindowSwitcher {
+            entries: vec![switcher_entry(0, "org.example.Editor", false), switcher_entry(1, "org.example.Missing", false),
+                switcher_entry(2, "org.example.Editor", true)],
+            selected: 1, active_modifier_held: true,
+        };
+        let (w, h) = hud_size(3);
+        let size: Size<i32, Physical> = (w, h).into();
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let empty = DataDir::new();
+        let plain = SwitcherPaint::with_icons(std::rc::Rc::new(crate::app_icons::AppIcons::with_roots(vec![empty.0.clone()])));
+        let iconned = SwitcherPaint::with_icons(std::rc::Rc::new(crate::app_icons::AppIcons::with_roots(vec![data.0.clone()])));
+        let (plain_count, before) = draw_switcher_hud(&mut renderer, &switcher, &plain, size);
+        let (icon_count, after) = draw_switcher_hud(&mut renderer, &switcher, &iconned, size);
+        assert_eq!(plain_count, 1, "no icon: only the HUD with its letter badges");
+        assert_eq!(icon_count, 3, "two icons in front of the HUD");
+        assert!(plain.panel.borrow().is_some() && iconned.panel.borrow().is_some(), "the backdrop still finds the panel");
+
+        let (before, after) = (before.as_slice(), after.as_slice());
+        let at = |pixels: &[u8], x: i32, y: i32| -> [u8; 4] {
+            let i = ((y * w + x) * 4) as usize;
+            [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+        };
+        let slot = |index: usize| {
+            let (x, y, _, _) = badge_rect(index);
+            Rectangle::<i32, Logical>::new((x as i32, y as i32).into(), (BADGE, BADGE).into())
+        };
+        let (opaque, dimmed, missing) = (slot(0), slot(2), slot(1));
+        for y in 0..h {
+            for x in 0..w {
+                let inside = |rect: Rectangle<i32, Logical>| rect.contains((x, y));
+                if inside(opaque) {
+                    assert_eq!(at(after, x, y), [255, 0, 0, 255], "the icon fills the badge slot at {x},{y}");
+                    assert_ne!(at(before, x, y), [255, 0, 0, 255]);
+                } else if inside(dimmed) {
+                    let p = at(after, x, y);
+                    assert!(p[0] > 200 && p[1] < 120 && p[2] < 120 && p[3] == 255, "minimized icon is dimmed: {p:?}");
+                } else {
+                    // Every other pixel, including the letter badge of the
+                    // card without an icon, is exactly today's HUD.
+                    assert_eq!(at(after, x, y), at(before, x, y), "pixel {x},{y}");
+                }
+            }
+        }
+        // The card without an icon keeps a visible letter badge.
+        let (mx, my) = (missing.loc.x + BADGE / 2, missing.loc.y + 4);
+        assert_ne!(at(before, mx, my), at(before, mx, missing.loc.y - 6));
+    }
+
+    #[test]
+    fn overview_and_switcher_resolve_an_app_id_once_through_the_shared_cache() {
+        use smithay::backend::renderer::pixman::PixmanRenderer;
+        use crate::app_icons::{tests::{png, DataDir}, AppIcons};
+        use crate::switcher::{SwitcherPaint, WindowSwitcher};
+        let data = DataDir::new();
+        data.desktop("org.example.Editor", "example-editor");
+        data.write("icons/hicolor/48x48/apps/example-editor.png", &png(48, [255, 0, 0, 255]));
+        let icons = std::rc::Rc::new(AppIcons::with_roots(vec![data.0.clone()]));
+        let overview = OverviewPaint::with_icons(icons.clone());
+        let hud = SwitcherPaint::with_icons(icons.clone());
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let scale = Scale::from(1.0);
+        let title = Rectangle::new((20, 12).into(), (180, 22).into());
+        let switcher = WindowSwitcher {
+            entries: vec![switcher_entry(0, "org.example.Editor", false), switcher_entry(1, "org.example.Editor", true)],
+            selected: 0, active_modifier_held: true,
+        };
+        for _ in 0..2 {
+            let mut row = Vec::new();
+            append_card_title(&mut renderer, &mut row, &overview, 0, Some("org.example.Editor"), None, "Editor", title, scale, 1.0);
+            assert_eq!(row.len(), 2, "overview title icon");
+            let mut elements = Vec::new();
+            append_switcher_hud(&mut renderer, &mut elements, &switcher, &hud, Rectangle::from_size((800, 600).into()),
+                scale, 1);
+            assert_eq!(elements.len(), 3, "two switcher icons and the panel");
+        }
+        assert_eq!(icons.lookups(), 1, "one resolution and decode serve both paints and both sizes");
+    }
+
+    #[test]
+    fn pixman_card_title_draws_app_icon_beside_a_readable_title() {
+        use smithay::{backend::renderer::{element::Element as _, pixman::PixmanRenderer, Bind},
+            reexports::pixman::Image};
+        use crate::app_icons::tests::{png, DataDir};
+        let data = DataDir::new();
+        data.desktop("org.example.Editor", "example-editor");
+        data.write("icons/hicolor/48x48/apps/example-editor.png", &png(48, [255, 0, 0, 255]));
+        let paint = OverviewPaint::with_icon_roots(vec![data.0.clone()]);
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let scale = Scale::from(1.0);
+        let rect = Rectangle::new((20, 12).into(), (180, 22).into());
+
+        // No icon, no app ID or a narrow card: exactly today's title row.
+        let mut plain = Vec::new();
+        append_label(&mut renderer, &mut plain, &paint, 1, "Editor", rect, scale, 1.0);
+        assert_eq!(plain.len(), 1);
+        for app_id in [Some("org.example.Missing"), None] {
+            let mut row = Vec::new();
+            append_card_title(&mut renderer, &mut row, &paint, 1, app_id, None, "Editor", rect, scale, 1.0);
+            assert_eq!(row.len(), 1, "{app_id:?}");
+            assert_eq!(row[0].id(), plain[0].id());
+            assert_eq!(row[0].geometry(scale), plain[0].geometry(scale));
+        }
+        let narrow = Rectangle::new(rect.loc, (80, 22).into());
+        assert!(card_title_layout(narrow).is_none());
+        let mut row = Vec::new();
+        append_card_title(&mut renderer, &mut row, &paint, 2, Some("org.example.Editor"), None, "Editor", narrow, scale, 1.0);
+        assert_eq!(row.len(), 1);
+        assert_eq!(row[0].geometry(scale).size.w, 80);
+
+        let mut row = Vec::new();
+        append_card_title(&mut renderer, &mut row, &paint, 0, Some("org.example.Editor"), None, "Editor", rect, scale, 1.0);
+        assert_eq!(row.len(), 2);
+        let icon = row[0].geometry(scale);
+        let text = row[1].geometry(scale);
+        assert_eq!(icon, Rectangle::new((23, 14).into(), (18, 18).into()));
+        assert!(icon.loc.x + icon.size.w <= text.loc.x, "icon must not cover the title");
+        assert_eq!((text.loc.y, text.size.h), (12, 22));
+        assert_eq!(text.loc.x + text.size.w, 200, "title keeps the row's right edge");
+        assert!(text.size.w >= 64);
+        // Cached: the same texture identity on the next frame.
+        let mut again = Vec::new();
+        append_card_title(&mut renderer, &mut again, &paint, 0, Some("org.example.Editor"), None, "Editor", rect, scale, 1.0);
+        assert_eq!(again[0].id(), row[0].id());
+        assert_eq!(again[1].id(), row[1].id());
+
+        let size: Size<i32, Physical> = (220, 50).into();
+        let mut target: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888,
+            size.to_logical(1).to_buffer(1, Transform::Normal)).unwrap();
+        let mut tracker = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        let mut fb = renderer.bind(&mut target).unwrap();
+        let clear = Color32F::new(0.0, 0.0, 0.0, 1.0);
+        assert!(tracker.render_output(&mut renderer, &mut fb, 0, &row, clear).unwrap().damage.is_some());
+        let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+        let mapping = renderer.copy_framebuffer(&fb, region, Fourcc::Abgr8888).unwrap();
+        let pixels = renderer.map_texture(&mapping).unwrap();
+        let at = |x: i32, y: i32| &pixels[((y * size.w + x) * 4) as usize..((y * size.w + x) * 4 + 4) as usize];
+        assert_eq!(at(icon.loc.x + 9, icon.loc.y + 9), &[255, 0, 0, 255]);
+        let mut glyph_pixels = 0;
+        for y in 0..size.h {
+            for x in 0..size.w {
+                let p = at(x, y);
+                if p[0] > 0 && p[0] == p[1] && p[1] == p[2] {
+                    assert!(x >= text.loc.x && x < text.loc.x + text.size.w, "title pixel at {x},{y}");
+                    glyph_pixels += 1;
+                }
+            }
+        }
+        assert!(glyph_pixels > 20, "title remains visible beside the icon");
+    }
+
+    #[test]
+    fn pixman_card_title_prefers_the_client_icon_over_the_desktop_entry() {
+        use smithay::{backend::renderer::{element::Element as _, pixman::PixmanRenderer, Bind},
+            reexports::pixman::Image};
+        use crate::app_icons::{tests::{png, solid, DataDir, FakeWindow}, ClientIconSource};
+        let data = DataDir::new();
+        data.desktop("org.example.Editor", "example-editor");
+        data.write("icons/hicolor/48x48/apps/example-editor.png", &png(48, [255, 0, 0, 255]));
+        let paint = OverviewPaint::with_icon_roots(vec![data.0.clone()]);
+        let window = FakeWindow::default();
+        window.set(1, None, vec![(32, solid(32, [0, 0, 255, 255]))]);
+        let client: &dyn ClientIconSource = &window;
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let scale = Scale::from(1.0);
+        let rect = Rectangle::new((20, 12).into(), (180, 22).into());
+        let mut row = Vec::new();
+        append_card_title(&mut renderer, &mut row, &paint, 0, Some("org.example.Editor"), Some(client), "Editor", rect,
+            scale, 1.0);
+        assert_eq!(row.len(), 2, "client icon beside the title");
+        let icon = row[0].geometry(scale);
+        assert_eq!(icon, Rectangle::new((23, 14).into(), (18, 18).into()));
+
+        let size: Size<i32, Physical> = (220, 50).into();
+        let mut target: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888,
+            size.to_logical(1).to_buffer(1, Transform::Normal)).unwrap();
+        let mut tracker = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        let mut fb = renderer.bind(&mut target).unwrap();
+        let clear = Color32F::new(0.0, 0.0, 0.0, 1.0);
+        assert!(tracker.render_output(&mut renderer, &mut fb, 0, &row, clear).unwrap().damage.is_some());
+        let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+        let mapping = renderer.copy_framebuffer(&fb, region, Fourcc::Abgr8888).unwrap();
+        let pixels = renderer.map_texture(&mapping).unwrap();
+        let i = (((icon.loc.y + 9) * size.w + icon.loc.x + 9) * 4) as usize;
+        assert_eq!(&pixels[i..i + 4], &[0, 0, 255, 255], "the client's buffer, not the red desktop icon");
     }
 
     #[test]
@@ -3327,7 +3743,7 @@ mod tests {
         let paint = crate::focus_ring::FocusRingPaint::default();
         let appearance = rounded_appearance(radius);
         let scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space, windows: vec![window], fullscreen: vec![],
             lock: lock.then_some(None), cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24,
@@ -3378,7 +3794,7 @@ mod tests {
         let cursor = CursorPaint::default();
         let thumbnails = ThumbnailPaint::default();
         let mut scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space, windows: vec![], fullscreen: vec![],
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24,
@@ -3416,7 +3832,7 @@ mod tests {
         let paint = crate::focus_ring::FocusRingPaint::default();
         let appearance = crate::focus_ring::AppearanceConfig::default();
         let mut scene = Scene {
-            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0, secondary_strips: Vec::new(),
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space, windows: vec![&ssd.window], fullscreen: vec![],
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24, cursor_theme: None,

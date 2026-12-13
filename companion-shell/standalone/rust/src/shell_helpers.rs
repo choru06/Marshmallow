@@ -2,7 +2,11 @@
 //! One-shot shell helpers: `--helper VERB ARGS...` prints one JSON reply.
 //! Verbs and replies match bridge.py (and recording_result.py, session_extras.py)
 //! which they replace in the standalone session. See BridgeRequestLogic.js.
-use super::{app_icons, desktop_apps, device_status, favorite_folders, file_preview, recent_files, session_actions, session_diagnostics, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
+use super::{accounts, app_icons, app_permissions, default_apps, desktop_apps, device_status, disk_health,
+            favorite_folders, file_preview, hangul_input, hotspot, keyring, locale_time, media_privacy,
+            power_thermal, printer_control, recent_files, session_actions, session_diagnostics, snap_zones,
+            storage, system_update_details, system_updates, unique_owner, vpn_helpers, wifi_hotspot,
+            wifi_nearby, wifi_portal, wired, NM, NM_PATH};
 use crate::{auto_lock::boottime, capture::{file_uri, hand_off, resolve, wait_child, which_in, Waited}};
 use serde_json::{json, Value};
 use std::{collections::{BTreeSet, HashMap}, env, fs::{self, File, OpenOptions}, future::Future, io::{self, Read},
@@ -24,6 +28,18 @@ pub(super) const fn refusal(code: &'static str, message: &'static str) -> Refusa
 pub(super) fn on_bus<T>(limit: Duration, work: impl Future<Output = zbus::Result<T>>) -> Option<T> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
     runtime.block_on(async { timeout(limit, work).await.ok()?.ok() })
+}
+
+/// Like `on_bus`, but keeps the bus error for the caller to explain.
+/// Err(None) when the deadline passed or no runtime could start.
+pub(super) fn on_bus_error<T>(limit: Duration, work: impl Future<Output = zbus::Result<T>>) -> Result<T, Option<zbus::Error>> {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return Err(None) };
+    runtime.block_on(async {
+        match timeout(limit, work).await {
+            Ok(result) => result.map_err(Some),
+            Err(_) => Err(None),
+        }
+    })
 }
 
 // ---- tools ---------------------------------------------------------------------
@@ -69,10 +85,17 @@ fn collect_exit(child: &mut Child, deadline: Duration, mut clock: impl FnMut() -
 }
 
 /// The exit code and whole output, or None if it did not finish in time.
-pub(super) fn run_tool(mut command: Command, limit: Duration, max: usize) -> Option<(i32, Vec<u8>)> {
+pub(super) fn run_tool(command: Command, limit: Duration, max: usize) -> Option<(i32, Vec<u8>)> {
+    run_tool_in(command, limit, max, "C")
+}
+
+/// As run_tool, in another fixed locale (such as C.UTF-8 for UTF-8 text with C messages).
+pub(super) fn run_tool_in(mut command: Command, limit: Duration, max: usize, locale: &str) -> Option<(i32, Vec<u8>)> {
     if limit.is_zero() { return None; }
     let deadline = boottime() + limit;
-    let mut child = command.env("LC_ALL", "C").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    // Use the requested locale unless the caller set LC_ALL itself (for example C.UTF-8).
+    if command.get_envs().all(|(key, _)| key != "LC_ALL") { command.env("LC_ALL", locale); }
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let result = collect(&mut child, deadline, max).ok().flatten();
     if result.is_none() {
         let _ = child.kill();
@@ -315,7 +338,7 @@ fn network_addresses() -> Reply<Value> {
     }.ok_or(refusal("network-unconfirmed", "네트워크 정보를 확인하지 못했습니다. 다시 확인하세요."))
 }
 
-fn connectivity() -> &'static str {
+pub(super) fn connectivity() -> &'static str {
     let checked = on_bus(Duration::from_secs(9), async {
         let conn = Connection::system().await?;
         let Some(owner) = unique_owner(&conn, NM).await? else { return Ok(None) };
@@ -328,7 +351,7 @@ fn connectivity() -> &'static str {
     }
 }
 
-fn name_resolution() -> &'static str {
+pub(super) fn name_resolution() -> &'static str {
     if which("getent").is_none() { return "unavailable"; }
     match tool("getent", &["ahosts", "example.com."], Duration::from_secs(5), 65_536) {
         Some((0, raw)) => {
@@ -354,28 +377,88 @@ fn connectivity_check() -> Value {
 
 // ---- date and time -------------------------------------------------------------
 
-const TIMEDATE: &str = "org.freedesktop.timedate1";
-const TIMEDATE_PATH: &str = "/org/freedesktop/timedate1";
+pub(super) const TIMEDATE: &str = "org.freedesktop.timedate1";
+pub(super) const TIMEDATE_PATH: &str = "/org/freedesktop/timedate1";
 const TIME_CHOICE: Refusal = refusal("time-choice", "이 시간 설정을 사용할 수 없습니다.");
+/// Shared with bridge.py and `set-timezone`/`set-ntp`: one time write at a time.
+pub(super) const TIME_LOCK: &str = "marshmallow-time-settings.lock";
 const NO_TIME: Refusal = refusal("time-unavailable", "시간 설정을 확인하지 못했습니다. 시스템 서비스와 권한을 확인한 뒤 새로 고침하세요.");
+const NO_TIMEDATED: Refusal = refusal("time-missing",
+    "이 시스템에는 날짜·시간 서비스(systemd-timedated)가 없어 여기서 바꿀 수 없습니다.");
+/// Long enough for a person to type a password into the session's polkit agent.
+const TIME_AUTH_LIMIT: Duration = Duration::from_secs(120);
+const TIME_READ_LIMIT: Duration = Duration::from_secs(4);
 
-fn valid_zone(zone: &str) -> bool {
+pub(super) fn valid_zone(zone: &str) -> bool {
     let first = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     zone.len() <= 128 && zone.split('/').count() <= 8 && zone.split('/').all(|part| {
         part.bytes().next().is_some_and(first) && part.bytes().all(|byte| first(byte) || b"+.-".contains(&byte))
     })
 }
 
+/// A locale name such as `ko_KR.UTF-8` or `C`; anything else is not shown.
+fn locale_name(value: Option<&str>) -> Option<&str> {
+    value.filter(|name| !name.is_empty() && name.len() <= 64
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_.@-".contains(&byte)))
+}
+
+/// The session's language and time format, read-only and as the shell inherited them.
+fn session_locale(lang: Option<&str>, all: Option<&str>, time: Option<&str>) -> Value {
+    let lang = locale_name(lang);
+    // LC_ALL overrides LC_TIME, which overrides LANG (POSIX precedence).
+    let time = locale_name(all).or(locale_name(time)).or(lang);
+    json!({"lang": lang, "time": time})
+}
+
+fn environment_locale() -> Value {
+    let read = |name: &str| env::var(name).ok();
+    let (lang, all, time) = (read("LANG"), read("LC_ALL"), read("LC_TIME"));
+    session_locale(lang.as_deref(), all.as_deref(), time.as_deref())
+}
+
 #[derive(Clone, Debug, PartialEq)]
-struct Clock { zone: String, can_ntp: bool, ntp: bool, synchronized: bool, zones: Vec<String> }
+struct Clock { zone: String, can_ntp: bool, ntp: bool, synchronized: bool, local_rtc: Option<bool>, zones: Vec<String> }
 
 impl Clock {
     fn value(&self) -> Value {
-        json!({"zone": self.zone, "canNtp": self.can_ntp, "ntp": self.ntp, "synchronized": self.synchronized, "zones": self.zones})
+        json!({"zone": self.zone, "canNtp": self.can_ntp, "ntp": self.ntp, "synchronized": self.synchronized,
+               "localRtc": self.local_rtc, "zones": self.zones, "locale": environment_locale()})
     }
     fn current(&self, kind: &str) -> &str {
         if kind == "zone" { &self.zone } else if self.ntp { "on" } else { "off" }
     }
+}
+
+fn error_name(error: &zbus::Error) -> Option<&str> {
+    match error {
+        zbus::Error::MethodError(name, _, _) => Some(name.as_str()),
+        zbus::Error::FDO(error) => match **error {
+            zbus::fdo::Error::ServiceUnknown(_) => Some("org.freedesktop.DBus.Error.ServiceUnknown"),
+            zbus::fdo::Error::NameHasNoOwner(_) => Some("org.freedesktop.DBus.Error.NameHasNoOwner"),
+            zbus::fdo::Error::AccessDenied(_) => Some("org.freedesktop.DBus.Error.AccessDenied"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// No timedate1 owner and none activatable: the controls cannot work here.
+fn missing_service(error: &zbus::Error) -> bool {
+    matches!(error_name(error), Some("org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner"))
+}
+
+/// What polkit decided, as timedated reports it. A cancelled dialog usually
+/// reaches the caller as AccessDenied, so that message names both outcomes.
+fn auth_refusal(name: &str) -> Option<Refusal> {
+    Some(match name {
+        "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired" => refusal("time-auth-required",
+            "관리자 인증이 필요합니다. 인증 창을 열 수 없어 변경하지 않았습니다. 인증 에이전트를 확인하세요."),
+        "org.freedesktop.PolicyKit1.Error.Cancelled" => refusal("time-auth-cancelled",
+            "관리자 인증이 취소되어 변경하지 않았습니다."),
+        "org.freedesktop.DBus.Error.AccessDenied" | "org.freedesktop.PolicyKit1.Error.NotAuthorized" => refusal("time-auth-denied",
+            "관리자 인증이 거부되었거나 취소되어 변경하지 않았습니다."),
+        _ => return None,
+    })
 }
 
 async fn clock(conn: &Connection) -> zbus::Result<Clock> {
@@ -388,17 +471,27 @@ async fn clock(conn: &Connection) -> zbus::Result<Clock> {
     let invalid = || zbus::Error::Failure("invalid timedate state".into());
     let mut flag = |key: &str| fields.remove(key).and_then(|value| bool::try_from(value).ok()).ok_or_else(invalid);
     let (can_ntp, ntp, synchronized) = (flag("CanNTP")?, flag("NTP")?, flag("NTPSynchronized")?);
+    // Only a warning is derived from it, so an old service without it still works.
+    let local_rtc = fields.remove("LocalRTC").and_then(|value| bool::try_from(value).ok());
     let zone = fields.remove("Timezone").and_then(|value| String::try_from(value).ok())
         .filter(|zone| valid_zone(zone)).ok_or_else(invalid)?;
     if zones.is_empty() || zones.len() > 1024 || !zones.iter().all(|zone| valid_zone(zone)) { return Err(invalid()); }
     let zones = zones.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
-    Ok(Clock { zone, can_ntp, ntp, synchronized, zones })
+    Ok(Clock { zone, can_ntp, ntp, synchronized, local_rtc, zones })
 }
 
-async fn clock_soon(conn: &Connection) -> Option<Clock> { timeout(Duration::from_secs(4), clock(conn)).await.ok()?.ok() }
+async fn read_clock(conn: &Connection) -> Reply<Clock> {
+    match timeout(TIME_READ_LIMIT, clock(conn)).await {
+        Ok(Ok(clock)) => Ok(clock),
+        Ok(Err(error)) if missing_service(&error) => Err(NO_TIMEDATED),
+        _ => Err(NO_TIME),
+    }
+}
+
+async fn clock_soon(conn: &Connection) -> Option<Clock> { read_clock(conn).await.ok() }
 
 async fn set_clock(conn: &Connection, kind: &str, target: &str, expected: &str) -> Reply<Value> {
-    let before = clock_soon(conn).await.ok_or(NO_TIME)?;
+    let before = read_clock(conn).await?;
     if before.current(kind) != expected {
         return Err(Refusal { value: Some(before.value()), ..refusal("time-changed", "시간 설정이 바뀌었습니다. 다시 선택하세요.") });
     }
@@ -407,15 +500,21 @@ async fn set_clock(conn: &Connection, kind: &str, target: &str, expected: &str) 
     if target == expected { return Ok(before.value()); }
     let write = async {
         let service = Proxy::new(conn, TIMEDATE, TIMEDATE_PATH, TIMEDATE).await?;
-        // The last argument refuses an interactive password prompt.
-        if kind == "zone" { service.call::<_, _, ()>("SetTimezone", &(target, false)).await }
-        else { service.call::<_, _, ()>("SetNTP", &(target == "on", false)).await }
+        // interactive=true: polkit may ask through the session's own agent.
+        // One request per explicit press; a refusal is never retried here.
+        if kind == "zone" { service.call::<_, _, ()>("SetTimezone", &(target, true)).await }
+        else { service.call::<_, _, ()>("SetNTP", &(target == "on", true)).await }
     };
-    let written = matches!(timeout(Duration::from_secs(8), write).await, Ok(Ok(())));
+    let written = timeout(TIME_AUTH_LIMIT, write).await;
     let after = clock_soon(conn).await;
-    if !written {
-        return Err(Refusal { value: after.map(|clock| clock.value()),
-            ..refusal("time-write", "시간 설정을 변경하지 못했습니다. 시스템 권한과 서비스 상태를 확인하세요.") });
+    let failure = match written {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(error_name(&error).and_then(auth_refusal)
+            .unwrap_or(refusal("time-write", "시간 설정을 변경하지 못했습니다. 시스템 권한과 서비스 상태를 확인하세요."))),
+        Err(_) => Some(refusal("time-write-timeout", "관리자 인증 또는 변경 응답을 기다리다 중단했습니다. 새로 고침해 결과를 확인하세요.")),
+    };
+    if let Some(failure) = failure {
+        return Err(Refusal { value: after.map(|clock| clock.value()), ..failure });
     }
     let after = after.ok_or(NO_TIME)?;
     if after.current(kind) != target {
@@ -424,15 +523,15 @@ async fn set_clock(conn: &Connection, kind: &str, target: &str, expected: &str) 
     Ok(after.value())
 }
 
-/// One time-setting write at a time; the lock is released when dropped.
-fn time_lock() -> Option<File> {
+/// One write of a kind at a time; the lock is released when dropped.
+pub(super) fn runtime_lock(name: &str) -> Option<File> {
     let runtime = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|path| path.is_absolute())?;
     // SAFETY: no arguments.
     let uid = unsafe { libc::getuid() };
     let info = fs::symlink_metadata(&runtime).ok()?;
     if !info.is_dir() || info.uid() != uid || info.mode() & 0o077 != 0 { return None; }
     let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(runtime.join("marshmallow-time-settings.lock")).ok()?;
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(runtime.join(name)).ok()?;
     let info = lock.metadata().ok()?;
     if !info.is_file() || info.uid() != uid || info.nlink() != 1 || info.mode() & 0o077 != 0 { return None; }
     // SAFETY: an owned descriptor.
@@ -450,12 +549,14 @@ fn time_settings(change: Option<(&str, &str, &str)>) -> Reply<Value> {
             _ => return Err(refusal("time-choice", "지원하지 않는 시간 설정입니다.")),
         }
     }
-    let _lock = match change { Some(_) => Some(time_lock().ok_or(NO_TIME)?), None => None };
-    on_bus(Duration::from_secs(25), async {
+    let _lock = match change { Some(_) => Some(runtime_lock(TIME_LOCK).ok_or(NO_TIME)?), None => None };
+    // A write may wait for the person at the authentication dialog.
+    let limit = if change.is_some() { TIME_AUTH_LIMIT + Duration::from_secs(15) } else { Duration::from_secs(25) };
+    on_bus(limit, async {
         let conn = Connection::system().await?;
         Ok(match change {
             Some((kind, target, expected)) => set_clock(&conn, kind, target, expected).await,
-            None => clock_soon(&conn).await.map(|clock| clock.value()).ok_or(NO_TIME),
+            None => read_clock(&conn).await.map(|clock| clock.value()),
         })
     }).unwrap_or(Err(NO_TIME))
 }
@@ -776,13 +877,21 @@ fn app_overrides(lab: &str, emit: fn(&Value) -> io::Result<()>) -> io::Result<u8
 fn dispatch(args: &[String]) -> Option<Reply<Value>> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     Some(match args[..] {
+        ["apps-store-status" | "flatpak-apps" | "flatpak-permissions", ..] => return super::flatpak::dispatch(&args),
         ["storage"] => storage::home_storage(home()),
         ["storage-breakdown"] => storage::breakdown(home(), storage::MAX_ENTRIES, storage::SCAN_LIMIT),
         ["open-storage-group", kind, name, token] => storage::open_group(home(), kind, name, token),
         ["external-storage"] => storage::external().map(|listing| listing.value()),
+        ["lock-external-storage", device, token] => storage::lock(device, token),
         ["open-external-storage", device, token] => storage::open_external(device, token),
         ["mount-external-storage", device, token] => storage::mount(device, token),
+        ["power-off-external-storage", device, token] => storage::power_off(device, token),
+        // The passphrase is one line on stdin, never an argument.
+        ["unlock-external-storage", device, token] => storage::unlock(device, token),
         ["unmount-external-storage", device, token] => storage::unmount(device, token),
+        ["disk-health"] => disk_health::health(),
+        ["disk-space"] => disk_health::space_usage(),
+        ["disk-tools"] => Ok(disk_health::tools()),
         ["desktop-shortcut", id] => shortcut(id),
         ["sinks"] => sinks(),
         ["set-sink", id] => set_sink(id),
@@ -795,9 +904,14 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["mic-volume", level] => set_mic_volume(percent(level)?),
         ["recent", ref rest @ ..] => return recent_files::dispatch(rest),
         ["folders", ref rest @ ..] => return favorite_folders::dispatch(rest),
+        ["printers", ref rest @ ..] if !rest.is_empty() => return printer_control::dispatch(rest),
         ["palette-pick"] => file_preview::palette_pick(),
         ["palette-file", uri] => file_preview::palette_file(uri),
-        ["capabilities"] | ["session", ..] => return session_actions::dispatch(&args),
+        ["printers" | "printer-cancel-job" | "printer-test-page" | "printer-tool-open" | "printer-tools" | "scanners", ..] =>
+            return super::printers::dispatch(&args),
+        ["capabilities"] | ["session", ..] | ["session-inhibitors", ..] => return session_actions::dispatch(&args),
+        ["default-apps" | "open-folder", ..] | ["set-default-app", _, _, "--confirm"] | ["set-default-app", _, _] =>
+            return default_apps::dispatch(&args),
         ["default-app" | "set-default-app" | "startup-apps" | "startup-apps-run", ..] => return desktop_apps::dispatch(&args),
         ["open-trash"] => open_trash(),
         ["open-file-manager"] => open_file_manager(),
@@ -807,11 +921,38 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["network-routing"] => Ok(network_routing()),
         ["network-connectivity-check"] => Ok(connectivity_check()),
         ["diagnostics", "--bridge", shell] => session_diagnostics::run(shell),
+        ["wifi-connectivity"] => wifi_portal::check(),
+        ["wifi-hotspot", ref rest @ ..] => return wifi_hotspot::dispatch(rest),
+        ["media-privacy"] => media_privacy::run(),
         ["wifi-nearby"] => wifi_nearby::scan(),
+        ["system-updates", "--details"] => Ok(system_update_details::status()),
+        ["vpn-profiles"] => vpn_helpers::profiles(),
+        ["vpn-connect", uuid] => vpn_helpers::connect(uuid),
+        ["vpn-disconnect", uuid] => vpn_helpers::disconnect(uuid),
+        ["vpn-import", kind, path] => vpn_helpers::import(kind, path),
+        ["system-updates"] => system_updates::status(),
+        ["wired-status"] => wired::status(),
+        ["wired-ipv4", ref rest @ ..] => wired::set_ipv4(rest),
+        ["time-status" | "timezones" | "set-timezone" | "set-ntp" | "locale-status" | "set-system-locale", ..] => return locale_time::dispatch(&args),
+        ["power-sensors"] => Ok(power_thermal::sensors()),
+        ["power-sample"] => power_thermal::sample(None),
+        ["power-sample", "--seconds", seconds] => power_thermal::sample(Some(seconds)),
+        ["app-permissions"] => app_permissions::permissions(),
+        ["app-permission-revoke", table, id, app, "--confirm"] => app_permissions::revoke(table, id, app),
+        ["app-permission-revoke", ..] => Err(refusal("app-permission-confirm", "권한 철회는 확인한 요청에서만 실행합니다.")),
+        ["device-usage"] => app_permissions::device_usage(),
+        ["hotspot", ref rest @ ..] => return hotspot::dispatch(rest),
+        ["hangul-input", ..] => return hangul_input::dispatch(&args),
         ["time-settings"] => time_settings(None),
         ["time-settings", kind, target, expected] => time_settings(Some((kind, target, expected))),
         ["recording", kind @ ("inspect" | "play"), path] => recording(kind, path),
         ["paste-key", key, issued] => paste(key, issued),
+        // Read-only lists; account changes stay with the host tools that `account-tools` names.
+        ["accounts"] => accounts::accounts(),
+        ["account-tools"] => Ok(accounts::account_tools()),
+        ["keyring-status"] => keyring::keyring_status(),
+        // Lock only, never unlock: unlocking stays with the service's own prompt.
+        ["keyring-lock", id, "--confirm"] => keyring::keyring_lock(id),
         _ => return None,
     })
 }

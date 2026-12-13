@@ -32,12 +32,14 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
+    drm_probe::client_scanout::ClientScanout,
     frame_stats::{FrameMark, Presented},
     render::{self, Scene},
     state::{LockState, State},
 };
 
 pub(crate) use primary_output::PrimaryOff;
+pub(crate) use output_features::ScanoutFeedback;
 
 /// Session-local recording buffers; only the active backend populates one.
 #[derive(Default)]
@@ -109,6 +111,30 @@ fn output_period(output: &smithay::output::Output) -> Option<Duration> {
     output.current_mode().and_then(|mode| frame_clock::FrameClock::interval_for(mode.refresh))
 }
 
+/// A frame KMS shows straight from the fullscreen client's buffer.
+type DirectFrame = (ClientScanout, smithay::desktop::Window);
+
+/// Offer `scene`'s fullscreen client buffer to `backend`'s primary plane,
+/// for the primary and every secondary output alike. The planner judges the
+/// scene against this output's own mode and plane formats. `Ok(None)` means
+/// nothing was handed to KMS and the frame has to be composited as usual;
+/// `Err` is a failed flip and counts as a render error for this output only.
+fn offer_direct_scanout(backend: &mut headless::HeadlessBackend, scene: &Scene<'_>) -> Result<Option<DirectFrame>, String> {
+    // The planner runs on every native frame; only a native-session build
+    // can hand the buffer to KMS.
+    if !backend.is_native() || output_features::direct_scanout_verdict(scene, backend.plane_formats()).is_none() {
+        return Ok(None);
+    }
+    #[cfg(feature = "native-session")]
+    {
+        if let Some((window, buffer, dmabuf)) = output_features::direct_scanout_buffer(scene) {
+            let key = output_features::buffer_key(&buffer);
+            return Ok(backend.scanout_client(&dmabuf, key, Box::new(buffer))?.map(|outcome| (outcome, window)));
+        }
+    }
+    Ok(None)
+}
+
 fn refresh_for_rate(rate: Option<i32>) -> Refresh {
     rate.and_then(frame_clock::FrameClock::interval_for)
         // Smithay 0.7 casts Duration::as_nanos() to u32 at the wire
@@ -162,33 +188,56 @@ impl Backend {
     }
 }
 
+/// The Alt+Tab HUD and the OSD that `$output` draws, borrowed from disjoint
+/// fields of the state like [`scene!`]. Each overlay is drawn by one output
+/// only: the one under the pointer when it appeared (see
+/// [`State::switcher_host`] and [`State::osd_host`]). The OSD carries the
+/// usable area of that output, which it is laid out in.
+macro_rules! overlays {
+    ($state:expr, $output:expr) => {{
+        let switcher_here = $state.switcher_on($output);
+        let osd_area = $state.osd_area_on($output);
+        let animated = $state.config.window_animation_ms > 0;
+        (
+            $state.switcher.as_ref().filter(|_| switcher_here)
+                .map(|switcher| (switcher, &$state.switcher_paint)),
+            osd_area.and_then(|area| $state.osd.as_ref().and_then(|osd| {
+                osd.opacity(std::time::Instant::now(), animated)
+                    .map(|opacity| (&osd.kind, &$state.osd_paint, opacity, area))
+            })),
+        )
+    }};
+}
+
 /// Builds a [`Scene`] from disjoint fields of the state so the backend can be
 /// borrowed mutably at the same time.
 macro_rules! scene {
     ($state:expr, $fullscreen:expr, $cursor:expr) => {{
-        let assist = $state.snap_assist_scene();
+        let assist = $state.snap_assist_scene_on(&$state.output);
+        // Only the output the Overview opened on draws it.
+        let shows_overview = $state.shows_overview(&$state.output);
         // Ordinary drag-snap still needs the white outline preview: the
         // frosted drop zone (drop_preview) is inset 6px from the target, so
         // without this the exact snap border is invisible. 156f371 dropped
         // the fallback when it added the frosted preview, which broke the
         // nested shift_drag pixel tests (EDGE_OUTLINE expects white).
-        let target = assist.map(|(_, target, _)| target).or_else(|| $state.snap_preview_rect());
+        let target = assist.map(|(_, target, _)| target).or_else(|| {
+            let rect = $state.snap_preview_rect()?;
+            $state.space.output_geometry(&$state.output)?.intersection(rect).map(|_| rect)
+        });
+        let (switcher, osd) = overlays!($state, &$state.output);
         Scene {
             ssd_titlebars: Some(&$state.ssd_titlebars),
             ssd_hover: $state.ssd_hover.clone(),
-            osd: $state.osd.as_ref().filter(|_| !$state.lock.is_locked()).and_then(|osd| {
-                osd.opacity(std::time::Instant::now(), $state.config.window_animation_ms > 0)
-                    .map(|opacity| (&osd.kind, &$state.osd_paint, opacity))
-            }),
-            switcher: $state.switcher.as_ref()
-                .filter(|_| !$state.lock.is_locked() && $state.overview.is_none())
-                .map(|switcher| (switcher, &$state.switcher_paint)),
-            drop_preview: if assist.is_none() && !$state.lock.is_locked() { $state.drop_preview_scene() } else { None },
-            zoom: $state.zoom_scene(),
+            osd,
+            switcher,
+            drop_preview: if assist.is_none() && target.is_some() { $state.drop_preview_scene() } else { None },
+            zoom: $state.zoom_scene_on(&$state.output),
             output: &$state.output,
             space: &$state.space,
             usable: $state.usable_area(),
-            viewport_offset: $state.viewport_offset(),
+            viewport_offset: $state.viewport_offset_on(&$state.layout_primary()),
+            secondary_strips: $state.secondary_strips(),
             strip_settle_offsets: $state.strip_settle_render_offsets(),
             window_fades: $state.window_fade_scene(),
             close_frames: $state.close_animation_frames(),
@@ -216,9 +265,69 @@ macro_rules! scene {
             ],
             assist_cards: assist.map_or_else(Vec::new, |(_, _, cards)| cards.to_vec()),
             thumbnail_paint: &$state.assist_thumbnail_paint,
-            overview: $state.overview.as_ref().map(|view| (view, &$state.overview_paint)),
-            overview_exit: $state.overview_exit.as_ref().map(|exit| (exit, &$state.overview_paint)),
-            strip_preview: $state.strip_reorder_preview().map(|preview| (preview, &$state.strip_ghost_paint, &$state.strip_marker_paint)),
+            overview: $state.overview.as_ref().filter(|_| shows_overview).map(|view| (view, &$state.overview_paint)),
+            overview_exit: $state.overview_exit.as_ref().filter(|_| shows_overview).map(|exit| (exit, &$state.overview_paint)),
+            strip_preview: $state.strip_reorder_preview_on(&$state.output)
+                .map(|preview| (preview, &$state.strip_ghost_paint, &$state.strip_marker_paint)),
+            wallpaper: Some(&$state.wallpaper_paint),
+            focus_ring: Some((&$state.focus_ring_paint, &$state.config.appearance, $state.focused_window())),
+        }
+    }};
+}
+
+/// Whether a secondary output draws a frame now: it is idle, and it is
+/// damaged or still owes the pending lock screen a frame.
+fn virtual_frame_due(extra: &headless::VirtualOutput, pending: bool, epoch: u64) -> bool {
+    !(extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() || extra.backend.halted())
+        && (extra.dirty || (pending && extra.lock_epoch != Some(epoch)))
+}
+
+/// Build the same per-output scene for presentation, screenshots and
+/// screencopy. Resolve output-specific state before borrowing the backend
+/// mutably. The caller attaches the lock surface from that mutable borrow.
+macro_rules! virtual_scene {
+    ($state:expr, $output:expr, $cursor:expr, $named_cursor:expr) => {{
+        let output = $output;
+        let fullscreen = $state.fullscreen_window_on(output);
+        let shows_overview = $state.shows_overview(output);
+        let (switcher, osd) = overlays!($state, output);
+        let assist = $state.snap_assist_scene_on(output);
+        // The chooser takes precedence over the ordinary drag outline.
+        let drop_preview = if assist.is_none() { $state.drag_snap_scene_on(output) } else { None };
+        let target = assist.map(|(_, target, _)| target)
+            .or_else(|| drop_preview.as_ref().map(|(_, rect)| *rect));
+        Scene {
+            output,
+            space: &$state.space,
+            usable: $state.usable_area(),
+            viewport_offset: $state.viewport_offset_on(&$state.layout_primary()),
+            secondary_strips: $state.secondary_strips(),
+            strip_settle_offsets: $state.strip_settle_render_offsets(),
+            strip_preview: $state.strip_reorder_preview_on(output)
+                .map(|preview| (preview, &$state.strip_ghost_paint, &$state.strip_marker_paint)),
+            window_fades: $state.window_fade_scene(),
+            close_frames: $state.close_animation_frames(),
+            windows: $state.stack.visible_bottom_to_top().collect(),
+            fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| $state.stack.visible_transient_tree(root)),
+            lock: $state.lock.is_locked().then_some(None),
+            cursor: $cursor,
+            named_cursor: $named_cursor,
+            cursor_paint: &$state.constraint_cursor_paint,
+            cursor_size: $state.config.cursor.software_size(),
+            cursor_theme: $state.config.cursor.theme.as_deref().or($state.inherited_cursor_theme.as_deref()),
+            dnd_icon: None,
+            ssd_titlebars: Some(&$state.ssd_titlebars),
+            ssd_hover: $state.ssd_hover.clone(),
+            switcher, osd, drop_preview,
+            zoom: $state.zoom_scene_on(output),
+            previews: [
+                assist.map(|(source, _, _)| (source, &$state.assist_candidate_paint)),
+                target.map(|rect| (rect, &$state.snap_preview_paint)),
+            ],
+            assist_cards: assist.map_or_else(Vec::new, |(_, _, cards)| cards.to_vec()),
+            thumbnail_paint: &$state.assist_thumbnail_paint,
+            overview: $state.overview.as_ref().filter(|_| shows_overview).map(|view| (view, &$state.overview_paint)),
+            overview_exit: $state.overview_exit.as_ref().filter(|_| shows_overview).map(|exit| (exit, &$state.overview_paint)),
             wallpaper: Some(&$state.wallpaper_paint),
             focus_ring: Some((&$state.focus_ring_paint, &$state.config.appearance, $state.focused_window())),
         }
@@ -258,7 +367,9 @@ impl State {
         // be shown; an unchanged scene costs them no rendering.
         crate::handlers::screencopy::service_waiting(self, 0);
         self.primary_dirty = false;
-        let animation_pending = self.advance_overview_animation();
+        // Only the output that shows the Overview advances its animation.
+        let animation_pending = self.drives_overview_animation(&self.output)
+            && self.advance_overview_animation();
         self.refresh_overview_cursor();
         let cursor = self.cursor_surface();
         let fullscreen = self.fullscreen_window_on(&self.output);
@@ -272,7 +383,8 @@ impl State {
         let lock_epoch = pending_lock.then_some(self.lock_epoch);
         // A visible hardware cursor replaces the software element entirely.
         let hw_cursor = self.drive_hw_cursor(0);
-        let mut verdict = false;
+        // A frame KMS shows straight from the fullscreen client's buffer.
+        let mut direct: Option<DirectFrame> = None;
         let render_started = Duration::from(self.clock.now());
         let result = {
             let mut scene = scene!(
@@ -282,22 +394,31 @@ impl State {
             );
             scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer_location));
             if hw_cursor { scene.named_cursor = None; }
-            if let Backend::Headless(backend) = &self.backend {
-                if backend.is_native() {
-                    verdict = output_features::direct_scanout_verdict(&scene, backend.plane_formats()).is_some();
+            let offered = match &mut self.backend {
+                Backend::Headless(backend) => offer_direct_scanout(backend, &scene),
+                Backend::Winit(_) => Ok(None),
+            };
+            match offered {
+                Err(err) => Err(err),
+                Ok(Some(frame)) => {
+                    // KMS shows (or already showed) the client's own buffer.
+                    direct = Some(frame);
+                    Ok(None)
                 }
-            }
-            match &mut self.backend {
-                Backend::Winit(backend) => backend.render(&scene, pending_lock),
-                Backend::Headless(backend) => backend.render(&scene, pending_lock),
+                Ok(None) => match &mut self.backend {
+                    Backend::Winit(backend) => backend.render(&scene, pending_lock),
+                    Backend::Headless(backend) => backend.render(&scene, pending_lock),
+                },
             }
         };
-        if let Backend::Headless(backend) = &mut self.backend { backend.direct_scanout = verdict; }
+        let direct_queued = matches!(direct, Some((ClientScanout::Queued, _)));
+        if let Backend::Headless(backend) = &mut self.backend { backend.direct_scanout = direct.is_some(); }
         let time = Duration::from(self.clock.now());
         let frame_rendered = matches!(&result, Ok(Some(_)));
         let primary_name = self.output.name();
         let mark = match &result {
             Ok(Some(_)) => Some(self.frame_stats.rendered(&primary_name, render_started, time)),
+            Ok(None) if direct_queued => Some(self.frame_stats.rendered(&primary_name, render_started, time)),
             Ok(None) => None,
             Err(_) => {
                 self.frame_stats.render_failed(&primary_name);
@@ -325,7 +446,8 @@ impl State {
         self.needs_redraw |= animation_pending;
 
         // Frame callbacks are due even when nothing was damaged, otherwise
-        // clients waiting for one would stall.
+        // clients waiting for one would stall. So are fifo barriers.
+        let released;
         {
             // Reconstruct the same scene for both output attribution and callbacks.
             // The mutable backend borrow has ended; no client event interleaves.
@@ -336,8 +458,16 @@ impl State {
             let feedback = if let Ok(Some(states)) = &result {
                 render::update_primary_outputs(&scene, states);
                 Some(render::take_presentation_feedback(&scene, states))
+            } else if let (true, Some((_, window))) = (direct_queued, &direct) {
+                // Every queued flip needs its presentation for the completion.
+                Some(render::take_direct_scanout_feedback(&scene, window))
             } else { None };
             render::send_frames(&scene, time);
+            let period = output_period(scene.output).unwrap_or(Duration::from_micros(16_667));
+            released = render::release_frame_barriers(&scene, time, period);
+            if let Some(dmabuf) = &self.scanout_feedback {
+                render::send_dmabuf_feedback(&scene, &dmabuf.render, &dmabuf.scanout);
+            }
             if let Some(mut feedback) = feedback {
                 let refresh = self.presentation_refresh();
                 if let Backend::Headless(backend) = &mut self.backend {
@@ -351,6 +481,7 @@ impl State {
                 }
             }
         }
+        self.finish_barrier_release(released);
         if let Some(mark) = mark {
             if !matches!(&self.backend, Backend::Headless(backend) if backend.is_kms()) {
                 self.frame_stats.presented(&primary_name, mark, Presented::Submitted);
@@ -384,7 +515,14 @@ impl State {
         for extra in &self.extra_outputs {
             let mut scene = scene!(self, None, None);
             scene.output = &extra.output;
+            let shows_overview = self.shows_overview(&extra.output);
+            scene.overview = self.overview.as_ref().filter(|_| shows_overview).map(|view| (view, &self.overview_paint));
+            scene.overview_exit = self.overview_exit.as_ref().filter(|_| shows_overview).map(|exit| (exit, &self.overview_paint));
             scene.lock = self.lock.is_locked().then_some(extra.lock_surface.as_ref());
+            scene.zoom = self.zoom_scene_on(&extra.output);
+            scene.strip_preview = self.strip_reorder_preview_on(&extra.output)
+                .map(|preview| (preview, &self.strip_ghost_paint, &self.strip_marker_paint));
+            (scene.switcher, scene.osd) = overlays!(self, &extra.output);
             render::send_occluded_frames(&scene, time);
         }
     }
@@ -818,6 +956,58 @@ impl State {
         }
     }
 
+    /// The system woke from sleep (logind's `PrepareForSleep(false)`). The
+    /// session stayed active, so nothing was rebuilt, but the firmware, the
+    /// GPU or a display may have lost what the kernel restored: a monitor
+    /// that came back dark, a flip whose completion never arrived. Wake
+    /// outputs that were powered off, commit every lit output's mode again
+    /// with its last presented buffer and draw a fresh frame. A commit that
+    /// fails goes through the usual KMS fault recovery. Returns how many
+    /// outputs were committed; the caller probes the connectors next.
+    #[cfg(feature = "native-session")]
+    pub(crate) fn refresh_after_sleep(&mut self) -> usize {
+        // A VT switch during the sleep rebuilds everything on activation.
+        if !matches!(&self.backend, Backend::Headless(backend)
+            if backend.is_native() && !backend.failed() && !backend.is_suspended() && !backend.is_leased()) {
+            return 0;
+        }
+        // Waking the machine is a user action, like input after idle.
+        self.wake_outputs_on_input();
+        let mut refreshed = 0;
+        let mut faults = Vec::new();
+        if let Backend::Headless(backend) = &mut self.backend {
+            if kms_recovery::refresh_after_sleep(backend.parked(), backend.recovery_pending) {
+                match backend.refresh_after_sleep(&self.output) {
+                    Ok(()) => refreshed += 1,
+                    Err(err) => faults.push((KmsTarget::Primary, err)),
+                }
+            }
+        }
+        for extra in &mut self.extra_outputs {
+            if !extra.backend.is_native() || extra.backend.is_suspended()
+                || !kms_recovery::refresh_after_sleep(extra.backend.parked(), extra.backend.recovery_pending) {
+                continue;
+            }
+            match extra.backend.refresh_after_sleep(&extra.output) {
+                Ok(()) => {
+                    refreshed += 1;
+                    extra.dirty = true;
+                }
+                Err(err) => faults.push((KmsTarget::Extra(extra.output.name()), err)),
+            }
+        }
+        for (target, err) in faults {
+            self.kms_fault(target, &format!("refreshing the output after system sleep failed: {err}"));
+        }
+        if matches!(&self.backend, Backend::Headless(backend) if backend.failed()) {
+            return refreshed;
+        }
+        self.reapply_gamma_after_resume();
+        self.primary_dirty = true;
+        self.needs_redraw = true;
+        refreshed
+    }
+
     /// Whether output management may change this output's display mode and
     /// turn it on or off: true for native displays.
     pub(crate) fn output_reconfigurable(&self, output: &smithay::output::Output) -> bool {
@@ -1048,6 +1238,14 @@ impl State {
     /// Render and complete one secondary output independently of the primary.
     pub fn render_virtual(&mut self, index: usize) {
         crate::handlers::screencopy::service_waiting(self, index + 1);
+        let pending = matches!(self.lock, LockState::Pending(_));
+        let epoch = self.lock_epoch;
+        // The output that shows the Overview advances its animation once per
+        // frame it draws, as the primary does for an Overview of its own.
+        let drives_animation = self.extra_outputs.get(index).is_some_and(|extra|
+            virtual_frame_due(extra, pending, epoch) && self.drives_overview_animation(&extra.output));
+        if drives_animation { self.validate_overview(); }
+        let animation_pending = drives_animation && self.advance_overview_animation();
         let hw_cursor = self.drive_hw_cursor(index + 1);
         let cursor = self.cursor_surface();
         let pointer = self.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
@@ -1055,75 +1253,46 @@ impl State {
             || self.extra_outputs.get(index).is_some_and(|extra| extra.backend.is_native())) {
             match self.effective_cursor_status() { CursorImageStatus::Named(icon) => Some((icon, pointer)), _ => None }
         } else { None };
-        let locked = self.lock.is_locked();
-        let pending = matches!(self.lock, LockState::Pending(_));
-        let epoch = self.lock_epoch;
         let time = Duration::from(self.clock.now());
-        let usable = self.usable_area();
-        let viewport_offset = self.viewport_offset();
-        let strip_settle_offsets = self.strip_settle_render_offsets();
-        let window_fades = self.window_fade_scene();
-        let close_frames = self.close_animation_frames();
-        let focused_window = self.focused_window();
-        let fullscreen = self.extra_outputs.get(index).and_then(|extra| self.fullscreen_window_on(&extra.output));
-        // While the primary display is out of the layout, the output that
-        // took its role shows the window switcher and on-screen messages.
-        let hosts_overlays = self.space.output_geometry(&self.output).is_none()
-            && self.extra_outputs.get(index).is_some_and(|extra| extra.output == self.layout_primary());
-        let switcher = self.switcher.as_ref()
-            .filter(|_| hosts_overlays && !locked && self.overview.is_none())
-            .map(|switcher| (switcher, &self.switcher_paint));
-        let osd = self.osd.as_ref().filter(|_| hosts_overlays && !locked).and_then(|osd| {
-            osd.opacity(std::time::Instant::now(), self.config.window_animation_ms > 0)
-                .map(|opacity| (&osd.kind, &self.osd_paint, opacity))
-        });
+        let Some(output) = self.extra_outputs.get(index).map(|extra| extra.output.clone()) else { return };
+        let mut scene = virtual_scene!(self, &output,
+            cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor);
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
-        if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() || extra.backend.halted()
-            || (!extra.dirty && !(pending && extra.lock_epoch != Some(epoch))) { return; }
-        extra.dirty = false;
-        let scene = Scene {
-            ssd_titlebars: Some(&self.ssd_titlebars),
-            ssd_hover: self.ssd_hover.clone(),
-            usable, viewport_offset, strip_settle_offsets, window_fades, close_frames,
-            strip_preview: None,
-            output: &extra.output,
-            space: &self.space,
-            windows: self.stack.visible_bottom_to_top().collect(),
-            fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root)),
-            lock: locked.then_some(extra.lock_surface.as_ref()),
-            cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
-            named_cursor,
-            cursor_paint: &self.constraint_cursor_paint,
-            cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()),
-            dnd_icon: self.dnd_icon.as_ref().map(|icon| (icon, pointer.to_i32_round())),
-            previews: [None, None], switcher, osd, drop_preview: None, zoom: None,
-            assist_cards: Vec::new(),
-            thumbnail_paint: &self.assist_thumbnail_paint,
-            overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
-            overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
-            wallpaper: Some(&self.wallpaper_paint),
-            focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
+        if !virtual_frame_due(extra, pending, epoch) { return; }
+        // Request another frame of this output only until the animation ends.
+        extra.dirty = animation_pending;
+        scene.lock = self.lock.is_locked().then_some(extra.lock_surface.as_ref());
+        scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer.to_i32_round()));
+        // Same direct-scanout path as the primary output, judged against
+        // this output's own mode and plane formats.
+        let mut direct: Option<DirectFrame> = None;
+        let result = match offer_direct_scanout(&mut extra.backend, &scene) {
+            Err(err) => Err(err),
+            Ok(Some(frame)) => {
+                // KMS shows (or already showed) the client's own buffer.
+                direct = Some(frame);
+                Ok(None)
+            }
+            Ok(None) => extra.backend.render(&scene, pending && extra.lock_epoch != Some(epoch)),
         };
-        if extra.backend.is_native() {
-            extra.backend.direct_scanout = output_features::direct_scanout_verdict(&scene, extra.backend.plane_formats()).is_some();
-        }
+        extra.backend.direct_scanout = direct.is_some();
         let output_name = extra.output.name();
-        match extra.backend.render(&scene, pending && extra.lock_epoch != Some(epoch)) {
+        let submitted = match result {
             Ok(Some(states)) => {
                 let mark = self.frame_stats.rendered(&output_name, time, Duration::from(self.clock.now()));
                 render::update_primary_outputs(&scene, &states);
-                let mut feedback = render::take_presentation_feedback(&scene, &states);
-                if extra.backend.is_kms() {
-                    extra.backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch: pending.then_some(epoch), mark: Some(mark) });
-                } else {
-                    let refresh = output_refresh(&extra.output);
-                    feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
-                    self.frame_stats.presented(&output_name, mark, Presented::Submitted);
-                    if pending { extra.lock_epoch = Some(epoch); }
-                }
+                Some((render::take_presentation_feedback(&scene, &states), mark))
             }
             Ok(None) => {
                 if pending && extra.lock_epoch != Some(epoch) { extra.dirty = true; }
+                match &direct {
+                    Some((ClientScanout::Queued, window)) => {
+                        let mark = self.frame_stats.rendered(&output_name, time, Duration::from(self.clock.now()));
+                        // Every queued flip needs its presentation for the completion.
+                        Some((render::take_direct_scanout_feedback(&scene, window), mark))
+                    }
+                    _ => None,
+                }
             }
             Err(err) => {
                 self.frame_stats.render_failed(&output_name);
@@ -1140,8 +1309,21 @@ impl State {
                 extra.dirty = true;
                 return;
             }
+        };
+        if let Some((mut feedback, mark)) = submitted {
+            if extra.backend.is_kms() {
+                extra.backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch: pending.then_some(epoch), mark: Some(mark) });
+            } else {
+                let refresh = output_refresh(&extra.output);
+                feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
+                self.frame_stats.presented(&output_name, mark, Presented::Submitted);
+                if pending { extra.lock_epoch = Some(epoch); }
+            }
         }
         render::send_frames(&scene, time);
+        let period = output_period(scene.output).unwrap_or(Duration::from_micros(16_667));
+        let released = render::release_frame_barriers(&scene, time, period);
+        self.finish_barrier_release(released);
         if let Err(err) = headless::ensure_watchdog(self) {
             self.fail_kms(&err);
             return;
@@ -1157,31 +1339,11 @@ impl State {
                 _ => None,
             }
         } else { None };
-        let usable = self.usable_area();
-        let viewport_offset = self.viewport_offset();
-        let strip_settle_offsets = self.strip_settle_render_offsets();
-        let window_fades = self.window_fade_scene();
-        let close_frames = self.close_animation_frames();
-        let focused_window = self.focused_window();
-        let fullscreen = self.extra_outputs.get(index).and_then(|extra| self.fullscreen_window_on(&extra.output));
+        let Some(output) = self.extra_outputs.get(index).map(|extra| extra.output.clone()) else { return };
+        let mut scene = virtual_scene!(self, &output,
+            cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor);
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
-        let scene = Scene {
-            ssd_titlebars: Some(&self.ssd_titlebars),
-            ssd_hover: self.ssd_hover.clone(),
-            usable, viewport_offset, strip_settle_offsets, window_fades, close_frames,
-            strip_preview: None,
-            output: &extra.output, space: &self.space,
-            windows: self.stack.visible_bottom_to_top().collect(),
-            fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root)),
-            lock: self.lock.is_locked().then_some(extra.lock_surface.as_ref()),
-            cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor,
-            cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()), dnd_icon: None, previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom: None,
-            assist_cards: Vec::new(), thumbnail_paint: &self.assist_thumbnail_paint,
-            overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
-            overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
-            wallpaper: Some(&self.wallpaper_paint),
-            focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
-        };
+        scene.lock = self.lock.is_locked().then_some(extra.lock_surface.as_ref());
         match extra.backend.capture(&scene, path) {
             Ok(size) => info!(path = %path.display(), width = size.w, height = size.h, "virtual screenshot written"),
             Err(err) => warn!(%err, "virtual screenshot failed"),
@@ -1233,43 +1395,13 @@ impl State {
         } else {
             None
         };
-        let usable = self.usable_area();
-        let viewport_offset = self.viewport_offset();
-        let strip_settle_offsets = self.strip_settle_render_offsets();
-        let window_fades = self.window_fade_scene();
-        let close_frames = self.close_animation_frames();
-        let focused_window = self.focused_window();
-        let fullscreen = self.extra_outputs.get(output_index - 1)
-            .and_then(|extra| self.fullscreen_window_on(&extra.output));
-        let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
+        let Some(output) = self.extra_outputs.get(output_index - 1).map(|extra| extra.output.clone()) else {
             return Err("unknown screencopy output index".into());
         };
-        let scene = Scene {
-            ssd_titlebars: Some(&self.ssd_titlebars),
-            ssd_hover: self.ssd_hover.clone(),
-            usable,
-            viewport_offset,
-            strip_settle_offsets,
-            window_fades,
-            close_frames,
-            strip_preview: None,
-            output: &extra.output,
-            space: &self.space,
-            windows: self.stack.visible_bottom_to_top().collect(),
-            fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root)),
-            lock: None,
-            cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
-            named_cursor,
-            cursor_paint: &self.constraint_cursor_paint,
-            cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()),
-            dnd_icon: None,
-            previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom: None,
-            assist_cards: Vec::new(),
-            thumbnail_paint: &self.assist_thumbnail_paint,
-            overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
-            overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
-            wallpaper: Some(&self.wallpaper_paint),
-            focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
+        let scene = virtual_scene!(self, &output,
+            cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor);
+        let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
+            return Err("unknown screencopy output index".into());
         };
         extra.backend
             .capture_screencopy(&scene, &mut cache.headless, &mut cache.headless_gles)
@@ -1525,6 +1657,9 @@ impl State {
 }
 
 #[cfg(test)]
+mod direct_scanout_facts_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::TestServer;
@@ -1647,6 +1782,41 @@ mod tests {
         server.roundtrip(&mut locker);
         assert!(locker.data.locked, "both outputs must submit protected content");
         assert!(!server.state.extra_outputs[0].dirty);
+    }
+
+    #[test]
+    fn secondary_output_keeps_its_own_direct_scanout_state() {
+        let mut server = TestServer::new();
+        let outputs = headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+        server.state.add_extra_outputs(outputs);
+        let mut client = server.connect();
+        let extra = server.state.extra_outputs[0].output.clone();
+        let window = server.window(&mut client, 200, 150);
+        server.state.activate_window(&window.window);
+        server.state.set_fullscreen_on(&window.window, true, Some(&extra));
+        assert_eq!(server.state.fullscreen_window_on(&extra), Some(window.window.clone()));
+        // Both outputs claim direct scanout from an earlier frame.
+        if let Backend::Headless(backend) = &mut server.state.backend { backend.direct_scanout = true; }
+        server.state.extra_outputs[0].backend.direct_scanout = true;
+
+        window.surface.frame(&client.queue.handle(), 7);
+        window.surface.commit();
+        server.roundtrip(&mut client);
+        server.state.extra_outputs[0].dirty = true;
+        server.state.render_virtual(0);
+        server.roundtrip(&mut client);
+
+        // A virtual output has no KMS plane: the secondary frame is
+        // composited as before and only its own flag follows that frame.
+        assert!(!server.state.extra_outputs[0].backend.direct_scanout);
+        assert!(!server.state.extra_outputs[0].dirty);
+        assert!(!server.state.extra_outputs[0].backend.failed());
+        assert!(matches!(&server.state.backend, Backend::Headless(backend) if backend.direct_scanout),
+            "a secondary frame must not touch the primary output's state");
+        assert!(client.data.overlay_frames.contains(&7), "the fullscreen client still gets its frame callback");
+        let json = server.state.handle_ipc_request(crate::ipc::IpcRequest::Outputs);
+        assert_eq!(json.matches("\"direct_scanout\":true").count(), 1, "{json}");
+        assert_eq!(json.matches("\"direct_scanout\":false").count(), 1, "{json}");
     }
 
     #[test]

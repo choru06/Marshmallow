@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import "motion.js" as Recipes
 import "SettingsSchema.js" as SettingsSchema
 import "ThemeCatalog.js" as Catalog
+import "NotificationPolicy.js" as NotificationPolicy
 
 ColumnLayout {
     id: settings
@@ -494,6 +495,36 @@ ColumnLayout {
                         theme: settings.theme
                         text: "셸 패널을 손이 닿는 아래쪽으로 배치합니다. 넓이가 충분한 앱 바에서 제어 센터를 열 수 있습니다. 일반 앱은 축소하지 않습니다."
                     }
+                    Caption { text: "화면 자판" }
+                    Segmented {
+                        objectName: "touchKeyboardModeSelector"
+                        theme: settings.theme
+                        Layout.fillWidth: true
+                        label: "화면 자판"
+                        Accessible.description: "독립 세션에서 앱에 글자를 입력하는 화면 자판. 자동은 터치 화면이 있을 때 켜집니다"
+                        options: [["auto", "자동"], ["on", "항상 켜기"], ["off", "끄기"]]
+                        current: settings.optionsSnapshot.touchKeyboardMode
+                        onChosen: value => settings.theme.setOption("touchKeyboardMode", value)
+                    }
+                    Group {
+                        theme: settings.theme
+                        ListRow {
+                            objectName: "touchKeyboardAutoShowToggle"
+                            theme: settings.theme
+                            toggle: true
+                            text: "글 입력란을 누르면 자동으로 띄우기"
+                            note: "터치로 누를 때"
+                            Accessible.description: "글 입력란을 터치로 누르면 화면 자판을 열고, 입력란을 벗어나면 닫습니다"
+                            enabled: settings.optionsSnapshot.touchKeyboardMode !== "off"
+                            current: settings.optionsSnapshot.touchKeyboardAutoShow === true
+                            divider: false
+                            onClicked: settings.theme.toggleOption("touchKeyboardAutoShow")
+                        }
+                    }
+                    ToolLabel {
+                        theme: settings.theme
+                        text: "독립 세션에서 앱에 글자를 입력하는 화면 자판입니다. 자동은 터치 화면이 있을 때 켜지고, 터치를 쓰는 동안에만 구석에 자판 버튼을 보여 줍니다. 항상 켜기는 마우스로도 쓸 수 있게 버튼을 늘 보여 줍니다."
+                    }
                     Caption { text: "화면" }
                     Group {
                         theme: settings.theme
@@ -535,6 +566,7 @@ ColumnLayout {
                             onClicked: settings.theme.toggleOption("dockAutoHide")
                         }
                         ListRow {
+                            id: shellNotificationsRow
                             objectName: "shellNotificationsToggle"
                             theme: settings.theme
                             toggle: true
@@ -583,6 +615,64 @@ ColumnLayout {
                             divider: false
                             onSettled: amount => settings.theme.setOption("edgeRadius", amount)
                         }
+                    }
+                    // Saved per-app popup choices, editable even when that app has
+                    // nothing in the notification history right now.
+                    Caption {
+                        id: mutedAppsCaption
+                        objectName: "notificationMutedAppsCaption"
+                        readonly property var apps: Array.isArray(settings.optionsSnapshot.notificationMutedApps)
+                            ? settings.optionsSnapshot.notificationMutedApps : []
+                        text: "알림 팝업을 끈 앱" + (apps.length ? " " + apps.length + "/" + NotificationPolicy.mutedAppLimit : "")
+                        // Keep keyboard focus in this list when a row leaves it.
+                        function unmute(app, index, hadFocus) {
+                            const current = mutedAppsCaption.apps;
+                            const next = NotificationPolicy.changeMutedApps(current, app, false);
+                            if (next === current || !settings.theme.setOption("notificationMutedApps", next)) return false;
+                            if (hadFocus) Qt.callLater(() => mutedAppsCaption.restoreFocus(index));
+                            return true;
+                        }
+                        function restoreFocus(index) {
+                            const count = mutedAppRows.count;
+                            const row = count ? mutedAppRows.itemAt(Math.min(index, count - 1)) : null;
+                            (row || shellNotificationsRow).forceActiveFocus(Qt.TabFocusReason);
+                        }
+                    }
+                    Group {
+                        objectName: "notificationMutedApps"
+                        theme: settings.theme
+                        border.width: theme.highContrast ? 2 : 0
+                        border.color: theme.stroke || theme.berry
+                        Repeater {
+                            id: mutedAppRows
+                            model: mutedAppsCaption.apps
+                            ListRow {
+                                id: mutedAppRow
+                                required property string modelData
+                                required property int index
+                                objectName: "notificationMutedApp_" + index
+                                theme: settings.theme
+                                toggle: true
+                                current: false
+                                text: mutedAppRow.modelData
+                                note: "팝업 꺼짐 · 누르면 다시 켭니다"
+                                Accessible.name: mutedAppRow.modelData + " 알림 팝업"
+                                divider: mutedAppRow.index < mutedAppRows.count - 1
+                                // The delegate owns its app; a changed list replaces it.
+                                onClicked: mutedAppsCaption.unmute(mutedAppRow.modelData, mutedAppRow.index, mutedAppRow.activeFocus)
+                            }
+                        }
+                        ToolLabel {
+                            objectName: "notificationMutedAppsEmpty"
+                            theme: settings.theme
+                            visible: mutedAppRows.count === 0
+                            Layout.margins: 16
+                            text: "팝업을 끈 앱이 없습니다. 알림 센터에서 앱을 고르고 팝업 끄기를 누르면 여기에 표시됩니다."
+                        }
+                    }
+                    ToolLabel {
+                        theme: settings.theme
+                        text: "마시멜로 알림에 적용되며 다시 시작해도 유지됩니다. 앱이 알려 준 표시 이름 기준이라 같은 이름의 다른 앱에도 적용될 수 있습니다. 중요 알림은 계속 표시하고, 알림 이력은 지우지 않습니다."
                     }
                 }
 

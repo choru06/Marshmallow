@@ -320,8 +320,20 @@ action = "quit"
 #   "off": nobody.
 # Nothing is reported or grabbed while the session is locked, and VT
 # switching, quit and toggle-screen-reader are never grabbed.
+#
+# Keyboard help, both off by default:
+# sticky_keys = true: press modifiers one at a time instead of holding them.
+#   Tap Shift, Ctrl, Alt, Super or AltGr once and it stays down for the next
+#   key or mouse click; tap it twice to lock it, a third time to release it.
+#   A modifier you hold while pressing another key works as usual. While this
+#   is on, a lone Super tap sticks Super instead of running super_tap_command.
+# bounce_keys_ms = 1..2000: ignore a second strike of the same key that
+#   comes within this many milliseconds of letting it go (0 = off).
+# Sticking and locking end at the lock screen, on unlock and on config reload.
 [accessibility]
 keyboard_monitor = "launched"
 screen_reader = ["orca"]
 screen_reader_autostart = false
 # allowed_bus_names = ["org.gnome.Orca.KeyboardMonitor"]
+sticky_keys = false
+bounce_keys_ms = 0

@@ -134,7 +134,7 @@ test("the standalone daemon replaces only ported Python helpers", () => {
         ["/opt/daemon", "--helper", "snap-zones", "slot-read", "everyday"]);
     for (const [file, prefix, verb] of [["recent_files.py", ["recent"], "list"], ["favorite_folders.py", ["folders"], "validate"],
             ["session_extras.py", [], "palette-pick"], ["originals.py", ["icons"], "--bridge-catalogue"], ["bridge.py", [], "wifi-nearby"],
-            ["bridge.py", [], "startup-apps-run"], ["bridge.py", [], "default-app"]])
+            ["bridge.py", [], "startup-apps-run"], ["bridge.py", [], "default-app"], ["bridge.py", [], "printers"]])
         assert.deepEqual(native([...script(file), verb]), ["/opt/daemon", "--helper", ...prefix, verb]);
     assert.deepEqual(native([...script("bridge.py"), "session", "suspend-locked"]),
         ["/opt/daemon", "--helper", "session", "suspend-locked", "/opt/shell/shell.qml"]);

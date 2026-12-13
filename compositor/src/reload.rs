@@ -95,6 +95,9 @@ impl State {
             warn!("cannot reload config: no config path is available");
             return;
         };
+        // A latched or locked sticky modifier counts as a held key and would
+        // postpone the reload until the user happens to let go of it.
+        self.reset_a11y_keys();
         match self.config_reload.request(path, self.zone_profile_path.clone()) {
             Ok(true) => info!("config reload requested"),
             Ok(false) => debug!("config reload already pending"),
@@ -182,7 +185,9 @@ impl State {
         }
         // A changed trust policy ends every keyboard-monitor registration.
         self.a11y.set_trust(config.accessibility.keyboard_monitor.clone());
+        self.configure_a11y_keys(config.accessibility.keys);
         self.config = config;
+        self.reapply_reduced_motion();
         if cursor_changed {
             self.constraint_cursor_paint.clear_cache();
             self.update_pointer_cursor();
@@ -223,7 +228,7 @@ impl State {
     /// The live motion preference applies to existing visual transitions,
     /// not just the next one. Called at the same idle-input boundary as
     /// the rest of the config transaction, after its last fallible step.
-    fn settle_disabled_motion(&mut self) {
+    pub(crate) fn settle_disabled_motion(&mut self) {
         if self.config.window_animation_ms == 0 {
             self.clear_window_fades();
         }
@@ -659,7 +664,23 @@ mod tests {
         finish_reload(&mut server);
         assert!(!server.state.config.drag_snap);
         assert_eq!(server.state.config.autostart.len(), 1);
+        // A launch returns only after the child has exec'd, so a wrongly
+        // started `touch` is either still listed here or has already
+        // created the marker. Neither check alone covers both moments.
+        let running = processes_naming(&marker);
+        assert!(running.is_empty(), "config reload started autostart process(es) {running:?}");
         assert!(!marker.exists(), "config reload must not start or restart processes");
+    }
+
+    /// Live processes whose command line contains `path`. An exited child
+    /// keeps no command line, so callers check the path's effect afterwards.
+    fn processes_naming(path: &std::path::Path) -> Vec<u32> {
+        let needle = path.as_os_str().as_encoded_bytes();
+        fs::read_dir("/proc").unwrap().filter_map(|entry| {
+            let pid = entry.ok()?.file_name().to_str()?.parse::<u32>().ok()?;
+            let cmdline = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+            cmdline.windows(needle.len()).any(|part| part == needle).then_some(pid)
+        }).collect()
     }
 
     #[test]

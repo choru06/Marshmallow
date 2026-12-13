@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Install system libraries
         run: |
-          sudo apt-get update
+          bash .github/scripts/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
             libegl-mesa0 libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool x11-utils wev imagemagick \
@@ -67,19 +67,20 @@ jobs:
           shift_drag:: -- --ignored --test-threads=1
 
 
-      # These modules are compiled only with native-session. The default test
-      # step cannot run their controller/seat recovery regression tests.
+      # Tests gated on native-session (controller/seat recovery, primary
+      # handover, KMS refit, lid restore) exist only in this build, in any
+      # module, so run the whole binary target rather than a module list.
       - name: Verify native-session input ownership and scanout policy
         shell: bash
         run: |
           args=(--locked --features native-session --manifest-path compositor/Cargo.toml --bin marshmallow-compositor)
-          inventory="$RUNNER_TEMP/marshmallow-native-tests.txt"
-          cargo test "${args[@]}" -- --list > "$inventory"
-          for module in controller_device native_session gbm_scanout; do
-            # A misspelled filter can otherwise succeed with zero tests.
-            grep -Eq "^${module}::.*: test$" "$inventory"
-            cargo test "${args[@]}" "${module}::"
-          done
+          list() { cargo test "${args[@]}" -- --list --format terse "$@" | sed -n 's/: test$//p'; }
+          expected=$(( $(list | wc -l) - $(list --ignored | wc -l) ))
+          # An empty inventory or a run that skips tests must not pass.
+          test "$expected" -gt 0
+          log="$RUNNER_TEMP/marshmallow-native-tests.log"
+          cargo test "${args[@]}" 2>&1 | tee "$log"
+          grep -Fq "test result: ok. ${expected} passed;" "$log"
 
   nested-overview:
     runs-on: ubuntu-24.04
@@ -88,7 +89,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Install nested test libraries
         run: |
-          sudo apt-get update
+          bash .github/scripts/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
             libgl1-mesa-dri libegl-mesa0 libxkbcommon-x11-0 xvfb xauth xdotool x11-utils
@@ -111,7 +112,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Install system libraries
         run: |
-          sudo apt-get update
+          bash .github/scripts/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
             libseat-dev libinput-dev libudev-dev libgbm-dev
@@ -131,7 +132,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Install system libraries and QEMU
         run: |
-          sudo apt-get update
+          bash .github/scripts/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
             libegl-mesa0 libgl1-mesa-dri libseat-dev libinput-dev libudev-dev libgbm-dev \
@@ -142,12 +143,43 @@ jobs:
           sudo chmod a+r "/boot/vmlinuz-$(uname -r)"
           sudo modprobe vgem
           sudo chmod a+rw /dev/dri/renderD*
-      - name: Build the native-session test binary
+      - name: Build the native-session test binaries
+        id: native-build
         run: >-
           cargo test --locked --features native-session --manifest-path compositor/Cargo.toml
-          --test multi_output --no-run --message-format=json
-          | jq -r 'select(.reason == "compiler-artifact" and .target.name == "multi_output" and .executable != null) | .executable'
-          > "$RUNNER_TEMP/native-test-binary"
+          --test multi_output --test native_two_screens --no-run --message-format=json
+          | jq -r 'select(.reason == "compiler-artifact" and .executable != null)
+          | select(.target.name == "multi_output" or .target.name == "native_two_screens")
+          | "\(.target.name) \(.executable)"'
+          > "$RUNNER_TEMP/native-test-binaries"
       - name: Verify start-up over an active CRTC, VT round trips, lock across VT switches and unplug/replug
         timeout-minutes: 15
-        run: bash compositor/tests/native-session-vm.sh host "$(cat "$RUNNER_TEMP/native-test-binary")" "$RUNNER_TEMP/native-session-vm"
+        run: >-
+          bash compositor/tests/native-session-vm.sh host
+          "$(awk '$1 == "multi_output" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/native-session-vm"
+      # A second guest with two heads on one virtio-gpu device; see
+      # compositor/NATIVE-TWO-SCREENS-VM.ko.md.
+      - name: Verify two screens, window moves, primary handover, mode restore and one-time autostart
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: >-
+          bash compositor/tests/native-two-screens-vm.sh host
+          "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/native-two-screens-vm"
+      # The same guest with fake (uinput) touch and pen devices; see
+      # compositor/NATIVE-TWO-SCREENS-VM.ko.md for what needs real hardware.
+      - name: Verify touch and pen mapping to the right screen with fake uinput devices
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: >-
+          bash compositor/tests/native-two-screens-vm.sh host
+          "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/native-touch-pen-vm"
+          touch_pen::native_touch_and_pen_map_to_the_right_screen
+      # The same guest, one screen, a GBM/GL session and a dmabuf client
+      # using linux-drm-syncobj-v1; see compositor/NATIVE-TWO-SCREENS-VM.ko.md.
+      - name: Verify explicit sync acquire waits, release signals and protocol errors
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: >-
+          bash compositor/tests/native-two-screens-vm.sh host
+          "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/explicit-sync-vm"
+          explicit_sync::native_explicit_sync_acquire_and_release

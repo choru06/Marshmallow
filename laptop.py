@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent
@@ -145,19 +146,19 @@ def check_hangul():
 
 
 def check_app_modules():
-    from apps.native.app_catalog import available_apps
+    from apps.native.menu_report import missing_dependencies
 
-    packages = {("PySide6.QtQuick", "PySide6"): ["내장 앱 공통"]}
-    for app in available_apps(ROOT, menu=True):
-        for dependency in app.optional:
-            packages.setdefault(dependency, []).append(app.ko)
-    for (module, package), names in packages.items():
-        try:
-            if find_spec(module) is not None:
-                continue
-        except (ImportError, OSError, ValueError):
-            pass
+    for (_, package), names in missing_dependencies(ROOT, find_spec).items():
         print(f"[선택 누락] {package} · {', '.join(names)} 실행에 필요합니다.")
+
+
+def report_apps():
+    from apps.native import menu_report
+
+    applications = ts.xdg_home("XDG_DATA_HOME", ".local/share") / "applications"
+    off = menu_report.menu_disabled(INSTALLED.parent / ts.RECEIPT)
+    for line in menu_report.report(ROOT, INSTALLED.resolve(), sys.executable, applications.resolve(), menu_off=off):
+        print(line)
 
 
 def requirements(native, source):
@@ -212,7 +213,7 @@ def validate(root, binaries, native, config):
                    env=env, check=True, timeout=30)
 
 
-def manage(action, binaries=None):
+def manage(action, binaries=None, apps=None):
     # Keep the receipt and transactions separate from a user's existing
     # standalone shell on Hyprland, KWin, etc. Never stop running sessions.
     source = INSTALLED if action == "status" and (INSTALLED / "touch_session.py").is_file() else ROOT
@@ -222,7 +223,155 @@ def manage(action, binaries=None):
         command.append("--apply")
     if binaries:
         command.extend(["--session-bin-dir", binaries])
+    if apps is not None:
+        command.append("--menu" if apps else "--no-menu")
     subprocess.run(command, check=True)
+
+
+def tool(source, action, *extra):
+    return [sys.executable, "-B", str(source / "touch_session.py"), action,
+            "--standalone", "--data-home", str(DATA), *extra]
+
+
+def run_json(command):
+    # The recovery commands print one JSON line; their errors go to stderr.
+    result = subprocess.run(command, stdout=subprocess.PIPE, text=True)
+    if result.returncode:
+        raise subprocess.CalledProcessError(result.returncode, command, result.stdout)
+    lines = result.stdout.strip().splitlines()
+    try:
+        value = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        value = None
+    if not isinstance(value, dict):
+        raise ValueError("복구 도구의 결과를 읽을 수 없습니다.")
+    return value
+
+
+def checkpoint_path():
+    return INSTALLED.with_name("." + INSTALLED.name + ".rollback-checkpoint")
+
+
+SKIP_CHECKPOINT = "복원 지점 없이 업데이트하려면 update --no-checkpoint를 사용하세요."
+
+
+def checkpoint_before_update():
+    """Keep the installed bundle that the update is about to replace."""
+    status = run_json(tool(ROOT, "recovery-status"))
+    if status.get("journal") in ("interrupted", "cleanup"):
+        # update --apply would recover it first anyway; do it before the checkpoint.
+        print("중단된 작업을 먼저 복구합니다.")
+        manage("recover")
+        status = run_json(tool(ROOT, "recovery-status"))
+    if status.get("journal") != "none":
+        raise ValueError("중단 작업 기록을 확인할 수 없어 업데이트하지 않았습니다. "
+                         "python3 -B laptop.py recover의 안내를 먼저 확인하세요.")
+    installation, saved = status.get("installation"), status.get("checkpoint")
+    if installation == "absent":
+        print("이전 설치본이 없어 업데이트 전 복원 지점을 만들지 않습니다.")
+        return
+    if installation != "verified":
+        raise ValueError("현재 설치본이 설치 기록과 달라 업데이트 전 복원 지점을 만들 수 없어 업데이트하지 않았습니다. "
+                         "python3 -B laptop.py status로 바뀐 파일을 확인하세요. " + SKIP_CHECKPOINT)
+    if saved == "invalid":
+        raise ValueError(f"기존 복원 지점을 검증할 수 없어 교체하지 않고 업데이트를 멈췄습니다. {checkpoint_path()}\n"
+                         "이 폴더를 다른 위치에 보관한 뒤 다시 실행하세요. " + SKIP_CHECKPOINT)
+    if saved == "identical":
+        print("복원 지점이 현재 설치본과 같아 그대로 둡니다.", checkpoint_path())
+    else:
+        try:
+            run_json(tool(ROOT, "checkpoint", "--apply", "--replace-checkpoint"))
+        except subprocess.CalledProcessError:
+            raise ValueError("업데이트 전 복원 지점을 만들지 못해 업데이트하지 않았습니다. "
+                             "설치본은 바꾸지 않았습니다. " + SKIP_CHECKPOINT) from None
+        print("업데이트 전 설치본을 복원 지점에 보관했습니다.", checkpoint_path())
+    settings_snapshot()
+
+
+def settings_snapshot():
+    """Best effort: the existing offline snapshot tool keeps a copy of the shell settings."""
+    if not (ts.xdg_home("XDG_CONFIG_HOME", ".config") / "marshmallow-touch.json").is_file():
+        return
+    script = ROOT / "companion-shell/standalone/settings_snapshots.py"
+    result = subprocess.run([sys.executable, "-B", str(script), "create"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        name = json.loads(result.stdout)["id"] if result.returncode == 0 else None
+    except (ValueError, KeyError, TypeError):
+        name = None
+    if not isinstance(name, str):
+        print("[확인 필요] 셸 설정 스냅샷을 만들지 못했습니다. 업데이트는 계속합니다.",
+              (result.stderr.strip().splitlines() or [""])[-1])
+        return
+    print("셸 설정 스냅샷", name)
+    snapshots = str(INSTALLED / "companion-shell/standalone/settings_snapshots.py")
+    print("셸 설정을 되돌리려면 마시멜로를 닫고 미리보기 후 restore로 적용하세요. "
+          + shlex.join(["python3", "-B", snapshots, "preview", name, "appearance", "accessibility", "graphics"]))
+
+
+def describe_rollback(details):
+    try:
+        current = json.loads((INSTALLED.parent / ts.RECEIPT).read_bytes())["units"]["bundle"]
+        manifest = checkpoint_path() / "manifest.json"
+        saved = json.loads(manifest.read_bytes())["bundle"]
+        stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(manifest.stat().st_mtime))
+        changes = ts.format_changes(current, saved, details)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        print("변경 내역을 표시할 수 없습니다.")
+        return
+    print("복원 지점", checkpoint_path(), "(보관 시각", stamp + ")")
+    print("현재 설치본을 복원 지점의 이전 설치본으로 되돌리면")
+    print(changes)
+
+
+def rollback(token=None, details=False):
+    """Preview, or with the preview's token restore, the checkpointed bundle from a console."""
+    status = run_json(tool(ROOT, "recovery-status"))
+    if status.get("journal") != "none":
+        raise ValueError("중단된 작업이 있습니다. 먼저 python3 -B laptop.py recover를 실행하세요.")
+    if status.get("checkpoint") == "absent":
+        raise ValueError("업데이트 전 복원 지점이 없습니다. laptop.py update가 업데이트 직전에 만듭니다.")
+    if status.get("checkpoint") == "identical":
+        print("현재 설치본이 복원 지점과 같습니다. 되돌릴 내용이 없습니다.")
+        return
+    if status.get("installation") != "verified" or status.get("checkpoint") != "verified":
+        raise ValueError("현재 설치본이나 복원 지점을 검증할 수 없어 되돌리지 않습니다. "
+                         "python3 -B laptop.py status로 바뀐 파일을 확인하세요. "
+                         "복원 지점: " + str(checkpoint_path()))
+    source = ROOT
+    if ROOT == INSTALLED.resolve():
+        # touch_session refuses to replace the bundle it runs from. The
+        # checkpoint keeps its own verified copy of the previous tools.
+        source = checkpoint_path() / "bundle"
+        if not (source / "touch_session.py").is_file():
+            raise ValueError("복원 지점에 복구 도구가 없습니다. 받은 배포 폴더에서 python3 -B laptop.py rollback을 실행하세요.")
+        print("설치된 번들은 자기 자신을 되돌릴 수 없어 복원 지점에 보관된 이전 복구 도구로 실행합니다.")
+    extra = ["--apply", "--rollback-token", token] if token is not None else []
+    try:
+        result = run_json(tool(source, "rollback", *extra))
+    except subprocess.CalledProcessError:
+        raise ValueError("이전 설치본으로 되돌리지 않았습니다. 위의 안내를 확인하세요. "
+                         "설치된 폴더에서 실패했다면 받은 배포 폴더에서 python3 -B laptop.py rollback을 실행하세요.") from None
+    state = result.get("state")
+    if state == "unchanged":
+        print("현재 설치본이 복원 지점과 같습니다. 되돌릴 내용이 없습니다.")
+    elif state == "ready" and token is None and isinstance(result.get("token"), str):
+        describe_rollback(details)
+        print("확인 토큰", result["token"])
+        print("미리보기입니다. 아무것도 바꾸지 않았습니다. 마시멜로 셸과 앱을 모두 닫고 아래 명령으로 적용하세요.")
+        print(shlex.join(["python3", "-B", str(ROOT / "laptop.py"), "rollback",
+                          "--rollback-token", result["token"], "--apply"]))
+    elif state == "restored" and token is not None:
+        print("업데이트 전 설치본으로 되돌렸습니다. 복원 지점은 그대로 남겨 둡니다.")
+        print("compositor.toml, 셸 설정과 앱 메뉴 등록은 바꾸지 않았습니다.")
+        print("셸 설정도 되돌리려면 "
+              + shlex.join(["python3", "-B", str(INSTALLED / "companion-shell/standalone/settings_snapshots.py"), "list"])
+              + "로 업데이트 전 스냅샷을 확인하세요.")
+        print("안전 모드 기록을 지우려면 "
+              + shlex.join(["sh", str(INSTALLED / SESSION), "--reset-recovery"]) + "를 실행하세요.")
+        print("다시 업데이트하려면 받은 배포 폴더에서 python3 -B laptop.py update를 실행하세요.")
+    else:
+        raise ValueError("복구 도구의 결과를 확인할 수 없습니다.")
 
 
 def benchmark(duration):
@@ -261,12 +410,29 @@ def main(argv=None):
         sub = actions.add_parser(name)
         sub.add_argument("--build", action="store_true", help="노트북에서 소스 빌드 (check에서는 의존성만 확인)")
         sub.add_argument("--nested-only", action="store_true", help="DRM·좌석 검사를 생략하고 창 안에서 시험")
+        if name == "update":
+            sub.add_argument("--no-checkpoint", action="store_true",
+                             help="업데이트 전 설치본 복원 지점과 셸 설정 스냅샷을 만들지 않음")
+        if name != "check":
+            menu = sub.add_mutually_exclusive_group()
+            menu.add_argument("--no-apps", dest="apps", action="store_false", default=None,
+                              help="내장 앱을 앱 메뉴에 등록하지 않음 (설치 기록에 저장, update는 등록한 항목 제거)")
+            menu.add_argument("--apps", dest="apps", action="store_true", default=None, help="--no-apps로 끈 앱 메뉴 등록을 다시 켬")
     for name in ("smoke", "nested", "native", "safe", "status", "remove", "recover"):
         actions.add_parser(name)
+    restore = actions.add_parser("rollback", allow_abbrev=False,
+                                 help="업데이트 전 복원 지점의 설치본으로 되돌리기 (기본은 미리보기)")
+    restore.add_argument("--details", action="store_true", help="미리보기에서 바뀌는 경로 표시")
+    restore.add_argument("--rollback-token", help="미리보기에서 받은 확인 토큰")
+    restore.add_argument("--apply", action="store_true", help="미리보기 토큰과 함께 실제로 되돌리기")
     summary = ("현재 세션의 컴포지터 CPU·PSS·프레임 통계를 JSON으로 출력합니다. "
                "시작할 때 stats reset으로 누적 프레임 통계를 초기화합니다.")
     measure = actions.add_parser("benchmark", help=summary, description=summary, allow_abbrev=False)
     measure.add_argument("--duration", type=float, default=15, help="측정 시간(초), 1~300초, 기본 15초")
+    about = ("문제를 알릴 때 공유할 진단 보고서를 만듭니다. 사용자 경로·이름, 창·앱 제목, 네트워크 이름, "
+             "주소, 비밀값을 가리고 어디에도 업로드하지 않습니다.")
+    report = actions.add_parser("report", help=about, description=about, allow_abbrev=False)
+    report.add_argument("--output", type=Path, help="새 파일(권한 0600)로 저장. 기존 파일은 덮어쓰지 않음")
     args = parser.parse_args(argv)
     action = args.action
     if action != "check" and os.geteuid() == 0:
@@ -276,8 +442,21 @@ def main(argv=None):
             measure.error("--duration은 1~300초 사이여야 합니다.")
         benchmark(args.duration)
         return
+    if action == "report":
+        import diagnostic_report
+        options = ["--data-home", str(DATA)] + (["--output", str(args.output)] if args.output else [])
+        if diagnostic_report.main(options):
+            raise ValueError("보고서를 저장하지 못했습니다.")
+        return
     if action in ("status", "remove", "recover"):
         manage(action)
+        return
+    if action == "rollback":
+        if args.apply != (args.rollback_token is not None):
+            restore.error("--apply와 미리보기의 --rollback-token을 함께 사용하세요.")
+        if args.apply and args.details:
+            restore.error("--details는 미리보기에서 사용하세요.")
+        rollback(args.rollback_token, args.details)
         return
     if action in ("nested", "native", "safe"):
         native = action != "nested"
@@ -316,11 +495,20 @@ def main(argv=None):
         validate(ROOT, binaries, native, config)
         if action == "check":
             return
-        manage(action, binaries)
+        if action == "update":
+            if args.no_checkpoint:
+                print("--no-checkpoint: 업데이트 전 복원 지점과 셸 설정 스냅샷을 만들지 않습니다.")
+            else:
+                checkpoint_before_update()
+        manage(action, binaries, args.apps)
     defaults(config)
+    report_apps()
     print("중첩 실행", shlex.join(["python3", str(INSTALLED / "laptop.py"), "nested"]))
     print("기본 로그인 세션은 변경하지 않았습니다. 로그인 메뉴에 등록했다면 Marshmallow (Laptop Beta)를 선택하세요.")
     print("기존 데스크톱으로 돌아가려면 로그아웃 후 로그인 메뉴에서 원래 세션을 선택하세요.")
+    if action == "update" and checkpoint_path().is_dir():
+        print("업데이트 뒤 시작하지 못하면 TTY에서 아래 명령으로 업데이트 전 설치본을 미리 보고 되돌릴 수 있습니다.")
+        print(shlex.join(["python3", "-B", str(INSTALLED / "laptop.py"), "rollback"]))
 
 
 if __name__ == "__main__":

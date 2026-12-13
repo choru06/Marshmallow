@@ -329,6 +329,23 @@ function diagnosticRows(v, includeInputMethods = true) {
         if (typeof v.tools[tool]!=="boolean") return null;
         rows.push({label:"야간 모드 · "+tool,value:v.tools[tool]?"설치됨":"없음"});
     }
+    // CUPS client tools: optional. Without lpstat the printer card is hidden.
+    for (const tool of ["lpstat","cancel"]) {
+        if (!Object.prototype.hasOwnProperty.call(v.tools,tool)) continue;
+        if (typeof v.tools[tool]!=="boolean") return null;
+        rows.push({label:"인쇄 · "+tool,value:v.tools[tool]?"설치됨"
+            :tool==="lpstat"?"없음 · 프린터 항목 숨김":"없음 · 작업 취소 불가"});
+    }
+    // In-use indicators: optional too. Say what cannot be seen, never guess it.
+    if (Object.prototype.hasOwnProperty.call(v,"privacyIndicators")) {
+        const sources={pipewire:"PipeWire로 확인",unavailable:"확인할 수 없음"}, privacy=v.privacyIndicators;
+        if (!privacy || typeof privacy!=="object") return null;
+        for (const [name,label] of [["microphone","마이크"],["camera","카메라"],["screen","화면 공유"]]) {
+            if (!has(sources,privacy[name])) return null;
+            rows.push({label:"사용 중 표시 · "+label,value:sources[privacy[name]]});
+        }
+        rows.push({label:"사용 중 표시 · 확인 불가",value:"PipeWire를 거치지 않는 카메라·화면 캡처"});
+    }
     return rows;
 }
 // Ownership is a fixed status vocabulary, not a bus identity or arbitrary string.
@@ -565,7 +582,9 @@ function validU64(raw, allowZero) {
 function validWorkspaceRef(id, backend) {
     if (typeof id !== "string") return false;
     if (backend === "hyprland") return /^hyprland:[1-9][0-9]{0,3}$/.test(id);
-    if (backend === "ext-toplevel" || backend === "marshmallow") return /^marshmallow:[1-9]$/.test(id);
+    // Plain numbers with one display; with several each names its display.
+    if (backend === "ext-toplevel") return /^marshmallow:[1-9]$/.test(id);
+    if (backend === "marshmallow") return /^marshmallow:([A-Za-z0-9._-]{1,48}:)?[1-9]$/.test(id);
     return backend === "niri" && id.startsWith("niri:") && validU64(id.slice(5), true);
 }
 function decodeWorkspaces(v) {
@@ -573,14 +592,21 @@ function decodeWorkspaces(v) {
     if (!v.capabilities.includes("workspace-list") || !(marshmallowWorkspaces || ["hyprland","niri"].includes(v.backend))
             || !Array.isArray(v.workspaces) || v.workspaces.length > 4096) return null;
     const ids = new Set(), outputs = new Set();
+    // Marshmallow: nine numbered rows with no display, or nine per display.
+    const perDisplay = marshmallowWorkspaces && v.workspaces.length > 0
+        && v.workspaces[0] && v.workspaces[0].output !== null;
+    if (perDisplay && v.backend !== "marshmallow") return null;
+    const displayRows = new Map();
     let focused = false;
     const rows = [];
     for (const row of v.workspaces) {
         if (!row || !validWorkspaceRef(row.id,v.backend) || ids.has(row.id) || !validWorkspace(row.index)
                 || (v.backend === "hyprland" && row.id !== "hyprland:" + row.index)
                 || (v.backend === "niri" && row.index > 255)
-                || (marshmallowWorkspaces && (row.id !== "marshmallow:" + row.index
+                || (marshmallowWorkspaces && !perDisplay && (row.id !== "marshmallow:" + row.index
                     || row.name !== String(row.index) || row.output !== null || row.active !== row.focused))
+                || (perDisplay && (typeof row.output !== "string" || row.id !== "marshmallow:" + row.output + ":" + row.index
+                    || row.name !== String(row.index) || (row.focused && !row.active)))
                 || typeof row.name !== "string" || row.name.length > 256
                 || !(row.output === null || (typeof row.output === "string" && row.output.length > 0))
                 || typeof row.active !== "boolean" || typeof row.focused !== "boolean"
@@ -589,9 +615,17 @@ function decodeWorkspaces(v) {
         ids.add(row.id);
         if (row.active && row.output !== null) outputs.add(row.output);
         if (row.focused) focused = true;
+        if (perDisplay) {
+            const display = displayRows.get(row.output) || {count:0, active:0};
+            display.count += 1;
+            display.active += row.active ? 1 : 0;
+            displayRows.set(row.output, display);
+        }
         rows.push({id:row.id,index:row.index,name:row.name,output:row.output,active:row.active,focused:row.focused});
     }
-    if (marshmallowWorkspaces && (rows.length !== 9 || !focused)) return null;
+    if (marshmallowWorkspaces && !perDisplay && (rows.length !== 9 || !focused)) return null;
+    if (perDisplay && (!focused || displayRows.size > 32
+            || Array.from(displayRows.values()).some(display => display.count !== 9 || display.active !== 1))) return null;
     return rows;
 }
 function activeWorkspaceLabel(rows, output) {
@@ -622,7 +656,7 @@ function workspaceDestinationRows(row,workspaces,caps) {
     const result=[];
     for (const ws of workspaces) {
         const id=ws.id;
-        if (id!==row.workspaceRef && counts.get(id)===1)
+        if (id!==row.workspaceRef && counts.get(id)===1 && sameMarshmallowDisplay(workspaces,row.workspaceRef,id))
             result.push({id:id,label:(ws.name || String(ws.index)) + (ws.output ? " · " + ws.output : "")});
     }
     return result;
@@ -647,7 +681,15 @@ function canFocusWorkspace(rows,id,caps) {
 function canMoveToWorkspace(row,rows,id,caps) {
     return !!row && caps.includes("window-move-workspace-ref") && typeof row.workspaceRef === "string" && row.workspaceRef !== id
         && rows.filter(workspace=>workspace.id===row.workspaceRef).length === 1
-        && rows.filter(workspace=>workspace.id===id).length === 1;
+        && rows.filter(workspace=>workspace.id===id).length === 1
+        && sameMarshmallowDisplay(rows,row.workspaceRef,id);
+}
+// Marshmallow moves a window between workspaces of the display it is on;
+// other backends may move it to another display's workspace.
+function sameMarshmallowDisplay(workspaces,from,to) {
+    if (typeof from !== "string" || !from.startsWith("marshmallow:")) return true;
+    const source = workspaces.find(ws=>ws.id===from), target = workspaces.find(ws=>ws.id===to);
+    return !!source && !!target && source.output === target.output;
 }
 function validWorkspace(value) {
     return Number.isInteger(value) && value >= 1 && value <= 9999;
@@ -713,7 +755,9 @@ function actionResult(value, count) {
 }
 
 function radioService(verb) {
-    return ["wifi","wifi-connect","wifi-join-secure"].includes(verb) ? "network" : ["bluetooth","bt-connect","bt-disconnect"].includes(verb) ? "bluetooth" : verb === "power-profile" ? "power-profiles" : "";
+    if (["wifi","wifi-connect","wifi-join-secure","wifi-join-hidden","vpn-connect","vpn-disconnect"].includes(verb)) return "network";
+    if (["bluetooth","bt-connect","bt-disconnect"].includes(verb)) return "bluetooth";
+    return verb === "power-profile" ? "power-profiles" : "";
 }
 // Secured Wi-Fi join. The passphrase is checked here and in the daemon, and
 // travels only in the daemon request: it is never part of a pending setting,
@@ -773,7 +817,26 @@ function wifiJoinSetting(row) {
             || !/^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(row.bssid)) return null;
     return {name: row.name, bssid: row.bssid.toUpperCase()};
 }
+// A hidden network the user names: SSID (1 to 32 UTF-8 bytes, no control
+// characters) and the security they chose. No password field.
+const hiddenWifiSecurities = ["personal", "wpa3", "open"];
+function hiddenWifiNameProblem(name) {
+    if (typeof name !== "string" || name === "") return "empty";
+    if (/[\x00-\x1f\x7f-\x9f]/.test(name)) return "invalid";
+    return utf8Length(name) > 32 ? "long" : "";
+}
+function hiddenWifiSetting(name, security) {
+    if (hiddenWifiNameProblem(name) !== "" || !hiddenWifiSecurities.includes(security)) return null;
+    return {name: name, security: security};
+}
+// Saved NetworkManager VPN profile UUIDs, as the daemon reports them.
+const vpnUuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const vpnStates = ["inactive", "activating", "active", "deactivating"];
 function validDeviceSetting(verb, setting) {
+    if (verb === "wifi-join-hidden") {
+        const valid = !!setting && typeof setting === "object" && hiddenWifiSetting(setting.name, setting.security);
+        return !!valid && Object.keys(setting).length === 2;
+    }
     if (verb === "wifi-join-secure") {
         const valid = wifiJoinSetting(setting);
         return !!valid && Object.keys(setting).length === 2 && valid.bssid === setting.bssid;
@@ -781,6 +844,7 @@ function validDeviceSetting(verb, setting) {
     if (typeof setting !== "string") return false;
     if (verb === "power-profile") return ["power-saver","balanced","performance"].includes(setting);
     if (verb === "wifi-connect") return setting.length > 0 && setting.length <= 256 && !/[\x00-\x1f\x7f]/.test(setting);
+    if (verb === "vpn-connect" || verb === "vpn-disconnect") return vpnUuidPattern.test(setting);
     if (verb === "bt-connect" || verb === "bt-disconnect") return /^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(setting);
     return ["wifi","bluetooth"].includes(verb) && ["on","off"].includes(setting);
 }
@@ -796,8 +860,72 @@ const wifiJoinMessages = {
     "ambiguous-target": "선택한 Wi-Fi를 하나로 특정할 수 없습니다. 다시 검색하세요.",
     rejected: "NetworkManager가 연결 요청을 거부했습니다. 권한을 확인하세요.",
     unconfirmed: "연결 결과를 확인하지 못했습니다. 잠시 뒤 목록을 확인하세요.",
-    "invalid-action": "Wi-Fi 이름이나 암호 형식이 올바르지 않습니다."
+    "invalid-action": "Wi-Fi 이름이나 암호 형식이 올바르지 않습니다.",
+    "not-found": "네트워크를 찾지 못했습니다. 새로 만든 설정은 지웠습니다. 다시 검색하세요."
 };
+// A hidden network has no scanned row: the same reasons, worded for a name.
+const hiddenWifiJoinMessages = {
+    "not-found": "이 이름의 네트워크를 찾지 못했습니다. 이름과 보안 방식을 확인하세요. 새로 만든 설정은 지웠습니다.",
+    "join-failed": "숨겨진 네트워크에 연결하지 못했습니다. 이름과 보안 방식을 확인하세요. 새로 만든 설정은 지웠습니다.",
+    "security-mismatch": "이 이름의 네트워크는 선택한 보안 방식을 쓰지 않습니다. 보안 방식을 확인하세요.",
+    "unsupported-security": "이 네트워크의 보안 방식은 아직 지원하지 않습니다. 회사·학교용(802.1X)은 지원하지 않습니다.",
+    "profile-exists": "이미 저장된 네트워크입니다. 저장된 네트워크 목록에서 연결하세요.",
+    "no-device": "Wi-Fi 장치를 찾을 수 없습니다.",
+    "ambiguous-device": "Wi-Fi 장치가 여러 개라 연결할 장치를 정할 수 없습니다.",
+    "invalid-action": "네트워크 이름이나 암호 형식이 올바르지 않습니다."
+};
+// Saved NetworkManager VPN and WireGuard profiles, read by the daemon. Rows
+// are addressed by UUID; the name is display text and may repeat.
+function decodeVpnProfiles(rows) {
+    if (!Array.isArray(rows) || rows.length > 64) return null;
+    const seen = new Set();
+    const result = [];
+    for (const row of rows) {
+        if (!row || typeof row !== "object" || Array.isArray(row) || typeof row.uuid !== "string" || !vpnUuidPattern.test(row.uuid)
+                || seen.has(row.uuid) || typeof row.name !== "string" || row.name === "" || [...row.name].length > 256
+                || /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(row.name)
+                || typeof row.kind !== "string" || !/^[a-z0-9_-]{1,64}$/.test(row.kind) || !vpnStates.includes(row.state)) return null;
+        seen.add(row.uuid);
+        result.push({uuid: row.uuid, name: row.name, kind: row.kind, state: row.state});
+    }
+    return result;
+}
+function vpnKindLabel(kind) {
+    const labels = {openvpn: "OpenVPN", wireguard: "WireGuard", vpnc: "Cisco VPN", openconnect: "OpenConnect",
+        l2tp: "L2TP", pptp: "PPTP", strongswan: "IPsec", libreswan: "IPsec", fortisslvpn: "FortiSSL", sstp: "SSTP"};
+    return Object.prototype.hasOwnProperty.call(labels, kind) ? labels[kind] : "VPN";
+}
+// The row a tap meant, only while it still shows the same state.
+function vpnTarget(rows, candidate) {
+    if (!Array.isArray(rows) || !candidate || typeof candidate.uuid !== "string") return null;
+    return rows.find(row => row && row.uuid === candidate.uuid && row.state === candidate.state) || null;
+}
+// Connect an idle profile; disconnect (or cancel) one that is up or starting.
+function vpnVerb(row) {
+    if (!row) return "";
+    return row.state === "inactive" ? "vpn-connect" : ["active", "activating"].includes(row.state) ? "vpn-disconnect" : "";
+}
+const vpnSettingsHint = " 배포판의 네트워크 설정 도구에서 확인하세요.";
+const vpnMessages = {
+    "no-secrets": "VPN 비밀번호나 인증 정보가 필요합니다. 비밀번호를 저장하거나 그곳에서 연결하도록" + vpnSettingsHint,
+    "login-failed": "VPN 로그인에 실패했습니다. 계정 정보를" + vpnSettingsHint,
+    "vpn-timeout": "VPN 서버가 응답하지 않아 연결하지 못했습니다.",
+    "service-failed": "VPN 플러그인을 시작하지 못했습니다. 해당 VPN 플러그인이 설치되어 있는지" + vpnSettingsHint,
+    "dependency-failed": "VPN이 사용할 기본 네트워크가 연결되어 있지 않습니다.",
+    "vpn-failed": "VPN에 연결하지 못했습니다. 프로필 설정을" + vpnSettingsHint,
+    timeout: "제한 시간 안에 연결되지 않았습니다. 아직 연결 중이면 목록에서 취소할 수 있습니다.",
+    "target-unavailable": "선택한 VPN 프로필을 찾을 수 없습니다. 목록을 다시 확인하세요.",
+    rejected: "NetworkManager가 VPN 요청을 거부했습니다. 권한과 네트워크 연결을 확인하세요.",
+    unavailable: "NetworkManager에 연결할 수 없습니다.",
+    expired: "VPN 요청이 만료되었습니다. 다시 시도하세요.",
+    unconfirmed: "VPN 상태를 확인하지 못했습니다. 잠시 뒤 목록을 확인하세요.",
+    "invalid-action": "VPN 요청 형식이 올바르지 않습니다."
+};
+function vpnResultMessage(verb, error) {
+    if (Object.prototype.hasOwnProperty.call(vpnMessages, error)) return vpnMessages[error];
+    return verb === "vpn-disconnect" ? "VPN 연결을 끊지 못했습니다." : vpnMessages["vpn-failed"];
+}
+
 // The daemon verifies the exact raw backlight level; coarse hardware need
 // not report the requested percentage exactly. Validate the observed state.
 function backlightResult(record) {
@@ -828,7 +956,16 @@ function radioResult(record, verb, setting) {
             ? record.confirmedProfile : wifi.name;
         if (confirmed !== setting) return null;
     }
-    if (record.ok && verb === "wifi-join-secure" && (!decoded.value || (decoded.value.wifi && decoded.value.wifi.enabled) !== true || decoded.value.wifi.name !== setting.name)) return null;
+    if (verb === "vpn-connect" || verb === "vpn-disconnect") {
+        const rows = record.value && decodeVpnProfiles(record.value.vpn);
+        const row = rows ? rows.find(item => item.uuid === setting) : null;
+        // Success is the daemon's own observation of this profile.
+        if (record.ok && (!row || row.state !== (verb === "vpn-connect" ? "active" : "inactive"))) return null;
+        if (typeof record.error !== "string") return null;
+        return {ok:record.ok,value:decoded.value,error:record.ok ? "" : Object.prototype.hasOwnProperty.call(vpnMessages,record.error) ? record.error : "failed",
+                message:record.ok ? "" : vpnResultMessage(verb, record.error)};
+    }
+    if (record.ok && ["wifi-join-secure","wifi-join-hidden"].includes(verb) && (!decoded.value || (decoded.value.wifi && decoded.value.wifi.enabled) !== true || decoded.value.wifi.name !== setting.name)) return null;
     if (record.ok && ["bt-connect","bt-disconnect"].includes(verb) && (!decoded.value || !decoded.value.btDevices.some(row => row.address.toUpperCase() === setting.toUpperCase() && row.connected === (verb === "bt-connect")))) return null;
     if (record.ok && ["wifi","bluetooth"].includes(verb) && (!state || record.value.radioControl !== true || state.enabled !== (setting === "on") || (verb === "wifi" && record.value.radioSetting !== (setting === "on")) || (setting === "on" && state.blocked === true))) return null;
     if (verb === "power-profile") {
@@ -838,10 +975,12 @@ function radioResult(record, verb, setting) {
             ? messages[record.error] : "전원 모드를 변경하지 못했습니다. 다시 시도하세요."};
     }
     const messages = {"target-unavailable":"저장된 연결 대상을 찾을 수 없습니다.","ambiguous-target":"동일한 이름 또는 주소의 연결이 여러 개입니다.",blocked:"무선 차단 스위치나 비행기 모드를 확인하세요.",rejected:"무선 제어 권한 또는 시스템 상태를 확인하세요.","ambiguous-adapter":"블루투스 어댑터를 하나로 특정할 수 없습니다.",unavailable:"무선 서비스 연결을 확인하세요.",expired:"무선 요청이 만료되었습니다.",unconfirmed:"무선 설정 결과를 확인하지 못했습니다."};
-    if (verb === "wifi-join-secure") Object.assign(messages, wifiJoinMessages);
+    const joining = ["wifi-join-secure","wifi-join-hidden"].includes(verb);
+    if (joining) Object.assign(messages, wifiJoinMessages);
+    if (verb === "wifi-join-hidden") Object.assign(messages, hiddenWifiJoinMessages);
     const known = Object.prototype.hasOwnProperty.call(messages,record.error);
     return {ok:record.ok,value:decoded.value,error:record.ok ? "" : known ? record.error : "failed",
-            message:record.ok ? "" : known ? messages[record.error] : verb === "wifi-join-secure" ? "Wi-Fi에 연결하지 못했습니다." : "무선 제어를 완료하지 못했습니다."};
+            message:record.ok ? "" : known ? messages[record.error] : joining ? "Wi-Fi에 연결하지 못했습니다." : "무선 제어를 완료하지 못했습니다."};
 }
 
 /* Resolve one current window from the complete, unfiltered list. A native
@@ -1275,14 +1414,205 @@ function profileShortcutMap(raw) {
 
 // Staging never invents a setting. Omit unchanged options (including an
 // existing scale outside the GUI's selectable range) from the helper command.
-function displayChange(original,scale,rotation) {
+// A mode is only ever one the output itself advertised in the preview. A
+// placement ("left:eDP-1") is staged only when it is possible for the outputs
+// of the same preview and actually moves a screen.
+function displayChange(original,scale,rotation,mode,place,outputs) {
     const rotations=["normal","90","180","270"], scales=[1,1.25,1.5,1.75,2,2.5,3];
     if (!original || typeof original.name!=="string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(original.name)
             || !Number.isFinite(original.scale) || original.scale<0.5 || original.scale>4
             || !rotations.includes(original.rotation) || !rotations.includes(rotation)
             || !Number.isFinite(scale) || (scale!==original.scale && !scales.includes(scale))) return null;
+    const modeChanged=mode!==undefined && mode!==null && mode!==original.mode;
+    if (modeChanged && (typeof mode!=="string" || !displayModeText(mode) || !Array.isArray(original.modes)
+            || !original.modes.includes(mode) || typeof original.mode!=="string")) return null;
+    let placement=null;
+    if (place!==undefined && place!==null) {
+        const parts=typeof place==="string" ? /^(left|right|above|below):([A-Za-z0-9][A-Za-z0-9_.-]{0,127})$/.exec(place) : null;
+        placement=parts && displayPlacement(outputs,original.name,parts[1],parts[2],
+            {scale:scale,rotation:rotation,mode:modeChanged ? mode : original.mode});
+        if (!placement) return null;
+        if (!placement.moved.length) placement=null;
+    }
     const args=[];
+    if (modeChanged) args.push("--mode",mode);
     if (scale!==original.scale) args.push("--scale",String(scale));
     if (rotation!==original.rotation) args.push("--rotation",rotation);
-    return args.length ? {scale:scale,rotation:rotation,args:args} : null;
+    if (placement) args.push("--place",placement.place);
+    if (!args.length) return null;
+    const change={scale:scale,rotation:rotation,args:args};
+    if (modeChanged) change.mode=mode;
+    if (placement) {
+        change.place=placement.place;
+        change.layout=placement.layout;
+    }
+    return change;
+}
+
+// ---- arrangement: the same rules as the output helper's ---------------------
+
+const displaySides=["left","right","above","below"];
+const displayLayoutLimit=65536;
+
+// `XxY` as the helper reports it, or null.
+function displayPosition(text) {
+    const match=typeof text==="string" && text.length<=16 ? /^(-?\d{1,6})x(-?\d{1,6})$/.exec(text) : null;
+    if (!match) return null;
+    const x=Number(match[1]), y=Number(match[2]);
+    return Math.abs(x)<=displayLayoutLimit && Math.abs(y)<=displayLayoutLimit ? {x:x,y:y} : null;
+}
+
+// The output's rectangle in the compositor's logical layout: its mode divided
+// by its scale, turned for 90 and 270 degrees. `change` may carry the scale,
+// rotation and mode it is about to get.
+function displayLogicalRect(row,change) {
+    if (!row || !row.position) return null;
+    const scale=change && change.scale!==undefined ? change.scale : row.scale;
+    const rotation=change && change.rotation ? change.rotation : row.rotation;
+    const mode=displayModeText(change && change.mode ? change.mode : row.mode);
+    if (!mode || typeof scale!=="number" || !(scale>=0.5 && scale<=4)) return null;
+    const turned=rotation==="90" || rotation==="270";
+    const logical=pixels=>Math.max(1,Math.round(pixels/scale));
+    return {name:row.name,x:row.position.x,y:row.position.y,
+        width:logical(turned ? mode.height : mode.width),height:logical(turned ? mode.width : mode.height)};
+}
+
+// Why a layout cannot be used, or "": screens may not overlap, must start at
+// non-negative positions within the compositor's bound, and must all touch.
+function displayLayoutProblem(rects) {
+    if (!Array.isArray(rects) || !rects.length) return "empty";
+    if (rects.some(r=>!r || ![r.x,r.y,r.width,r.height].every(Number.isInteger) || r.x<0 || r.y<0
+            || r.x>displayLayoutLimit || r.y>displayLayoutLimit || r.width<1 || r.height<1)) return "range";
+    const span=(a,al,b,bl)=>Math.min(a+al,b+bl)-Math.max(a,b);
+    for (let i=0;i<rects.length;i++)
+        for (let j=i+1;j<rects.length;j++)
+            if (span(rects[i].x,rects[i].width,rects[j].x,rects[j].width)>0
+                    && span(rects[i].y,rects[i].height,rects[j].y,rects[j].height)>0) return "overlap";
+    const touch=(a,b)=>((a.x+a.width===b.x || b.x+b.width===a.x) && span(a.y,a.height,b.y,b.height)>0)
+        || ((a.y+a.height===b.y || b.y+b.height===a.y) && span(a.x,a.width,b.x,b.width)>0);
+    const reached=[0];
+    for (let k=0;k<reached.length;k++)
+        rects.forEach((other,index)=>{
+            if (!reached.includes(index) && touch(rects[reached[k]],other)) reached.push(index);
+        });
+    return reached.length===rects.length ? "" : "apart";
+}
+
+// `name` placed on `side` of `anchor`, edge-aligned, with the whole layout
+// shifted to start at 0,0. Null when any position is unknown or the result
+// would overlap or leave a screen apart.
+function displayPlacement(rows,name,side,anchor,change) {
+    if (!Array.isArray(rows) || rows.length<2 || rows.length>16 || !displaySides.includes(side) || name===anchor) return null;
+    const chosen=rows.find(row=>row && row.name===name);
+    if (!chosen || !rows.some(row=>row && row.name===anchor)) return null;
+    const target=displayLogicalRect(chosen,change);
+    const others=rows.filter(row=>row!==chosen).map(row=>displayLogicalRect(row));
+    if (!target || others.some(rect=>!rect)) return null;
+    const base=others.find(rect=>rect.name===anchor);
+    const x=side==="left" ? base.x-target.width : side==="right" ? base.x+base.width : base.x;
+    const y=side==="above" ? base.y-target.height : side==="below" ? base.y+base.height : base.y;
+    const left=Math.min(x,...others.map(rect=>rect.x)), top=Math.min(y,...others.map(rect=>rect.y));
+    const layout=[Object.assign({},target,{x:x-left,y:y-top})]
+        .concat(others.map(rect=>Object.assign({},rect,{x:rect.x-left,y:rect.y-top})));
+    if (displayLayoutProblem(layout)) return null;
+    const moved=layout.filter(rect=>{
+        const row=rows.find(item=>item.name===rect.name);
+        return row.position.x!==rect.x || row.position.y!==rect.y;
+    }).map(rect=>rect.name);
+    return {place:side+":"+anchor,layout:layout,moved:moved};
+}
+
+// The side of another screen that `name` sits on now, edge-aligned as a
+// placement would put it, or null.
+function displayRelation(rows,name) {
+    if (!Array.isArray(rows)) return null;
+    const chosen=rows.find(row=>row && row.name===name);
+    const own=displayLogicalRect(chosen);
+    if (!own) return null;
+    for (const row of rows) {
+        if (!row || row===chosen) continue;
+        const other=displayLogicalRect(row);
+        if (!other) continue;
+        const side=own.y===other.y && own.x===other.x+other.width ? "right"
+            : own.y===other.y && own.x+own.width===other.x ? "left"
+            : own.x===other.x && own.y===other.y+other.height ? "below"
+            : own.x===other.x && own.y+own.height===other.y ? "above" : "";
+        if (side) return {side:side,anchor:row.name,place:side+":"+row.name};
+    }
+    return null;
+}
+
+// For each other screen, the four places beside it, each marked possible or
+// not for the draft settings of the chosen screen.
+function displayArrangeChoices(rows,name,change) {
+    if (!Array.isArray(rows) || rows.length<2 || !rows.every(row=>displayLogicalRect(row))) return [];
+    const labels={left:"왼쪽",right:"오른쪽",above:"위",below:"아래"};
+    return rows.filter(row=>row.name!==name).map(row=>({anchor:row.name,choices:displaySides.map(side=>({
+        side:side,place:side+":"+row.name,label:labels[side],
+        valid:!!displayPlacement(rows,name,side,row.name,change)}))}));
+}
+
+// `WxH@R` exactly as the helper reports it; R keeps wlr-randr's digits.
+function displayModeText(mode) {
+    const match=typeof mode==="string" && mode.length<=32 ? /^(\d{1,5})x(\d{1,5})@(\d{1,3}(?:\.\d{1,6})?)$/.exec(mode) : null;
+    if (!match) return null;
+    const width=Number(match[1]), height=Number(match[2]), refresh=Number(match[3]);
+    if (width<1 || height<1 || width>65535 || height>65535 || !(refresh>0 && refresh<1000)) return null;
+    return {width:width,height:height,refresh:refresh,refreshText:match[3]};
+}
+
+function displayLabelText(value) {
+    return typeof value==="string" && value.length>0 && value.length<=128
+        && !/[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(value) ? value : "";
+}
+
+// One preview row, or null. Mode details are optional: a row without a
+// current mode among its advertised modes offers only scale and rotation.
+function displayOutputRow(row) {
+    if (!row || typeof row.name!=="string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(row.name)
+            || typeof row.scale!=="number" || !Number.isFinite(row.scale) || row.scale<0.5 || row.scale>4
+            || !["normal","90","180","270"].includes(row.rotation)) return null;
+    const result={name:row.name,scale:row.scale,rotation:row.rotation,make:displayLabelText(row.make),
+        model:displayLabelText(row.model),mode:null,modes:[],position:displayPosition(row.position)};
+    const modes=Array.isArray(row.modes) && row.modes.length<=256 ? row.modes : [];
+    if (typeof row.mode==="string" && modes.includes(row.mode) && modes.every(mode=>displayModeText(mode))
+            && new Set(modes).size===modes.length) {
+        result.mode=row.mode;
+        result.modes=modes.slice();
+    }
+    return result;
+}
+
+// The editable outputs of one preview, or null when any row is unusable:
+// the expected-state token covers every row, so none may be dropped.
+function displayPreviewRows(value) {
+    if (!value || value.canApply!==true || !Array.isArray(value.outputs) || value.outputs.length<1
+            || value.outputs.length>16 || typeof value.expectedState!=="string" || !/^[a-f0-9]{64}$/.test(value.expectedState)) return null;
+    const rows=value.outputs.map(displayOutputRow);
+    if (rows.some(row=>!row) || new Set(rows.map(row=>row.name)).size!==rows.length) return null;
+    if (value.canChangeMode!==true) for (const row of rows) { row.mode=null; row.modes=[]; }
+    if (value.canArrange!==true) for (const row of rows) row.position=null;
+    return rows;
+}
+
+// Mode choices in the order the output advertised them. Refresh rates are
+// rounded for reading unless two choices of one size would read the same.
+function displayModeChoices(row) {
+    if (!row || !Array.isArray(row.modes) || row.modes.length<2) return [];
+    const parsed=row.modes.map(mode=>({mode:mode,text:displayModeText(mode)})).filter(item=>item.text);
+    const short=item=>String(Math.round(item.text.refresh*100)/100);
+    const full=item=>item.text.refreshText.replace(/(\.\d*?)0+$/,"$1").replace(/\.$/,"");
+    return parsed.map(item=>{
+        const clash=parsed.some(other=>other!==item && other.text.width===item.text.width
+            && other.text.height===item.text.height && short(other)===short(item));
+        return {mode:item.mode,current:item.mode===row.mode,
+            label:item.text.width+" × "+item.text.height+" · "+(clash ? full(item) : short(item))+" Hz"};
+    });
+}
+
+// The name to pick a screen by: its number and connector, then its maker.
+function displayOutputTitle(row,number) {
+    if (!row) return "";
+    const detail=[row.make,row.model].filter(Boolean).join(" ");
+    return (number ? number+" · " : "")+row.name+(detail ? " · "+detail : "");
 }

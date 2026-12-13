@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { test } = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '../companion-shell/AudioPrivacyLogic.js'), 'utf8');
-const logic = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '') + '\n({inputLinks, activeStreams})');
+const logic = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '') + '\n({inputLinks, activeStreams, inputApps})');
 
 const node = (id, isSink, isStream, audio = true) => ({id, isSink, isStream, audio: audio ? {} : null});
 const mic = node(1, false, false), usb = node(2, false, false), speaker = node(3, true, false);
@@ -35,4 +35,16 @@ test('missing active enum never matches an unknown link state', () => {
 test('observer binds only capture candidate links, regardless of their current state', () => {
     const pending = link(mic, rec, 5), active = link(usb, rec2);
     assert.deepEqual(Array.from(logic.inputLinks([pending, link(player, speaker), active])), [pending, active]);
+});
+
+test('capture apps come from each active stream once, without guessing a name', () => {
+    const zoom = {...rec, properties: {'application.name': 'Zoom', 'application.process.id': '321'}};
+    const cli = {...rec2, properties: {'application.process.binary': '/usr/bin/arecord', 'application.process.id': 0}};
+    const bare = node(9, true, true);
+    const plain = value => JSON.parse(JSON.stringify(value));
+    assert.deepEqual(plain(logic.inputApps([link(mic, zoom), link(usb, zoom), link(mic, cli), link(mic, bare)], 6)),
+        [{app: 'Zoom', pid: 321}, {app: 'arecord', pid: null}, {app: null, pid: null}]);
+    assert.deepEqual(plain(logic.inputApps([link(mic, zoom, 5), link(player, speaker)], 6)), []);
+    assert.deepEqual(plain(logic.inputApps([link(mic, zoom)], undefined)), []);
+    assert.deepEqual(plain(logic.inputApps([link(mic, {...rec, properties: {'application.name': '  '}})], 6)), [{app: null, pid: null}]);
 });

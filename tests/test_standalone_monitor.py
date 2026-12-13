@@ -369,6 +369,89 @@ QtObject {
         QTest.qWait(40)
         self.assertEqual(len(prop(self.worker, "writes")), 3)
 
+    def test_hidden_wifi_join_sends_name_security_and_password_once(self):
+        secret = "correct horse 7"
+        replies = []
+        self.monitor.deviceActionFinished.connect(lambda owner, verb, result: replies.append((verb, result.toVariant() if hasattr(result, "toVariant") else result)))
+        self.accept(SNAPSHOT)
+        base = {"wifi":{"enabled":True,"name":""},"radioControl":True,"connectionControl":True,"joinControl":True}
+        self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":base})
+        self.assertFalse(call(self.monitor, "canRadio", "wifi-join-hidden"), "an older daemon cannot join hidden networks")
+        self.assertFalse(call(self.monitor, "sendWifiHiddenJoin", {"name": "Lab", "security": "personal"}, secret, None))
+        self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{**base,"hiddenJoinControl":True}})
+        self.assertTrue(call(self.monitor, "canRadio", "wifi-join-hidden"))
+        for network, password in (({"name": "", "security": "personal"}, secret),
+                                  ({"name": "가" * 11, "security": "personal"}, secret),
+                                  ({"name": "bad\nname", "security": "open"}, ""),
+                                  ({"name": "Lab", "security": "wep"}, secret),
+                                  ({"name": "Lab", "security": "personal"}, "short"),
+                                  ({"name": "Lab", "security": "open"}, secret)):
+            self.assertFalse(call(self.monitor, "sendWifiHiddenJoin", network, password, None), (network, password))
+        self.assertEqual(prop(self.worker, "writes"), [])
+        self.assertTrue(call(self.monitor, "sendWifiHiddenJoin", {"name": "가" * 10, "security": "wpa3"}, secret, None))
+        req = json.loads(prop(self.worker, "writes")[-1])
+        self.assertEqual((req["verb"], req["setting"]), ("wifi-join-hidden", {"name": "가" * 10, "security": "wpa3", "password": secret}))
+        slots = prop(self.monitor, "radioSlots")
+        self.assertEqual(slots["network"]["setting"], {"name": "가" * 10, "security": "wpa3"})
+        self.assertNotIn(secret, json.dumps(slots))
+        failed = {"version":1,"kind":"device-action","service":"network","requestId":req["requestId"],"ok":False,
+                  "error":"not-found","value":{**base,"hiddenJoinControl":True}}
+        self.accept(failed)
+        self.assertEqual(replies[-1][0], "wifi-join-hidden")
+        self.assertEqual(replies[-1][1]["error"], "not-found")
+        self.assertIn("이 이름의 네트워크를 찾지 못했습니다", replies[-1][1]["message"])
+        self.assertNotIn(secret, json.dumps(replies))
+        # An open hidden network carries no password field at all.
+        self.assertTrue(call(self.monitor, "sendWifiHiddenJoin", {"name": "Cafe", "security": "open"}, "", None))
+        req = json.loads(prop(self.worker, "writes")[-1])
+        self.assertEqual(req["setting"], {"name": "Cafe", "security": "open"})
+        self.accept({**failed, "requestId": req["requestId"], "ok": True, "error": "",
+                     "value": {"wifi": {"enabled": True, "name": "Cafe"}, "hiddenJoinControl": True}})
+        self.assertTrue(replies[-1][1]["ok"])
+        self.assertEqual(len(prop(self.worker, "writes")), 2, "no automatic retry")
+
+    def test_saved_vpn_rows_are_live_only_and_each_request_names_one_uuid(self):
+        uuid = "0b1e8a4e-5c3d-4f6a-9b2c-1d2e3f4a5b6c"
+        row = {"uuid": uuid, "name": "Home OpenVPN", "kind": "openvpn", "state": "inactive"}
+        network = lambda vpn, control=True, state="inactive": {"wifi": {"enabled": True, "name": "Cafe"}, "radioControl": True,
+            "connectionControl": True, "vpnControl": control, "vpn": None if vpn is None else [{**row, "state": state}]}
+        replies = []
+        self.monitor.deviceActionFinished.connect(lambda owner, verb, result: replies.append((verb, result.toVariant() if hasattr(result, "toVariant") else result)))
+        self.accept(SNAPSHOT)
+        self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{"wifi":{"enabled":True,"name":""},"radioControl":True}})
+        self.assertFalse(call(self.monitor, "canRadio", "vpn-connect"), "an older daemon has no VPN control")
+        self.assertNotIn("vpnProfiles", prop(self.monitor, "deviceFields"))
+        self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":network(True)})
+        self.assertTrue(call(self.monitor, "canRadio", "vpn-connect"))
+        self.assertTrue(call(self.monitor, "canRadio", "vpn-disconnect"))
+        self.assertEqual(prop(self.monitor, "deviceFields")["vpnProfiles"], [row])
+        for bad in ("Home OpenVPN", uuid.upper(), "", "--help"):
+            self.assertFalse(call(self.monitor, "sendRadio", "vpn-connect", bad, None))
+        self.assertEqual(prop(self.worker, "writes"), [])
+        self.assertTrue(call(self.monitor, "sendRadio", "vpn-connect", uuid, None))
+        self.assertFalse(call(self.monitor, "sendRadio", "vpn-disconnect", uuid, None), "one network request at a time")
+        req = json.loads(prop(self.worker, "writes")[-1])
+        self.assertEqual((req["kind"], req["verb"], req["setting"]), ("device-action", "vpn-connect", uuid))
+        self.accept({"version":1,"kind":"device-action","service":"network","requestId":req["requestId"],"ok":False,
+                     "error":"no-secrets","value":network(True)})
+        self.assertFalse(prop(self.monitor, "radioBusy"))
+        self.assertEqual(replies[-1][0], "vpn-connect")
+        self.assertEqual(replies[-1][1]["error"], "no-secrets")
+        self.assertIn("배포판의 네트워크 설정 도구", replies[-1][1]["message"])
+        self.assertTrue(call(self.monitor, "sendRadio", "vpn-connect", uuid, None))
+        req = json.loads(prop(self.worker, "writes")[-1])
+        self.accept({"version":1,"kind":"device-action","service":"network","requestId":req["requestId"],"ok":True,
+                     "error":"","value":network(True, state="active")})
+        self.assertTrue(replies[-1][1]["ok"])
+        self.assertEqual(prop(self.monitor, "deviceFields")["vpnProfiles"][0]["state"], "active")
+        # A failed VPN read hides the rows and the control without touching Wi-Fi.
+        self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":network(None, control=False)})
+        self.assertFalse(call(self.monitor, "canRadio", "vpn-connect"))
+        self.assertTrue(call(self.monitor, "canRadio", "wifi"))
+        self.assertNotIn("vpnProfiles", prop(self.monitor, "deviceFields"))
+        self.assertEqual(prop(self.monitor, "deviceFields")["wifi"]["name"], "Cafe")
+        self.assertEqual(len(prop(self.worker, "writes")), 2)
+
     def test_invalid_brightness_reply_cannot_publish_success(self):
         self.accept(SNAPSHOT)
         self.accept({"version":1,"kind":"device","service":"backlight","ok":True,

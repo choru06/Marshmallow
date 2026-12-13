@@ -216,6 +216,10 @@ where
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 
+// Sticky and bounce keys: owns `on_key` and `on_pointer_button`.
+#[path = "input/sticky_keys.rs"]
+mod sticky_keys;
+
 #[cfg(test)]
 #[path = "input/touch_tests.rs"]
 mod touch_tests;
@@ -498,6 +502,7 @@ impl State {
         if !matches!(&event, InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }) {
             self.idle_notifier_state.notify_activity(&self.seat);
         }
+        self.observe_input_event(&event, axis_motion);
         match event {
             InputEvent::Keyboard { event } => {
                 if event.state() == KeyState::Pressed {
@@ -588,6 +593,7 @@ impl State {
             InputEvent::DeviceRemoved { device } => {
                 if device.has_capability(DeviceCapability::Keyboard) {
                     self.super_tap_armed = None;
+                    self.reset_a11y_keys();
                 }
                 let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
                 if self.client_gesture.as_ref().is_some_and(|gesture| gesture.device == device.id()) {
@@ -685,6 +691,9 @@ impl State {
                 if event.switch() == Some(Switch::Lid) {
                     self.set_lid_closed(event.state() == SwitchState::On);
                 }
+                if event.switch() == Some(Switch::TabletMode) {
+                    self.input_state.set_tablet_mode(&event.device().id(), event.state() == SwitchState::On);
+                }
             }
             // Other switches retain the existing stage-0 routing policy.
             _ => {}
@@ -713,8 +722,14 @@ impl State {
             self.drain_physical_touch();
             return None;
         }
-        // Winit has already placed host samples in logical coordinates.
-        let location = host.unwrap_or_else(|| mapping.location::<B, _>(event));
+        // A tap hits what the magnifier shows under the finger. The pointer
+        // stays the focal point; touch never moves the magnified view.
+        let location = match host {
+            // Winit has already placed host samples on the layout primary
+            // (its one output), as seen in the possibly magnified window.
+            Some(screen) => self.screen_to_scene(&self.layout_primary(), screen),
+            None => self.screen_to_scene(mapping.output(), mapping.location::<B, _>(event)),
+        };
         if fresh { self.direct_input.touch_mappings.insert(device.to_owned(), mapping); }
         Some(location)
     }
@@ -783,13 +798,15 @@ impl State {
         for &key in keys {
             self.on_key(key, KeyState::Released, time);
         }
+        self.reset_a11y_keys();
         for &button in buttons {
             self.on_pointer_button(button, ButtonState::Released, time);
         }
         self.refresh_workspace_pointer();
     }
 
-    pub(crate) fn on_key(&mut self, keycode: smithay::input::keyboard::Keycode, key_state: KeyState, time: u32) {
+    /// Keys as the seat sees them; physical keys enter through `on_key`.
+    pub(crate) fn dispatch_key(&mut self, keycode: smithay::input::keyboard::Keycode, key_state: KeyState, time: u32) {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
@@ -1081,14 +1098,17 @@ impl State {
                 return FilterResult::Forward;
             }
             if let Action::AdjacentWorkspace { next, move_window } = &binding.action {
-                if !state.can_toggle_desktop() || state.stack.adjacent_workspace(*next).is_none()
+                let screen = state.focused_window().filter(|_| *move_window)
+                    .map(|window| state.window_screen(&window))
+                    .unwrap_or_else(|| state.focused_screen());
+                if !state.can_toggle_desktop() || state.stack.adjacent_workspace_on(screen, *next).is_none()
                     || (*move_window && state.focused_window().is_none())
                 {
                     return FilterResult::Forward;
                 }
             }
             if binding.action == Action::LastWorkspace
-                && (!state.can_toggle_desktop() || state.stack.last_workspace().is_none())
+                && (!state.can_toggle_desktop() || state.stack.last_workspace_on(state.focused_screen()).is_none())
             {
                 return FilterResult::Forward;
             }
@@ -1208,6 +1228,7 @@ impl State {
             Action::ZoomIn => self.step_zoom(1),
             Action::ZoomOut => self.step_zoom(-1),
             Action::ZoomReset => self.reset_zoom(),
+            Action::ReducedMotion(request) => self.request_reduced_motion(request),
             Action::ToggleScreenReader => self.toggle_screen_reader(),
             Action::OverviewStep { reverse, page } => self.step_overview(reverse, page),
             Action::OverviewConfirm => self.confirm_overview(),
@@ -1218,7 +1239,7 @@ impl State {
             Action::OverviewSearch => self.toggle_overview_search(),
             Action::OverviewManage(action) => self.manage_selected_overview_window(action),
             Action::OverviewSearchEdit(edit) => self.edit_overview_search(edit),
-            Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
+            Action::SwitchWorkspace(workspace) => { self.switch_focused_workspace(workspace); }
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),
             Action::NavigateWorkspace { target, follow } => self.navigate_workspace(target, follow),
             Action::SwapTile(direction) => self.swap_tile(direction),
@@ -1235,17 +1256,22 @@ impl State {
             Action::AdjustViewportWidth(change) => self.adjust_viewport_width(change),
             Action::SetViewportWidth(width) => self.set_viewport_width(width),
             Action::AdjacentWorkspace { next, move_window } => {
-                if let Some(workspace) = self.stack.adjacent_workspace(next) {
+                // A moved window steps from its own screen's workspace.
+                let screen = self.focused_window().filter(|_| move_window)
+                    .map(|window| self.window_screen(&window))
+                    .unwrap_or_else(|| self.focused_screen());
+                if let Some(workspace) = self.stack.adjacent_workspace_on(screen, next) {
                     if move_window {
                         self.move_focused_to_workspace(workspace);
                     } else {
-                        self.switch_workspace(workspace);
+                        self.switch_workspace_on(screen, workspace);
                     }
                 }
             }
             Action::LastWorkspace => {
-                if let Some(workspace) = self.stack.last_workspace() {
-                    self.switch_workspace(workspace);
+                let screen = self.focused_screen();
+                if let Some(workspace) = self.stack.last_workspace_on(screen) {
+                    self.switch_workspace_on(screen, workspace);
                 }
             }
             Action::Snap(side) => {
@@ -1397,8 +1423,9 @@ impl State {
             && !self.tablet_contact_active()
         {
             if let Some(window) = hovered_window {
-                if self.stack.workspace_of(&window) == Some(self.stack.active_workspace())
-                    && self.focused_window().as_ref() != Some(&window)
+                // Hovering a parent blocked by its focused modal dialog is a no-op.
+                if self.stack.is_on_active_workspace(&window)
+                    && self.focused_window() != Some(self.modal_target(&window))
                 {
                     self.activate_window(&window);
                 }
@@ -1460,7 +1487,7 @@ impl State {
         for &button in buttons { self.on_pointer_button(button, ButtonState::Released, time); }
     }
 
-    pub(crate) fn on_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
+    pub(crate) fn dispatch_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
         match button_state {
             ButtonState::Pressed => if !self.buttons_down.contains(&button) { self.buttons_down.push(button); },
             ButtonState::Released => self.buttons_down.retain(|held| *held != button),

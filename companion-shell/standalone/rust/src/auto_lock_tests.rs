@@ -177,8 +177,7 @@ fn authorization_asks_the_shell_ipc_and_fails_closed() {
     for (body, limit, expected) in [("echo authorized", 5000, true), ("echo retired", 5000, false),
             ("echo authorized; exit 1", 5000, false), ("echo authorized extra", 5000, false),
             ("exec sleep 5", 100, false)] {
-        fs::write(&qs, format!("#!/bin/sh\nprintf '%s ' \"$@\" > '{}'\n{body}\n", log.display())).unwrap();
-        fs::set_permissions(&qs, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_support::write_script(&qs, &format!("#!/bin/sh\nprintf '%s ' \"$@\" > '{}'\n{body}\n", log.display()));
         assert_eq!(authorized(&qs, Path::new("/s/shell.qml"), TOKEN, Duration::from_millis(limit)), expected, "{body}");
     }
     assert_eq!(fs::read_to_string(&log).unwrap(), "ipc --path /s/shell.qml call marshmallow autoLockAuthorized auto-fixture-1 ");
@@ -241,8 +240,7 @@ fn authorization_rejects_incomplete_or_oversized_stdout() {
         "printf 'authorized'; sleep 3 & exit 0",
         "sleep 3 & exit 0",
     ] {
-        fs::write(&qs, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&qs, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_support::write_script(&qs, &format!("#!/bin/sh\n{body}\n"));
         let start = Instant::now();
         assert!(!authorized(&qs, Path::new("/s/shell.qml"), TOKEN, Duration::from_millis(200)), "{body}");
         assert!(start.elapsed() < Duration::from_secs(2), "inherited stdout blocked: {body}");

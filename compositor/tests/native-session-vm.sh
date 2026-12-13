@@ -3,16 +3,18 @@
 # QEMU guest (virtio-vga-gl, so the guest gets a KMS node with fbcon on it
 # and a matching virgl render node).
 #
-#   native-session-vm.sh host TEST_BINARY OUT_DIR   boot the guest (virtme-ng) and run the test
-#   native-session-vm.sh guest TEST_BINARY OUT_DIR  inside the guest: seatd, device discovery, test
-#   native-session-vm.sh vt-away|vt-back|unplug|replug   control helper the test calls
+#   native-session-vm.sh host TEST_BINARY OUT_DIR [TEST]   boot the guest (virtme-ng) and run TEST; without TEST,
+#                                                          the session test and then the sleep extras, one guest each
+#   native-session-vm.sh guest TEST_BINARY OUT_DIR [TEST]  inside the guest: seatd, device discovery, test
+#   native-session-vm.sh vt-away|vt-back|unplug|replug|unplug-quiet|replug-quiet|freeze   control helper the test calls
 #
 # The host needs /dev/kvm, a readable /boot/vmlinuz-$(uname -r), virtme-ng,
 # QEMU with the OpenGL display modules and a render node for egl-headless.
 set -euo pipefail
 
 script=$(readlink -f "$0")
-test_name=native_session_survives_vt_switches_lock_and_hotplug
+test_name=native_session_survives_vt_switches_lock_hotplug_and_sleep
+sleep_extras_test=sleep_extras::native_session_wake_handles_quiet_hotplug_vt_switch_and_freeze
 
 # The CRTC is active and every framebuffer on a plane was made by someone
 # other than the compositor (fbcon's is made at boot).
@@ -41,13 +43,39 @@ control() {
         # uevent, so emit the change event a real hotplug would.
         unplug) echo off > "$status"; echo change > "/sys/class/drm/${MM_VM_CARD}/uevent" ;;
         replug) echo detect > "$status"; echo change > "/sys/class/drm/${MM_VM_CARD}/uevent" ;;
+        # The same without the uevent: only a probe of the compositor's own
+        # (after a system wake) can notice the change.
+        unplug-quiet) echo off > "$status" ;;
+        replug-quiet) echo detect > "$status" ;;
+        # Freeze user space for real through the kernel's freezer test
+        # (pm_test=freezer: processes only, no device suspends, thaw after
+        # the test delay). A real device suspend hangs this guest. Exit 77
+        # where the kernel offers no freezer test.
+        freeze)
+            if [[ ! -w /sys/power/pm_test ]] || ! grep -qw freeze /sys/power/state; then
+                echo "native-session-vm: freeze unavailable: state=[$(cat /sys/power/state)] pm_test=$([[ -e /sys/power/pm_test ]] && echo present || echo missing)" >&2
+                return 77
+            fi
+            local start elapsed rc=0
+            start=$(date +%s%N)
+            echo freezer > /sys/power/pm_test
+            echo freeze > /sys/power/state || rc=$?
+            echo none > /sys/power/pm_test
+            elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
+            echo "native-session-vm: freeze -> rc=$rc elapsed=${elapsed}ms" >&2
+            dmesg | grep -iE 'freezing|suspend debug|restarting tasks' | tail -6 >&2 || true
+            # The freezer test holds the frozen system for seconds; a quick
+            # return means it did not run.
+            (( rc == 0 && elapsed >= 4000 )) || { echo "the freezer test did not run" >&2; return 1; }
+            dmesg | grep -q 'suspend debug: Waiting' || { echo "no freezer test in the kernel log" >&2; return 1; }
+            ;;
         *) echo "unknown control action: $1" >&2; return 2 ;;
     esac
     echo "native-session-vm: $1 -> vt=$(cat /sys/class/tty/tty0/active) connector=$(cat "$status") modes=$(tr '\n' ' ' < "${status%/status}/modes")" >&2
 }
 
 guest() {
-    local binary=$1 out=$2
+    local binary=$1 out=$2 test=${3:-$test_name}
     exec > "$out/guest.log" 2>&1
     set -x
     modprobe virtio_gpu || true
@@ -104,33 +132,56 @@ guest() {
     XDG_CACHE_HOME=$(mktemp -d)
     export XDG_CACHE_HOME
     local rc=0
-    timeout 600 "$binary" "$test_name" --ignored --exact --nocapture --test-threads=1 || rc=$?
+    # --exact with a name that matches nothing runs nothing and passes.
+    if [[ $("$binary" "$test" --ignored --exact --list | grep -c ': test$') != 1 ]]; then
+        echo "no test named $test in $binary"
+        rc=1
+    else
+        timeout 600 "$binary" "$test" --ignored --exact --nocapture --test-threads=1 || rc=$?
+    fi
     echo "$rc" > "$out/result"
 }
 
-host() {
-    local binary out kernel
-    binary=$(readlink -f "$1")
-    mkdir -p "$2"
-    out=$(readlink -f "$2")
+# Boots one guest (virtme-ng) that runs TEST and reports its result.
+boot() {
+    local binary=$1 out=$2 test=$3 kernel
+    mkdir -p "$out"
     kernel=/boot/vmlinuz-$(uname -r)
     rm -f "$out/result"
     timeout 720 vng --run "$kernel" --user root --rwdir "$out" --memory 2G --cpus 2 \
         --qemu-opts="-device virtio-vga-gl -display egl-headless" \
-        --exec "$script guest $binary $out" || true
+        --exec "$script guest $binary $out $test" || true
     cat "$out/guest.log" || true
     echo "----- seatd log"
     cat "$out/seatd.log" || true
-    [[ -f $out/result ]] || { echo "the guest did not record a test result"; return 1; }
+    [[ -f $out/result ]] || { echo "the guest did not record a result for $test"; return 1; }
     local rc
     rc=$(cat "$out/result")
-    echo "native-session test exit status: $rc"
+    echo "$test exit status: $rc"
     [[ $rc == 0 ]]
 }
 
+host() {
+    local binary out
+    binary=$(readlink -f "$1")
+    mkdir -p "$2"
+    out=$(readlink -f "$2")
+    if [[ -n ${3:-} ]]; then
+        boot "$binary" "$out" "$3"
+        return
+    fi
+    # Without TEST: the session test, then the sleep extras in a guest of
+    # their own, so neither inherits the other's VT, connector or seat state.
+    local rc=0
+    boot "$binary" "$out" "$test_name" || rc=1
+    echo "===== second guest: $sleep_extras_test"
+    boot "$binary" "$out/sleep-extras" "$sleep_extras_test" || rc=1
+    return "$rc"
+}
+
 case "${1:-}" in
-    host) host "$2" "$3" ;;
-    guest) guest "$2" "$3" ;;
-    vt-away|vt-back|unplug|replug) control "$1" ;;
-    *) echo "usage: $0 host|guest TEST_BINARY OUT_DIR | vt-away|vt-back|unplug|replug" >&2; exit 2 ;;
+    host) host "$2" "$3" "${4:-}" ;;
+    guest) guest "$2" "$3" "${4:-}" ;;
+    vt-away|vt-back|unplug|replug|unplug-quiet|replug-quiet|freeze) control "$1" ;;
+    *) echo "usage: $0 host|guest TEST_BINARY OUT_DIR [TEST] | vt-away|vt-back|unplug|replug|unplug-quiet|replug-quiet|freeze" >&2; exit 2 ;;
 esac

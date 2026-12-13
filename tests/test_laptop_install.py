@@ -149,6 +149,109 @@ class LaptopInstallation(unittest.TestCase):
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
+    def laptop_main(self, *args, script=ROOT / "laptop.py", success=True, **env):
+        result = subprocess.run([sys.executable, "-B", str(script), *args], cwd=self.home,
+                                env={**self.env, **env}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def checkpoint_before_update(self, *, success=True, **env):
+        # The step laptop.py update runs after validation and before replacing the bundle.
+        result = subprocess.run([sys.executable, "-B", "-c", "import laptop; laptop.checkpoint_before_update()"],
+                                cwd=ROOT, env={**self.env, **env}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def laptop_paths(self):
+        base = self.home / ".local/share/marshmallow-laptop" / ts.STANDALONE_PRODUCT
+        return base, base / ts.VERSION, base / ("." + ts.VERSION + ".rollback-checkpoint")
+
+    def binaries(self, value):
+        for name in ("marshmallow-compositor", "marshmallow-daemon"):
+            self.script(name, value)
+
+    def test_update_checkpoint_follows_each_update_and_rolls_back_from_a_console(self):
+        base, bundle, saved = self.laptop_paths()
+        compositor = "companion-shell/bin/marshmallow-compositor"
+        self.assertIn("이전 설치본이 없어", self.checkpoint_before_update())
+        self.assertFalse(saved.exists())
+        self.assertIn("복원 지점이 없습니다", self.laptop_main("rollback", success=False))
+        self.laptop_manage("install")
+        self.assertIn("복원 지점에 보관", self.checkpoint_before_update())
+        self.binaries("second")
+        self.laptop_manage("update")
+        # Each update replaces the checkpoint with the bundle it is about to replace.
+        self.assertIn("복원 지점에 보관", self.checkpoint_before_update())
+        self.assertIn("echo second", (saved / "bundle" / compositor).read_text())
+        self.assertIn("그대로 둡니다", self.checkpoint_before_update())
+        self.binaries("third")
+        self.laptop_manage("update")
+        self.assertEqual(list(base.glob(".rollback-stage-*")), [])
+        preview = self.laptop_main("rollback", "--details")
+        self.assertIn(compositor, preview)
+        self.assertIn("미리보기", preview)
+        token = next(line.split()[-1] for line in preview.splitlines() if line.startswith("확인 토큰 "))
+        self.assertIn("echo third", (bundle / compositor).read_text())
+        self.assertIn("--rollback-token", self.laptop_main("rollback", "--apply", success=False))
+        self.laptop_main("rollback", "--rollback-token", "0" * 64, "--apply", success=False)
+        self.assertIn("echo third", (bundle / compositor).read_text())
+        # Without the distribution folder: the installed laptop.py runs the checkpoint's own tools.
+        restored = self.laptop_main("rollback", "--rollback-token", token, "--apply", script=bundle / "laptop.py")
+        self.assertIn("이전 복구 도구", restored)
+        self.assertIn("되돌렸습니다", restored)
+        self.assertIn("echo second", (bundle / compositor).read_text())
+        self.assertTrue((saved / "manifest.json").is_file())
+        self.assertIn("되돌릴 내용이 없습니다", self.laptop_main("rollback", script=bundle / "laptop.py"))
+        self.assertIn("계산기", self.laptop_manage("status"))
+
+    def test_update_keeps_a_good_checkpoint_when_the_install_or_checkpoint_cannot_be_verified(self):
+        base, bundle, saved = self.laptop_paths()
+        self.laptop_manage("install")
+        self.checkpoint_before_update()
+        original = (bundle / "laptop.py").read_bytes()
+        (bundle / "laptop.py").write_bytes(original + b"# personal edit\n")
+        output = self.checkpoint_before_update(success=False)
+        self.assertIn("--no-checkpoint", output)
+        self.assertIn("업데이트하지 않았습니다", output)
+        self.assertEqual((saved / "bundle/laptop.py").read_bytes(), original)
+        (bundle / "laptop.py").write_bytes(original)
+        self.binaries("second")
+        self.laptop_manage("update")
+        (saved / "bundle/laptop.py").write_bytes(b"changed")
+        output = self.checkpoint_before_update(success=False)
+        self.assertIn("교체하지 않고", output)
+        self.assertEqual((saved / "bundle/laptop.py").read_bytes(), b"changed")
+        self.assertEqual(list(base.glob(".rollback-stage-*")), [])
+
+    def test_update_takes_a_settings_snapshot_with_the_existing_tool(self):
+        runtime = self.home / "run"
+        runtime.mkdir(mode=0o700)
+        settings = self.home / "config/marshmallow-touch.json"
+        settings.parent.mkdir(parents=True)
+        settings.parent.chmod(0o755)  # The snapshot tool refuses shared-writable settings.
+        settings.write_text('{"schemaVersion": 5, "flavour": "Mint"}\n')
+        settings.chmod(0o644)
+        self.laptop_manage("install")
+        output = self.checkpoint_before_update(XDG_RUNTIME_DIR=str(runtime))
+        self.assertIn("셸 설정 스냅샷 snap-", output)
+        self.assertIn("preview", output)
+        snapshot, = (self.home / "config/marshmallow-settings-snapshots").iterdir()
+        self.assertEqual(snapshot.read_bytes(), settings.read_bytes())
+        # A snapshot is best effort; the bundle checkpoint already succeeded.
+        self.assertIn("[확인 필요]", self.checkpoint_before_update(XDG_RUNTIME_DIR=""))
+
+    def test_rollback_arguments(self):
+        import laptop
+        with patch("os.geteuid", return_value=1000), patch("sys.stderr", new_callable=io.StringIO):
+            for args in (["rollback", "--apply"], ["rollback", "--rollback-token", "0" * 64],
+                         ["rollback", "--details", "--apply", "--rollback-token", "0" * 64]):
+                with self.subTest(args=args), self.assertRaises(SystemExit):
+                    laptop.main(args)
+        parser = subprocess.run([sys.executable, "-B", str(ROOT / "touch_session.py"), "update", "--standalone",
+                                 "--replace-checkpoint"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(parser.returncode, 2)
+        self.assertIn("checkpoint 전용", parser.stderr)
+
     def test_menu_keeps_venv_python_as_one_argument(self):
         layout = ts.Layout(self.home / "data", self.home / "config", standalone=True)
         layout.session_bin_dir = self.bins
@@ -232,6 +335,81 @@ class LaptopInstallation(unittest.TestCase):
         self.assertEqual(personal.read_text(), "personal")
         self.assertEqual(edited.read_text(), "custom")
         self.assertEqual(mime.read_text(), "[Default Applications]\ninode/directory=user.desktop\n")
+
+    def laptop_apps(self, action, apps, *, success=True):
+        # The same wrapper call as laptop.main with --apps/--no-apps.
+        command = [sys.executable, "-B", "-c",
+                   "import laptop, sys; laptop.manage(sys.argv[1], sys.argv[2], {'on': True, 'off': False}[sys.argv[3]])",
+                   action, str(self.bins), apps]
+        result = subprocess.run(command, cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def report(self):
+        command = [sys.executable, "-B", "-c", "import laptop; laptop.report_apps()"]
+        result = subprocess.run(command, cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_no_apps_is_kept_in_the_receipt_until_turned_on_and_preserves_edits(self):
+        menu = self.home / "data/applications"
+        receipt = self.home / ".local/share/marshmallow-laptop" / ts.STANDALONE_PRODUCT / ts.RECEIPT
+        self.laptop_apps("install", "off")
+        self.assertEqual(list(menu.glob("org.marshmallow.*.desktop")) if menu.exists() else [], [])
+        record = json.loads(receipt.read_bytes())
+        self.assertIs(record["menu_off"], True)
+        self.assertEqual(record["menu"], [])
+        self.assertIn("앱 메뉴 등록을 껐습니다", self.report())
+        self.assertIn("꺼짐", self.laptop_manage("status"))
+        # A plain update follows the receipt, even for apps it never offered.
+        self.laptop_manage("update")
+        self.assertEqual(list(menu.glob("org.marshmallow.*.desktop")) if menu.exists() else [], [])
+        # Turning it back on offers every app, the task manager included.
+        output = self.laptop_apps("update", "on")
+        self.assertIn("앱 메뉴 등록 켬", output)
+        processes = menu / "org.marshmallow.processes.desktop"
+        entry = configparser.ConfigParser(interpolation=None)
+        entry.read(processes)
+        self.assertEqual(shlex.split(entry["Desktop Entry"]["Exec"])[-3:], ["-m", "apps.native", "processes"])
+        self.assertNotIn("menu_off", json.loads(receipt.read_bytes()))
+        report = self.report()
+        self.assertIn("작업 관리자", next(line for line in report.splitlines() if line.startswith("[앱 메뉴]")))
+        edited = menu / "org.marshmallow.notes.desktop"
+        edited.write_text("mine")
+        self.assertIn("[앱 메뉴 보존] 마시멜로 메모", self.report())
+        # Turning it off again retires only unchanged entries this tool owns.
+        self.laptop_apps("update", "off")
+        self.assertEqual(set(menu.iterdir()), {edited})
+        self.laptop_apps("update", "on")
+        self.assertTrue(processes.is_file())
+        self.assertEqual(edited.read_text(), "mine")
+        self.laptop_manage("remove")
+        self.assertEqual(set(menu.iterdir()), {edited})
+
+    def test_menu_choice_cannot_change_on_reinstall_or_without_a_session_payload(self):
+        self.laptop_manage("install")
+        self.assertIn("update", self.laptop_apps("install", "off", success=False))
+        self.assertTrue((self.home / "data/applications/org.marshmallow.calculator.desktop").is_file())
+        result = subprocess.run([sys.executable, "-B", str(ROOT / "touch_session.py"), "update",
+                                 "--standalone", "--no-menu"], env=self.env, capture_output=True, text=True,
+                                timeout=20)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--session-bin-dir", result.stderr)
+        receipt = self.home / ".local/share/marshmallow-laptop" / ts.STANDALONE_PRODUCT / ts.RECEIPT
+        record = json.loads(receipt.read_bytes())
+        for value in ("yes", 1):
+            with self.subTest(menu_off=value):
+                receipt.write_bytes(ts.json_bytes({**record, "menu_off": value}))
+                self.assertIn("예상하지 않은 설치 기록", self.laptop_manage("status", success=False))
+
+    def test_app_options_belong_to_install_and_update_only(self):
+        import laptop
+
+        for argv in (["install", "--apps", "--no-apps"], ["check", "--no-apps"], ["status", "--apps"]):
+            with self.subTest(argv=argv), patch("sys.stderr", new_callable=io.StringIO), \
+                    self.assertRaises(SystemExit) as invalid:
+                laptop.main(argv)
+            self.assertEqual(invalid.exception.code, 2)
 
     def test_update_registers_apps_for_a_pre_menu_receipt_and_pins_the_xdg_root(self):
         self.laptop_manage("install")

@@ -15,7 +15,7 @@ use smithay::{
 use tracing::info;
 
 use super::{
-    has_state, ssd_client_rect, with_extra, Window,
+    has_state, is_viewport_tile, ssd_client_rect, with_extra, Window,
     multi_output::{center_of, clamp_into, distance_sq, overlap_area},
 };
 use crate::state::State;
@@ -70,9 +70,9 @@ fn map_relative(point: Point<i32, Logical>, from: Rectangle<i32, Logical>, to: R
 impl State {
     /// The output that holds the primary role in the layout: the primary
     /// output while it is in the layout, otherwise the remaining output
-    /// nearest to where it was (earlier outputs win ties). Workspace
-    /// arrangements, the scrolling layout, Overview, the window switcher,
-    /// on-screen messages and anything that names no output use it.
+    /// nearest to where it was (earlier outputs win ties). Its scrolling
+    /// layout follows this role. Overview, the switcher, on-screen messages
+    /// and output-local arrangements fall back to it.
     pub(crate) fn layout_primary(&self) -> Output {
         if self.is_mapped_output(&self.output) {
             return self.output.clone();
@@ -105,6 +105,7 @@ impl State {
     /// remaining outputs. The caller still runs `output_layout_changed`.
     pub(crate) fn take_output_out_of_layout(&mut self, output: &Output) {
         let Some(last) = self.space.output_geometry(output) else { return };
+        self.clear_snap_assist_on(output);
         self.cancel_window_grabs_for_output(output);
         self.space.unmap_output(output);
         self.revalidate_direct_input();
@@ -215,7 +216,12 @@ impl State {
             .map(|other| overlap_area(other, rect))
             .max()
             .unwrap_or(0);
-        let belongs = if on_gone == 0 && elsewhere == 0 {
+        let belongs = if is_viewport_tile(window) {
+            // A scrolling layout tile, often parked outside its output,
+            // belongs to the layout it is in. The primary output's layout
+            // follows the primary role instead.
+            with_extra(window, |extra| extra.snap_output.as_ref() == Some(output))
+        } else if on_gone == 0 && elsewhere == 0 {
             last.contains(center_of(rect))
         } else {
             on_gone > elsewhere

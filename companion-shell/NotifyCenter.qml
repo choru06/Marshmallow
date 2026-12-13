@@ -48,13 +48,35 @@ Scope {
         running: center.temporaryQuietUntil > 0
         onTriggered: center.refreshTemporaryQuiet()
     }
-    // Explicit, session-only display-name groups; never modify app settings.
+    // Explicit display-name groups whose ordinary popups stay in history only.
+    // With shell settings (Config) they survive a restart; they are written
+    // only by an explicit choice, never at start. Without settings (tests, an
+    // embedding without Config) the choice lasts for this session. Never
+    // modify app settings: a display name is not an authenticated app ID.
+    property var settings: null
     property var mutedApps: []
+    readonly property var storedMutedApps: settings && settings.settingsLoaded === true
+        && settings.editingOptions && Array.isArray(settings.editingOptions.notificationMutedApps)
+        ? settings.editingOptions.notificationMutedApps : null
+    // Adopt a changed saved list, including a rollback after a failed write.
+    function adoptStoredMutedApps() {
+        const stored = storedMutedApps;
+        if (stored !== null && !Policy.sameMutedApps(stored, mutedApps)) mutedApps = stored.slice();
+    }
+    onStoredMutedAppsChanged: adoptStoredMutedApps()
+    Component.onCompleted: adoptStoredMutedApps()
     function setAppMuted(app, muted) {
         const key = Policy.muteKey(app);
         if (!key || (muted && !list.some(note=>Policy.muteKey(note.appName) === key))) return false;
         const next = Policy.changeMutedApps(mutedApps,key,muted);
         if (next === mutedApps) return false;
+        if (settings) {
+            // The saved list is the single owner; a refused write changes nothing.
+            if (storedMutedApps === null || typeof settings.setOption !== "function"
+                    || settings.setOption("notificationMutedApps", next) !== true) return false;
+            adoptStoredMutedApps();
+            return true;
+        }
         mutedApps = next;
         return true;
     }

@@ -184,6 +184,22 @@ Item {
             radioDrawer.nearbyRows = [];
             radioDrawer.nearbyMessage = ok ? "연결했습니다. 다시 검색하세요." : message || "연결하지 못했습니다. 다시 검색하세요.";
         }
+        // A hidden network keeps its form for anything the user can fix by
+        // hand (password, name, security choice); nothing retries itself.
+        function onWifiHiddenJoinFinished(ok, error, message) {
+            if (controls.nearbyJoining === "hidden") controls.nearbyJoining = "";
+            if (!radioDrawer.nearbyOpen || !controls.hiddenJoinOpen) return;
+            if (!ok && ["wrong-password", "auth-timeout", "timeout", "join-failed", "not-found", "security-mismatch"].includes(error)) {
+                controls.hiddenJoinError = message || "연결하지 못했습니다. 이름과 보안 방식을 확인하세요.";
+                const password = ["wrong-password", "auth-timeout"].includes(error) && controls.hiddenJoinSecurity !== "open";
+                Qt.callLater(password ? controls.focusHiddenPassword : controls.focusHiddenName, true);
+                return;
+            }
+            const name = radioDrawer.page ? radioDrawer.page.hiddenNameField.text : "";
+            controls.closeHiddenJoin(false);
+            radioDrawer.nearbyMessage = ok ? "‘" + name + "’에 연결했습니다."
+                : message || "숨겨진 네트워크에 연결하지 못했습니다.";
+        }
     }
     // Password entry for a scanned secured network without a saved profile,
     // only where the standalone daemon can join it. The password lives in the
@@ -219,6 +235,7 @@ Item {
         }
         const target = Standalone.wifiJoinSetting(row);
         if (!target) return;
+        closeHiddenJoin(false);
         radioDrawer.nearbyMessage = "";
         secureJoinTarget = target;
         secureJoinOpener = opener || null;
@@ -251,10 +268,7 @@ Item {
         const password = radioDrawer.page ? radioDrawer.page.passwordField.text : "";
         const problem = Standalone.wifiPasswordProblem(password);
         if (problem !== "") {
-            secureJoinError = problem === "short" ? "암호는 8자 이상이어야 합니다."
-                : problem === "long" ? "암호가 너무 깁니다. 63자까지 입력할 수 있습니다."
-                : problem === "invalid" ? "암호에 쓸 수 없는 문자가 있습니다."
-                : "암호를 입력하세요.";
+            secureJoinError = passwordProblemText(problem);
             focusSecurePassword(false);
             return;
         }
@@ -264,6 +278,103 @@ Item {
         }
         secureJoinError = "";
         nearbyJoining = secureJoinTarget.bssid;
+    }
+    function passwordProblemText(problem) {
+        return problem === "short" ? "암호는 8자 이상이어야 합니다."
+            : problem === "long" ? "암호가 너무 깁니다. 63자까지 입력할 수 있습니다."
+            : problem === "invalid" ? "암호에 쓸 수 없는 문자가 있습니다."
+            : "암호를 입력하세요.";
+    }
+    // A hidden network (its name is not broadcast) is named by hand, only
+    // where the standalone daemon offers it (hiddenJoinControl). Like the
+    // password above, name and password live in the form until it closes.
+    // Company/school 802.1X is not offered.
+    readonly property bool hiddenJoinReady: stateModel.standaloneMode === true && stateModel.wifiHiddenJoinReady === true
+        && typeof stateModel.joinHiddenWifi === "function"
+    readonly property var hiddenSecurityOptions: [["personal", "개인용 암호"], ["wpa3", "WPA3 전용"], ["open", "암호 없음"]]
+    property bool hiddenJoinOpen: false
+    property var hiddenJoinOpener: null
+    property string hiddenJoinSecurity: "personal"
+    property string hiddenJoinError: ""
+    property bool hiddenPasswordVisible: false
+    function openHiddenJoin(opener) {
+        if (!hiddenJoinReady || !radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn || !radioDrawer.nearbyOpen
+                || nearbyScan.running || nearbyJoining !== "" || wifiConnecting !== "") return;
+        closeSecureJoin(false);
+        radioDrawer.nearbyMessage = "";
+        if (radioDrawer.page) {
+            radioDrawer.page.hiddenNameField.text = "";
+            radioDrawer.page.hiddenPasswordField.text = "";
+        }
+        hiddenJoinSecurity = "personal";
+        hiddenJoinError = "";
+        hiddenPasswordVisible = false;
+        hiddenJoinOpener = opener || null;
+        hiddenJoinOpen = true;
+        Qt.callLater(focusHiddenName, false);
+    }
+    function focusHiddenName(select) {
+        const field = radioDrawer.page ? radioDrawer.page.hiddenNameField : null;
+        if (!hiddenJoinOpen || !field || !field.visible) return;
+        field.forceActiveFocus(Qt.TabFocusReason);
+        if (select) field.selectAll();
+    }
+    function focusHiddenPassword(select) {
+        const field = radioDrawer.page ? radioDrawer.page.hiddenPasswordField : null;
+        if (!hiddenJoinOpen || !field || !field.visible) return;
+        field.forceActiveFocus(Qt.TabFocusReason);
+        if (select) field.selectAll();
+    }
+    function chooseHiddenSecurity(value) {
+        if (nearbyJoining !== "" || !hiddenSecurityOptions.some(option => option[0] === value)) return;
+        hiddenJoinSecurity = value;
+        hiddenJoinError = "";
+        // A password typed for another choice is not kept for "no password".
+        if (value === "open" && radioDrawer.page) radioDrawer.page.hiddenPasswordField.text = "";
+    }
+    function closeHiddenJoin(restoreFocus) {
+        const opener = hiddenJoinOpener;
+        if (radioDrawer.page) {
+            radioDrawer.page.hiddenNameField.text = "";
+            radioDrawer.page.hiddenPasswordField.text = "";
+        }
+        hiddenJoinOpen = false;
+        hiddenJoinOpener = null;
+        hiddenJoinError = "";
+        hiddenJoinSecurity = "personal";
+        hiddenPasswordVisible = false;
+        if (restoreFocus && opener && opener.visible) opener.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function cancelHiddenJoin() {
+        if (nearbyJoining !== "") return;
+        closeHiddenJoin(true);
+    }
+    function submitHiddenJoin() {
+        if (!hiddenJoinOpen || nearbyJoining !== "" || wifiConnecting !== "" || nearbyScan.running || !radioDrawer.page) return;
+        const name = radioDrawer.page.hiddenNameField.text;
+        const nameProblem = Standalone.hiddenWifiNameProblem(name);
+        if (nameProblem !== "" || savedWifi(name)) {
+            hiddenJoinError = nameProblem === "long" ? "네트워크 이름이 너무 깁니다. 32바이트(한글은 10자 정도)까지 입력할 수 있습니다."
+                : nameProblem === "invalid" ? "네트워크 이름에 쓸 수 없는 문자가 있습니다."
+                : nameProblem === "empty" ? "네트워크 이름을 입력하세요."
+                : "이미 저장된 네트워크입니다. 저장된 네트워크 목록에서 연결하세요.";
+            focusHiddenName(false);
+            return;
+        }
+        const open = hiddenJoinSecurity === "open";
+        const password = open ? "" : radioDrawer.page.hiddenPasswordField.text;
+        const problem = open ? "" : Standalone.wifiPasswordProblem(password);
+        if (problem !== "") {
+            hiddenJoinError = passwordProblemText(problem);
+            focusHiddenPassword(false);
+            return;
+        }
+        if (!stateModel.joinHiddenWifi({name: name, security: hiddenJoinSecurity}, password)) {
+            hiddenJoinError = "지금은 연결을 시작할 수 없습니다. 잠시 뒤 다시 시도하세요.";
+            return;
+        }
+        hiddenJoinError = "";
+        nearbyJoining = "hidden";
     }
     // Nearby networks are transient and read only on a deliberate gesture.
     // A late response after closing the drawer or switching radios is ignored.
@@ -297,6 +408,7 @@ Item {
     function scanNearbyWifi() {
         if (!radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn || nearbyScan.running || nearbyJoining !== "") return;
         controls.closeSecureJoin(false);
+        controls.closeHiddenJoin(false);
         radioDrawer.nearbyOpen = true;
         radioDrawer.resetNearbyFilter();
         radioDrawer.nearbyRows = [];
@@ -322,6 +434,7 @@ Item {
             return;
         }
         closeSecureJoin(false);
+        closeHiddenJoin(false);
         nearbyJoining = row.bssid;
         stateModel.runAction("wifi-join-open", JSON.stringify({bssid: row.bssid, name: row.name}));
     }
@@ -430,6 +543,10 @@ Item {
         const row = displayIdentityRows.find(item => item.name === name);
         return row ? row.number + " · " + name : name;
     }
+    function displayIdentityNumber(name) {
+        const row = displayIdentityRows.find(item => item.name === name);
+        return row ? row.number : 0;
+    }
     function toggleDisplayIdentification() {
         if (!displayIdentifyReady) return false;
         if (displayIdentifyActive) {
@@ -478,16 +595,49 @@ Item {
         if (displayRequest !== null && displayApply.running) answerDisplay(false);
         if (displayOpen) refreshDisplay();
     }
+    // Every output of the last preview; one of them is edited at a time.
+    property var displayOutputs: []
+    property string selectedDisplayName: ""
     property var editableOutput: null
     property var draftDisplayScale: null
     property string draftDisplayRotation: ""
+    property var draftDisplayMode: null
+    // "left:eDP-1": the screen to edit goes on that side of eDP-1.
+    property var draftDisplayPlace: null
     onEditableOutputChanged: resetDisplayDraft()
-    readonly property var displayDraftChange: Standalone.displayChange(editableOutput,draftDisplayScale,draftDisplayRotation)
+    readonly property var displayDraftChange: Standalone.displayChange(editableOutput,draftDisplayScale,draftDisplayRotation,draftDisplayMode,draftDisplayPlace,displayOutputs)
     readonly property bool displayDraftEditable: displayOpen && !!editableOutput && !!displayExpectedState
         && !displayPreview.running && !displayApply.running && displayRequest === null
+    readonly property var displayModeChoices: Standalone.displayModeChoices(editableOutput)
+    // Placement beside each other screen, for the draft size of this one.
+    readonly property var displayArrangeChoices: editableOutput ? Standalone.displayArrangeChoices(displayOutputs,editableOutput.name,
+        {scale: draftDisplayScale, rotation: draftDisplayRotation, mode: draftDisplayMode}) : []
+    readonly property var displayRelation: editableOutput ? Standalone.displayRelation(displayOutputs,editableOutput.name) : null
+    function displayPlaceSelected(place) {
+        return draftDisplayPlace !== null ? draftDisplayPlace === place : !!displayRelation && displayRelation.place === place;
+    }
+    function displayPlaceText(place) {
+        const parts = typeof place === "string" ? place.split(":") : [];
+        const side = ({left: qsTr("왼쪽"), right: qsTr("오른쪽"), above: qsTr("위"), below: qsTr("아래")})[parts[0]];
+        return side && parts[1] ? qsTr("%1의 %2").arg(displayIdentityName(parts[1])).arg(side) : "";
+    }
     function resetDisplayDraft() {
         draftDisplayScale = editableOutput ? editableOutput.scale : null;
         draftDisplayRotation = editableOutput ? editableOutput.rotation : "";
+        draftDisplayMode = editableOutput ? editableOutput.mode : null;
+        draftDisplayPlace = null;
+    }
+    function selectDisplay(name) {
+        if (!displayDraftEditable) return false;
+        const row = displayOutputs.find(item => item.name === name);
+        if (!row) return false;
+        selectedDisplayName = name;
+        if (editableOutput !== row) editableOutput = row;
+        return true;
+    }
+    function displayModeLabel(mode) {
+        const choice = displayModeChoices.find(item => item.mode === mode);
+        return choice ? choice.label : "";
     }
     function stageDisplay(option,value) {
         if (!displayDraftEditable) return false;
@@ -495,12 +645,16 @@ Item {
             draftDisplayScale = value;
         else if (option === "--rotation" && ["normal","90","180","270"].includes(value))
             draftDisplayRotation = value;
+        else if (option === "--mode" && displayModeChoices.some(item => item.mode === value))
+            draftDisplayMode = value;
+        else if (option === "--place" && displayArrangeChoices.some(group => group.choices.some(item => item.place === value && item.valid)))
+            draftDisplayPlace = value;
         else return false;
         return true;
     }
     function applyDisplayDraft() {
         if (!displayDraftEditable || !displayDraftChange) return false;
-        return startDisplayChange(draftDisplayScale,draftDisplayRotation);
+        return startDisplayChange(draftDisplayScale,draftDisplayRotation,draftDisplayMode,draftDisplayPlace);
     }
     property string displayExpectedState: ""
     property int displayPreviewEpoch: 0
@@ -531,6 +685,7 @@ Item {
     readonly property var outputCommand: [Quickshell.env("MARSHMALLOW_DAEMON") || "marshmallow-daemon", "--outputctl"]
     function refreshDisplay() {
         editableOutput = null;
+        displayOutputs = [];
         displayExpectedState = "";
         if (!displayOpen || displayRequest !== null || displayApply.running || displayPreview.running) return;
         displayPreview.epoch = displayPreviewEpoch;
@@ -558,14 +713,16 @@ Item {
                 return;
             }
             const value = result.ok && result.value;
-            const row = value && value.canApply === true && Array.isArray(value.outputs) && value.outputs.length === 1 ? value.outputs[0] : null;
-            const valid = row && typeof row.name === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(row.name)
-                && typeof row.scale === "number" && Number.isFinite(row.scale) && row.scale >= 0.5 && row.scale <= 4
-                && ["normal", "90", "180", "270"].includes(row.rotation)
-                && typeof value.expectedState === "string" && /^[a-f0-9]{64}$/.test(value.expectedState);
-            controls.editableOutput = valid ? row : null;
-            controls.displayExpectedState = valid ? value.expectedState : "";
-            if (!valid) controls.displayMessage = (value && value.reason) || qsTr("화면 변경 기능을 확인할 수 없습니다.");
+            // The token covers every output: keep the user's choice of screen
+            // across refreshes, else start from the screen this panel is on.
+            const rows = Standalone.displayPreviewRows(value);
+            const row = rows ? rows.find(item => item.name === controls.selectedDisplayName)
+                || rows.find(item => item.name === controls.currentDisplay) || rows[0] : null;
+            controls.displayOutputs = rows || [];
+            if (row) controls.selectedDisplayName = row.name;
+            controls.editableOutput = row;
+            controls.displayExpectedState = row ? value.expectedState : "";
+            if (!row) controls.displayMessage = (value && typeof value.reason === "string" && value.reason) || qsTr("화면 변경 기능을 확인할 수 없습니다.");
             controls.restoreDisplayFocus();
         }
     }
@@ -578,9 +735,9 @@ Item {
             return startDisplayChange(value,editableOutput.rotation);
         return false;
     }
-    function startDisplayChange(scale,rotation) {
+    function startDisplayChange(scale,rotation,mode,place) {
         if (!displayDraftEditable) return false;
-        const change=Standalone.displayChange(editableOutput,scale,rotation);
+        const change=Standalone.displayChange(editableOutput,scale,rotation,mode,place,displayOutputs);
         if (!change) return false;
         stopDisplayIdentification();
         displayMessage = "";
@@ -588,7 +745,8 @@ Item {
         displayDecisionSent = false;
         confirmationEnd = 0;
         remainingSeconds = 0;
-        displayRequest = {output: editableOutput.name, scale: change.scale, rotation: change.rotation};
+        displayRequest = {output: editableOutput.name, scale: change.scale, rotation: change.rotation, mode: change.mode || null,
+            place: change.place || null};
         displayApply.command = outputCommand.concat(["--expected-state",displayExpectedState,
             "--apply","--gui-confirm","--output",editableOutput.name],change.args);
         displayApply.running = true;
@@ -633,7 +791,9 @@ Item {
                     if (controls.displayDecisionSent || controls.confirmationEnd !== 0) return;
                     const request = controls.displayRequest;
                     if (!controls.displayOpen || event.seconds !== 15 || event.output !== request.output
-                            || event.transform !== request.rotation || event.scale !== request.scale) {
+                            || event.transform !== request.rotation || event.scale !== request.scale
+                            || (request.mode ? event.mode !== request.mode : event.mode !== undefined)
+                            || (request.place ? event.place !== request.place : event.place !== undefined)) {
                         controls.answerDisplay(false);
                         return;
                     }
@@ -675,6 +835,8 @@ Item {
     // Standalone night light; hidden under Plasma and KWin, which have their own.
     readonly property var nightLight: stateModel.standaloneMode === true && stateModel.nightLight
         && stateModel.nightLight.hidden !== true ? stateModel.nightLight : null
+    readonly property var autoRotate: stateModel.standaloneMode === true && stateModel.autoRotate
+        && stateModel.autoRotate.hidden !== true ? stateModel.autoRotate : null
     function toggleNightLight() {
         if (!nightLight) return;
         if (nightLight.toggle() === "settings") stateModel.openPage("nightlight");
@@ -789,10 +951,15 @@ Item {
     }
     property bool infoExpanded: false
     property bool inputCheckExpanded: false
+    property bool pointerSettingsExpanded: false
+    // The compositor's own file holds these, so only its session edits them.
+    property string pointerBackend: Quickshell.env("MARSHMALLOW_COMPOSITOR") || ""
+    readonly property bool pointerSettingsAvailable: stateModel.standaloneMode === true && pointerBackend === "marshmallow"
     property bool startupAppsExpanded: false
     property bool recentFilesExpanded: false
     property bool autoLockExpanded: false
     property bool systemTimeExpanded: false
+    property bool systemUpdatesExpanded: false
     property bool favoriteFoldersExpanded: false
     property bool audioDevicesExpanded: false
     property bool defaultAppsExpanded: false
@@ -858,6 +1025,7 @@ Item {
     }
     onInfoExpandedChanged: if (!infoExpanded) {
         inputCheckExpanded = false;
+        pointerSettingsExpanded = false;
         breakdownAccept = false;
         storageGroupAccept = false;
         storageBreakdown = null;
@@ -912,10 +1080,13 @@ Item {
     property string externalMountDevice: ""
     // "list", "open", "mount", "unmount" or "manager".
     property string externalStorageMode: "list"
+    // The printer card reads CUPS only while this and the info section are open.
+    property bool printersExpanded: false
     Connections {
         target: controls
         function onInfoExpandedChanged() {
             if (controls.infoExpanded) return;
+            controls.printersExpanded = false;
             controls.externalStorageAccept = false;
             controls.externalUnmountToken = "";
             controls.externalUnmountDevice = "";
@@ -1110,6 +1281,7 @@ Item {
         recentFilesExpanded = false;
         autoLockExpanded = false;
         systemTimeExpanded = false;
+        systemUpdatesExpanded = false;
         accessibilityExpanded = false;
         favoriteFoldersExpanded = false;
         defaultAppsExpanded = false;
@@ -2315,13 +2487,14 @@ Item {
                     nearbyBands.map(band => ({id:band,label:band === "unknown" ? qsTr("대역 미확인") : band + " GHz"})))
                 readonly property var shownNearbyRows: Standalone.nearbyWifiFilter(nearbyRows, nearbyBand, page?.nearbyWifiField.text ?? "")
                 readonly property bool nearbyFilterEditable: !nearbyScan.running && controls.nearbyJoining === ""
-                    && controls.wifiConnecting === "" && controls.secureJoinTarget === null
+                    && controls.wifiConnecting === "" && controls.secureJoinTarget === null && !controls.hiddenJoinOpen
                 function resetNearbyFilter() {
                     nearbyBand = "";
                     if (page) page.nearbyWifiField.clear();
                 }
                 function clearNearby() {
                     controls.closeSecureJoin(false);
+                    controls.closeHiddenJoin(false);
                     nearbyGeneration++;
                     nearbyOpen = false;
                     resetNearbyFilter();
@@ -2357,6 +2530,8 @@ Item {
                     property alias nearbyWifiField: wifiNameFilter
                     property alias btField: btNameFilter
                     property alias passwordField: securePassword
+                    property alias hiddenNameField: hiddenName
+                    property alias hiddenPasswordField: hiddenPassword
                     property alias pairingRejectButton: btPairingReject
                     property alias forgetCancelButton: btForgetCancel
                     theme: controls.theme
@@ -2800,6 +2975,18 @@ Item {
                                     onClicked: controls.joinNearbyWifi(modelData, nearbyRow)
                                 }
                             }
+                            DrawerRow {
+                                id: hiddenJoinEntry
+                                objectName: "wifiHiddenJoin"
+                                visible: radioDrawer.isWifi && radioDrawer.radioOn && radioDrawer.nearbyOpen
+                                    && controls.hiddenJoinReady && !nearbyScan.running
+                                enabled: !controls.hiddenJoinOpen && controls.nearbyJoining === "" && controls.wifiConnecting === ""
+                                    && !wifiNameFilter.inputMethodComposing
+                                text: "숨겨진 네트워크에 연결"
+                                status: controls.nearbyJoining === "hidden" ? "연결 중…" : ""
+                                label: "이름이 보이지 않는 숨겨진 Wi-Fi 네트워크에 연결"
+                                onClicked: controls.openHiddenJoin(hiddenJoinEntry)
+                            }
                             DrawerMessage {
                                 objectName: "btNearbyHeading"
                                 visible: controls.btPairingShown && radioDrawer.btNearbyOpen
@@ -2920,6 +3107,144 @@ Item {
                                 label: (controls.secureJoinTarget ? controls.secureJoinTarget.name + " " : "") + "Wi-Fi에 연결"
                                 enabled: controls.nearbyJoining === "" && securePassword.text !== ""
                                 onClicked: controls.submitSecureJoin()
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        id: hiddenJoinForm
+                        objectName: "wifiHiddenJoinForm"
+                        visible: radioDrawer.isWifi && radioDrawer.nearbyOpen && controls.hiddenJoinOpen
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        Layout.topMargin: 4
+                        Layout.bottomMargin: 6
+                        spacing: 6
+                        // Escape from a field or a button closes the form, never the sheet.
+                        Keys.onEscapePressed: event => { event.accepted = true; controls.cancelHiddenJoin(); }
+                        Text {
+                            objectName: "wifiHiddenJoinTitle"
+                            Layout.fillWidth: true
+                            text: "숨겨진 네트워크에 연결"
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.DemiBold)
+                            font.pixelSize: controls.theme.typeScale.control
+                            color: controls.theme.ink
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: text
+                        }
+                        ToolField {
+                            id: hiddenName
+                            objectName: "wifiHiddenName"
+                            theme: controls.theme
+                            Layout.fillWidth: true
+                            label: "숨겨진 Wi-Fi 네트워크 이름(SSID)"
+                            placeholderText: "네트워크 이름"
+                            maximumLength: 32
+                            inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                            enabled: controls.nearbyJoining === ""
+                            Accessible.description: controls.hiddenJoinError || "대소문자와 띄어쓰기까지 정확히 입력"
+                            onTextEdited: controls.hiddenJoinError = ""
+                            Keys.onReturnPressed: event => { event.accepted = true; controls.submitHiddenJoin(); }
+                            Keys.onEnterPressed: event => { event.accepted = true; controls.submitHiddenJoin(); }
+                        }
+                        Segmented {
+                            objectName: "wifiHiddenSecurity"
+                            theme: controls.theme
+                            Layout.fillWidth: true
+                            label: "숨겨진 Wi-Fi 보안 방식"
+                            options: controls.hiddenSecurityOptions
+                            current: controls.hiddenJoinSecurity
+                            enabled: controls.nearbyJoining === ""
+                            onChosen: value => controls.chooseHiddenSecurity(value)
+                        }
+                        Text {
+                            objectName: "wifiHiddenSecurityHint"
+                            Layout.fillWidth: true
+                            text: controls.hiddenJoinSecurity === "open" ? "암호 없이 연결합니다. 다음에 자동으로 연결하지 않습니다."
+                                : controls.hiddenJoinSecurity === "wpa3" ? "WPA3(SAE)만 쓰는 네트워크입니다. 회사·학교용(802.1X)은 지원하지 않습니다."
+                                : "WPA·WPA2·WPA3 개인용 암호입니다. 회사·학교용(802.1X)은 지원하지 않습니다."
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                            font.pixelSize: controls.theme.typeScale.caption
+                            color: controls.theme.secondary
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: text
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: controls.hiddenJoinSecurity !== "open"
+                            spacing: 6
+                            ToolField {
+                                id: hiddenPassword
+                                objectName: "wifiHiddenPassword"
+                                theme: controls.theme
+                                label: "숨겨진 Wi-Fi 암호"
+                                placeholderText: "Wi-Fi 암호"
+                                echoMode: controls.hiddenPasswordVisible ? TextInput.Normal : TextInput.Password
+                                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                                    | (controls.hiddenPasswordVisible ? 0 : Qt.ImhHiddenText)
+                                enabled: controls.nearbyJoining === ""
+                                Accessible.description: controls.hiddenJoinError || "8자 이상"
+                                onTextEdited: controls.hiddenJoinError = ""
+                                Keys.onReturnPressed: event => { event.accepted = true; controls.submitHiddenJoin(); }
+                                Keys.onEnterPressed: event => { event.accepted = true; controls.submitHiddenJoin(); }
+                            }
+                            TouchButton {
+                                objectName: "wifiHiddenPasswordToggle"
+                                theme: controls.theme
+                                plain: true
+                                baseHeight: 52
+                                text: controls.hiddenPasswordVisible ? "숨김" : "보기"
+                                label: controls.hiddenPasswordVisible ? "암호 숨기기" : "암호 보기"
+                                onClicked: controls.hiddenPasswordVisible = !controls.hiddenPasswordVisible
+                            }
+                        }
+                        Text {
+                            objectName: "wifiHiddenJoinError"
+                            visible: text !== ""
+                            Layout.fillWidth: true
+                            text: controls.hiddenJoinError
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                            font.pixelSize: controls.theme.typeScale.caption
+                            color: controls.theme.berry
+                            Accessible.role: Accessible.AlertMessage
+                            Accessible.name: text
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            TouchButton {
+                                objectName: "wifiHiddenJoinCancel"
+                                theme: controls.theme
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                baseHeight: 48
+                                plain: true
+                                text: "취소"
+                                label: "숨겨진 네트워크 연결 취소"
+                                enabled: controls.nearbyJoining === ""
+                                onClicked: controls.cancelHiddenJoin()
+                            }
+                            TouchButton {
+                                objectName: "wifiHiddenJoinSubmit"
+                                theme: controls.theme
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                baseHeight: 48
+                                accent: true
+                                text: controls.nearbyJoining === "hidden" ? "연결 중…" : "연결"
+                                label: "숨겨진 네트워크에 연결"
+                                enabled: controls.nearbyJoining === "" && hiddenName.text !== ""
+                                    && (controls.hiddenJoinSecurity === "open" || hiddenPassword.text !== "")
+                                onClicked: controls.submitHiddenJoin()
                             }
                         }
                     }
@@ -3093,6 +3418,11 @@ Item {
                         Accessible.role: Accessible.StaticText
                         Accessible.name: text
                     }
+                    // Share this connection over Wi-Fi; shown only with the standalone daemon.
+                    HotspotCard {
+                        theme: controls.theme
+                        active: radioDrawer.expanded && radioDrawer.isWifi && radioDrawer.radioOn
+                    }
                     DrawerRow {
                         objectName: "radioDrawerSettings"
                         visible: radioDrawer.moduleReady
@@ -3126,6 +3456,130 @@ Item {
                         text: "Wi-Fi 끄기"
                         onClicked: controls.stateModel.runAction("wifi", "off")
                     }
+                }
+            }
+
+            // Saved VPN and WireGuard profiles from NetworkManager. Shown only
+            // where the standalone daemon reads them and at least one exists.
+            // A tap sends one request for the row as it was pressed; nothing
+            // queues or retries, and secrets stay with the session's agent.
+            AcrylicSection {
+                id: vpnCard
+                objectName: "vpnCard"
+                readonly property var profiles: controls.stateModel.standaloneMode === true && controls.stateModel.vpnReady === true
+                    && !!controls.device && Array.isArray(controls.device.vpnProfiles) ? controls.device.vpnProfiles : []
+                visible: profiles.length > 0
+                property string pendingUuid: ""
+                property string pendingVerb: ""
+                property string failedUuid: ""
+                property string message: ""
+                readonly property bool editable: pendingUuid === ""
+                    && controls.stateModel.deviceState?.mutationBusy !== true
+                    && controls.stateModel.deviceState?.stale !== true
+                function statusText(row) {
+                    if (row.uuid === pendingUuid && pendingVerb === "vpn-disconnect") return "연결 끊는 중…";
+                    if (row.state === "active") return "연결됨";
+                    if (row.state === "activating" || row.uuid === pendingUuid) return "연결 중…";
+                    if (row.state === "deactivating") return "연결 끊는 중…";
+                    return row.uuid === failedUuid ? "실패" : "";
+                }
+                function toggle(candidate) {
+                    if (!editable) return false;
+                    const target = Standalone.vpnTarget(profiles, candidate);
+                    const verb = Standalone.vpnVerb(target);
+                    if (!target || verb === "") return false;
+                    pendingUuid = target.uuid;
+                    pendingVerb = verb;
+                    failedUuid = "";
+                    message = "";
+                    vpnDeadline.restart();
+                    if (controls.stateModel.runAction(verb, target.uuid) === false) {
+                        pendingUuid = "";
+                        pendingVerb = "";
+                        vpnDeadline.stop();
+                        message = controls.stateModel.actionMessage || "VPN 요청을 보내지 못했습니다. 다시 시도하세요.";
+                        return false;
+                    }
+                    return true;
+                }
+                onVisibleChanged: if (!visible) { pendingUuid = ""; pendingVerb = ""; failedUuid = ""; message = ""; vpnDeadline.stop(); }
+                Connections {
+                    target: controls.stateModel
+                    ignoreUnknownSignals: true
+                    function onVpnActionFinished(verb, ok, error, message) {
+                        if (vpnCard.pendingUuid === "" || verb !== vpnCard.pendingVerb) return;
+                        if (!ok && verb === "vpn-connect") vpnCard.failedUuid = vpnCard.pendingUuid;
+                        vpnCard.pendingUuid = "";
+                        vpnCard.pendingVerb = "";
+                        vpnDeadline.stop();
+                        vpnCard.message = ok ? "" : message || Standalone.vpnResultMessage(verb, error);
+                    }
+                }
+                // The daemon answers within 45 s; this only frees a lost reply.
+                Timer {
+                    id: vpnDeadline
+                    interval: 70000
+                    onTriggered: {
+                        vpnCard.pendingUuid = "";
+                        vpnCard.pendingVerb = "";
+                        vpnCard.message = "VPN 응답을 받지 못했습니다. 목록에서 상태를 확인하세요.";
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    leftPadding: 12
+                    rightPadding: 12
+                    topPadding: 4
+                    text: "VPN"
+                    textFormat: Text.PlainText
+                    font.family: controls.theme.fontFamily
+                    font.variableAxes: controls.theme.fontAxes(Font.DemiBold)
+                    font.pixelSize: controls.theme.typeScale.caption
+                    color: controls.theme.secondary
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: text
+                }
+                Repeater {
+                    model: vpnCard.profiles
+                    delegate: DrawerRow {
+                        required property var modelData
+                        objectName: "vpnProfile_" + modelData.uuid
+                        text: modelData.name
+                        symbol: "lock"
+                        current: modelData.state === "active"
+                        status: vpnCard.statusText(modelData)
+                        detail: Standalone.vpnKindLabel(modelData.kind)
+                        readonly property string verb: Standalone.vpnVerb(modelData)
+                        label: modelData.name + " VPN " + (modelData.state === "activating" ? "연결 취소"
+                            : verb === "vpn-disconnect" ? "연결 끊기" : "연결")
+                        enabled: vpnCard.editable && verb !== ""
+                        disabledReason: vpnCard.pendingUuid !== "" ? "VPN 요청을 처리하는 중입니다." : ""
+                        property var pressedTarget: null
+                        onPressed: pressedTarget = modelData
+                        onCanceled: pressedTarget = null
+                        onClicked: {
+                            const target = pressedTarget || modelData;
+                            pressedTarget = null;
+                            if (target.uuid === modelData.uuid) vpnCard.toggle(target);
+                        }
+                    }
+                }
+                Text {
+                    objectName: "vpnMessage"
+                    visible: vpnCard.message !== ""
+                    Layout.fillWidth: true
+                    leftPadding: 12
+                    rightPadding: 12
+                    bottomPadding: 6
+                    text: vpnCard.message
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.family: controls.theme.fontFamily
+                    font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                    font.pixelSize: controls.theme.typeScale.caption
+                    color: controls.theme.ink
+                    Accessible.role: Accessible.AlertMessage
+                    Accessible.name: text
                 }
             }
 
@@ -3459,6 +3913,21 @@ Item {
                         label: "야간 모드 설정"
                         onClicked: controls.stateModel.openPage("nightlight")
                     }
+                }
+            }
+            // Shown only on a device whose accelerometer the daemon found.
+            TileRow {
+                objectName: "rotationRow"
+                visible: controls.autoRotate !== null
+                paired: false
+                split: false
+                ToggleTile {
+                    objectName: "autoRotateToggle"
+                    text: "자동 회전"
+                    symbol: "display"
+                    on: !!controls.autoRotate && controls.autoRotate.on === true
+                    status: controls.autoRotate ? controls.autoRotate.statusText : ""
+                    onClicked: if (controls.autoRotate) controls.autoRotate.toggle()
                 }
             }
 
@@ -4421,6 +4890,27 @@ Item {
             }
 
             DisclosureRow {
+                id: systemUpdatesToggle
+                objectName: "systemUpdatesToggle"
+                visible: controls.stateModel.standaloneMode === true
+                text: qsTr("시스템 업데이트")
+                label: controls.systemUpdatesExpanded ? qsTr("시스템 업데이트 접기") : qsTr("시스템 업데이트 확인")
+                symbol: "restart"
+                expanded: controls.systemUpdatesExpanded
+                onClicked: controls.systemUpdatesExpanded = !controls.systemUpdatesExpanded
+            }
+            LazyReveal {
+                expanded: controls.systemUpdatesExpanded && systemUpdatesToggle.visible
+                opener: () => { controls.systemUpdatesExpanded = true; }
+                SystemUpdatesCard {
+                    objectName: "systemUpdatesCard"
+                    theme: controls.theme
+                    launcher: controls.stateModel.appLauncher || null
+                    requested: controls.visible && controls.systemUpdatesExpanded && systemUpdatesToggle.visible
+                }
+            }
+
+            DisclosureRow {
                 id: defaultAppsToggle
                 objectName: "defaultAppsToggle"
                 visible: controls.stateModel.standaloneMode === true
@@ -4688,6 +5178,25 @@ Item {
                             objectName: "inputCheckCard"
                             theme: controls.theme
                             requested: controls.visible && controls.infoExpanded && controls.inputCheckExpanded
+                        }
+                    }
+
+                    DisclosureRow {
+                        objectName: "pointerSettingsToggle"
+                        visible: controls.pointerSettingsAvailable
+                        text: "마우스·터치패드 설정"
+                        symbol: "configure"
+                        expanded: controls.pointerSettingsExpanded
+                        onClicked: controls.pointerSettingsExpanded = !controls.pointerSettingsExpanded
+                    }
+                    LazyReveal {
+                        expanded: controls.pointerSettingsAvailable && controls.pointerSettingsExpanded && controls.infoExpanded
+                        opener: () => { controls.pointerSettingsExpanded = true; }
+                        PointerSettingsCard {
+                            objectName: "pointerSettingsCard"
+                            theme: controls.theme
+                            requested: controls.visible && controls.infoExpanded && controls.pointerSettingsAvailable
+                                && controls.pointerSettingsExpanded
                         }
                     }
 
@@ -5226,13 +5735,92 @@ Item {
                             Layout.fillWidth: true
                             visible: !!controls.editableOutput
                             enabled: controls.displayDraftEditable
+                            // Several screens: choose the one to edit. Each is
+                            // its own 48 px row, named as in the identify overlay.
+                            Text {
+                                objectName: "displaySelectHeading"
+                                Layout.fillWidth: true
+                                visible: controls.displayOutputs.length > 1
+                                text: qsTr("변경할 화면")
+                                color: controls.theme.ink
+                                font.family: controls.theme.fontFamily
+                                font.pixelSize: controls.theme.typeScale.control
+                                Accessible.role: Accessible.Heading
+                            }
+                            Repeater {
+                                model: controls.displayOutputs.length > 1 ? controls.displayOutputs : []
+                                ActionButton {
+                                    required property var modelData
+                                    objectName: "displaySelect-" + modelData.name
+                                    Layout.fillWidth: true
+                                    text: Standalone.displayOutputTitle(modelData, controls.displayIdentityNumber(modelData.name))
+                                        + (modelData.name === controls.currentDisplay ? qsTr(" · 이 화면") : "")
+                                    accent: controls.selectedDisplayName === modelData.name
+                                    Accessible.checkable: true
+                                    Accessible.checked: accent
+                                    onClicked: controls.selectDisplay(modelData.name)
+                                }
+                            }
                             Text {
                                 Layout.fillWidth: true
-                                text: qsTr("배율과 회전을 선택한 뒤 변경 미리보기를 누르세요.")
+                                text: controls.displayModeChoices.length
+                                    ? qsTr("%1의 해상도·주사율, 배율과 회전을 선택한 뒤 변경 미리보기를 누르세요.").arg(controls.selectedDisplayName)
+                                    : controls.displayOutputs.length > 1
+                                    ? qsTr("%1의 배율과 회전을 선택한 뒤 변경 미리보기를 누르세요.").arg(controls.selectedDisplayName)
+                                    : qsTr("배율과 회전을 선택한 뒤 변경 미리보기를 누르세요.")
+                                textFormat: Text.PlainText
                                 font.family: controls.theme.fontFamily
                                 font.pixelSize: controls.theme.typeScale.caption
                                 color: controls.theme.secondary
                                 wrapMode: Text.Wrap
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                visible: controls.displayModeChoices.length > 0
+                                spacing: 4
+                                Text {
+                                    font.family: controls.theme.fontFamily
+                                    text: qsTr("해상도·주사율")
+                                    color: controls.theme.ink
+                                    Layout.fillWidth: true
+                                }
+                                ComboBox {
+                                    id: modeSelector
+                                    PointerPull { id: modePull; control: modeSelector; theme: controls.theme; pressed: modeSelector.pressed }
+                                    z: (modeSelector.pressed || modePull.activeMotion) ? 20 : 0
+                                    Translate { id: modeShift; x: modePull.offset.x; y: modePull.offset.y }
+                                    Component.onCompleted: {
+                                        if (background) background.transform = [modeShift];
+                                        if (contentItem) contentItem.transform = [modeShift];
+                                    }
+                                    objectName: "displayDraftMode"
+                                    Layout.fillWidth: true
+                                    Accessible.name: qsTr("변경할 해상도와 주사율")
+                                    implicitHeight: 48
+                                    model: controls.displayModeChoices
+                                    textRole: "label"
+                                    currentIndex: controls.displayModeChoices.findIndex(item => item.mode === controls.draftDisplayMode)
+                                    displayText: controls.displayModeLabel(controls.draftDisplayMode)
+                                    delegate: ItemDelegate {
+                                        id: modeChoice
+                                        readonly property bool visualPressed: pressed || down || modeChoicePull.tracking
+                                        down: pressed || modeChoicePull.tracking
+                                        z: (visualPressed || modeChoicePull.activeMotion) ? 20 : 0
+                                        PointerPull { id: modeChoicePull; control: modeChoice; theme: controls.theme; pressed: modeChoice.pressed || modeChoice.down }
+                                        Binding { target: modeChoice.background; property: "scale"; value: modeChoice.visualPressed ? motion.pressedScale : 1; when: modeChoice.background !== null }
+                                        Binding { target: modeChoice.contentItem; property: "scale"; value: modeChoice.visualPressed ? motion.pressedScale : 1; when: modeChoice.contentItem !== null }
+                                        Component.onCompleted: {
+                                            for (const part of [background, contentItem])
+                                                if (part) part.transform = [modeChoiceShift];
+                                        }
+                                        Translate { id: modeChoiceShift; x: modeChoicePull.offset.x; y: modeChoicePull.offset.y }
+                                        required property var modelData
+                                        width: modeSelector.width
+                                        height: 48
+                                        text: modelData.label + (modelData.current ? qsTr(" · 현재") : "")
+                                    }
+                                    onActivated: index => controls.stageDisplay("--mode", controls.displayModeChoices[index].mode)
+                                }
                             }
                             GridLayout {
                                 Layout.fillWidth: true
@@ -5297,6 +5885,103 @@ Item {
                                     onActivated: index => controls.stageDisplay("--scale", model[index])
                                 }
                             }
+                            // Placement beside another screen (Marshmallow
+                            // compositor): 48 px choices, keyboard and touch,
+                            // no dragging. Impossible places are disabled.
+                            ColumnLayout {
+                                objectName: "displayArrange"
+                                Layout.fillWidth: true
+                                visible: controls.displayArrangeChoices.length > 0
+                                spacing: 4
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: qsTr("화면 배치")
+                                    color: controls.theme.ink
+                                    font.family: controls.theme.fontFamily
+                                    Accessible.role: Accessible.Heading
+                                }
+                                Repeater {
+                                    model: controls.displayArrangeChoices
+                                    ColumnLayout {
+                                        id: arrangeGroup
+                                        required property var modelData
+                                        readonly property string anchorTitle: controls.displayIdentityName(modelData.anchor)
+                                        Layout.fillWidth: true
+                                        spacing: 4
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: qsTr("%1 기준").arg(arrangeGroup.anchorTitle)
+                                            textFormat: Text.PlainText
+                                            font.family: controls.theme.fontFamily
+                                            font.pixelSize: controls.theme.typeScale.caption
+                                            color: controls.theme.secondary
+                                            wrapMode: Text.Wrap
+                                        }
+                                        GridLayout {
+                                            Layout.fillWidth: true
+                                            columns: width >= 440 ? 4 : 2
+                                            uniformCellWidths: true
+                                            Repeater {
+                                                model: arrangeGroup.modelData.choices
+                                                ActionButton {
+                                                    required property var modelData
+                                                    objectName: "displayPlace-" + modelData.place
+                                                    Layout.fillWidth: true
+                                                    Layout.preferredWidth: 1
+                                                    text: modelData.label
+                                                    Accessible.name: qsTr("%1의 %2").arg(arrangeGroup.anchorTitle).arg(modelData.label)
+                                                    enabled: modelData.valid
+                                                    accent: controls.displayPlaceSelected(modelData.place)
+                                                    Accessible.checkable: true
+                                                    Accessible.checked: accent
+                                                    onClicked: controls.stageDisplay("--place", modelData.place)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                // The layout the staged placement would give.
+                                Item {
+                                    id: arrangeMap
+                                    objectName: "displayArrangePreview"
+                                    readonly property var layout: controls.displayDraftChange && controls.displayDraftChange.layout
+                                        ? controls.displayDraftChange.layout : []
+                                    Layout.fillWidth: true
+                                    visible: layout.length > 0
+                                    Layout.preferredHeight: visible ? 112 : 0
+                                    implicitHeight: visible ? 112 : 0
+                                    Accessible.role: Accessible.Graphic
+                                    Accessible.name: qsTr("변경 후 화면 배치")
+                                    Accessible.description: controls.displayDraftChange && controls.displayDraftChange.place
+                                        ? controls.displayPlaceText(controls.displayDraftChange.place) : ""
+                                    Repeater {
+                                        model: arrangeMap.visible ? Standalone.layoutPreview(arrangeMap.layout, arrangeMap.width, arrangeMap.height, 8) : []
+                                        Rectangle {
+                                            required property var modelData
+                                            readonly property bool chosen: !!controls.editableOutput && modelData.name === controls.editableOutput.name
+                                            x: modelData.x; y: modelData.y
+                                            width: modelData.width; height: modelData.height
+                                            radius: Math.min(8, width / 4, height / 4)
+                                            color: chosen ? controls.theme.card : "transparent"
+                                            border.color: chosen ? controls.theme.ink : controls.theme.secondary
+                                            border.width: chosen ? 2 : 1
+                                            clip: true
+                                            Text {
+                                                anchors.centerIn: parent
+                                                width: Math.max(0, parent.width - 8)
+                                                text: controls.displayIdentityName(modelData.name)
+                                                textFormat: Text.PlainText
+                                                horizontalAlignment: Text.AlignHCenter
+                                                elide: Text.ElideRight
+                                                color: controls.theme.ink
+                                                font.family: controls.theme.fontFamily
+                                                font.pixelSize: 11
+                                                visible: parent.width >= 24 && parent.height >= 16
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             Text {
                                 objectName: "displayDraftSummary"
                                 Layout.fillWidth: true
@@ -5305,7 +5990,12 @@ Item {
                                     .arg(Math.round(controls.editableOutput.scale * 100))
                                     .arg(controls.editableOutput.rotation === "normal" ? "0°" : controls.editableOutput.rotation + "°")
                                     .arg(Math.round(controls.draftDisplayScale * 100))
-                                    .arg(controls.draftDisplayRotation === "normal" ? "0°" : controls.draftDisplayRotation + "°") : ""
+                                    .arg(controls.draftDisplayRotation === "normal" ? "0°" : controls.draftDisplayRotation + "°")
+                                    + (controls.displayDraftChange.mode ? "\n" + qsTr("해상도 %1 → %2")
+                                        .arg(controls.displayModeLabel(controls.editableOutput.mode))
+                                        .arg(controls.displayModeLabel(controls.displayDraftChange.mode)) : "")
+                                    + (controls.displayDraftChange.place ? "\n" + qsTr("배치: %1")
+                                        .arg(controls.displayPlaceText(controls.displayDraftChange.place)) : "") : ""
                                 font.family: controls.theme.fontFamily
                                 font.pixelSize: controls.theme.typeScale.caption
                                 color: controls.theme.secondary
@@ -5532,6 +6222,31 @@ Item {
                                 text: qsTr("파일 관리자 열기")
                                 onClicked: controls.openStorageManager()
                             }
+                        }
+                    }
+
+                    // Shown only when the CUPS client tools exist; the session
+                    // check lists them, so a hidden row still has a reason.
+                    DisclosureRow {
+                        id: printersToggle
+                        objectName: "printersToggle"
+                        text: qsTr("프린터와 인쇄 작업")
+                        label: controls.printersExpanded ? qsTr("프린터와 인쇄 작업 접기") : qsTr("프린터와 인쇄 작업 열기")
+                        symbol: "configure"
+                        filled: false
+                        visible: controls.stateModel.standaloneMode === true && printerCard.available
+                        expanded: controls.printersExpanded
+                        onClicked: controls.printersExpanded = !controls.printersExpanded
+                    }
+                    Reveal {
+                        expanded: controls.printersExpanded && printersToggle.visible
+                        opener: () => { if (printersToggle.visible) controls.printersExpanded = true; }
+                        PrinterCard {
+                            id: printerCard
+                            objectName: "printerCard"
+                            theme: controls.theme
+                            probing: controls.visible && controls.infoExpanded && controls.stateModel.standaloneMode === true
+                            requested: probing && controls.printersExpanded
                         }
                     }
 

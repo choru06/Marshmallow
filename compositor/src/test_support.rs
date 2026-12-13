@@ -9,7 +9,7 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     os::{fd::AsFd, unix::{fs::PermissionsExt, net::UnixStream}},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{atomic::{AtomicU32, Ordering}, Arc},
     time::{Duration, Instant},
 };
@@ -79,9 +79,17 @@ use wayland_protocols::xdg::activation::v1::client::{
     xdg_activation_token_v1::{self, XdgActivationTokenV1},
     xdg_activation_v1::XdgActivationV1,
 };
+use wayland_protocols::xdg::dialog::v1::client::{
+    xdg_dialog_v1::XdgDialogV1,
+    xdg_wm_dialog_v1::XdgWmDialogV1,
+};
 use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
     zxdg_toplevel_decoration_v1::{self, ZxdgToplevelDecorationV1},
+};
+use wayland_protocols::wp::fifo::v1::client::{wp_fifo_manager_v1::WpFifoManagerV1, wp_fifo_v1::WpFifoV1};
+use wayland_protocols::wp::commit_timing::v1::client::{
+    wp_commit_timer_v1::WpCommitTimerV1, wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
 };
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
@@ -308,13 +316,18 @@ impl TestServer {
             fs::remove_file(&path).expect("discard previous capture");
         }
         self.state.take_screenshot(&path);
-        let mut reader = png::Decoder::new(File::open(path).expect("capture PNG"))
-            .read_info().expect("capture header");
-        let mut pixels = vec![0; reader.output_buffer_size()];
-        let frame = reader.next_frame(&mut pixels).expect("capture pixels");
-        assert_eq!(frame.color_type, png::ColorType::Rgba);
-        pixels.truncate(frame.buffer_size());
-        pixels
+        decode_capture(&path)
+    }
+
+    /// RGBA pixels of a screenshot of secondary output `index`
+    /// (`extra_outputs` order), taken the way the screenshot command does.
+    pub fn virtual_screenshot_pixels(&mut self, index: usize) -> Vec<u8> {
+        let path = self.directory.join(format!("capture-{index}.png"));
+        if path.exists() {
+            fs::remove_file(&path).expect("discard previous capture");
+        }
+        self.state.capture_virtual(index, &path);
+        decode_capture(&path)
     }
 
     pub fn pointer_press(&mut self, surface: &ServerSurface, button: u32) -> Serial {
@@ -335,6 +348,16 @@ impl TestServer {
         });
         pointer.frame(&mut self.state);
     }
+}
+
+fn decode_capture(path: &Path) -> Vec<u8> {
+    let mut reader = png::Decoder::new(File::open(path).expect("capture PNG"))
+        .read_info().expect("capture header");
+    let mut pixels = vec![0; reader.output_buffer_size()];
+    let frame = reader.next_frame(&mut pixels).expect("capture pixels");
+    assert_eq!(frame.color_type, png::ColorType::Rgba);
+    pixels.truncate(frame.buffer_size());
+    pixels
 }
 
 impl Drop for TestServer {
@@ -393,6 +416,7 @@ pub(crate) struct TestClientState {
     pub shm: Option<WlShm>,
     pub wm_base: Option<XdgWmBase>,
     pub decoration_manager: Option<ZxdgDecorationManagerV1>,
+    pub dialog_manager: Option<XdgWmDialogV1>,
     pub decoration_configures: Vec<(ZxdgToplevelDecorationV1, WEnum<zxdg_toplevel_decoration_v1::Mode>)>,
     pub seat: Option<WlSeat>,
     pub pointer: Option<WlPointer>,
@@ -412,6 +436,8 @@ pub(crate) struct TestClientState {
     pub touch: Option<WlTouch>,
     pub touch_events: Vec<wl_touch::Event>,
     pub layer_shell: Option<ZwlrLayerShellV1>,
+    pub fifo_manager: Option<WpFifoManagerV1>,
+    pub commit_timing: Option<WpCommitTimingManagerV1>,
     scale_manager: Option<WpFractionalScaleManagerV1>,
     scale_events: Vec<(WlSurface, u32)>,
     pub layer_configures: Vec<(ZwlrLayerSurfaceV1, u32, u32, u32)>,
@@ -461,9 +487,12 @@ impl Dispatch<WlRegistry, ()> for TestClientState {
                 "zwp_pointer_constraints_v1" => state.pointer_constraints = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
                 "zxdg_decoration_manager_v1" => state.decoration_manager = Some(registry.bind(name, 1, qh, ())),
+                "xdg_wm_dialog_v1" => state.dialog_manager = Some(registry.bind(name, 1, qh, ())),
                 "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
                 "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
                 "wp_fractional_scale_manager_v1" => state.scale_manager = Some(registry.bind(name, 1, qh, ())),
+                "wp_fifo_manager_v1" => state.fifo_manager = Some(registry.bind(name, 1, qh, ())),
+                "wp_commit_timing_manager_v1" => state.commit_timing = Some(registry.bind(name, 1, qh, ())),
                 "wl_output" => {
                     let output: WlOutput = registry.bind(name, version.min(4), qh, ());
                     state.output = Some(output.clone());
@@ -709,9 +738,15 @@ impl Dispatch<XdgToplevel, ()> for TestClientState {
     }
 }
 delegate_noop!(TestClientState: ignore XdgActivationV1);
+delegate_noop!(TestClientState: ignore XdgWmDialogV1);
+delegate_noop!(TestClientState: ignore XdgDialogV1);
 delegate_noop!(TestClientState: ignore ZwlrLayerShellV1);
 delegate_noop!(TestClientState: ignore WlOutput);
 delegate_noop!(TestClientState: ignore WpFractionalScaleManagerV1);
+delegate_noop!(TestClientState: ignore WpFifoManagerV1);
+delegate_noop!(TestClientState: ignore WpFifoV1);
+delegate_noop!(TestClientState: ignore WpCommitTimingManagerV1);
+delegate_noop!(TestClientState: ignore WpCommitTimerV1);
 impl Dispatch<WpFractionalScaleV1, WlSurface> for TestClientState {
     fn event(state: &mut Self, _: &WpFractionalScaleV1, event: wp_fractional_scale_v1::Event,
              surface: &WlSurface, _: &Connection, _: &QueueHandle<Self>) {

@@ -59,6 +59,11 @@ for (const invalid of [null, 1, "true", {}, []]) equal(schema.normalize({autoPow
 equal(schema.profileKeys.includes("autoPowerMode"), false);
 equal(Object.hasOwn(JSON.parse(schema.exportProfile(schema.normalize({autoPowerMode:true}))).settings,"autoPowerMode"),false);
 equal(schema.lookOnly({autoPowerMode:true,flavour:"Mint"}),{flavour:"Mint"});
+equal(defaults.rotationLock, false);
+equal(schema.normalize({rotationLock:true}).rotationLock, true);
+for (const invalid of [null, 1, "true", {}, []]) equal(schema.normalize({rotationLock:invalid}).rotationLock, false);
+equal(schema.profileKeys.includes("rotationLock"), false);
+equal(Object.hasOwn(JSON.parse(schema.exportProfile(schema.normalize({rotationLock:true}))).settings,"rotationLock"),false);
 equal(defaults.autoLockMinutes, 0);
 for (const minutes of [0, 5, 10, 15, 30]) equal(schema.normalize({autoLockMinutes:minutes}).autoLockMinutes, minutes);
 for (const invalid of [-1, 1, 300, 5.5, "5", null, true, Infinity]) equal(schema.normalize({autoLockMinutes:invalid}).autoLockMinutes, 0);
@@ -499,5 +504,28 @@ equal(schema.preset("unknown"), null);
     next.tasks=[{id:"task-b",text:"next",done:true}];
     equal(copy.tasks[0].id,"task-a");
     equal(schema.copyOptions({tasks:null}),{tasks:null});
+}
+// Per-app notification popup choices survive a restart as normalized,
+// bounded display-name keys. Older files without the key load with none.
+{
+    equal(defaults.notificationMutedApps, []);
+    equal(schema.normalize({flavour:"Mint"}).notificationMutedApps, []);
+    equal(schema.normalize({notificationMutedApps:[" 메일   앱 ","메일 앱","메신저"]}).notificationMutedApps, ["메일 앱","메신저"]);
+    for (const invalid of [null, true, "메일", {0:"메일"}, 32])
+        equal(schema.normalize({notificationMutedApps:invalid}).notificationMutedApps, []);
+    equal(schema.normalize({notificationMutedApps:[1,null,"",{},["메일"],"bad\u0000name","탭\t이름","a".repeat(129),"  ","좋은 앱"]})
+        .notificationMutedApps, ["좋은 앱"]);
+    const many = Array.from({length:40}, (_, i) => "앱 " + i);
+    const kept = schema.normalize({notificationMutedApps:["앱 0"].concat(many)}).notificationMutedApps;
+    equal(kept.length, 32);
+    equal(kept[0], "앱 0");
+    equal(kept[31], "앱 31");
+    equal(schema.normalize({notificationMutedApps:["__proto__","constructor"]}).notificationMutedApps, ["__proto__","constructor"]);
+    const saved = schema.normalize({notificationMutedApps:["메일"]});
+    equal(schema.normalize(JSON.parse(JSON.stringify(saved))).notificationMutedApps, ["메일"]);
+    equal(schema.profileKeys.includes("notificationMutedApps"), false);
+    equal(Object.hasOwn(JSON.parse(schema.exportProfile(saved)).settings, "notificationMutedApps"), false);
+    for (const id of ["soft", "focus", "evening", "minimal"])
+        equal(Object.hasOwn(schema.preset(id) || {}, "notificationMutedApps"), false);
 }
 console.log(`PASS settings schema: ${assertions} migration, validation, privacy, schedule, and preset assertions`);

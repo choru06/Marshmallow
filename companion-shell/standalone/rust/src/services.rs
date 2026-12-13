@@ -2,8 +2,9 @@
 //! One system-bus connection, event-driven device state and typed radio controls.
 //! No network scan, secret retrieval, arbitrary method calls or privilege elevation; Bluetooth
 //! discovery and pairing live in bt_pairing.rs and only start on an explicit request.
-//! The only secret handled is a Wi-Fi passphrase passed through to NetworkManager
-//! once (see wifi_join.rs); it never appears in a published record.
+//! Wi-Fi joins pass a secret to NetworkManager once (wifi_join.rs). Hotspot
+//! helpers handle their own passphrases separately. Saved VPN profiles can
+//! be listed and switched without reading their secrets.
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashMap}, fs, io::{self, BufRead, BufReader}, path::Path, time::{Duration, Instant}};
@@ -34,6 +35,10 @@ mod device_status;
 pub use device_status::run as run_status;
 #[path = "storage.rs"]
 mod storage;
+#[path = "printer_control.rs"]
+mod printer_control;
+#[path = "disk_health.rs"]
+mod disk_health;
 #[path = "shell_helpers.rs"]
 mod shell_helpers;
 pub use shell_helpers::run as run_helper;
@@ -53,12 +58,46 @@ mod recent_files;
 mod favorite_folders;
 #[path = "app_icons.rs"]
 mod app_icons;
+#[path = "wifi_hotspot.rs"]
+mod wifi_hotspot;
 #[path = "wifi_nearby.rs"]
 mod wifi_nearby;
+#[path = "system_updates.rs"]
+mod system_updates;
+#[path = "system_update_details.rs"]
+mod system_update_details;
+#[path = "vpn_helpers.rs"]
+mod vpn_helpers;
+#[path = "wifi_portal.rs"]
+mod wifi_portal;
+#[path = "wired.rs"]
+mod wired;
+#[path = "locale_time.rs"]
+mod locale_time;
+#[path = "power_thermal.rs"]
+mod power_thermal;
+#[path = "hotspot.rs"]
+mod hotspot;
 #[path = "desktop_apps.rs"]
 mod desktop_apps;
+#[path = "printers.rs"]
+mod printers;
+#[path = "flatpak.rs"]
+mod flatpak;
+#[path = "default_apps.rs"]
+mod default_apps;
 #[path = "session_diagnostics.rs"]
 mod session_diagnostics;
+#[path = "accounts.rs"]
+mod accounts;
+#[path = "keyring.rs"]
+mod keyring;
+#[path = "app_permissions.rs"]
+mod app_permissions;
+#[path = "media_privacy.rs"]
+mod media_privacy;
+#[path = "hangul_input.rs"]
+mod hangul_input;
 const LOGIN: &str = "org.freedesktop.login1";
 const LOGIN_PATH: &str = "/org/freedesktop/login1";
 const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";
@@ -73,6 +112,8 @@ const DEADLINE: Duration = Duration::from_secs(4);
 
 #[path = "wifi_join.rs"]
 mod wifi_join;
+#[path = "vpn.rs"]
+mod vpn;
 
 const BACKLIGHT: &str = "backlight";
 const ACTION_SERVICES: [&str; 4] = [NM, BLUEZ, PPD, BACKLIGHT];
@@ -304,7 +345,7 @@ async fn network_with_limit(conn: &Connection, owner: &str, limit: usize) -> zbu
     }
     let state = wifi_state(hardware, &states);
     let connection = if state == "connected" { nm.get_property::<u32>("Connectivity").await.ok() } else { None };
-    Ok(json!({"wifi": if present {json!({"enabled":enabled && hardware,"name":name,"blocked":!hardware,"state":state,"connectivity":connectivity(connection)})} else {Value::Null},"radioControl":present,"connectionControl":present,"joinControl":present,"radioSetting":enabled}))
+    Ok(json!({"wifi": if present {json!({"enabled":enabled && hardware,"name":name,"blocked":!hardware,"state":state,"connectivity":connectivity(connection)})} else {Value::Null},"radioControl":present,"connectionControl":present,"joinControl":present,"hiddenJoinControl":present,"radioSetting":enabled}))
 }
 
 type Properties = HashMap<String, OwnedValue>;
@@ -564,7 +605,11 @@ async fn read_service(conn: &Connection, service: &str) -> Reading {
     let read = tokio::time::timeout(DEADLINE, async {
         let Some(owner) = unique_owner(conn,service).await? else {return Ok::<_, zbus::Error>(Reading::Absent);};
         let value = match service {
-            NM => network(conn,&owner).await?,
+            NM => {
+                let mut value = network(conn,&owner).await?;
+                vpn::attach(conn,&owner,&mut value).await;
+                value
+            }
             BLUEZ => bluetooth(conn,&owner).await?,
             POWER => power(conn,&owner).await?,
             PPD => power_profiles(conn,&owner).await?,
@@ -613,6 +658,8 @@ pub struct RadioRequest {
     expires: Instant,
     level: Option<u32>,
     join: Option<wifi_join::JoinTarget>,
+    // A saved VPN/WireGuard profile, addressed by UUID in `target`.
+    vpn: bool,
 }
 
 // The shell may submit one request per independent service before the
@@ -627,12 +674,20 @@ impl RadioRequest {
         let id=v["requestId"].as_u64().filter(|n|(1..=2_147_483_647).contains(n))?;
         if v["verb"] == "brightness" {
             let level = v["setting"].as_u64().filter(|n| *n <= 100)? as u32;
-            return Some(Self{id,service:BACKLIGHT,enabled:true,target:None,expires:Instant::now()+Duration::from_secs(8),level:Some(level),join:None});
+            return Some(Self{id,service:BACKLIGHT,enabled:true,target:None,expires:Instant::now()+Duration::from_secs(8),level:Some(level),join:None,vpn:false});
         }
-        if v["verb"] == "wifi-join-secure" {
-            let join = wifi_join::JoinTarget::parse(&v["setting"])?;
+        if v["verb"] == "wifi-join-secure" || v["verb"] == "wifi-join-hidden" {
+            let join = if v["verb"] == "wifi-join-secure" { wifi_join::JoinTarget::parse(&v["setting"])? }
+                else { wifi_join::JoinTarget::parse_hidden(&v["setting"])? };
             return Some(Self{id,service:NM,enabled:true,target:Some(join.name.clone()),
-                expires:Instant::now()+wifi_join::JOIN_TIMEOUT,level:None,join:Some(join)});
+                expires:Instant::now()+wifi_join::JOIN_TIMEOUT,level:None,join:Some(join),vpn:false});
+        }
+        if v["verb"] == "vpn-connect" || v["verb"] == "vpn-disconnect" {
+            let uuid = v["setting"].as_str().filter(|uuid| vpn::valid_uuid(uuid))?.to_ascii_lowercase();
+            let enabled = v["verb"] == "vpn-connect";
+            let limit = if enabled { vpn::CONNECT_TIMEOUT } else { vpn::DISCONNECT_TIMEOUT };
+            return Some(Self{id,service:NM,enabled,target:Some(uuid),
+                expires:Instant::now()+limit+vpn::REFRESH_RESERVE,level:None,join:None,vpn:true});
         }
         let setting=v["setting"].as_str()?;
         let (service,enabled,target)=match v["verb"].as_str()?{
@@ -643,12 +698,12 @@ impl RadioRequest {
             _=>return None
         };
         let timeout=if target.is_some(){25}else{8};
-        Some(Self{id,service,enabled,target,expires:Instant::now()+Duration::from_secs(timeout),level:None,join:None})
+        Some(Self{id,service,enabled,target,expires:Instant::now()+Duration::from_secs(timeout),level:None,join:None,vpn:false})
     }
     pub fn reply(&self, ok: bool, error: &str, value: Option<&Value>) -> Value {
         let mut reply = json!({"version":1,"kind":"device-action","requestId":self.id,
                "service":label(self.service),"ok":ok,"error":error,"value":value});
-        if ok && self.service == NM && self.join.is_none() {
+        if ok && self.service == NM && self.join.is_none() && !self.vpn {
             if let Some(name) = &self.target {
                 reply["confirmedProfile"] = json!(name);
             }
@@ -659,7 +714,7 @@ impl RadioRequest {
 
 pub fn invalid_radio(v:&Value)->Value{
     json!({"version":1,"kind":"device-action","requestId":v["requestId"].as_u64(),
-           "service":match v["verb"].as_str(){Some("wifi"|"wifi-connect"|"wifi-join-secure")=>"network",Some("bluetooth"|"bt-connect"|"bt-disconnect")=>"bluetooth",Some("power-profile")=>"power-profiles",Some("brightness")=>"backlight",_=>"unknown"},
+           "service":match v["verb"].as_str(){Some("wifi"|"wifi-connect"|"wifi-join-secure"|"wifi-join-hidden"|"vpn-connect"|"vpn-disconnect")=>"network",Some("bluetooth"|"bt-connect"|"bt-disconnect")=>"bluetooth",Some("power-profile")=>"power-profiles",Some("brightness")=>"backlight",_=>"unknown"},
            "ok":false,"error":"invalid-action","value":null})
 }
 
@@ -817,6 +872,7 @@ async fn bt_connect(conn:&Connection,req:&RadioRequest,owner:&str,target:&str)->
 fn matches_request(req:&RadioRequest,value:&Value)->bool{
     match req.target.as_deref(){
         None=>matches_radio(req.service,value,req.enabled),
+        Some(uuid) if req.vpn=>vpn::confirmed(value,uuid,req.enabled),
         Some(name) if req.service==NM=>value["wifi"]["enabled"]==true&&value["wifi"]["name"]==name,
         Some(name) if req.service==PPD=>value["powerProfile"]==name,
         Some(address)=>value["btDevices"].as_array().is_some_and(|rows|rows.iter().any(|row|row["address"]==address&&row["connected"].as_bool()==Some(req.enabled)))
@@ -872,6 +928,13 @@ async fn radio_action_guarded(conn:&Connection,req:&RadioRequest,invalidated:&st
         let owner=unique_owner(conn,req.service).await.map_err(|_|"unavailable")?.ok_or("unavailable")?;
         if invalidated.get(){return Err("unavailable");}
         let write = match (req.service, req.target.as_deref()) {
+            (NM, Some(uuid)) if req.vpn => {
+                // Keep time for the confirming read below.
+                let deadline = req.expires.checked_sub(vpn::REFRESH_RESERVE).unwrap_or_else(Instant::now);
+                let done = if req.enabled { vpn::connect(conn,&owner,uuid,deadline).await }
+                    else { vpn::disconnect(conn,&owner,uuid,deadline).await };
+                done.map(|()| None)
+            }
             (NM, Some(name)) => wifi_connect(conn,req,&owner,name).await.map(Some),
             _ => set_radio(conn,req,&owner).await.map(|()| None),
         };
@@ -883,6 +946,7 @@ async fn radio_action_guarded(conn:&Connection,req:&RadioRequest,invalidated:&st
                 return Err("unavailable");
             }
             value=match req.service{NM=>network(conn,&owner).await.ok(),PPD=>power_profiles(conn,&owner).await.ok(),_=>bluetooth(conn,&owner).await.ok()};
+            if req.vpn { if let Some(v)=value.as_mut() { vpn::attach(conn,&owner,v).await; } }
             confirmed = match (&write, &value) {
                 (Ok(Some(path)), Some(v)) => v["wifi"]["enabled"] == true && v["wifi"]["state"] == "connected"
                     && profile_active(conn,&owner,path).await?,
@@ -892,6 +956,8 @@ async fn radio_action_guarded(conn:&Connection,req:&RadioRequest,invalidated:&st
             if write.is_err() || confirmed || attempt==3{break;}
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
+        // Every network reply replaces the shell's record: keep the VPN rows.
+        if req.service==NM && !req.vpn { if let Some(v)=value.as_mut() { vpn::attach(conn,&owner,v).await; } }
         if unique_owner(conn,req.service).await.map_err(|_|"unavailable")?.as_deref()!=Some(owner.as_str()){
             return Err("unavailable");
         }
@@ -932,11 +998,12 @@ async fn join_action_guarded(conn:&Connection,req:&RadioRequest,invalidated:&std
         }
         Ok(value)
     }).await;
-    let value=match refreshed{
+    let mut value=match refreshed{
         Ok(Ok(value))=>value,
         Ok(Err(e))=>return (None,if joined == Err("cleanup-failed") {"cleanup-failed"} else {e}),
         Err(_)=>None
     };
+    if let Some(v)=value.as_mut() { vpn::attach(conn,&owner,v).await; }
     let error=match joined{
         Err(e)=>e,
         Ok(()) if value.as_ref().is_some_and(|v|matches_request(req,v))=>"",
@@ -976,6 +1043,14 @@ fn relevant(service: &str, message: &Message) -> bool {
     }
     if ["InterfacesAdded","InterfacesRemoved","DeviceAdded","DeviceRemoved"].contains(&member) {
         return true;
+    }
+    // A saved profile was added, removed or changed: the VPN list may differ.
+    if service == NM {
+        let interface = header.interface().map(|i| i.as_str()).unwrap_or("");
+        if (interface == SETTINGS && ["NewConnection","ConnectionRemoved"].contains(&member))
+            || (interface == "org.freedesktop.NetworkManager.Settings.Connection" && ["Updated","Removed"].contains(&member)) {
+            return true;
+        }
     }
     if member != "PropertiesChanged" { return false; }
     let Ok((interface, changed, invalidated)) = message.body().deserialize::<(String, Properties, Vec<String>)>() else {return false;};
@@ -1267,6 +1342,9 @@ pub fn run(publish: fn(&Value) -> io::Result<()>,mut requests:mpsc::Receiver<Rad
 #[cfg(test)]
 #[path = "wifi_join_tests.rs"]
 mod wifi_join_tests;
+#[cfg(test)]
+#[path = "vpn_tests.rs"]
+mod vpn_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

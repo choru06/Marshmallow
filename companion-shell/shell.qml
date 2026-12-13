@@ -86,6 +86,12 @@ ShellRoot {
     }
     // One optional PipeWire capture observer for both session types and all outputs.
     Loader { id: audioPrivacy; source: Quickshell.shellPath("AudioPrivacyState.qml") }
+    // Microphone, camera and screen sharing in use, for every output's top-bar chip.
+    MediaPrivacyState {
+        id: mediaPrivacy
+        audio: audioPrivacy.item
+        allowed: !["pending","secure"].includes(lockRouter.lockState)
+    }
     SessionExtras {
         id: sharedSessionExtras
         recordingAllowed: Standalone.clipboardSessionAllowed(root.standaloneMode,
@@ -222,6 +228,8 @@ ShellRoot {
         theme: palette
         outputName: root.activeOutput
     }
+    // Marshmallow compositor only: its own animations follow the motion settings.
+    StandaloneUi.ReducedMotionSync { theme: palette }
     // Night light lives in the standalone session only: Plasma and KWin keep
     // their own night colour, so nothing here touches the display there.
     Loader {
@@ -229,6 +237,15 @@ ShellRoot {
         active: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") !== "kwin"
         source: Quickshell.shellPath("standalone/NightLightState.qml")
         Binding { target: nightLightChoice.item; property: "theme"; value: palette; when: nightLightChoice.item !== null }
+    }
+    // Rotation lock for a tablet's own panel, standalone managed sessions only.
+    // The daemon helper reads the accelerometer and turns the panel; the
+    // tile appears only on a device that reports one.
+    Loader {
+        id: autoRotateChoice
+        active: root.standaloneMode && Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== ""
+        source: Quickshell.shellPath("standalone/AutoRotateState.qml")
+        Binding { target: autoRotateChoice.item; property: "theme"; value: palette; when: autoRotateChoice.item !== null }
     }
     NotifierState {
         id: notifier
@@ -248,6 +265,13 @@ ShellRoot {
             target: notifyCenter.item
             property: "quiet"
             value: palette.doNotDisturb
+            when: notifyCenter.item !== null
+        }
+        // Per-app popup choices are kept in the shell settings file.
+        Binding {
+            target: notifyCenter.item
+            property: "settings"
+            value: palette
             when: notifyCenter.item !== null
         }
     }
@@ -556,6 +580,38 @@ ShellRoot {
         // For checks: the output that global requests go to.
         function activeOutput(): string { return root.activeOutput; }
     }
+    // 화면 자판 for ordinary apps: standalone only. Loaded unless the setting is
+    // "끄기"; the host itself decides whether the keyboard is on ("자동" needs a
+    // touch screen). Without the daemon's virtual-keyboard helper it stays hidden.
+    Loader {
+        id: touchKeyboardChoice
+        active: root.standaloneMode && palette.settingsLoaded && palette.touchKeyboardMode !== "off"
+        source: Quickshell.shellPath("standalone/TouchKeyboardHost.qml")
+        Binding { target: touchKeyboardChoice.item; property: "theme"; value: palette; when: touchKeyboardChoice.item !== null }
+        Binding { target: touchKeyboardChoice.item; property: "outputName"; value: root.activeOutput; when: touchKeyboardChoice.item !== null }
+        Binding {
+            target: touchKeyboardChoice.item
+            property: "focusContext"
+            value: (root.taskMonitor && root.taskMonitor.activeAppId) || ""
+            when: touchKeyboardChoice.item !== null
+        }
+        Binding {
+            target: touchKeyboardChoice.item
+            property: "sessionAllowed"
+            value: Standalone.idleSessionAllowed(root.taskMonitor ? root.taskMonitor.sessionLifecycle : null,
+                Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== "", lockRouter.lockState, lockRouter.pending)
+            when: touchKeyboardChoice.item !== null
+        }
+    }
+    // For a key or gesture binding: qs ipc call touchKeyboard toggle|show|hide.
+    // Answers shown, hidden, unavailable (no helper), locked or disabled (the
+    // setting is off, or automatic on a device without a touch screen).
+    IpcHandler {
+        target: "touchKeyboard"
+        function toggle(): string { return touchKeyboardChoice.item ? touchKeyboardChoice.item.request("toggle") : "disabled"; }
+        function show(): string { return touchKeyboardChoice.item ? touchKeyboardChoice.item.request("show") : "disabled"; }
+        function hide(): string { return touchKeyboardChoice.item ? touchKeyboardChoice.item.request("hide") : "disabled"; }
+    }
     DisplayIdentifyState {
         id: displayIdentifyState
         allowed: root.standaloneMode && !["pending","secure"].includes(lockRouter.lockState)
@@ -582,6 +638,7 @@ ShellRoot {
             powerPolicy: root.standaloneMode ? autoPower : null
             autoLockState: automaticLock.item
             nightLight: nightLightChoice.item
+            autoRotate: autoRotateChoice.item
             appLab: appLaboratory
             sharedAppLauncher: rootAppLauncher
             weather: currentWeather
@@ -595,6 +652,7 @@ ShellRoot {
             sharedBattery: powerSource
             sharedVolume: volumeChoice.item
             privacyState: audioPrivacy.item
+            mediaPrivacy: mediaPrivacy
             sheetOwner: openSheet
             standaloneMode: root.standaloneMode
             taskMonitor: root.taskMonitor

@@ -860,6 +860,36 @@ TestCase {
         store.finishSave();
         compare(config.widgetOrder.join(","), "clock,timer,media,memo,calendar,tasks,weather,system,shortcuts,dday,habit");
     }
+    function test_saved_app_popup_choices_can_be_turned_back_on_by_keyboard() {
+        verify(config.setOption("notificationMutedApps", ["메일", "메신저"]));
+        store.finishSave();
+        appearance.selectedSection = "behavior";
+        appearance.visible = true;
+        waitForRendering(appearance);
+        const caption = findChild(appearance, "notificationMutedAppsCaption");
+        tryCompare(caption, "text", "알림 팝업을 끈 앱 2/32");
+        const empty = findChild(appearance, "notificationMutedAppsEmpty");
+        verify(!empty.visible);
+        const first = findChild(appearance, "notificationMutedApp_0");
+        compare(first.text, "메일");
+        verify(first.width >= 48 && first.height >= 48);
+        verify(first.toggle && !first.current, "a switch that reads as popups off");
+        first.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Space);
+        compare(config.editingOptions.notificationMutedApps, ["메신저"]);
+        store.finishSave();
+        compare(JSON.parse(store.persistedText).notificationMutedApps, ["메신저"]);
+        compare(config.notificationMutedApps, ["메신저"]);
+        tryVerify(() => { const row = findChild(appearance, "notificationMutedApp_0");
+            return row && row.text === "메신저" && row.activeFocus; }, 1000, "focus moves to the next saved app");
+        keyClick(Qt.Key_Space);
+        store.finishSave();
+        compare(JSON.parse(store.persistedText).notificationMutedApps, []);
+        tryVerify(() => empty.visible, 1000, "the empty state explains how to add an app");
+        compare(caption.text, "알림 팝업을 끈 앱");
+        tryVerify(() => findChild(appearance, "shellNotificationsToggle").activeFocus, 1000,
+                  "focus falls back to the notification switch");
+    }
     function test_keyboard_reorder_keeps_focus_on_the_arrow() {
         appearance.selectedSection = "widgets";
         appearance.visible = true;

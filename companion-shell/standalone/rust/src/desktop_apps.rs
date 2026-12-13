@@ -16,7 +16,7 @@ const STARTUP_FILE: &str = "marshmallow-startup-apps.json";
 
 fn text_var(name: &str) -> String { env::var(name).unwrap_or_default() }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     let Some(stem) = id.strip_suffix(".desktop") else { return false };
     (1..=248).contains(&stem.len()) && !stem.starts_with(['.', '+', '-'])
         && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b))
@@ -152,13 +152,18 @@ fn installed(program: &str, folder: &str) -> bool {
     found
 }
 
-struct App { path: PathBuf, label: String, hidden: bool, shown: bool, runs: bool, uris: bool }
+pub(super) struct App {
+    pub(super) path: PathBuf, pub(super) label: String, pub(super) hidden: bool, pub(super) shown: bool,
+    pub(super) runs: bool, pub(super) uris: bool,
+    /// `MimeType`, in lowercase.
+    pub(super) types: Vec<String>,
+}
 
 /// What decides how an entry is shown.
-struct Place { languages: Vec<String>, desktops: Vec<String> }
+pub(super) struct Place { languages: Vec<String>, desktops: Vec<String> }
 
 impl Place {
-    fn new(languages: &str, desktops: &str) -> Self {
+    pub(super) fn new(languages: &str, desktops: &str) -> Self {
         let mut names = Vec::new();
         for locale in languages.split(':').filter(|locale| !locale.is_empty()) {
             let (rest, modifier) = locale.find('@').map_or((locale, ""), |at| locale.split_at(at));
@@ -206,13 +211,15 @@ impl Place {
             (None, not) => not.is_none(),
         };
         let label = local("X-GNOME-FullName").or_else(|| local("Name")).unwrap_or_else(|| "Unnamed".into());
+        let types = keys.get(&b"MimeType"[..]).and_then(|raw| unescape_list(raw, Some(';'))).unwrap_or_default();
+        let types = types.into_iter().filter(|name| !name.is_empty()).map(|name| name.to_ascii_lowercase()).collect();
         Some(App { path: path.to_owned(), label, hidden: flag("Hidden"), shown: shown && !flag("NoDisplay"),
-            runs: !exec.is_empty(), uris: exec.contains("%u") || exec.contains("%U") })
+            runs: !exec.is_empty(), uris: exec.contains("%u") || exec.contains("%U"), types })
     }
 }
 
 /// Plain text only, for a label.
-fn label(app: &App, id: &str) -> String {
+pub(super) fn label(app: &App, id: &str) -> String {
     let name = if app.label.is_empty() { id } else { &app.label };
     let name: String = name.chars().filter(|c| !hidden(*c)).collect();
     let name: String = name.trim().chars().take(160).collect();
@@ -220,10 +227,10 @@ fn label(app: &App, id: &str) -> String {
 }
 
 /// Every desktop entry below each applications folder, most important first.
-struct Catalog { roots: Vec<HashMap<String, PathBuf>>, place: Place }
+pub(super) struct Catalog { roots: Vec<HashMap<String, PathBuf>>, place: Place }
 
 impl Catalog {
-    fn new(data: impl IntoIterator<Item = PathBuf>, place: Place) -> Self {
+    pub(super) fn new(data: impl IntoIterator<Item = PathBuf>, place: Place) -> Self {
         fn scan(folder: &Path, prefix: &str, depth: usize, found: &mut HashMap<String, PathBuf>) {
             let Ok(entries) = fs::read_dir(folder) else { return };
             for entry in entries.flatten() {
@@ -241,7 +248,7 @@ impl Catalog {
         Self { roots, place }
     }
 
-    fn current() -> Self {
+    pub(super) fn current() -> Self {
         let own = Some(text_var("XDG_DATA_HOME")).filter(|path| !path.is_empty()).map(PathBuf::from)
             .or_else(|| home().map(|home| home.join(".local/share")));
         let shared = Some(text_var("XDG_DATA_DIRS")).filter(|dirs| !dirs.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
@@ -249,8 +256,18 @@ impl Catalog {
     }
 
     /// By ID; a broken entry gives way to the next folder's.
-    fn find(&self, id: &str) -> Option<App> {
+    pub(super) fn find(&self, id: &str) -> Option<App> {
         self.roots.iter().filter_map(|root| root.get(id)).find_map(|path| self.place.app(path))
+    }
+
+    /// Every entry that `find` would load, by ID.
+    pub(super) fn apps(&self) -> HashMap<String, App> {
+        let mut apps = HashMap::new();
+        for id in self.roots.iter().flat_map(HashMap::keys) {
+            if apps.contains_key(id) || !valid_id(id) { continue; }
+            if let Some(app) = self.find(id) { apps.insert(id.clone(), app); }
+        }
+        apps
     }
 
     /// Those that may be started at login. A broken entry hides others here.
@@ -265,20 +282,20 @@ impl Catalog {
 }
 
 /// (ID, label) rows in the order they are listed.
-fn sorted(mut rows: Vec<(String, String)>) -> Vec<(String, String)> {
+pub(super) fn sorted(mut rows: Vec<(String, String)>) -> Vec<(String, String)> {
     rows.sort_by_cached_key(|(id, label)| (default_case_fold_str(label), id.clone()));
     rows
 }
 
 // ---- private files ---------------------------------------------------------------
 
-fn private(info: &fs::Metadata) -> bool {
+pub(super) fn private(info: &fs::Metadata) -> bool {
     // SAFETY: no arguments.
     info.uid() == unsafe { libc::getuid() } && info.mode() & 0o077 == 0
 }
 
 /// An exclusive lock that ends with the returned file.
-fn lock(path: &Path) -> Option<File> {
+pub(super) fn lock(path: &Path) -> Option<File> {
     let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
     let info = file.metadata().ok()?;
@@ -490,6 +507,25 @@ fn launch(path: &Path) -> bool {
         _ => { let _ = child.kill(); false }
     }
 }
+
+/// A fixed, installed tool that another surface offers to open (such as the printer settings).
+pub(super) struct KnownApp { path: PathBuf, label: String }
+
+fn known_in(catalog: &Catalog, ids: &[&str]) -> Option<KnownApp> {
+    ids.iter().filter(|id| valid_id(id)).find_map(|id| {
+        let app = catalog.find(id).filter(|app| !app.hidden && app.runs)?;
+        Some(KnownApp { label: label(&app, id), path: app.path })
+    })
+}
+
+/// The first of these desktop IDs that is installed and can be started. A
+/// settings module may be NoDisplay and still be the right tool to open.
+pub(super) fn find_known(ids: &[&str]) -> Option<KnownApp> { known_in(&Catalog::current(), ids) }
+
+pub(super) fn known_label(app: &KnownApp) -> &str { &app.label }
+
+/// GLib's `gio launch` starts it, as for startup apps.
+pub(super) fn launch_known(app: &KnownApp) -> bool { launch(&app.path) }
 
 /// None for anything that is not exactly one known request.
 pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {

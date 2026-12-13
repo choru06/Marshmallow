@@ -323,8 +323,7 @@ async fn readiness_file_accepts_only_live_child_and_never_kills_on_timeout() {
                              ("printf x; exec sleep 30", false),
                              ("exec sleep 30", false)] {
         let executable = directory.0.join("locker");
-        fs::write(&executable, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_support::write_script(&executable, &format!("#!/bin/sh\n{body}\n"));
         let mut locker = Swaylock::new(executable, directory.0.clone());
         let budget = if expected { Duration::from_secs(2) } else { Duration::from_millis(300) };
         let result = wait_lock(&mut locker, Instant::now() + budget).await;

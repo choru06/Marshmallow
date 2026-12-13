@@ -8,6 +8,7 @@ use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
     ops::Range,
+    rc::Rc,
 };
 
 use smithay::{
@@ -20,6 +21,7 @@ use smithay::{
 };
 
 use crate::{
+    app_icons::AppIcons,
     overview_text::{centered_text_rgba, monogram_rgba, Glyphs},
     window_effects::rounded_rect_sdf,
 };
@@ -34,7 +36,10 @@ const PAD: i32 = 18;
 /// Transparent logical border that holds the soft drop shadow.
 const MARGIN: i32 = 28;
 const CARD_RADIUS: f32 = 12.0;
-const BADGE: i32 = 48;
+/// Logical edge of a card's letter badge, or of the app icon drawn in its place.
+pub(crate) const BADGE: i32 = 48;
+/// Opacity of a minimized window's badge or icon.
+pub(crate) const MINIMIZED_DIM: f32 = 0.72;
 
 #[derive(Debug, Clone)]
 pub struct SwitcherEntry<W = Window> {
@@ -290,17 +295,33 @@ fn card_rect(slot: usize) -> Rect {
     ((MARGIN + PAD + slot as i32 * (CARD_W + CARD_GAP)) as f32, (MARGIN + PAD) as f32, CARD_W as f32, CARD_H as f32)
 }
 
-/// Rasterize the frosted HUD for the current selection.
-pub fn render_hud_rgba<W: PartialEq>(switcher: &WindowSwitcher<W>, scale: i32, glyphs: &mut Glyphs) -> Option<HudRaster> {
+/// Logical `(x, y, w, h)` of card `slot`'s badge (relative to the HUD buffer).
+pub(crate) fn badge_rect(slot: usize) -> Rect {
+    let card = card_rect(slot);
+    (card.0 + ((CARD_W - BADGE) / 2) as f32, card.1 + 22.0, BADGE as f32, BADGE as f32)
+}
+
+/// Logical size of the HUD buffer (panel plus shadow margin) for `count` cards.
+pub(crate) fn hud_size(count: usize) -> (i32, i32) {
+    let count = count.clamp(1, MAX_VISIBLE) as i32;
+    let panel_w = 2 * PAD + count * CARD_W + (count - 1) * CARD_GAP;
+    (panel_w + 2 * MARGIN, 2 * PAD + CARD_H + 2 * MARGIN)
+}
+
+/// Rasterize the frosted HUD for the current selection. `icons[slot]` marks
+/// visible cards whose app icon is drawn over the badge by the renderer: the
+/// letter badge is left out there, and every other pixel is unchanged.
+pub fn render_hud_rgba<W: PartialEq>(
+    switcher: &WindowSwitcher<W>, scale: i32, glyphs: &mut Glyphs, icons: &[bool],
+) -> Option<HudRaster> {
     let range = switcher.visible_range();
-    let count = range.len() as i32;
+    let count = range.len();
     if count == 0 {
         return None;
     }
     let scale = scale.clamp(1, 4);
-    let panel_w = 2 * PAD + count * CARD_W + (count - 1) * CARD_GAP;
-    let panel_h = 2 * PAD + CARD_H;
-    let (total_w, total_h) = (panel_w + 2 * MARGIN, panel_h + 2 * MARGIN);
+    let (total_w, total_h) = hud_size(count);
+    let (panel_w, panel_h) = (total_w - 2 * MARGIN, total_h - 2 * MARGIN);
     let mut canvas = Canvas::new(total_w, total_h, scale);
     let ink = hex(0x4B3A53);
     let panel: Rect = (MARGIN as f32, MARGIN as f32, panel_w as f32, panel_h as f32);
@@ -322,14 +343,16 @@ pub fn render_hud_rgba<W: PartialEq>(switcher: &WindowSwitcher<W>, scale: i32, g
         } else {
             canvas.fill(card, CARD_RADIUS, hex(0xF5EFF7), 1.0);
         }
-        let dim = if entry.minimized { 0.72 } else { 1.0 };
-        let badge: Rect = (card.0 + ((CARD_W - BADGE) / 2) as f32, card.1 + 22.0, BADGE as f32, BADGE as f32);
-        let key = if entry.app_id.is_empty() { entry.title.as_str() } else { entry.app_id.as_str() };
-        canvas.fill(badge, 14.0, pastel(key), dim);
-        let glyph = monogram_char(&entry.title, &entry.app_id);
-        let size = BADGE * scale;
-        if let Some(mask) = monogram_rgba(glyph, 26.0 * scale as f32, size) {
-            canvas.mask(&mask, size, size, (badge.0, badge.1), ink, dim);
+        let dim = if entry.minimized { MINIMIZED_DIM } else { 1.0 };
+        if !icons.get(slot).copied().unwrap_or(false) {
+            let badge = badge_rect(slot);
+            let key = if entry.app_id.is_empty() { entry.title.as_str() } else { entry.app_id.as_str() };
+            canvas.fill(badge, 14.0, pastel(key), dim);
+            let glyph = monogram_char(&entry.title, &entry.app_id);
+            let size = BADGE * scale;
+            if let Some(mask) = monogram_rgba(glyph, 26.0 * scale as f32, size) {
+                canvas.mask(&mask, size, size, (badge.0, badge.1), ink, dim);
+            }
         }
         let label = if !entry.title.is_empty() { entry.title.as_str() }
             else if !entry.app_id.is_empty() { entry.app_id.as_str() } else { "Window" };
@@ -363,19 +386,22 @@ struct CachedHud {
 }
 
 /// Render-side storage for the switcher: raster cache, glyphs, last panel
-/// placement (for the frosted backdrop) and the blurred-backdrop cache.
+/// placement (for the frosted backdrop), the blurred-backdrop cache and the
+/// app icon cache shared with the Overview paint.
 #[derive(Default)]
 pub struct SwitcherPaint {
     cache: RefCell<Option<CachedHud>>,
     glyphs: RefCell<Glyphs>,
+    pub(crate) icons: Rc<AppIcons>,
     /// Render identity and global logical rectangle of the panel last drawn.
     pub(crate) panel: RefCell<Option<(Id, Rectangle<i32, Logical>)>>,
     pub(crate) blur: crate::render::backdrop::HudBlurCache,
 }
 
-fn content_key<W: PartialEq>(switcher: &WindowSwitcher<W>, scale: i32) -> u64 {
+fn content_key<W: PartialEq>(switcher: &WindowSwitcher<W>, scale: i32, icons: &[bool]) -> u64 {
     let mut hasher = DefaultHasher::new();
     scale.hash(&mut hasher);
+    icons.hash(&mut hasher);
     switcher.selected.hash(&mut hasher);
     switcher.entries.len().hash(&mut hasher);
     for index in switcher.visible_range() {
@@ -386,15 +412,21 @@ fn content_key<W: PartialEq>(switcher: &WindowSwitcher<W>, scale: i32) -> u64 {
 }
 
 impl SwitcherPaint {
+    /// Paint sharing `icons` with the Overview, so each app ID is resolved once.
+    pub fn with_icons(icons: Rc<AppIcons>) -> Self {
+        Self { icons, ..Self::default() }
+    }
+
+    /// The cached HUD raster; `icons` is as for [`render_hud_rgba`].
     pub fn with_hud<W: PartialEq, T>(
-        &self, switcher: &WindowSwitcher<W>, scale: i32,
+        &self, switcher: &WindowSwitcher<W>, scale: i32, icons: &[bool],
         f: impl FnOnce(&MemoryRenderBuffer, HudGeometry) -> T,
     ) -> Option<T> {
         let scale = scale.clamp(1, 4);
-        let key = content_key(switcher, scale);
+        let key = content_key(switcher, scale, icons);
         let mut cache = self.cache.borrow_mut();
         if cache.as_ref().map_or(true, |cached| cached.key != key) {
-            let raster = render_hud_rgba(switcher, scale, &mut self.glyphs.borrow_mut())?;
+            let raster = render_hud_rgba(switcher, scale, &mut self.glyphs.borrow_mut(), icons)?;
             let buffer = MemoryRenderBuffer::from_slice(
                 &raster.pixels, Fourcc::Abgr8888, raster.geometry.raster, 1, Transform::Normal, None);
             *cache = Some(CachedHud { key, buffer, geometry: raster.geometry });
@@ -480,7 +512,7 @@ mod tests {
         let mut switcher = WindowSwitcher::open_from_entries(entries(3), true, false).unwrap();
         switcher.entries[2].minimized = true;
         let mut glyphs = Glyphs::default();
-        let raster = render_hud_rgba(&switcher, 1, &mut glyphs).unwrap();
+        let raster = render_hud_rgba(&switcher, 1, &mut glyphs, &[]).unwrap();
         let (w, h) = raster.geometry.raster;
         assert_eq!(raster.pixels.len(), (w * h * 4) as usize);
         assert!(raster.pixels.chunks_exact(4).any(|p| p[3] > 0));
@@ -509,14 +541,45 @@ mod tests {
     fn hud_rasterizes_at_hidpi_and_scrolls_long_lists() {
         let mut switcher = WindowSwitcher::open_from_entries(entries(9), true, false).unwrap();
         let mut glyphs = Glyphs::default();
-        let one = render_hud_rgba(&switcher, 1, &mut glyphs).unwrap();
-        let two = render_hud_rgba(&switcher, 2, &mut glyphs).unwrap();
+        let one = render_hud_rgba(&switcher, 1, &mut glyphs, &[]).unwrap();
+        let two = render_hud_rgba(&switcher, 2, &mut glyphs, &[]).unwrap();
         assert_eq!(two.geometry.raster, (one.geometry.raster.0 * 2, one.geometry.raster.1 * 2));
         assert_eq!(one.geometry.size, two.geometry.size);
         switcher.selected = 8;
-        let scrolled = render_hud_rgba(&switcher, 1, &mut glyphs).unwrap();
+        let scrolled = render_hud_rgba(&switcher, 1, &mut glyphs, &[]).unwrap();
         assert_eq!(scrolled.geometry, one.geometry, "six cards regardless of scroll position");
         assert_ne!(scrolled.pixels, one.pixels);
+    }
+
+    #[test]
+    fn icon_slots_leave_out_only_their_letter_badge() {
+        let switcher = WindowSwitcher::open_from_entries(entries(3), true, false).unwrap();
+        let mut glyphs = Glyphs::default();
+        let plain = render_hud_rgba(&switcher, 1, &mut glyphs, &[]).unwrap();
+        assert_eq!(render_hud_rgba(&switcher, 1, &mut glyphs, &[false; 3]).unwrap().pixels, plain.pixels);
+        let iconned = render_hud_rgba(&switcher, 1, &mut glyphs, &[false, true, false]).unwrap();
+        assert_eq!(iconned.geometry, plain.geometry);
+        let (bx, by, bw, bh) = badge_rect(1);
+        let inside = |x: i32, y: i32| {
+            x >= bx as i32 && x < (bx + bw) as i32 && y >= by as i32 && y < (by + bh) as i32
+        };
+        let (w, h) = plain.geometry.raster;
+        let mut changed = 0;
+        for y in 0..h {
+            for x in 0..w {
+                let (before, after) = (alpha_at(&plain, x, y, 1), alpha_at(&iconned, x, y, 1));
+                if inside(x, y) {
+                    changed += usize::from(before != after);
+                } else {
+                    assert_eq!(before, after, "pixel {x},{y} outside the icon slot changed");
+                }
+            }
+        }
+        assert!(changed > (bw * bh) as usize / 2, "the letter badge is left out: {changed}");
+        // The icon slot shows the plain card beneath the icon.
+        let (cx, cy) = ((bx + bw / 2.0) as i32, (by + bh / 2.0) as i32);
+        assert_eq!(alpha_at(&iconned, cx, cy, 1), alpha_at(&iconned, cx, by as i32 - 6, 1));
+        assert_ne!(alpha_at(&plain, cx, cy, 1), alpha_at(&plain, cx, by as i32 - 6, 1));
     }
 
     #[test]

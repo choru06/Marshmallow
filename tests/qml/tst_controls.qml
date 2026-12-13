@@ -89,6 +89,14 @@ Item {
             secureJoins = secureJoins.concat([{network: network, password: password}]);
             return secureJoinAccepts;
         }
+        signal wifiHiddenJoinFinished(bool ok, string error, string message)
+        property bool wifiHiddenJoinReady: false
+        property bool hiddenJoinAccepts: true
+        property var hiddenJoins: []
+        function joinHiddenWifi(network, password) {
+            hiddenJoins = hiddenJoins.concat([{network: network, password: password}]);
+            return hiddenJoinAccepts;
+        }
         // Standalone Bluetooth pairing stand-in: records screen intents.
         property int btReleases: 0
         property bool btPairingAvailable: false
@@ -108,7 +116,11 @@ Item {
         function showDockFromControls(keyboard) { runAction("dock", keyboard); }
         function captureScreen() {}
         function openModule(name) { runAction("settings", name); }
-        function runAction(action, value) { actions = actions.concat([{action: action, value: value}]); }
+        property var runActionReturn: undefined
+        function runAction(action, value) { actions = actions.concat([{action: action, value: value}]); return runActionReturn; }
+        // Standalone VPN stand-in: the screen's readiness and its result signal.
+        property bool vpnReady: false
+        signal vpnActionFinished(string verb, bool ok, string error, string message)
     }
     QtObject {
         id: pipewire
@@ -759,6 +771,7 @@ Item {
             controls.suspendConfirmation = false;
             controls.diagnosticsExpanded = false;
             controls.systemTimeExpanded = false;
+            controls.systemUpdatesExpanded = false;
             controls.editingShortcuts = false;
             controls.moreExpanded = false;
             controls.accessibilityExpanded = false;
@@ -780,9 +793,13 @@ Item {
             controls.finishWifiConnect();
             controls.nearbyJoining = "";
             controls.closeSecureJoin(false);
+            controls.closeHiddenJoin(false);
             scene.wifiSecureJoinReady = false;
             scene.secureJoinAccepts = true;
             scene.secureJoins = [];
+            scene.wifiHiddenJoinReady = false;
+            scene.hiddenJoinAccepts = true;
+            scene.hiddenJoins = [];
             scene.notify = null;
             scene.page = "controls";
             scene.actionMessage = "";
@@ -822,6 +839,13 @@ Item {
             controls.btForgetAddress = "";
             controls.btPairingNotice = "";
             scene.btRequests = [];
+            scene.vpnReady = false;
+            scene.runActionReturn = undefined;
+            const vpnCard = findChild(controls, "vpnCard");
+            vpnCard.pendingUuid = "";
+            vpnCard.pendingVerb = "";
+            vpnCard.failedUuid = "";
+            vpnCard.message = "";
             wait(20);
         }
         function cleanup() { countdown.cancel(); }
@@ -840,6 +864,92 @@ Item {
             wait(20);
             keyClick(Qt.Key_Space);
             return item;
+        }
+        function test_vpn_card_shows_saved_profiles_and_sends_one_request_per_tap() {
+            const home = {uuid: "0b1e8a4e-5c3d-4f6a-9b2c-1d2e3f4a5b6c", name: "Home OpenVPN", kind: "openvpn", state: "inactive"};
+            const office = {uuid: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", name: "사무실 WireGuard", kind: "wireguard", state: "active"};
+            const wifi = {enabled: true, name: "Cafe", state: "connected"};
+            const homeName = "vpnProfile_" + home.uuid;
+            const officeName = "vpnProfile_" + office.uuid;
+            const row = (name, state) => {
+                const item = findChild(controls, name);
+                return item && item.modelData.state === state ? item : null;
+            };
+            const card = findChild(controls, "vpnCard");
+            verify(card !== null);
+            scene.device = {wifi: wifi, vpnProfiles: [home, office]};
+            verify(!card.visible, "hidden outside the standalone session");
+            scene.standaloneMode = true;
+            verify(!card.visible, "hidden without the daemon's VPN control");
+            scene.vpnReady = true;
+            scene.device = {wifi: wifi, vpnProfiles: []};
+            verify(!card.visible, "no empty card without a saved profile");
+            scene.device = {wifi: wifi};
+            verify(!card.visible);
+            scene.device = {wifi: wifi, vpnProfiles: [home, office]};
+            tryVerify(() => card.visible && row(homeName, "inactive") !== null);
+            const homeRow = button(homeName);
+            const officeRow = button(officeName);
+            compare(homeRow.text, "Home OpenVPN");
+            compare(homeRow.detail, "OpenVPN");
+            compare(homeRow.status, "");
+            compare(officeRow.detail, "WireGuard");
+            compare(officeRow.status, "연결됨");
+            verify(officeRow.current);
+            verify(officeRow.label.includes("연결 끊기"));
+            scene.deviceState.mutationBusy = true;
+            verify(!homeRow.enabled, "the shared device lease is busy");
+            scene.deviceState.mutationBusy = false;
+            scene.deviceState.stale = true;
+            verify(!homeRow.enabled, "a stale list cannot be acted on");
+            scene.deviceState.stale = false;
+            verify(homeRow.enabled);
+            activate(homeName);
+            compare(scene.actions, [{action: "vpn-connect", value: home.uuid}]);
+            compare(homeRow.status, "연결 중…");
+            verify(!homeRow.enabled && !officeRow.enabled, "one VPN request at a time");
+            verify(!card.toggle(office));
+            compare(scene.actions.length, 1);
+            // A result for another verb is not this card's.
+            scene.vpnActionFinished("vpn-disconnect", true, "", "");
+            compare(card.pendingUuid, home.uuid);
+            scene.vpnActionFinished("vpn-connect", false, "no-secrets",
+                "VPN 비밀번호나 인증 정보가 필요합니다. 배포판의 네트워크 설정 도구에서 확인하세요.");
+            compare(homeRow.status, "실패");
+            const message = findChild(controls, "vpnMessage");
+            verify(message.visible);
+            verify(message.text.includes("배포판의 네트워크 설정 도구"));
+            verify(homeRow.enabled);
+            activate(officeName);
+            compare(scene.actions[1], {action: "vpn-disconnect", value: office.uuid});
+            compare(officeRow.status, "연결 끊는 중…");
+            compare(homeRow.status, "", "a new tap clears the old failure");
+            verify(!message.visible);
+            scene.vpnActionFinished("vpn-disconnect", true, "", "");
+            compare(card.pendingUuid, "");
+            verify(!message.visible);
+            // A starting profile can be cancelled; one that is going down waits.
+            scene.device = {wifi: wifi, vpnProfiles: [Object.assign({}, home, {state: "activating"}), Object.assign({}, office, {state: "deactivating"})]};
+            tryVerify(() => row(homeName, "activating") !== null && row(officeName, "deactivating") !== null);
+            const starting = button(homeName);
+            compare(starting.status, "연결 중…");
+            verify(starting.label.includes("연결 취소"));
+            compare(button(officeName).status, "연결 끊는 중…");
+            verify(!button(officeName).enabled);
+            // A tap made on a row that has since changed does nothing.
+            verify(!card.toggle(home));
+            compare(scene.actions.length, 2);
+            // The screen may refuse; the card is freed and says why.
+            scene.runActionReturn = false;
+            scene.actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+            activate(homeName);
+            compare(scene.actions[2], {action: "vpn-disconnect", value: home.uuid});
+            compare(card.pendingUuid, "");
+            compare(message.text, "앞선 작업을 마친 뒤 다시 시도하세요.");
+            verify(button(homeName).enabled);
+            scene.vpnReady = false;
+            verify(!card.visible);
+            compare(card.message, "");
         }
         function test_quick_accessibility_uses_shared_pending_settings_and_keyboard() {
             config.applyOptions(config.normalized({animationsEnabled:true,reducedMotion:false,highContrast:false,
@@ -1921,6 +2031,138 @@ Item {
             tryVerify(() => findChild(controls, "wifiSecureJoinForm").visible);
             compare(controls.secureJoinTarget.bssid, personal.bssid);
         }
+        function test_standalone_hidden_wifi_form_validates_and_keeps_the_password_out_of_actions() {
+            const home = {name: "Home", bssid: "00:11:22:33:44:66", signal: 81, open: false, security: "personal", active: false};
+            scene.standaloneMode = true;
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: [{name: "Saved", active: false}]};
+            activate("wifiSettings");
+            scanNearby([home]);
+            verify(!findChild(controls, "wifiHiddenJoin").visible, "an older daemon offers no hidden join");
+            scene.wifiHiddenJoinReady = true;
+            const entry = button("wifiHiddenJoin");
+            verify(entry.visible && entry.enabled);
+            compare(entry.text, "숨겨진 네트워크에 연결");
+
+            const form = findChild(controls, "wifiHiddenJoinForm");
+            const name = findChild(controls, "wifiHiddenName");
+            const password = findChild(controls, "wifiHiddenPassword");
+            const error = findChild(controls, "wifiHiddenJoinError");
+            const track = findChild(controls, "wifiHiddenSecurity");
+            verify(!form.visible);
+            activate("wifiHiddenJoin");
+            tryVerify(() => form.visible && name.activeFocus, 1000, "the form opens with the name focused");
+            verify(!entry.enabled, "one form at a time");
+            verify(name.height >= 48 && password.height >= 48);
+            verify(track.height >= 48 && track.width >= 3 * 48);
+            compare(track.current, "personal");
+            compare(password.echoMode, TextInput.Password);
+            for (const id of ["wifiHiddenPasswordToggle", "wifiHiddenJoinCancel", "wifiHiddenJoinSubmit"]) button(id);
+            verify(!button("wifiHiddenJoinSubmit").enabled, "nothing to submit yet");
+            verify(findChild(controls, "wifiHiddenSecurityHint").text.includes("802.1X"));
+
+            // Name rules: 1 to 32 UTF-8 bytes, no control characters, not saved.
+            name.text = "가".repeat(11);
+            password.text = "correct horse";
+            keyClick(Qt.Key_Return);
+            compare(scene.hiddenJoins.length, 0);
+            verify(error.text.includes("32바이트"), error.text);
+            verify(name.activeFocus);
+            name.text = "Saved";
+            keyClick(Qt.Key_Return);
+            compare(scene.hiddenJoins.length, 0);
+            verify(error.text.includes("저장된 네트워크 목록"), error.text);
+            name.text = "";
+            keyClick(Qt.Key_Return);
+            compare(error.text, "네트워크 이름을 입력하세요.");
+
+            // Password rules are the scanned form's.
+            name.text = "연구실 Lab";
+            password.text = "1234567";
+            keyClick(Qt.Key_Return);
+            compare(scene.hiddenJoins.length, 0);
+            compare(error.text, "암호는 8자 이상이어야 합니다.");
+            verify(password.activeFocus);
+
+            // WPA3 by keyboard on the security track.
+            const wpa3 = radioNamed(track, "WPA3 전용");
+            verify(wpa3 !== null);
+            wpa3.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(controls.hiddenJoinSecurity, "wpa3");
+            verify(findChild(controls, "wifiHiddenSecurityHint").text.includes("SAE"));
+            password.text = "12345678";
+            password.forceActiveFocus();
+            keyClick(Qt.Key_Return);
+            compare(scene.hiddenJoins.length, 1);
+            compare(JSON.parse(JSON.stringify(scene.hiddenJoins[0])), {network: {name: "연구실 Lab", security: "wpa3"}, password: "12345678"});
+            compare(entry.status, "연결 중…");
+            verify(!name.enabled && !password.enabled && !track.enabled && !button("wifiHiddenJoinSubmit").enabled
+                   && !button("wifiHiddenJoinCancel").enabled);
+            verify(!button("wifiNearby_" + home.bssid).enabled && !button("wifiNearbyScan").enabled);
+            verify(!JSON.stringify(scene.actions).includes("12345678"), "a password never enters the action queue");
+            keyClick(Qt.Key_Escape);
+            verify(form.visible, "a running join is not hidden");
+
+            // Fixable outcomes keep the form; a wrong password selects it again.
+            scene.wifiHiddenJoinFinished(false, "wrong-password", "암호가 맞지 않습니다. 확인하고 다시 입력하세요.");
+            compare(controls.nearbyJoining, "");
+            verify(form.visible);
+            compare(error.text, "암호가 맞지 않습니다. 확인하고 다시 입력하세요.");
+            tryVerify(() => password.activeFocus && password.selectedText === "12345678");
+            scene.hiddenJoins = [];
+            keyClick(Qt.Key_Return);
+            scene.wifiHiddenJoinFinished(false, "not-found", "이 이름의 네트워크를 찾지 못했습니다. 이름과 보안 방식을 확인하세요.");
+            verify(form.visible);
+            tryVerify(() => name.activeFocus && name.selectedText === "연구실 Lab");
+            compare(scene.hiddenJoins.length, 1, "no automatic retry");
+
+            // Choosing no password drops the typed one and sends none.
+            track.chosen("open");
+            compare(controls.hiddenJoinSecurity, "open");
+            compare(password.text, "");
+            verify(!password.visible);
+            verify(button("wifiHiddenJoinSubmit").enabled);
+            name.forceActiveFocus();
+            keyClick(Qt.Key_Return);
+            compare(JSON.parse(JSON.stringify(scene.hiddenJoins[1])), {network: {name: "연구실 Lab", security: "open"}, password: ""});
+            scene.wifiHiddenJoinFinished(true, "", "");
+            verify(!form.visible);
+            compare(name.text, "");
+            compare(findChild(controls, "wifiNearbyMessage").text, "‘연구실 Lab’에 연결했습니다.");
+
+            // Other outcomes close the form and say why; Escape returns focus.
+            activate("wifiHiddenJoin");
+            tryVerify(() => name.activeFocus);
+            compare(track.current, "personal", "each form starts from the default choice");
+            name.text = "Lab";
+            password.text = "correct horse";
+            keyClick(Qt.Key_Return);
+            scene.wifiHiddenJoinFinished(false, "profile-exists", "이미 저장된 네트워크입니다. 저장된 네트워크 목록에서 연결하세요.");
+            verify(!form.visible);
+            compare(password.text, "", "the password does not outlive the form");
+            verify(findChild(controls, "wifiNearbyMessage").text.includes("저장된 네트워크 목록"));
+            activate("wifiHiddenJoin");
+            tryVerify(() => name.activeFocus);
+            name.text = "Lab";
+            keyClick(Qt.Key_Escape);
+            verify(!form.visible);
+            compare(name.text, "");
+            verify(entry.activeFocus);
+
+            // A refused start keeps the form and says so; the drawer closes it.
+            scene.hiddenJoinAccepts = false;
+            activate("wifiHiddenJoin");
+            tryVerify(() => name.activeFocus);
+            name.text = "Lab";
+            password.text = "correct horse";
+            keyClick(Qt.Key_Return);
+            compare(controls.nearbyJoining, "");
+            verify(error.text.includes("시작할 수 없습니다"));
+            activate("wifiSettings");
+            verify(!controls.hiddenJoinOpen);
+            compare(password.text, "");
+            compare(name.text, "");
+        }
         function test_secured_wifi_form_closes_with_the_drawer() {
             const home = {name: "Home", bssid: "00:11:22:33:44:66", signal: 81, open: false, security: "personal", active: false};
             scene.standaloneMode = true;
@@ -2327,6 +2569,40 @@ Item {
             scene.standaloneScreens=[scene.standaloneScreens[0]];
             tryVerify(()=>findChild(controls,"displayLayout-HDMI-A-1")===null);
             compare(scene.actions.length,0);
+        }
+        function test_pointer_settings_open_only_in_the_native_session() {
+            const backend=controls.pointerBackend;
+            try {
+                activate("deviceInfoToggle");
+                tryVerify(()=>findChild(controls,"pointerSettingsToggle")!==null);
+                const toggle=findChild(controls,"pointerSettingsToggle");
+                // Another desktop keeps its own mouse and touchpad settings.
+                verify(!toggle.visible);
+                scene.standaloneMode=true;
+                verify(!toggle.visible);
+                controls.pointerBackend="marshmallow";
+                tryVerify(()=>toggle.visible && toggle.height>=48);
+                activate("pointerSettingsToggle");
+                verify(controls.pointerSettingsExpanded);
+                tryVerify(()=>findChild(controls,"pointerSettingsCard")!==null);
+                const card=findChild(controls,"pointerSettingsCard");
+                const reader=findChild(card,"bridgeWorker");
+                tryVerify(()=>card.active && reader.running);
+                compare(reader.command.slice(0,2),["python3","-B"]);
+                verify(reader.command[2].endsWith("/standalone/pointer_settings.py"),reader.command[2]);
+                compare(reader.command.slice(3),["get"]);
+                reader.stdout.text=JSON.stringify({ok:false,error:"no-config-home"});
+                reader.stdout.streamFinished();
+                reader.running=false;
+                reader.exited(1,0);
+                tryVerify(()=>!card.busy);
+                // Closing the section above closes this one with it.
+                activate("deviceInfoToggle");
+                verify(!controls.pointerSettingsExpanded && !card.requested);
+            } finally {
+                controls.pointerSettingsExpanded=false;
+                controls.pointerBackend=backend;
+            }
         }
         function test_local_input_check_is_explicit_focus_bounded_and_cleared_on_close() {
             controls.width=260;
@@ -2896,6 +3172,45 @@ Item {
             verify(!capacity.visible);
             compare(controls.storageSpace, null);
         }
+        function answerPrinters(request, value) {
+            const worker = findChild(request, "bridgeWorker");
+            worker.stdout.text = JSON.stringify({ok:true, value:value});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            wait(50);
+        }
+        function test_printer_card_follows_cups_tools() {
+            scene.standaloneMode = true;
+            activate("deviceInfoToggle");
+            const card = findChild(controls, "printerCard");
+            const request = findChild(card, "printerRequest");
+            const toggle = findChild(controls, "printersToggle");
+            const missing = {available:false, canCancel:false, managerApp:false};
+            tryVerify(() => request.running);
+            // A probe queued by an earlier visit is answered first.
+            for (let i = 0; i < 4 && request.running; ++i) {
+                compare(findChild(request, "bridgeWorker").command.slice(-2), ["printers", "tools"]);
+                answerPrinters(request, missing);
+            }
+            verify(!request.running && !card.available);
+            verify(!toggle.visible, "hidden without lpstat");
+            controls.infoExpanded = false;
+            activate("deviceInfoToggle");
+            tryVerify(() => request.running);
+            answerPrinters(request, {available:true, canCancel:true, managerApp:false});
+            tryVerify(() => toggle.visible);
+            verify(!request.running, "the queues are read only once the card is opened");
+            activate("printersToggle");
+            verify(controls.printersExpanded);
+            tryVerify(() => request.running);
+            compare(findChild(request, "bridgeWorker").command.slice(-2), ["printers", "list"]);
+            controls.infoExpanded = false;
+            verify(!controls.printersExpanded && !card.requested);
+            answerPrinters(request, {scheduler:"stopped", printers:[], printersTruncated:false, skippedPrinters:0,
+                jobs:[], jobsTruncated:false, otherJobs:0, canCancel:true});
+            verify(card.list === null, "a closed card keeps no list");
+        }
         function test_external_storage_mount_is_explicit_and_verified() {
             scene.standaloneMode = true;
             controls.width = 240;
@@ -3329,6 +3644,22 @@ Item {
             verify(field.activeFocus);
             controls.systemTimeExpanded = false;
         }
+        function test_system_updates_disclosure_reads_status_only_when_opened() {
+            verify(!controls.focusControl("systemUpdatesToggle"), "standalone sessions only");
+            scene.standaloneMode = true;
+            const dormant = findChild(controls, "systemUpdatesRequest");
+            verify(dormant === null || !dormant.running, "nothing is read before the disclosure opens");
+            activate("systemUpdatesToggle");
+            verify(controls.systemUpdatesExpanded);
+            const {card, request, worker} = loadedDisclosure("systemUpdatesCard", "systemUpdatesRequest");
+            tryVerify(() => request.running);
+            compare(worker.command.slice(1), ["--helper", "system-updates"]);
+            finishRequest(request, {packages:{state:"ok",count:12,security:3,refreshedAgo:60},
+                                    firmware:{state:"absent"}});
+            compare(findChild(card, "systemUpdatesPackages").text, "시스템 업데이트 12개(보안 3개)");
+            verify(findChild(card, "systemUpdatesFirmware").text.includes("fwupd"));
+            controls.systemUpdatesExpanded = false;
+        }
         function test_system_time_only_writes_on_explicit_apply_and_checks_observed_state() {
             const state = {zone:"UTC",canNtp:true,ntp:true,synchronized:false,zones:["UTC","Asia/Seoul"]};
             verify(!controls.focusControl("systemTimeToggle"));
@@ -3376,9 +3707,76 @@ Item {
             tryVerify(() => request.running && request.generation === card.generation);
             compare(card.snapshot,null);
             finishRequest(request,Object.assign({},changed,{canNtp:false,ntp:false}));
-            verify(!button("systemTimeNtp").enabled);
+            const unusableNtp = findChild(controls,"systemTimeNtp");
+            verify(!unusableNtp.enabled);
+            verify(!unusableNtp.visible, "a control this system cannot use is hidden");
+            verify(findChild(controls,"systemTimeNtpStatus").text.includes("쓸 수 없습니다"));
             activate("systemTimeRefresh");
             finishRequest(request,Object.assign({},changed,{zones:["UTC","UTC"]}));
+            compare(card.snapshot,null);
+            controls.systemTimeExpanded = false;
+        }
+        function test_system_time_reports_authentication_rtc_locale_and_missing_service() {
+            scene.standaloneMode = true;
+            const state = {zone:"UTC",canNtp:true,ntp:false,synchronized:false,localRtc:true,
+                locale:{lang:"ko_KR.UTF-8",time:"en_GB.UTF-8"},zones:["UTC","Asia/Seoul"]};
+            activate("systemTimeToggle");
+            const {card, request, worker} = loadedDisclosure("systemTimeCard", "systemTimeRequest");
+            tryVerify(() => request.running);
+            finishRequest(request, state);
+            const warning = findChild(controls,"systemTimeRtcWarning");
+            verify(warning.visible);
+            verify(warning.text.includes("현지 시간"));
+            const locale = findChild(controls,"systemTimeLocale");
+            verify(locale.visible);
+            verify(locale.text.includes("ko_KR.UTF-8") && locale.text.includes("en_GB.UTF-8"));
+            verify(locale.text.includes("바꿀 수 없습니다"));
+            compare(findChild(controls,"systemTimeSyncStatus").text,"시계 동기화: 안 됨");
+            // A refused authentication keeps the observed state and is never retried.
+            activate("systemTimeNtp");
+            compare(worker.command.slice(-4),["time-settings","ntp","on","off"]);
+            verify(card.message.includes("관리자 인증"));
+            const refuse = (code, message, value) => {
+                worker.stdout.text = JSON.stringify(value ? {ok:false,error:code,message:message,value:value}
+                    : {ok:false,error:code,message:message});
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(1,0);
+                tryVerify(() => !request.running);
+                wait(0);
+            };
+            refuse("time-auth-denied","관리자 인증이 거부되었거나 취소되어 변경하지 않았습니다.",state);
+            compare(card.snapshot.ntp,false);
+            verify(findChild(controls,"systemTimeMessage").text.includes("거부"));
+            wait(50);
+            verify(!request.running, "no automatic retry");
+            activate("systemTimeNtp");
+            refuse("time-auth-required","관리자 인증이 필요합니다. 인증 창을 열 수 없어 변경하지 않았습니다.",state);
+            verify(card.message.includes("관리자 인증이 필요합니다"));
+            verify(!card.serviceMissing);
+            // Without timedate1 every control is hidden and only the reason stays.
+            activate("systemTimeRefresh");
+            refuse("time-missing","이 시스템에는 날짜·시간 서비스(systemd-timedated)가 없어 여기서 바꿀 수 없습니다.");
+            verify(card.serviceMissing);
+            verify(!findChild(controls,"systemTimeControls").visible);
+            verify(!findChild(controls,"systemTimeApply").visible);
+            const reason = findChild(controls,"systemTimeUnavailable");
+            verify(reason.visible);
+            verify(reason.text.includes("systemd-timedated"));
+            compare(card.message,"");
+            verify(button("systemTimeRefresh").enabled, "the person can check again");
+            activate("systemTimeRefresh");
+            finishRequest(request, Object.assign({},state,{localRtc:false,locale:null,ntp:true,synchronized:false}));
+            verify(!card.serviceMissing);
+            verify(findChild(controls,"systemTimeControls").visible);
+            verify(!findChild(controls,"systemTimeRtcWarning").visible);
+            verify(!findChild(controls,"systemTimeLocale").visible);
+            verify(findChild(controls,"systemTimeSyncStatus").text.includes("대기"));
+            activate("systemTimeRefresh");
+            finishRequest(request, Object.assign({},state,{locale:{lang:"<b>",time:null}}));
+            compare(card.snapshot,null);
+            activate("systemTimeRefresh");
+            finishRequest(request, Object.assign({},state,{localRtc:"yes"}));
             compare(card.snapshot,null);
             controls.systemTimeExpanded = false;
         }
@@ -3761,6 +4159,147 @@ Item {
             verify(controls.displayMessage.includes("바뀌었습니다"));
             tryVerify(() => preview.running);
             finishRequest(preview,{canApply:true,expectedState:"c".repeat(64),outputs:[row]});
+        }
+        function test_display_settings_choose_one_of_several_screens_and_mode() {
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            const preview = findChild(controls,"displayPreview");
+            const modes = ["3840x2160@59.997002","1920x1080@60.000000","1920x1080@50.000000"];
+            const ready = {canApply:true, canChangeMode:true, expectedState:"d".repeat(64), outputs:[
+                {name:"DP-1",rotation:"normal",scale:1},
+                {name:"DP-2",rotation:"90",scale:1,make:"Dell Inc.",model:"DELL U2720Q",mode:modes[1],modes:modes}]};
+            finishRequest(preview, ready);
+            compare(controls.displayOutputs.length, 2);
+            // The panel's own screen is edited first.
+            compare(controls.editableOutput.name, "DP-1");
+            const mode = findChild(controls, "displayDraftMode");
+            verify(mode !== null && !mode.visible);
+            const first = button("displaySelect-DP-1");
+            verify(first.text.includes("이 화면"));
+            verify(first.Accessible.checked);
+            const second = activate("displaySelect-DP-2");
+            verify(second.text.includes("DELL U2720Q"));
+            compare(controls.selectedDisplayName, "DP-2");
+            compare(controls.editableOutput.name, "DP-2");
+            verify(second.Accessible.checked);
+            verify(!first.Accessible.checked);
+            compare(controls.draftDisplayRotation, "90");
+            compare(controls.draftDisplayMode, modes[1]);
+            tryVerify(() => mode.visible);
+            verify(mode.height >= 48);
+            compare(mode.count, 3);
+            compare(mode.displayText, "1920 × 1080 · 60 Hz");
+            verify(!controls.stageDisplay("--mode", "1280x720@60.000000"));
+            verify(controls.stageDisplay("--mode", modes[2]));
+            verify(findChild(controls,"displayDraftSummary").text.includes("1920 × 1080 · 50 Hz"));
+            const worker = findChild(controls,"displayApply");
+            activate("displayDraftApply");
+            verify(worker.running);
+            compare(worker.command.slice(-8), ["--expected-state",ready.expectedState,"--apply","--gui-confirm","--output","DP-2","--mode",modes[2]]);
+            compare(controls.displayRequest.mode, modes[2]);
+            // A pending change without the requested mode is not this change.
+            const before = worker.writes.length;
+            worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-2",transform:"90",scale:1}));
+            compare(controls.remainingSeconds, 0);
+            compare(worker.writes.slice(before), ["REVERT\n"]);
+            worker.stdout.read(JSON.stringify({event:"reverted"}));
+            worker.running = false;
+            worker.exited(0,0);
+            // The chosen screen survives the refresh that follows.
+            tryVerify(() => preview.running);
+            finishRequest(preview, ready);
+            compare(controls.editableOutput.name, "DP-2");
+            compare(controls.draftDisplayMode, modes[1]);
+            verify(controls.stageDisplay("--mode", modes[0]));
+            verify(controls.stageDisplay("--scale", 1.5));
+            verify(controls.applyDisplayDraft());
+            compare(worker.command.slice(-5), ["DP-2","--mode",modes[0],"--scale","1.5"]);
+            worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-2",transform:"90",scale:1.5,mode:modes[0]}));
+            compare(controls.remainingSeconds, 15);
+            verify(!controls.selectDisplay("DP-1"));
+            verify(controls.answerDisplay(true));
+            compare(worker.writes[worker.writes.length-1], "KEEP\n");
+            worker.stdout.read(JSON.stringify({event:"kept"}));
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => preview.running);
+            // Without the capability no mode is offered; one screen needs no picker.
+            finishRequest(preview, {canApply:true, canChangeMode:false, expectedState:"e".repeat(64), outputs:[ready.outputs[1]]});
+            compare(controls.editableOutput.name, "DP-2");
+            verify(!mode.visible);
+            tryVerify(() => findChild(controls, "displaySelect-DP-2") === null);
+            verify(!controls.stageDisplay("--mode", modes[0]));
+            // One unusable row withholds every change: its token covers all rows.
+            controls.refreshDisplay();
+            tryVerify(() => preview.running);
+            finishRequest(preview, Object.assign({}, ready, {outputs:[ready.outputs[0], {name:"DP 2", rotation:"normal", scale:1}]}));
+            compare(controls.editableOutput, null);
+            compare(controls.displayExpectedState, "");
+            controls.selectedDisplayName = "";
+        }
+        function test_display_settings_place_one_screen_beside_another() {
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            const preview = findChild(controls,"displayPreview");
+            const ready = {canApply:true, canChangeMode:true, canArrange:true, expectedState:"f".repeat(64), outputs:[
+                {name:"eDP-1",rotation:"normal",scale:1.5,mode:"2256x1504@59.999001",modes:["2256x1504@59.999001"],position:"0x0"},
+                {name:"DP-2",rotation:"90",scale:1,mode:"1920x1080@60.000000",modes:["1920x1080@60.000000"],position:"1504x0"}]};
+            finishRequest(preview, ready);
+            activate("displaySelect-DP-2");
+            compare(controls.editableOutput.name, "DP-2");
+            const arrange = findChild(controls, "displayArrange");
+            tryVerify(() => arrange.visible);
+            // The current place is shown as chosen; every choice is a 48 px target.
+            const right = button("displayPlace-right:eDP-1");
+            verify(right.accent);
+            verify(right.Accessible.checked);
+            verify(right.Accessible.name.includes("eDP-1"));
+            verify(!controls.displayDraftChange);
+            const map = findChild(controls, "displayArrangePreview");
+            verify(!map.visible);
+            const left = activate("displayPlace-left:eDP-1");
+            compare(controls.draftDisplayPlace, "left:eDP-1");
+            verify(left.accent);
+            verify(!right.accent);
+            tryVerify(() => map.visible);
+            verify(findChild(controls,"displayDraftSummary").text.includes("eDP-1의 왼쪽"));
+            // Only a place beside another screen of this preview.
+            verify(!controls.stageDisplay("--place", "left:DP-2"));
+            verify(!controls.stageDisplay("--place", "middle:eDP-1"));
+            verify(!controls.stageDisplay("--place", "left:HDMI-A-1"));
+            const worker = findChild(controls,"displayApply");
+            activate("displayDraftApply");
+            verify(worker.running);
+            compare(worker.command.slice(-6), ["--apply","--gui-confirm","--output","DP-2","--place","left:eDP-1"]);
+            compare(controls.displayRequest.place, "left:eDP-1");
+            // A pending change that does not name the placement is not this change.
+            const before = worker.writes.length;
+            worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-2",transform:"90",scale:1}));
+            compare(controls.remainingSeconds, 0);
+            compare(worker.writes.slice(before), ["REVERT\n"]);
+            worker.stdout.read(JSON.stringify({event:"reverted"}));
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => preview.running);
+            finishRequest(preview, ready);
+            compare(controls.editableOutput.name, "DP-2");
+            compare(controls.draftDisplayPlace, null);
+            verify(controls.stageDisplay("--place", "above:eDP-1"));
+            verify(controls.applyDisplayDraft());
+            worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-2",transform:"90",scale:1,place:"above:eDP-1"}));
+            compare(controls.remainingSeconds, 15);
+            verify(controls.answerDisplay(true));
+            compare(worker.writes[worker.writes.length-1], "KEEP\n");
+            worker.stdout.read(JSON.stringify({event:"kept"}));
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => preview.running);
+            // Without the helper's word no placement is offered.
+            finishRequest(preview, Object.assign({}, ready, {canArrange:false}));
+            compare(controls.editableOutput.name, "DP-2");
+            verify(!arrange.visible);
+            verify(!controls.stageDisplay("--place", "left:eDP-1"));
+            controls.selectedDisplayName = "";
         }
         function test_suspend_requires_fresh_confirmation_and_capability() {
             scene.standaloneMode=true;
