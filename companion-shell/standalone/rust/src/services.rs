@@ -53,12 +53,16 @@ mod recent_files;
 mod favorite_folders;
 #[path = "app_icons.rs"]
 mod app_icons;
+#[path = "wifi_hotspot.rs"]
+mod wifi_hotspot;
 #[path = "wifi_nearby.rs"]
 mod wifi_nearby;
 #[path = "system_updates.rs"]
 mod system_updates;
 #[path = "vpn.rs"]
 mod vpn;
+#[path = "wifi_portal.rs"]
+mod wifi_portal;
 #[path = "desktop_apps.rs"]
 mod desktop_apps;
 #[path = "printers.rs"]

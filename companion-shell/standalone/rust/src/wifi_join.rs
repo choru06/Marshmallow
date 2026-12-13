@@ -30,7 +30,9 @@ const JOIN_READS: usize = 8;
 /// A passphrase that cannot be printed and is overwritten when dropped.
 pub(super) struct Secret(Vec<u8>);
 impl Secret {
-    fn as_str(&self) -> &str { std::str::from_utf8(&self.0).unwrap_or("") }
+    /// Takes ownership so that the only copy is overwritten on drop.
+    pub(super) fn new(bytes: Vec<u8>) -> Self { Self(bytes) }
+    pub(super) fn as_str(&self) -> &str { std::str::from_utf8(&self.0).unwrap_or("") }
 }
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("Secret(<redacted>)") }
@@ -52,6 +54,7 @@ pub(super) enum HiddenSecurity { Open, Personal, Wpa3 }
 pub(super) struct JoinTarget {
     pub(super) name: String,
     /// Empty for a hidden network, which is joined by name alone.
+    /// Empty for a hidden network, which is joined without an access point.
     pub(super) bssid: String,
     pub(super) hidden: Option<HiddenSecurity>,
     secret: Option<Secret>,
@@ -102,6 +105,21 @@ impl JoinTarget {
     }
     #[cfg(test)]
     pub(super) fn password(&self) -> &str { self.secret.as_ref().map_or("", Secret::as_str) }
+}
+
+/// Security a person may choose for a hidden network. Enterprise (802.1X),
+/// WEP and OWE are not offered here.
+pub(super) fn hidden_security(value: &str) -> Option<&'static str> {
+    match value { "open" => Some("open"), "wpa-psk" => Some("wpa-psk"), "sae" => Some("sae"), _ => None }
+}
+
+/// SAE takes a password, never a 64-digit raw PSK.
+pub(super) fn valid_hidden_passphrase(security: &str, value: &str) -> bool {
+    match security {
+        "wpa-psk" => valid_passphrase(value),
+        "sae" => value.len() != 64 && valid_passphrase(value),
+        _ => false,
+    }
 }
 
 // NM 802.11 access point security flags (NM80211ApSecurityFlags).
@@ -167,6 +185,8 @@ pub(super) fn failure(reason: Option<u32>) -> &'static str {
         Some(11) => "auth-timeout",
         // SSID_NOT_FOUND: no access point answered for this name.
         Some(53) => "not-found",
+        // SSID_NOT_FOUND: nothing answered a probe for this name.
+        Some(53) => "network-not-found",
         _ => "join-failed",
     }
 }
@@ -263,6 +283,22 @@ async fn named_points(conn: &Connection, owner: &str, device: &OwnedObjectPath, 
         if let Some(point) = result { seen.push(point); }
     }
     Ok(seen)
+}
+
+/// The only Wi-Fi device; a hidden network has no access point to choose it.
+async fn hidden_point(conn: &Connection, owner: &str, security: &'static str) -> Result<Point, &'static str> {
+    let nm = Proxy::new(conn, owner, NM_PATH, NM).await.map_err(|_| "unavailable")?;
+    let devices: Vec<OwnedObjectPath> = nm.call("GetDevices", &()).await.map_err(|_| "unavailable")?;
+    let mut found = Vec::new();
+    for device in devices.iter().take(128) {
+        if get_u32(conn, owner, device.as_str(), DEVICE, "DeviceType").await? == 2 { found.push(device.clone()); }
+    }
+    let access_point = OwnedObjectPath::try_from("/").map_err(|_| "unavailable")?;
+    match found.len() {
+        0 => Err("target-unavailable"),
+        1 => Ok(Point { device: found.remove(0), access_point, key_management: Ok(security) }),
+        _ => Err("ambiguous-target"),
+    }
 }
 
 /// Wi-Fi profiles for this SSID or name, and every profile path seen.

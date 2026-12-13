@@ -809,6 +809,8 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["network-routing"] => Ok(network_routing()),
         ["network-connectivity-check"] => Ok(connectivity_check()),
         ["diagnostics", "--bridge", shell] => session_diagnostics::run(shell),
+        ["wifi-connectivity"] => wifi_portal::check(),
+        ["wifi-hotspot", ref rest @ ..] => return wifi_hotspot::dispatch(rest),
         ["wifi-nearby"] => wifi_nearby::scan(),
         ["system-updates"] => Ok(system_updates::status()),
         ["vpn-profiles"] => vpn::profiles(),
