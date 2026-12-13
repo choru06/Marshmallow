@@ -789,6 +789,10 @@ Item {
     }
     property bool infoExpanded: false
     property bool inputCheckExpanded: false
+    property bool pointerSettingsExpanded: false
+    // The compositor's own file holds these, so only its session edits them.
+    property string pointerBackend: Quickshell.env("MARSHMALLOW_COMPOSITOR") || ""
+    readonly property bool pointerSettingsAvailable: stateModel.standaloneMode === true && pointerBackend === "marshmallow"
     property bool startupAppsExpanded: false
     property bool recentFilesExpanded: false
     property bool autoLockExpanded: false
@@ -858,6 +862,7 @@ Item {
     }
     onInfoExpandedChanged: if (!infoExpanded) {
         inputCheckExpanded = false;
+        pointerSettingsExpanded = false;
         breakdownAccept = false;
         storageGroupAccept = false;
         storageBreakdown = null;
@@ -4688,6 +4693,25 @@ Item {
                             objectName: "inputCheckCard"
                             theme: controls.theme
                             requested: controls.visible && controls.infoExpanded && controls.inputCheckExpanded
+                        }
+                    }
+
+                    DisclosureRow {
+                        objectName: "pointerSettingsToggle"
+                        visible: controls.pointerSettingsAvailable
+                        text: "마우스·터치패드 설정"
+                        symbol: "configure"
+                        expanded: controls.pointerSettingsExpanded
+                        onClicked: controls.pointerSettingsExpanded = !controls.pointerSettingsExpanded
+                    }
+                    LazyReveal {
+                        expanded: controls.pointerSettingsAvailable && controls.pointerSettingsExpanded && controls.infoExpanded
+                        opener: () => { controls.pointerSettingsExpanded = true; }
+                        PointerSettingsCard {
+                            objectName: "pointerSettingsCard"
+                            theme: controls.theme
+                            requested: controls.visible && controls.infoExpanded && controls.pointerSettingsAvailable
+                                && controls.pointerSettingsExpanded
                         }
                     }
 

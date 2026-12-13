@@ -2328,6 +2328,40 @@ Item {
             tryVerify(()=>findChild(controls,"displayLayout-HDMI-A-1")===null);
             compare(scene.actions.length,0);
         }
+        function test_pointer_settings_open_only_in_the_native_session() {
+            const backend=controls.pointerBackend;
+            try {
+                activate("deviceInfoToggle");
+                tryVerify(()=>findChild(controls,"pointerSettingsToggle")!==null);
+                const toggle=findChild(controls,"pointerSettingsToggle");
+                // Another desktop keeps its own mouse and touchpad settings.
+                verify(!toggle.visible);
+                scene.standaloneMode=true;
+                verify(!toggle.visible);
+                controls.pointerBackend="marshmallow";
+                tryVerify(()=>toggle.visible && toggle.height>=48);
+                activate("pointerSettingsToggle");
+                verify(controls.pointerSettingsExpanded);
+                tryVerify(()=>findChild(controls,"pointerSettingsCard")!==null);
+                const card=findChild(controls,"pointerSettingsCard");
+                const reader=findChild(card,"bridgeWorker");
+                tryVerify(()=>card.active && reader.running);
+                compare(reader.command.slice(0,2),["python3","-B"]);
+                verify(reader.command[2].endsWith("/standalone/pointer_settings.py"),reader.command[2]);
+                compare(reader.command.slice(3),["get"]);
+                reader.stdout.text=JSON.stringify({ok:false,error:"no-config-home"});
+                reader.stdout.streamFinished();
+                reader.running=false;
+                reader.exited(1,0);
+                tryVerify(()=>!card.busy);
+                // Closing the section above closes this one with it.
+                activate("deviceInfoToggle");
+                verify(!controls.pointerSettingsExpanded && !card.requested);
+            } finally {
+                controls.pointerSettingsExpanded=false;
+                controls.pointerBackend=backend;
+            }
+        }
         function test_local_input_check_is_explicit_focus_bounded_and_cleared_on_close() {
             controls.width=260;
             activate("deviceInfoToggle");
