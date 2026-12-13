@@ -1038,18 +1038,23 @@ fn card_title_layout(label: Rectangle<i32, Logical>) -> Option<(Rectangle<i32, L
     Some((icon, text))
 }
 
-/// Card title with the application's icon when one is installed. A missing
+/// Card title with the window's icon: the one the client set through
+/// xdg-toplevel-icon, else the installed application's icon. A missing
 /// icon, an import failure or a narrow card keeps the plain title row.
+#[allow(clippy::too_many_arguments)]
 fn append_card_title<R>(
     renderer: &mut R, elements: &mut Vec<SceneElement<R>>, paint: &OverviewPaint,
-    slot: usize, app_id: Option<&str>, text: &str, rect: Rectangle<i32, Logical>, scale: Scale<f64>, opacity: f32,
+    slot: usize, app_id: Option<&str>, client: Option<&dyn crate::app_icons::ClientIconSource>, text: &str,
+    rect: Rectangle<i32, Logical>, scale: Scale<f64>, opacity: f32,
 ) where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
     let mut text_rect = rect;
-    if let (Some(app_id), Some((icon, shifted)), true) = (app_id, card_title_layout(rect), opacity > 0.0) {
+    let wanted = opacity > 0.0 && (app_id.is_some() || client.is_some());
+    if let (Some((icon, shifted)), true) = (card_title_layout(rect), wanted) {
         if let Some(physical) = preview_physical_rect(icon, scale) {
             let loc = physical.loc.to_f64();
             let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
-            if let Some(Ok(element)) = paint.icons.with_buffer(app_id, raster_scale, |buffer|
+            if let Some(Ok(element)) = paint.icons.with_window_buffer(app_id, client, crate::app_icons::ICON_SIZE,
+                raster_scale, |buffer|
                 MemoryRenderBufferRenderElement::from_buffer(renderer, loc, buffer, Some(opacity), None, None, Kind::Unspecified)) {
                 elements.push(SceneElement::Label(element));
                 text_rect = shifted;
@@ -1203,7 +1208,9 @@ where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRen
             let label_rect = Rectangle::new((inner.loc.x, inner.loc.y + inner.size.h - 24).into(), (inner.size.w, 22).into());
             if let Some(label) = view.label(*index) {
                 let label = if armed { format!("Close? Repeat within 4s / Esc: {label}") } else { label };
-                append_card_title(renderer, &mut decorations, paint, slot, view.app_id(*index), &label, label_rect, scale, opacity);
+                let client: &dyn crate::app_icons::ClientIconSource = &entry.window;
+                append_card_title(renderer, &mut decorations, paint, slot, view.app_id(*index), Some(client), &label,
+                    label_rect, scale, opacity);
             }
         }
         // Leave a highlighted placeholder at the source during a drag.
@@ -1535,7 +1542,7 @@ where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRen
 /// The HUD centered in `area`, with each visible card's app icon (from the
 /// cache shared with the Overview) over its badge slot. A card whose icon is
 /// missing or fails to import keeps its letter badge in the raster.
-fn append_switcher_hud<R, W: PartialEq>(
+fn append_switcher_hud<R, W: PartialEq + crate::app_icons::ClientIconSource>(
     renderer: &mut R, elements: &mut Vec<SceneElement<R>>, switcher: &crate::switcher::WindowSwitcher<W>,
     paint: &crate::switcher::SwitcherPaint, area: Rectangle<i32, Logical>, scale: Scale<f64>, raster_scale: i32,
 ) where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
@@ -1554,7 +1561,8 @@ fn append_switcher_hud<R, W: PartialEq>(
             (BADGE, BADGE).into());
         let alpha = if entry.minimized { MINIMIZED_DIM } else { 1.0 };
         let element = preview_physical_rect(drawn, scale).and_then(|physical|
-            paint.icons.with_sized_buffer(&entry.app_id, BADGE, raster_scale, |buffer|
+            paint.icons.with_window_buffer(Some(entry.app_id.as_str()).filter(|app_id| !app_id.is_empty()),
+                Some(&entry.window as &dyn crate::app_icons::ClientIconSource), BADGE, raster_scale, |buffer|
                 MemoryRenderBufferRenderElement::from_buffer(renderer, physical.loc.to_f64(), buffer, Some(alpha),
                     None, None, Kind::Unspecified).ok()).flatten());
         icons.push(element.is_some());
@@ -3071,7 +3079,7 @@ mod tests {
         };
         for _ in 0..2 {
             let mut row = Vec::new();
-            append_card_title(&mut renderer, &mut row, &overview, 0, Some("org.example.Editor"), "Editor", title, scale, 1.0);
+            append_card_title(&mut renderer, &mut row, &overview, 0, Some("org.example.Editor"), None, "Editor", title, scale, 1.0);
             assert_eq!(row.len(), 2, "overview title icon");
             let mut elements = Vec::new();
             append_switcher_hud(&mut renderer, &mut elements, &switcher, &hud, Rectangle::from_size((800, 600).into()),
@@ -3100,7 +3108,7 @@ mod tests {
         assert_eq!(plain.len(), 1);
         for app_id in [Some("org.example.Missing"), None] {
             let mut row = Vec::new();
-            append_card_title(&mut renderer, &mut row, &paint, 1, app_id, "Editor", rect, scale, 1.0);
+            append_card_title(&mut renderer, &mut row, &paint, 1, app_id, None, "Editor", rect, scale, 1.0);
             assert_eq!(row.len(), 1, "{app_id:?}");
             assert_eq!(row[0].id(), plain[0].id());
             assert_eq!(row[0].geometry(scale), plain[0].geometry(scale));
@@ -3108,12 +3116,12 @@ mod tests {
         let narrow = Rectangle::new(rect.loc, (80, 22).into());
         assert!(card_title_layout(narrow).is_none());
         let mut row = Vec::new();
-        append_card_title(&mut renderer, &mut row, &paint, 2, Some("org.example.Editor"), "Editor", narrow, scale, 1.0);
+        append_card_title(&mut renderer, &mut row, &paint, 2, Some("org.example.Editor"), None, "Editor", narrow, scale, 1.0);
         assert_eq!(row.len(), 1);
         assert_eq!(row[0].geometry(scale).size.w, 80);
 
         let mut row = Vec::new();
-        append_card_title(&mut renderer, &mut row, &paint, 0, Some("org.example.Editor"), "Editor", rect, scale, 1.0);
+        append_card_title(&mut renderer, &mut row, &paint, 0, Some("org.example.Editor"), None, "Editor", rect, scale, 1.0);
         assert_eq!(row.len(), 2);
         let icon = row[0].geometry(scale);
         let text = row[1].geometry(scale);
@@ -3124,7 +3132,7 @@ mod tests {
         assert!(text.size.w >= 64);
         // Cached: the same texture identity on the next frame.
         let mut again = Vec::new();
-        append_card_title(&mut renderer, &mut again, &paint, 0, Some("org.example.Editor"), "Editor", rect, scale, 1.0);
+        append_card_title(&mut renderer, &mut again, &paint, 0, Some("org.example.Editor"), None, "Editor", rect, scale, 1.0);
         assert_eq!(again[0].id(), row[0].id());
         assert_eq!(again[1].id(), row[1].id());
 
@@ -3151,6 +3159,42 @@ mod tests {
             }
         }
         assert!(glyph_pixels > 20, "title remains visible beside the icon");
+    }
+
+    #[test]
+    fn pixman_card_title_prefers_the_client_icon_over_the_desktop_entry() {
+        use smithay::{backend::renderer::{element::Element as _, pixman::PixmanRenderer, Bind},
+            reexports::pixman::Image};
+        use crate::app_icons::{tests::{png, solid, DataDir, FakeWindow}, ClientIconSource};
+        let data = DataDir::new();
+        data.desktop("org.example.Editor", "example-editor");
+        data.write("icons/hicolor/48x48/apps/example-editor.png", &png(48, [255, 0, 0, 255]));
+        let paint = OverviewPaint::with_icon_roots(vec![data.0.clone()]);
+        let window = FakeWindow::default();
+        window.set(1, None, vec![(32, solid(32, [0, 0, 255, 255]))]);
+        let client: &dyn ClientIconSource = &window;
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let scale = Scale::from(1.0);
+        let rect = Rectangle::new((20, 12).into(), (180, 22).into());
+        let mut row = Vec::new();
+        append_card_title(&mut renderer, &mut row, &paint, 0, Some("org.example.Editor"), Some(client), "Editor", rect,
+            scale, 1.0);
+        assert_eq!(row.len(), 2, "client icon beside the title");
+        let icon = row[0].geometry(scale);
+        assert_eq!(icon, Rectangle::new((23, 14).into(), (18, 18).into()));
+
+        let size: Size<i32, Physical> = (220, 50).into();
+        let mut target: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888,
+            size.to_logical(1).to_buffer(1, Transform::Normal)).unwrap();
+        let mut tracker = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        let mut fb = renderer.bind(&mut target).unwrap();
+        let clear = Color32F::new(0.0, 0.0, 0.0, 1.0);
+        assert!(tracker.render_output(&mut renderer, &mut fb, 0, &row, clear).unwrap().damage.is_some());
+        let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+        let mapping = renderer.copy_framebuffer(&fb, region, Fourcc::Abgr8888).unwrap();
+        let pixels = renderer.map_texture(&mapping).unwrap();
+        let i = (((icon.loc.y + 9) * size.w + icon.loc.x + 9) * 4) as usize;
+        assert_eq!(&pixels[i..i + 4], &[0, 0, 255, 255], "the client's buffer, not the red desktop icon");
     }
 
     #[test]
