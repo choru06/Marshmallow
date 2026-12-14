@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import venv
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +19,76 @@ from apps.native.native_package import bundle_lock
 
 
 class InstalledNativeTests(unittest.TestCase):
+    def test_update_does_not_replace_working_desktop_launchers_with_a_python_without_qt(self):
+        import PySide6
+
+        with tempfile.TemporaryDirectory(prefix="mallow apps 한글 ") as tmp:
+            home = Path(tmp)
+            tools = home / "release"
+            tools.mkdir()
+            for name in ("marshmallow-compositor", "marshmallow-daemon"):
+                tool = tools / name
+                tool.write_text("#!/bin/sh\nexit 0\n")
+                tool.chmod(0o755)
+            runtime = home / "run"
+            runtime.mkdir(mode=0o700)
+            # Visible during installation, but deliberately ignored by the
+            # desktop command's -E -s. The empty venv never installs packages.
+            bare = home / "다른 환경"
+            venv.EnvBuilder(with_pip=False, symlinks=True).create(bare)
+            python = bare / "bin/python3"
+            env = dict(os.environ, HOME=tmp, XDG_DATA_HOME=str(home / "data"),
+                       XDG_CONFIG_HOME=str(home / "config"), XDG_RUNTIME_DIR=str(runtime),
+                       XDG_CACHE_HOME=str(home / "cache"), QT_QPA_PLATFORM="offscreen",
+                       QT_QUICK_BACKEND="software", PYTHONPATH=str(Path(PySide6.__file__).parents[1]))
+            menu = home / "data/applications"
+
+            def manage(interpreter, action):
+                result = subprocess.run([interpreter, "-B", "-c",
+                    "import laptop,sys; laptop.check_app_modules(); "
+                    "laptop.manage(sys.argv[1],sys.argv[2]); laptop.report_apps()", action, tools],
+                    env=env, cwd=ROOT, capture_output=True, text=True, timeout=45)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return result.stdout
+
+            def launch():
+                desktop = (menu / "org.marshmallow.calendar.desktop").read_text()
+                fields = dict(line.split("=", 1) for line in desktop.splitlines() if "=" in line)
+                argv = shlex.split(fields["Exec"])
+                self.assertEqual(argv[1:], ["-E", "-s", "-B", "-m", "apps.native", "calendar"])
+                return subprocess.run([*argv, "--check-runtime"], cwd=fields["Path"].replace(r"\s", " "),
+                                      env=env, capture_output=True, text=True, timeout=15)
+
+            report = manage(python, "install")
+            failed = launch()
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("PySide6", failed.stderr)
+            with self.subTest(stage="dependency reports use desktop isolation"):
+                self.assertIn("[선택 누락] PySide6 · 내장 앱 공통", report)
+                self.assertIn("[앱 의존성 누락] PySide6 · 내장 앱 공통", report)
+                self.assertIn("laptop.py update", report)
+
+            # Updating under the working Qt environment repairs broken launchers.
+            manage(sys.executable, "update")
+            repaired = launch()
+            self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
+            self.assertIn("runtime check: ok", repaired.stdout)
+            entries = {entry: entry.read_bytes() for entry in menu.glob("*.desktop")}
+            self.assertIn(menu / "org.marshmallow.calculator.desktop", entries)
+            self.assertIn(menu / "org.marshmallow.files.desktop", entries)
+
+            # Force a real payload and receipt update, not a no-op.
+            (tools / "marshmallow-daemon").write_text("#!/bin/sh\n# changed\nexit 0\n")
+            report = manage(python, "update")
+            self.assertIn("기존 앱 메뉴 항목을 유지", report)
+            kept = launch()
+            self.assertEqual(kept.returncode, 0, kept.stdout + kept.stderr)
+            self.assertEqual({entry: entry.read_bytes() for entry in menu.glob("*.desktop")}, entries)
+            # Preserved entries are still owned by the updated receipt.
+            subprocess.run([python, "-B", "-c", "import laptop; laptop.manage('remove')"],
+                           env=env, cwd=ROOT, capture_output=True, check=True, timeout=45)
+            self.assertFalse(list(menu.glob("*.desktop")))
+
     def test_installed_runtime_without_checkout(self):
         with tempfile.TemporaryDirectory(prefix="mallow-native-smoke-") as tmp:
             root = Path(tmp)

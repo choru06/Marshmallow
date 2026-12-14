@@ -21,6 +21,8 @@ Item {
             paint.icon = "fixture-icon";
             paint.startupClass = "paint-window";
             paint.executions = 0;
+            paint.runInTerminal = false;
+            paint.execString = "";
             other.id = "example.Other";
             other.name = "Other";
             other.icon = "fixture-icon";
@@ -30,6 +32,7 @@ Item {
             Artwork.AppIcons.overrides = {};
             Artwork.AppIcons.profiles = {};
             launcher.queuedProfiles = [];
+            launcher.awaitingWindows = [];
             launcher.profileBusy = false;
             launcher.activeProfile = null;
             launcher.dark = false;
@@ -67,6 +70,25 @@ Item {
             launcher.launch(paint, false, "Mint");
             compare(paint.executions, 1);
             compare(launcher.queuedProfiles.length, 0);
+        }
+        function test_terminal_request_uses_only_catalog_identity_and_never_retries_directly() {
+            paint.runInTerminal = true;
+            paint.execString = "paint --flag %F";
+            launcher.launch(paint, true, "Mint");
+            compare(paint.executions, 0);
+            tryVerify(() => process() && process().running);
+            const payload = JSON.parse(process().command[3]);
+            compare(payload.op, "launch-desktop");
+            compare(payload.appId, paint.id);
+            compare(payload.terminal, true);
+            compare(payload.execFingerprint, Qt.md5(paint.execString));
+            verify(!process().command[3].includes(paint.execString));
+            launcher.launch(paint, false, "");
+            compare(launcher.queuedProfiles.length, 0);
+            finish({ok: false, message: "터미널을 찾지 못했습니다."});
+            compare(failed.count, 1);
+            compare(failed.signalArguments[0][0], paint.id);
+            compare(paint.executions, 0);
         }
         function test_object_property_names_are_not_saved_profiles() {
             paint.id = "constructor";

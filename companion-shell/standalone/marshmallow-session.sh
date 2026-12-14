@@ -367,6 +367,13 @@ if [ "$mode" = native ]; then
     # nested session. Publishing its temporary socket there would redirect
     # host service activation even after the nested compositor exits.
     # Only the actual login session publishes its activation environment.
+    # Check the compositor's actual child environment, not the requested
+    # flags: satellite startup can fail or safe mode can disable XWayland.
+    # An absent name is ignored by the imports below. D-Bus cannot unset
+    # variables, so overwrite stale X11 values there and unset them in systemd.
+    spawn="$spawn"'if [ -z "${DISPLAY:-}" ]; then unset DISPLAY XAUTHORITY; '
+    spawn="$spawn"'dbus-update-activation-environment --systemd DISPLAY= XAUTHORITY= >/dev/null 2>&1 || true; '
+    spawn="$spawn"'systemctl --user unset-environment DISPLAY XAUTHORITY >/dev/null 2>&1 || true; fi; '
     spawn="$spawn"'dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars$im_vars"' >/dev/null 2>&1 || true; systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars$im_vars"' >/dev/null 2>&1 || true; '
     # The compositor runs the config's autostart list here, before the shell.
     # A safe-mode restart (MARSHMALLOW_SESSION_SAFE_MODE=1) skips that list.

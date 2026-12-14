@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import venv
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -551,8 +552,11 @@ class LaptopInstallation(unittest.TestCase):
     def test_missing_application_modules_report_the_affected_apps_and_packages(self):
         for command in ("qs", "busctl", "python3"):
             self.script(command, "available")
-        # A site-free interpreter cannot see any desktop Python packages.
-        result = subprocess.run([sys.executable, "-S", "-B", "-c",
+        # The desktop interpreter starts with -E -s, not the installer's
+        # flags. Give it an empty site regardless of the test runner's Qt.
+        bare = self.home / "empty"
+        venv.EnvBuilder(with_pip=False, symlinks=True).create(bare)
+        result = subprocess.run([bare / "bin/python3", "-B", "-c",
                                  "import laptop; laptop.requirements(False, False)"],
                                 env=dict(self.env, PATH=str(self.bins)), cwd=ROOT,
                                 text=True, capture_output=True, timeout=10)

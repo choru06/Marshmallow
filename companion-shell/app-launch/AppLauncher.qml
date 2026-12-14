@@ -258,14 +258,24 @@ Scope {
         if (hasPendingProfile(entry.id)) return;
         const savedId = Object.prototype.hasOwnProperty.call(Artwork.AppIcons.profiles, entry.id)
             ? Artwork.AppIcons.profiles[entry.id] : "";
-        if (savedId) {
+        // DesktopEntry.execute() ignores Terminal and metadata field codes.
+        // Keep the ordinary launch path (including file-less %F/%U) intact.
+        // The helper re-resolves this desktop ID. Never pass Exec as a command.
+        const desktop = !savedId && entry instanceof DesktopEntry
+            && (entry.runInTerminal || (/%[ic%]/.test(entry.execString)
+                && /^[A-Za-z0-9_.-]{1,200}$/.test(entry.id)
+                && StandardPaths.findExecutable("gio").toString() !== ""));
+        if (savedId || desktop) {
             if (queuedProfiles.length >= 8) {
                 reportProfileResult({origin: origin, appId: String(entry.id), appName: String(entry.name || entry.id)},
                     "failed", "앱 실행 요청이 많습니다. 잠시 후 다시 눌러 주세요.");
                 return;
             }
+            const payload = savedId ? {op: "launch", appId: savedId, dark: dark}
+                : {op: "launch-desktop", appId: entry.id, terminal: entry.runInTerminal,
+                   execFingerprint: Qt.md5(entry.execString.trim())};
             queuedProfiles = queuedProfiles.concat([{appId: String(entry.id), appName: String(entry.name || entry.id),
-                origin: origin, queuedAt: Date.now(), payload: {op: "launch", appId: savedId, dark: dark}}]);
+                origin: origin, queuedAt: Date.now(), payload: payload}]);
             flushProfiles();
             return;
         }

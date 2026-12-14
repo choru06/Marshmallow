@@ -19,7 +19,8 @@ function fixture() {
             state.started.push(payload.appId);
             return state.accept;
         }}},
-        Qt: {callLater() {}}, DesktopEntry: function () {},
+        Qt: {callLater() {}, md5: text => require("node:crypto").createHash("md5").update(text).digest("hex")},
+        DesktopEntry: function () {}, StandardPaths: {findExecutable: () => "file:///usr/bin/gio"},
         started: [], failed: [], uncertain: [], handedOff: [], routed: [], listeners: [], accept: true,
         routedProfileResult(...args) {
             state.routed.push(args);
@@ -85,6 +86,34 @@ test("a themed launch falls back to the original entry when its style or program
     const personal = styledFixture();
     personal.state.StandardPaths.findExecutable = () => "file:///home/me/bin/dolphin";
     assert.equal(personal.run(), null);
+});
+
+test("metadata-dependent entries use GIO, but ordinary and profiled apps keep their routes", () => {
+    for (const code of ["%i", "%c", "%%", "%F", "%u", ""]) {
+        const f = fixture();
+        let executions = 0;
+        const entry = Object.assign(new f.state.DesktopEntry(), {id: "org.Editor", runInTerminal: false,
+            execString: "editor " + code, execute() { ++executions; }});
+        f.launch(entry, false, "");
+        if (["%i", "%c", "%%"].includes(code)) {
+            assert.equal(executions, 0);
+            assert.equal(f.state.activeProfile.payload.op, "launch-desktop");
+            assert.equal(f.state.activeProfile.payload.terminal, false);
+            f.completeProfile(1, {ok:false, outcomeUnknown:true});
+            assert.equal(executions, 0);
+            assert.deepEqual(f.state.uncertain, ["org.Editor"]);
+        } else assert.equal(executions, 1);
+    }
+    const f = fixture();
+    const app = Object.assign(new f.state.DesktopEntry(), {id:"org.Editor", execString:"editor %i",
+        runInTerminal: false, execute() { this.executed = true; }});
+    f.state.StandardPaths.findExecutable = () => "";
+    f.launch(app, false, "");
+    assert.equal(app.executed, true, "no GIO: keep the original non-terminal launch");
+    app.id = "a";
+    app.runInTerminal = true;
+    f.launch(app, false, "");
+    assert.deepEqual(f.state.activeProfile.payload, {op:"launch", appId:"p-a", dark:false});
 });
 
 test("same desktop ID cannot queue another launch while active or waiting", () => {

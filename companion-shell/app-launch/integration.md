@@ -5,7 +5,7 @@
 | 앱 | 앱 보관함에서 테마를 적용하는 범위 |
 | --- | --- |
 | Dolphin, Gwenview, Okular, Konsole | 시스템 패키지의 기본 실행 항목. Konsole은 툴바 등 Qt 위젯에 적용되며 터미널 글자색은 프로필이 정합니다. |
-| 사용자 지정 실행 항목, Flatpak, Snap, D-Bus 활성화 항목, 앱의 하위 동작 | Quickshell의 원래 실행 경로를 사용합니다. |
+| 사용자 지정 실행 항목, Flatpak, Snap, D-Bus 활성화 항목, 앱의 하위 동작 | 셸에서 스타일 인수를 추가하지 않습니다. |
 
 스위치의 기본값은 꺼짐입니다. 앱을 다시 열 때 새 설정을 사용합니다. 개별 앱을 직접 실행할 때 쓸 수 있는 옵션은 [Qt 앱 스타일 안내](../../apps/README.ko.md)에 있습니다.
 
@@ -21,7 +21,13 @@ appLauncher.launch(entry, theme.styleApps, theme.flavour)
 
 `entry`는 Quickshell의 `DesktopEntry`, `styleApps`는 불리언입니다. `flavour`에 쓸 수 있는 값은 `Strawberry`, `Cream`, `Lavender`, `Mint`입니다. Quickshell 0.3.2에서 Dolphin의 ID는 `org.kde.dolphin`이고 대응하는 파일명은 `org.kde.dolphin.desktop`입니다. [Quickshell DesktopEntry](https://quickshell.org/docs/v0.3.2/types/Quickshell/DesktopEntry/)
 
-테마 실행 경로는 우선순위가 가장 높은 항목이 `/usr/share/applications`의 원본이고 프로그램이 `/usr/bin`의 해당 실행 파일일 때 사용합니다. 보관함에서 파일 없이 여는 동작이어서 기본 명령 뒤의 `%f`, `%F`, `%u`, `%U`는 빈 파일 목록에 해당합니다. 원래 명령에 다른 인수나 필드 코드가 있거나 스타일 파일이 빠진 경우에는 `entry.execute()`를 호출합니다. 테마 경로는 인수 배열로 전달하며 원래 작업 폴더를 보존합니다. [Desktop Entry 실행 규격](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html)
+테마 실행 경로는 우선순위가 가장 높은 항목이 `/usr/share/applications`의 원본이고 프로그램이 `/usr/bin`의 해당 실행 파일일 때 사용합니다. 보관함에서 파일 없이 여는 동작이어서 기본 명령 뒤의 `%f`, `%F`, `%u`, `%U`는 빈 파일 목록에 해당합니다. 다른 인수나 필드 코드가 있거나 스타일 파일이 빠진 경우에는 아래의 기본 실행 경로를 사용합니다. 테마 경로는 인수 배열로 전달하며 원래 작업 폴더를 보존합니다. [Desktop Entry 실행 규격](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html)
+
+## 기본 실행과 터미널 앱
+
+개별 프로필이 없는 일반 앱은 기존처럼 `entry.execute()`로 엽니다. Quickshell 0.3.2의 이 메서드는 터미널 실행과 필드 코드 치환을 지원하지 않습니다. 그래서 앱 서랍과 독에서 `Terminal=true`인 앱을 열 때는 설치된 항목을 다시 확인하고 `gio launch`로 실행합니다. `gio`와 GIO가 찾을 수 있는 터미널이 필요합니다. 이 경로에서는 실험실의 앱 ID 규칙(영문자·숫자·`_`·`.`·`-`, 1~200자)을 사용합니다.
+
+`Exec`에 `%i`(아이콘), `%c`(앱 이름), `%%`(퍼센트 기호)가 있는 일반 앱도 ID가 위 규칙에 맞고 `gio`가 있으면 같은 경로를 사용합니다. 실행 요청을 전달한 뒤에는 결과가 불확실해도 자동으로 다시 실행하지 않습니다. 전달 성공은 창이 열렸다는 뜻이 아니며, 터미널 안에서 열린 앱은 터미널의 창으로 표시될 수 있습니다.
 
 ## 확인한 동작
 

@@ -8,6 +8,7 @@ from unittest.mock import patch, Mock
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -129,6 +130,71 @@ class AppLabTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(len(result.stdout.splitlines()), 1)
         return result.returncode, json.loads(result.stdout)
+
+    def test_desktop_launch_routes_only_the_selected_live_entry_to_gio(self):
+        executable = self.root / "bin" / "gio"
+        log = self.root / "launched"
+        executable.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$HOME/launched"\nexit "$GIO_EXIT"\n')
+        executable.chmod(0o700)
+        self.env.update(GIO_EXIT="0", PATH=str(self.root / "bin"))
+        raw = 'lab-fixture "two words" %i %c %U'
+        body = f"Name=Editor\nExec={raw}\nTerminal=true"
+        self.write_entry("org.Editor", body, system=True)
+        selected = self.write_entry("org.Editor", body)
+        request = {"op": "launch-desktop", "appId": "org.Editor", "terminal": True,
+                   "execFingerprint": hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()}
+        self.assertEqual(self.cli(request), (0, {"ok": True}))
+        self.assertEqual(log.read_text().splitlines(), ["launch", str(selected)])
+        log.unlink()
+        for change in ({"appId": "org.editor"}, {"appId": "../org.Editor"}, {"terminal": 1},
+                       {"terminal": False}, {"execFingerprint": "0" * 32}, {"command": ["other"]}):
+            self.assertNotEqual(self.cli({**request, **change})[0], 0)
+            self.assertFalse(log.exists())
+        for blocked in (body + "\nHidden=true", body + "\nNoDisplay=true",
+                        body + "\nTryExec=absent", body.replace("two words", "changed")):
+            self.write_entry("org.Editor", blocked)
+            self.assertNotEqual(self.cli(request)[0], 0)
+            self.assertFalse(log.exists(), "a rejected override must not reveal a lower desktop entry")
+        selected.unlink()
+        self.env["GIO_EXIT"] = "1"
+        self.assertEqual(self.cli(request)[1]["code"], "launch-failed")
+        self.assertEqual(log.read_text().splitlines(), ["launch", str(self.root / "system/applications/org.Editor.desktop")])
+        executable.unlink()
+        self.assertEqual(self.cli(request)[1]["code"], "missing-launcher")
+
+    @unittest.skipUnless(shutil.which("gio"), "GIO is optional on the test host")
+    def test_gio_expands_desktop_metadata_and_wraps_only_terminal_apps(self):
+        tools = self.root / "bin"
+        (tools / "gio").symlink_to(Path(shutil.which("gio")).resolve())
+        # GIO chooses the terminal. Every candidate and the app are inert
+        # recorders, and the host PATH and desktop bus are never inherited.
+        self.env.update(PATH=str(tools), LANG="C.UTF-8", XDG_CURRENT_DESKTOP="marshmallow",
+                        GIO_USE_VFS="local", DBUS_SESSION_BUS_ADDRESS="disabled:")
+        log = self.root / "record"
+        folder = self.root / "working #한"
+        folder.mkdir()
+        for name in ("lab-fixture", "xdg-terminal-exec", "gnome-terminal", "x-terminal-emulator", "xterm"):
+            tool = tools / name
+            tool.write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$PWD" "$@" > "$HOME/record"\n')
+            tool.chmod(0o700)
+        raw = 'lab-fixture %i %c "two words" %U %%'
+        for terminal in (True, False):
+            with self.subTest(terminal=terminal):
+                log.unlink(missing_ok=True)
+                self.write_entry("org.Viewer", f"Name=Test Viewer\nExec={raw}\nIcon=viewer-icon\n"
+                                               f"Path={folder}\nTerminal={str(terminal).lower()}")
+                code, reply = self.cli({"op": "launch-desktop", "appId": "org.Viewer", "terminal": terminal,
+                                        "execFingerprint": hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()})
+                self.assertEqual((code, reply), (0, {"ok": True}))
+                deadline = time.monotonic() + 3
+                while not (log.is_file() and log.read_bytes().endswith(b"%\n")) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                program, cwd, *args = log.read_text().splitlines()
+                self.assertEqual(Path(program).name != "lab-fixture", terminal)
+                self.assertEqual(cwd, str(folder))
+                if terminal:
+                    self.assertIn("lab-fixture", args)
+                self.assertEqual(args[-5:], ["--icon", "viewer-icon", "Test Viewer", "two words", "%"])
 
     def test_disposable_preview_skips_sync_but_apply_keeps_durable_writes(self):
         kinds = []

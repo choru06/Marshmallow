@@ -2757,6 +2757,53 @@ mod tests {
     }
 
     #[test]
+    fn pixman_rounded_csd_keeps_root_pixels_outside_window_geometry() {
+        rounded_csd_extents(false);
+    }
+
+    #[test]
+    #[ignore = "requires surfaceless EGL; run with LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless"]
+    fn gles_rounded_csd_keeps_root_pixels_outside_window_geometry() {
+        rounded_csd_extents(true);
+    }
+
+    fn rounded_csd_extents(gles: bool) {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 120, 100);
+        let region = client.data.compositor.as_ref().unwrap().create_region(&client.queue.handle(), ());
+        region.add(0, 0, 120, 100);
+        window.xdg.set_window_geometry(10, 10, 100, 80);
+        let (mut backend, _) = crate::backend::headless::init_with_renderer((800, 600), 60_000, gles, None).unwrap();
+        // An opaque root exposes erroneous zero writes; a premultiplied
+        // translucent one exercises client-drawn shadows on the next commit.
+        for (argb, opaque) in [(0xff_ff_00_00, Some(&region)), (0x80_80_00_00, None)] {
+            window.surface.set_opaque_region(opaque);
+            let buffer = server.buffer_color(&client, 120, 100, argb);
+            window.surface.attach(Some(&buffer), 0, 0);
+            window.surface.damage_buffer(0, 0, 120, 100);
+            window.surface.commit();
+            server.roundtrip(&mut client);
+            server.state.space.map_element(window.window.clone(), (100, 100), false);
+            let frame = capture_windows(&server, &mut backend, &rounded_appearance(12), &[&window.window], vec![], false, None);
+            let background = pixel_at(&frame, 40, 40);
+            let inside = pixel_at(&frame, 150, 140);
+            if opaque.is_some() {
+                assert_eq!(inside, [255, 0, 0, 255]);
+            } else {
+                assert!(inside[0] > background[0] && inside[0] < 255 && inside[3] == 255);
+            }
+            for (x, y) in [(100, 100), (199, 100), (100, 179), (199, 179), (89, 140), (210, 140)] {
+                assert_eq!(pixel_at(&frame, x, y), background, "rounded corner or outside the root at ({x},{y})");
+            }
+            for (x, y) in [(95, 140), (205, 140), (150, 95), (150, 185)] {
+                assert_eq!(pixel_at(&frame, x, y), inside, "CSD root at ({x},{y})");
+            }
+        }
+        region.destroy();
+    }
+
+    #[test]
     fn ringless_window_content_is_clipped_to_the_corner_radius() { ringless_clip(false); }
 
     #[test]
