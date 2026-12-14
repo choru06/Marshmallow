@@ -53,6 +53,7 @@ class StandaloneInstallTests(unittest.TestCase):
         for module in ("native", "compat"):
             shutil.copytree(ROOT / "apps" / module, self.source / "apps" / module,
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "tests"))
+        shutil.copytree(ROOT / "companion-shell/mallow-kit", self.source / "companion-shell/mallow-kit")
         shutil.copy2(ROOT / "source/design.json", self.source / "source/design.json")
         self.write("companion-shell/start.sh", "#!/bin/sh\nexit 0\n", executable=True)
         self.write("companion-shell/standalone/start.sh", "#!/bin/sh\nexit 0\n", executable=True)
@@ -133,6 +134,8 @@ class StandaloneInstallTests(unittest.TestCase):
         self.assertTrue(other_plasma.bundle.is_dir())
 
     def test_native_package_and_managed_launcher_lifecycle(self):
+        from apps.native.native_package import SHARED_KIT_FILES
+
         self.build()
         self.cli("install", "--standalone")
         self.assertFalse(self.standalone.task_manager.exists())
@@ -141,6 +144,8 @@ class StandaloneInstallTests(unittest.TestCase):
         bundle = self.standalone.bundle
         self.assertTrue((bundle / "apps/native/qml/Processes.qml").is_file())
         self.assertTrue((bundle / "source/design.json").is_file())
+        for name in sorted(SHARED_KIT_FILES):
+            self.assertEqual((bundle / name).read_bytes(), (ROOT / name).read_bytes(), name)
         self.assertFalse((bundle / "apps/native/tests").exists())
         self.assertFalse(self.standalone.task_manager.exists())
         self.cli("install", "--standalone", "--task-manager", "--apply")

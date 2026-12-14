@@ -9945,6 +9945,29 @@ class QmlTests(unittest.TestCase):
         self.click("discardNote")
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_mallowkit_action_keeps_modified_return_and_select_from_activating(self):
+        from PySide6.QtTest import QSignalSpy
+
+        self.load("gallery")
+        for name in ("sampleNormalButton", "sampleSwitch", "tabControls"):
+            with self.subTest(control=name):
+                control = self.item(name)
+                clicked = QSignalSpy(control.clicked)
+                control.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+                for mod in (Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier,
+                            Qt.KeyboardModifier.AltModifier):
+                    QTest.keyClick(self.window, Qt.Key.Key_Return, mod)
+                    QTest.keyClick(self.window, Qt.Key.Key_Enter, mod | Qt.KeyboardModifier.KeypadModifier)
+                    QTest.keyClick(self.window, Qt.Key.Key_Select, mod)
+                self.assertEqual(clicked.count(), 0)
+                QTest.keyClick(self.window, Qt.Key.Key_Return)
+                QTest.keyClick(self.window, Qt.Key.Key_Enter, Qt.KeyboardModifier.KeypadModifier)
+                QTest.keyClick(self.window, Qt.Key.Key_Space)
+                self.assertEqual(clicked.count(), 3)
+                QTest.keyClick(self.window, Qt.Key.Key_Select)
+                self.assertEqual(clicked.count(), 4)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_gallery(self):
         self.load("gallery")
         self.click("paletteMint")

@@ -3,7 +3,7 @@
 // node tests/benchmark_crystal_seeds.js /tmp/crystal-old.js
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {load}=require("./crystal_seed_fixture");
-const a=load(fs.readFileSync(process.argv[2],"utf8")),b=load(fs.readFileSync(path.join(__dirname,"../companion-shell/CrystalFinish.js"),"utf8"));
+const a=load(fs.readFileSync(process.argv[2],"utf8")),b=load(fs.readFileSync(path.join(__dirname,"../companion-shell/mallow-kit/CrystalFinish.js"),"utf8"));
 const geom=Array.from({length:128},(_,i)=>[420+i/3,150+(i%17)/5,24,true,true]);
 const mixed=Array.from({length:128},(_,i)=>[420+i/3,150+(i%17)/5,24,i%2===0,i%3===0]);
 function run(api,arr,reps){let t=Date.now(),sum=0;api.paintPlans.clear();for(let j=0;j<reps;j++)for(const g of arr){
