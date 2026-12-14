@@ -352,6 +352,36 @@ class LaptopInstallation(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
+    def test_pilot_icons_use_xdg_names_and_respect_installer_ownership(self):
+        bundle = self.home / ".local/share/marshmallow-laptop" / ts.STANDALONE_PRODUCT / ts.VERSION
+        icons = self.home / "data/icons/hicolor/96x96/apps"
+        menu = self.home / "data/applications"
+        self.laptop_apps("install", "off")
+        self.assertFalse(icons.exists())
+        self.laptop_apps("update", "on")
+        pilot = ("files", "notes", "photos")
+        self.assertEqual({path.name for path in icons.iterdir()},
+                         {f"org.marshmallow.{app}.png" for app in pilot})
+        for app in pilot:
+            name = f"org.marshmallow.{app}"
+            self.assertIn(f"\nIcon={name}\n", (menu / (name + ".desktop")).read_text())
+            self.assertEqual((icons / (name + ".png")).read_bytes(),
+                             (ROOT / "apps/native/icons" / (app + ".png")).read_bytes())
+            self.assertTrue((bundle / "apps/native/icons" / (app + ".svg")).is_file())
+        self.assertIn("\nIcon=office-calendar\n",
+                      (menu / "org.marshmallow.calendar.desktop").read_text())
+
+        custom = icons / "org.marshmallow.files.png"
+        custom.write_bytes(b"my own icon")
+        (icons / "org.marshmallow.notes.png").unlink()
+        self.laptop_manage("update")
+        self.assertEqual(custom.read_bytes(), b"my own icon")
+        self.assertFalse((icons / "org.marshmallow.notes.png").exists())
+        self.laptop_apps("update", "off")
+        self.assertEqual(list(icons.iterdir()), [custom])
+        self.laptop_manage("remove")
+        self.assertEqual(custom.read_bytes(), b"my own icon")
+
     def test_no_apps_is_kept_in_the_receipt_until_turned_on_and_preserves_edits(self):
         menu = self.home / "data/applications"
         receipt = self.home / ".local/share/marshmallow-laptop" / ts.STANDALONE_PRODUCT / ts.RECEIPT

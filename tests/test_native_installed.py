@@ -77,6 +77,46 @@ class InstalledNativeTests(unittest.TestCase):
             self.assertIn(menu / "org.marshmallow.calculator.desktop", entries)
             self.assertIn(menu / "org.marshmallow.files.desktop", entries)
 
+            installed_icons = """
+import sys
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QGuiApplication, QImage
+from apps.native import host
+from apps.native.__main__ import main
+
+app_id, png = sys.argv[1:]
+create = host.create_engine
+
+def verify_icon(name, model):
+    assert name == app_id
+    icon = QGuiApplication.windowIcon()
+    assert not icon.isNull(), name
+    artwork = QImage(png)
+    assert artwork.width() == artwork.height() == 96, name
+    assert icon.pixmap(96, 96).toImage().convertToFormat(artwork.format()) == artwork, name
+    for size in (16, 24, 48):
+        image = icon.pixmap(size, size).toImage()
+        assert image.width() == image.height() == size, (name, size)
+        assert image.pixelColor(0, 0).alpha() == 0, (name, size)
+        assert image.pixelColor(size // 2, size // 2).alpha() == 255, (name, size)
+    QTimer.singleShot(100, QGuiApplication.quit)
+    return create(name, model)
+
+host.create_engine = verify_icon
+raise SystemExit(main([app_id]))
+"""
+            for app_id in ("files", "notes", "photos"):
+                with self.subTest(icon=app_id):
+                    name = f"org.marshmallow.{app_id}"
+                    desktop = menu / (name + ".desktop")
+                    self.assertIn(f"\nIcon={name}\n", desktop.read_text())
+                    png = home / f"data/icons/hicolor/96x96/apps/{name}.png"
+                    result = subprocess.run(
+                        [sys.executable, "-E", "-s", "-B", "-c", installed_icons, app_id, png],
+                        cwd=home / ".local/share/marshmallow-laptop" / session.STANDALONE_PRODUCT / session.VERSION,
+                        env=env, capture_output=True, text=True, timeout=15)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
             # Force a real payload and receipt update, not a no-op.
             (tools / "marshmallow-daemon").write_text("#!/bin/sh\n# changed\nexit 0\n")
             report = manage(python, "update")

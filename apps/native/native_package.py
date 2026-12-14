@@ -3,7 +3,7 @@ import re
 import stat
 from pathlib import Path
 
-from .app_catalog import REQUIRED_QML
+from .app_catalog import ARTWORK_IDS, CATALOG, REQUIRED_QML, artwork_path
 from .bundle_guard import bundle_lock, installed_bundle_guard
 from .task_launcher import desktop_entry
 
@@ -26,6 +26,7 @@ SHARED_KIT_FILES = frozenset({
 })
 
 REQUIRED = COMPAT_RUNTIME | REQUIRED_QML | frozenset({
+    *(f'apps/native/icons/{app_id}.svg' for app_id in ARTWORK_IDS),
     'apps/native/app_catalog.py', 'apps/native/launcher.py', 'apps/native/photos_launcher.py',
     'apps/native/files_compat.py', 'apps/native/qml/FilesCompatDialog.qml',
     'apps/native/files_launch.py', 'apps/native/files_open_request.py', 'apps/native/files_trash_selection.py',
@@ -124,6 +125,11 @@ def native_sources(root):
     for child in sorted(native.iterdir()):
         if child.suffix == '.py' or child.name == 'README.ko.md':
             add(child)
+    _directory(native / 'icons')
+    for app_id in sorted(ARTWORK_IDS):
+        icon = artwork_path(root, app_id, 'svg')
+        if icon.exists() or icon.is_symlink():
+            add(icon)
     pending = [qml]
     while pending:
         folder = pending.pop()
@@ -152,6 +158,18 @@ def managed_entry(bundle):
     return desktop_entry(bundle, Path('/usr/bin/python3')) + b'X-Marshmallow-Managed=standalone\n'
 
 
+def menu_icons(source):
+    """Named PNG fallbacks for clients without xdg-toplevel-icon support."""
+    directory = Path(source) / 'apps/native/icons'
+    _directory(directory)
+    icons = {}
+    for app_id in sorted(ARTWORK_IDS):
+        png = artwork_path(source, app_id, 'png')
+        _regular(png)
+        icons[CATALOG[app_id].icon_id + '.png'] = png
+    return icons
+
+
 def menu_entries(source, bundle, python):
     """Render the normal launcher entries for the destination, before copying it."""
     from .app_catalog import available_apps
@@ -172,6 +190,8 @@ def menu_entries(source, bundle, python):
     entries = {}
     for app in available_apps(source, menu=True):
         entry = render(app.id, Path('/bundle'), Path('/python'))
+        if app.id in ARTWORK_IDS:
+            entry = entry.replace(f'\nIcon={app.icon}\n'.encode(), f'\nIcon={app.icon_id}\n'.encode(), 1)
         entry = entry.replace(b'\nExec=/python ', b'\nExec=' + exec_arg + b' ')
         entry = entry.replace(b'\nTryExec=/python\n', b'\nTryExec=' + try_exec + b'\n')
         entries[app.desktop_id] = entry.replace(b'\nPath=/bundle\n', b'\nPath=' + working_dir + b'\n')

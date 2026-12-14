@@ -112,6 +112,12 @@ def _run(options, **app_options):
     app.setOrganizationName("Marshmallow")
     app.setApplicationName("Marshmallow " + options.app)
     app.setDesktopFileName("org.marshmallow." + options.app)
+    if options.app_id is None:
+        from .app_catalog import artwork_path
+        icon_file = artwork_path(Path(__file__).resolve().parents[2], options.app, "svg")
+        if icon_file is not None:
+            from PySide6.QtGui import QIcon
+            app.setWindowIcon(QIcon(str(icon_file)))
     preferences = shell_preferences(system_dark=app.styleHints().colorScheme() == Qt.ColorScheme.Dark)
     overrides = {}
     if options.flavour is not None:

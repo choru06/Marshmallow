@@ -31,6 +31,8 @@ class NativePackageTests(unittest.TestCase):
         self.write('apps/native/README.ko.md')
         files = native_sources(self.root)
         self.assertIn('source/design.json', files)
+        self.assertEqual({name for name in files if name.startswith('apps/native/icons/')},
+                         {f'apps/native/icons/{name}.svg' for name in ('files', 'notes', 'photos')})
         self.assertIn('apps/native/bundle_guard.py', files)
         self.assertIn('apps/compat/core.py', files)
         self.assertIn('apps/native/files_compat.py', files)
