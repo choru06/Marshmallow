@@ -1,7 +1,8 @@
 import QtQuick
 import Quickshell
 import "motion.js" as Motion
-import "MaterialFinishPolicy.js" as FinishPolicy
+import "mallow-kit/MaterialFinishPolicy.js" as FinishPolicy
+import "mallow-kit" as Kit
 import "ThemeCatalog.js" as Catalog
 
 // A normal Rectangle with a painted finish. Callers retain their own colour,
@@ -158,7 +159,7 @@ Rectangle {
         onRequestedChanged: surface.queueFirstFinish()
         Component.onCompleted: surface.queueFirstFinish()
         // No Loader size: the raster owns its throttled/held geometry.
-        sourceComponent: MaterialDecoration {
+        sourceComponent: Kit.MaterialDecoration {
             objectName: "materialFinish"
             targetWidth: surface.width
             targetHeight: surface.height

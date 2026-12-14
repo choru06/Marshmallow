@@ -1,9 +1,9 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import "../../../../../companion-shell/ThemeCatalog.js" as Catalog
-import "../../../../../companion-shell" as Shell
+import "../../../../../companion-shell/mallow-kit" as Kit
 import "../../../../../companion-shell/motion.js" as Motion
-import "../../../../../companion-shell/MaterialFinishPolicy.js" as Policy
+import "../../../../../companion-shell/mallow-kit/MaterialFinishPolicy.js" as Policy
 
 // Paint-only material. The original Rectangle owns hit targets, geometry and
 // text backgrounds; no desktop capture or compositor service is required.
@@ -103,7 +103,7 @@ Rectangle {
         opacity: surface.opticalOpacity / 3
         // Leave this Loader unsized: the Canvas owns its cached raster size
         // and scales it once to the current surface during a throttled resize.
-        sourceComponent: Shell.MaterialDecoration {
+        sourceComponent: Kit.MaterialDecoration {
             targetWidth: surface.width
             targetHeight: surface.height
             theme: surface.theme

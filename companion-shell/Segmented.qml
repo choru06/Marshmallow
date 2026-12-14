@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import "design.js" as Design
 import "ThemeCatalog.js" as Catalog
 import "SegmentGeometry.js" as Geometry
-import "SemanticKeys.js" as SemanticKeys
+import "mallow-kit/SemanticKeys.js" as SemanticKeys
 
 // One choice out of a few, drawn as a single track instead of separate buttons.
 Rectangle {

@@ -8,6 +8,7 @@ import "motion.js" as Motion
 import "gesture.js" as Gesture
 import "ReachLayout.js" as Reach
 import "standalone" as StandaloneUi
+import "mallow-kit" as Kit
 
 FocusScope {
     id: view
@@ -985,7 +986,7 @@ FocusScope {
                             font.weight: Font.Bold
                             Accessible.role: Accessible.Heading
                         }
-                        Button {
+                        Kit.MallowAction {
                             id: dateButton
                             visible: view.shown === "controls"
                             Layout.leftMargin: titleColumn.inlineDate ? 0 : -10
@@ -993,7 +994,6 @@ FocusScope {
                             leftPadding: 10
                             rightPadding: 10
                             implicitHeight: 48
-                            focusPolicy: Qt.StrongFocus
                             text: Qt.locale("ko_KR").toString(view.stateModel.clock.date, "M월 d일 dddd")
                             Accessible.name: text + ", 달력 " + (view.stateModel.calendarOpen ? "접기" : "펼치기")
                             onClicked: view.stateModel.calendarOpen = !view.stateModel.calendarOpen

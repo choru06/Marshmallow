@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import "MallowKeys.js" as Activation
+import "../../../../../companion-shell/mallow-kit/SemanticKeys.js" as Activation
 
 TabButton {
     id: control
@@ -19,8 +19,8 @@ TabButton {
     Layout.minimumHeight: implicitHeight
     focusPolicy: Qt.StrongFocus
     hoverEnabled: true
-    Keys.onPressed: event => Activation.activate(control, event)
-    Keys.onReleased: event => Activation.release(event)
+    Keys.onPressed: event => Activation.buttonPress(event, control.enabled, () => control.click())
+    Keys.onReleased: event => Activation.buttonRelease(event)
     font.pixelSize: theme.body
     readonly property color contentInk: !enabled ? theme.muted
         : down ? (checked ? (theme.onPressedStrong || theme.onAccent) : (theme.onPressed || theme.ink))

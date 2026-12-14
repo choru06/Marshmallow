@@ -6,7 +6,7 @@ import QtQuick.Layouts
 import ".." as Shell
 import "../weather/WeatherLogic.js" as WeatherLogic
 import "../SettingsSchema.js" as Schema
-import "../SemanticKeys.js" as KeysLogic
+import "../mallow-kit/SemanticKeys.js" as KeysLogic
 import "../icons/Fluent.js" as Fluent
 
 // The standalone session's wallpaper choice, in place of Plasma's

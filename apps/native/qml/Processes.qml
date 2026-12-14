@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
 import Marshmallow.Kit 1.0
-import "Marshmallow/Kit/MallowKeys.js" as Activation
+import "../../../companion-shell/mallow-kit/SemanticKeys.js" as Activation
 import "MemoryFormat.js" as MemoryFormat
 import "ProcessUsage.js" as Usage
 
@@ -274,7 +274,7 @@ MallowWindow {
             function selectCurrent(event) {
                 const plainSpace = event.key === Qt.Key_Space
                     && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier
-                if (!Activation.returnKey(event) && !plainSpace)
+                if (!Activation.activation(event) && !plainSpace)
                     return
                 event.accepted = true
                 if (!event.isAutoRepeat && currentItem && !root.host.stopPending)

@@ -13,6 +13,17 @@ COMPAT_RUNTIME = frozenset('apps/compat/' + name for name in (
     'backup.py', 'energy.py', 'engines.py', 'graphics.py', 'measurement.py', 'pressure.py', 'scopes.py',
 ))
 
+# Selected and copied by the shell installer, not copied a second time by
+# native_sources: overlapping parent and child payloads would break staging.
+SHARED_KIT_FILES = frozenset({
+    'companion-shell/mallow-kit/MallowAction.qml',
+    'companion-shell/mallow-kit/SemanticKeys.js',
+    'companion-shell/mallow-kit/MaterialDecoration.qml',
+    'companion-shell/mallow-kit/MaterialFinishPolicy.js',
+    'companion-shell/mallow-kit/CrystalFinish.js',
+    'companion-shell/mallow-kit/EdgeDetail.js',
+})
+
 REQUIRED = COMPAT_RUNTIME | REQUIRED_QML | frozenset({
     'apps/native/app_catalog.py', 'apps/native/launcher.py', 'apps/native/photos_launcher.py',
     'apps/native/files_compat.py', 'apps/native/qml/FilesCompatDialog.qml',
@@ -70,7 +81,9 @@ REQUIRED = COMPAT_RUNTIME | REQUIRED_QML | frozenset({
     *('apps/native/qml/Marshmallow/Kit/' + name for name in (
         'MallowWindow.qml', 'MallowLabel.qml', 'MallowButton.qml', 'MallowCard.qml',
         'MallowConfirmDialog.qml', 'MallowField.qml', 'MallowInputWell.qml', 'MallowMaterialSurface.qml',
-        'MallowLocalBlur.qml', 'MallowPageMotion.qml', 'MallowPressMotion.qml', 'MallowTactileRim.qml', 'MallowKeys.js', 'MallowContact.js',
+        'MallowLocalBlur.qml', 'MallowPageMotion.qml', 'MallowPressMotion.qml', 'MallowTactileRim.qml', 'MallowContact.js',
+        'MallowAdaptivePane.qml', 'MallowSwitch.qml', 'MallowTabBar.qml', 'MallowTabButton.qml',
+        'MallowTextArea.qml', 'BlockLayout.js', 'MallowDialogGeometry.js', 'MallowPaneGeometry.js',
     )),
 })
 
@@ -91,6 +104,16 @@ def native_sources(root):
     qml = native / 'qml'
     for folder in (root/'apps', native, qml, root/'source', root/'apps/compat'):
         _directory(folder)
+    for folder in (root/'companion-shell', root/'companion-shell/mallow-kit'):
+        try:
+            _directory(folder)
+        except FileNotFoundError as error:
+            raise ValueError(f'missing shared MallowKit directory: {folder.relative_to(root)}') from error
+    for relative in sorted(SHARED_KIT_FILES):
+        try:
+            _regular(root / relative)
+        except FileNotFoundError as error:
+            raise ValueError(f'missing shared MallowKit file: {relative}') from error
     files = {}
 
     def add(path):

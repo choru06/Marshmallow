@@ -1,9 +1,9 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import "MallowKeys.js" as Activation
+import "../../../../../companion-shell/mallow-kit" as Kit
 
-Button {
+Kit.MallowAction {
     id: control
     required property var theme
     property bool primary: false
@@ -49,9 +49,6 @@ Button {
     padding: 12
     Layout.minimumWidth: theme.target
     Layout.minimumHeight: implicitHeight
-    focusPolicy: Qt.StrongFocus
-    Keys.onPressed: event => Activation.activate(control, event)
-    Keys.onReleased: event => Activation.release(event)
     hoverEnabled: true
     font.pixelSize: theme.body
     contentItem: Text {
