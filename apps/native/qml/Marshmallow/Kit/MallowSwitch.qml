@@ -194,8 +194,8 @@ Switch {
     }
     background: Rectangle {
         color: control.theme.card
-        radius: Math.min(Catalog.roleRadius(control.theme,"control",control.theme.radius), width / 2, height / 2)
-        border.width: control.visualFocus ? 2 : 0
+        radius: Catalog.controlFaceRadius(control.theme, width, height)
+        border.width: control.visualFocus ? Catalog.controlStroke(control.theme.spacing, true) : 0
         border.color: control.theme.accent
     }
 }

@@ -8696,6 +8696,34 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(bar.property("currentIndex"), 1)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_control_radii_follow_shell_policy_and_live_tab_padding(self):
+        self.load("gallery", radius=8)
+        self.assertIsNotNone(self.host._palette_resolver, "shared design import must not disable the native palette")
+        bar = self.item("galleryTabBar")
+        controls = [self.item(name) for name in
+                    ("sampleNormalButton", "sampleField", "sampleSwitch", "tabControls")]
+        track = bar.property("background")
+        for radius, override, expected, padding in ((8, -1, 8, 4), (14, -1, 10, 6),
+                                                   (24, -1, 12, 4), (40, 8, 8, 6),
+                                                   (12, 18, 18, 4), (24, 40, 40, 4)):
+            with self.subTest(radius=radius, override=override, padding=padding):
+                self.host._appearance_settings["surfaceRadii"] = {"control": override}
+                self.assertTrue(self.host.selectTheme("Mint", False, radius, True))
+                bar.setProperty("padding", padding)
+                QTest.qWait(40)
+                for control in controls:
+                    face = control.property("background")
+                    self.assertEqual(face.property("radius"), min(expected, face.width() / 2, face.height() / 2),
+                                     control.objectName())
+                    self.assertGreaterEqual(min(control.width(), control.height()), self.host.theme["target"])
+                self.assertEqual(track.property("radius"), min(expected + padding, track.width() / 2, track.height() / 2))
+                self.assertEqual(self.host.theme["surfaceRadii"]["control"], override)
+                indicator = self.item("sampleSwitch").property("indicator")
+                thumb = self.item("switchThumb")
+                for circle in (indicator, thumb):
+                    self.assertEqual(circle.property("radius"), min(circle.width(), circle.height()) / 2)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_role_curvature_changes_faces_not_input_geometry(self):
         self.load("gallery", radius=24, appearance_settings={
             "surfaceRadii": {"widget": 36, "control": 8}, "surfaceMaterials": {"widget": "paper", "control": "jelly"}})
@@ -9677,6 +9705,43 @@ class QmlTests(unittest.TestCase):
         self.assertTrue(self.item("openConfirm").property("activeFocus"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_native_glass_edge_items_exist_only_while_requested(self):
+        from PySide6.QtQuick import QQuickItem
+
+        self.load("gallery")
+        button = self.item("sampleNormalButton")
+        face = button.property("background")
+
+        def edges():
+            return (face.findChild(QQuickItem, "mallowSurfaceHairline"),
+                    face.findChild(QQuickItem, "mallowSurfaceSpecularRim"))
+
+        self.assertFalse(face.property("glassEdge"))
+        self.assertEqual(edges(), (None, None))
+        bounds = button.mapRectToScene(button.boundingRect())
+        self.assertTrue(face.setProperty("glassEdge", True))
+        edge, rim = edges()
+        self.assertTrue(edge.isVisible() and rim.isVisible())
+        self.assertFalse(edge.isEnabled() or rim.isEnabled())
+        self.assertEqual(edge.boundingRect(), face.boundingRect())
+        self.assertEqual(edge.property("radius"), face.property("radius"))
+        self.assertEqual(button.mapRectToScene(button.boundingRect()), bounds)
+        self.click("sampleNormalButton")
+        self.assertEqual(self.window.property("statusText"), "일반 버튼을 눌렀습니다.")
+
+        self.window.resize(700, 800)
+        QTest.qWait(50)
+        self.assertEqual(edge.boundingRect(), face.boundingRect())
+        self.assertAlmostEqual(rim.width(), face.width() - 2 * max(2, face.property("radius") * 0.7))
+        self.host._appearance_settings["highContrast"] = True
+        self.assertTrue(self.host.selectTheme("Mint", True, 16, True))
+        self.assertTrue(edge.isVisible())
+        self.assertFalse(rim.isVisible())
+        self.assertTrue(face.setProperty("glassEdge", False))
+        QTest.qWait(30)
+        self.assertEqual(edges(), (None, None))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_frosted_card_and_tab_track_preserve_palette_channels(self):
         from PySide6.QtCore import QObject
         from PySide6.QtQml import QQmlProperty
@@ -9706,6 +9771,90 @@ class QmlTests(unittest.TestCase):
                     self.assertEqual(edge.name().upper(), expected_ink.upper())
                     self.assertAlmostEqual(edge.alphaF(), 1 if restricted else 0.10 if dark else 0.09, delta=0.005)
         self.assertFalse(self.warnings, self.warnings)
+
+    def test_plain_button_paint_and_input_states(self):
+        from PySide6.QtQml import QQmlProperty
+
+        self.load("gallery", appearance_settings={"material": "pudding", "textureStrength": 100,
+                                                 "graphicsOnBattery": False})
+        self.window.resize(320, 800)
+        QTest.qWait(50)
+        button = self.item("samplePlainButton")
+        face = button.property("background")
+        self.item("sampleField").forceActiveFocus()
+        QTest.mouseMove(self.window, QPoint(1, 1))
+        self.assertGreaterEqual(button.width(), max(48, button.implicitWidth()))
+        self.assertGreaterEqual(button.height(), 48)
+        self.assertTrue(self.host.theme["materialEffectsAllowed"])
+        self.assertTrue(face.property("preserveContentColor"))
+        self.assertFalse(face.property("finishActive"))
+        self.assertEqual(face.property("color").alpha(), 0)
+        self.assertEqual(QQmlProperty.read(face, "border.width"), 0)
+        center = button.mapToScene(button.boundingRect().center()).toPoint()
+        QTest.mouseMove(self.window, center)
+        QTest.qWait(40)
+        self.assertTrue(button.property("hovered"))
+        self.assertEqual(face.property("color").name().upper(), self.host.theme["tint"].upper())
+        QTest.mousePress(self.window, Qt.LeftButton, Qt.NoModifier, center)
+        self.assertTrue(button.property("down"))
+        self.assertEqual(face.property("color").name().upper(), self.host.theme["pressed"].upper())
+        self.assertEqual(button.property("paintedScale"), 1)
+        QTest.mouseRelease(self.window, Qt.LeftButton, Qt.NoModifier, center)
+        self.assertEqual(self.window.property("statusText"), "보조 버튼을 눌렀습니다.")
+        QTest.mouseMove(self.window, QPoint(1, 1))
+        self.item("sampleSwitch").forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Tab)
+        self.assertTrue(button.property("visualFocus"))
+        self.assertEqual(QQmlProperty.read(face, "border.width"), 2)
+        self.item("sampleField").forceActiveFocus()
+        button.setProperty("checked", True)
+        self.assertEqual(QQmlProperty.read(face, "border.width"), 1)
+        self.assertEqual(face.property("color").name().upper(), self.host.theme["tint"].upper())
+        button.setProperty("checked", False)
+        self.host._appearance_settings["highContrast"] = True
+        self.assertTrue(self.host.selectTheme("Mint", True, 16, True))
+        self.assertEqual(face.property("color").alpha(), 255)
+        self.assertGreaterEqual(QQmlProperty.read(face, "border.width"), 1)
+        self.assertGreaterEqual(contrast(button.property("contentInk").name(), face.property("color").name()), 7)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_plain_action_rest_does_not_allocate_a_material_raster(self):
+        self.load("gallery", appearance_settings={"graphicsQuality": "detail",
+                  "graphicsOnBattery": False, "surfaceMaterials": {"control": "pudding"},
+                  "glossStrength": 85, "textureStrength": 100})
+        QTest.mouseMove(self.window, QPoint(5, 5))
+        quiet = self.item("samplePlainButton").property("background")
+        standard = self.item("sampleNormalButton").property("background")
+        self.assertEqual(standard.property("material"), "pudding")
+        self.assertTrue(standard.property("finishActive"))
+        self.assertFalse(quiet.property("finishActive"))
+        self.assertFalse(quiet.property("gpuActive"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_toolbar_hierarchy_at_narrow_and_wide_sizes(self):
+        from PySide6.QtQml import QQmlProperty
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.load("files", files_home=Path(tmp))
+            self.files_until(lambda: not self.host.busy)
+            self.item("filesPath").forceActiveFocus()
+            QTest.mouseMove(self.window, QPoint(1, 1))
+            for width, extra in ((320, "filesPlaces"), (900, "filesSplit")):
+                self.window.resize(width, 800)
+                QTest.qWait(50)
+                for name in (extra, "filesHome", "filesRefresh", "filesNewTab", "filesTabActions",
+                             "filesCloseTab", "filesBack", "filesForward", "filesUp", "filesGo",
+                             "filesClearSearch", "filesViewMode"):
+                    item = self.item(name)
+                    self.assertTrue(item.isVisible() and min(item.width(), item.height()) >= 48, name)
+                    face = item.property("background")
+                    self.assertEqual(face.property("color").alpha(), 0, name)
+                    self.assertEqual(QQmlProperty.read(face, "border.width"), 0, name)
+                tab = self.item("filesTab0")
+                self.assertTrue(tab.property("primary"))
+                self.assertEqual(tab.property("background").property("color").name().upper(),
+                                 self.host.theme["accent"].upper())
+            self.assertFalse(self.warnings, self.warnings)
 
     def test_normal_button_face_preserves_palette_contrast(self):
         from PySide6.QtQml import QQmlProperty

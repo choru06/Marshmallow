@@ -1,5 +1,6 @@
 .pragma library
 .import "JsonValueEqual.js" as JsonValueEqual
+.import "design.js" as Design
 
 // Pure data and colour helpers shared by the shell, previews, and Node tests.
 // Recipes change appearance only: movement, accessibility, widgets and activities
@@ -66,11 +67,32 @@ function roleRadius(options,role,inheritedRadius) {
     if (Number.isFinite(local) && local >= 0) return Math.max(8,Math.min(40,local));
     return Number.isFinite(inheritedRadius) ? Math.max(0,inheritedRadius) : 24;
 }
+// The smallest spacing unit accommodates both sides of a focus ring.
+// A non-focus outline is half as heavy, on the same logical-pixel grid.
+function controlStroke(spacing,focused) {
+    const focusWidth = spacing[0] / 2;
+    return focused ? focusWidth : focusWidth / 2;
+}
+// Native themes expose a QVariantList; shell themes inherit generated tokens.
+// Only use an ordered, positive set of spacing ranks for corner geometry.
+function controlSpacing(spacing) {
+    return spacing && Number.isFinite(spacing[0]) && spacing[0] > 0
+        && Number.isFinite(spacing[1]) && spacing[1] > spacing[0]
+        && Number.isFinite(spacing[2]) && spacing[2] > spacing[1] ? spacing : Design.spacing;
+}
 // Keep ordinary controls a step inside their container. An explicit role
 // setting takes precedence; each face clamps to its own available height.
 function controlRadius(theme) {
-    const outer = theme.surfaceRoundness ?? theme.radius ?? 16;
-    return roleRadius(theme, "control", Math.min(12, Math.max(8, Math.round(outer - 4))));
+    const spacing = controlSpacing(theme.spacing);
+    const outer = Number.isFinite(theme.surfaceRoundness) ? theme.surfaceRoundness
+        : Number.isFinite(theme.radius) ? theme.radius : Design.radius;
+    return roleRadius(theme, "control",
+        Math.min(spacing[2], Math.max(spacing[1], Math.round(outer - spacing[0]))));
+}
+// Fit the role once to the painted face. An enclosing track wraps the
+// same corner with its real inset; no saved radius or input bounds change.
+function controlFaceRadius(theme,width,height,inset = 0) {
+    return Math.max(0, Math.min(controlRadius(theme) + Math.max(0,inset), width / 2, height / 2));
 }
 var opticalKeys = ["glossStrength","textureStrength"];
 function inheritedOptics() {

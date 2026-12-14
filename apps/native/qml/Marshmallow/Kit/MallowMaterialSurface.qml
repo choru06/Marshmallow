@@ -52,31 +52,39 @@ Rectangle {
     property bool glassEdge: false
     readonly property color glassEdgeInk: theme.ink
     readonly property bool glassEdgeSolid: theme.reduceTransparency === true || theme.highContrast === true
-    Rectangle {
-        objectName: "mallowSurfaceHairline"
-        anchors.fill: parent
-        radius: surface.radius
-        color: "transparent"
-        antialiasing: true
+    // A flat control needs no edge rectangles or resize bindings. Let the
+    // loaded item provide the size so an inactive Loader can stay unsized.
+    Loader {
+        active: surface.glassEdge
         enabled: false
-        Accessible.ignored: true
-        visible: surface.glassEdge && width > 2 && height > 2
-        border.width: 1
-        border.color: surface.theme.highContrast === true ? surface.theme.accent
-            : surface.theme.dark === true ? Qt.rgba(1, 1, 1, surface.glassEdgeSolid ? 0.18 : 0.10)
-            : Qt.rgba(surface.glassEdgeInk.r, surface.glassEdgeInk.g, surface.glassEdgeInk.b, surface.glassEdgeSolid ? 0.18 : 0.09)
-    }
-    Rectangle {
-        objectName: "mallowSurfaceSpecularRim"
-        anchors.top: parent.top
-        anchors.topMargin: 1
-        anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.max(0, parent.width - 2 * Math.max(2, surface.radius * 0.7))
-        height: 1
-        enabled: false
-        Accessible.ignored: true
-        visible: surface.glassEdge && !surface.glassEdgeSolid && width > 4
-        color: surface.theme.dark === true ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.65)
+        sourceComponent: Item {
+            width: surface.width
+            height: surface.height
+            Rectangle {
+                objectName: "mallowSurfaceHairline"
+                anchors.fill: parent
+                radius: surface.radius
+                color: "transparent"
+                antialiasing: true
+                Accessible.ignored: true
+                visible: width > 2 && height > 2
+                border.width: 1
+                border.color: surface.theme.highContrast === true ? surface.theme.accent
+                    : surface.theme.dark === true ? Qt.rgba(1, 1, 1, surface.glassEdgeSolid ? 0.18 : 0.10)
+                    : Qt.rgba(surface.glassEdgeInk.r, surface.glassEdgeInk.g, surface.glassEdgeInk.b, surface.glassEdgeSolid ? 0.18 : 0.09)
+            }
+            Rectangle {
+                objectName: "mallowSurfaceSpecularRim"
+                anchors.top: parent.top
+                anchors.topMargin: 1
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.max(0, parent.width - 2 * Math.max(2, surface.radius * 0.7))
+                height: 1
+                Accessible.ignored: true
+                visible: !surface.glassEdgeSolid && width > 4
+                color: surface.theme.dark === true ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.65)
+            }
+        }
     }
 
     // A single local, app-owned background is eligible for sampling. It is
