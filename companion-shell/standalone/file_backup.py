@@ -521,11 +521,10 @@ def _copy_file(src_dir, dst_dir, name, rel, run, index):
         after = os.fstat(src)
         stable = _source_signature(after) == _source_signature(before)
         if not stable:
-            run.changed += 1
-        # A file that changed while copying is never reused by a later link.
+            # Do not publish a mixed-version snapshot or prune the last good one.
+            # The partial snapshot is recovered by the next backup run.
+            raise BackupError('source changed while copying: ' + rel)
         index[rel] = _source_signature(before)
-        if not stable:
-            index[rel][1] = 0
         run.files += 1
         run.copied += 1
         run.bytes += before.st_size
