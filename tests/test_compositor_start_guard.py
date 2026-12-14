@@ -473,13 +473,16 @@ class SessionLauncherTests(unittest.TestCase):
 
     def test_without_the_guard_the_launcher_starts_directly(self):
         (self.shell / "standalone" / MODULE.name).unlink()
+        # A custom shell can include a copied launcher without shipping
+        # Marshmallow's managed login bundle.
+        shutil.copy2(STANDALONE / "marshmallow-session.sh", self.shell / "standalone")
         result = self.launch("--native")
         self.assertEqual(result.returncode, 4)
         self.assertEqual(len(self.trace.read_text().splitlines()), 1)
         self.assertEqual(self.launch("--native", "--safe-mode").returncode, 1)
         self.assertEqual(self.launch("--recovery-status").returncode, 1)
 
-    def managed_bundle(self):
+    def managed_bundle(self, *, trace_guard=False):
         runtime = self.root / "runtime"
         runtime.mkdir(mode=0o700)
         self.env.update(XDG_RUNTIME_DIR=str(runtime), MARSHMALLOW_SESSION_CONTROL="/stale/control")
@@ -488,6 +491,13 @@ class SessionLauncherTests(unittest.TestCase):
             shutil.copy2(STANDALONE / name, standalone / name)
         for name in ("qs", "busctl", "marshmallow-daemon"):
             (self.tools / name).symlink_to("/bin/true")
+        if trace_guard:
+            # Stop at the guard boundary, before even opening a control socket.
+            # The direct compositor stub in setUp also records unguarded starts.
+            (standalone / MODULE.name).write_text(
+                "import os, sys\nfrom pathlib import Path\n"
+                "Path(os.environ['HOME'], 'trace').write_text(' '.join(sys.argv[1:3]))\n")
+            return runtime
         # Exercise the actual shell start guard on a user-owned socket, with
         # no desktop, real display, suspend or system-wide service activation.
         (self.shell / "start.sh").write_text(
@@ -519,6 +529,77 @@ if endpoint and endpoint != "/stale/control":
                 replies.write(peer.recv(32))
 """)
         return runtime
+
+    def test_incomplete_shipped_bundle_never_downgrades_to_direct_login(self):
+        self.managed_bundle(trace_guard=True)
+        standalone = self.shell / "standalone"
+        for name in ("marshmallow-session.sh", "marshmallow-safe-mode.desktop"):
+            shutil.copy2(STANDALONE / name, standalone / name)
+        for name in (MODULE.name, "session_supervisor.py", "session_start_guard.py", "start.sh"):
+            helper = standalone / name
+            original = self.root / name
+            helper.rename(original)
+            try:
+                for damage in ("missing", "empty", "directory"):
+                    if damage == "empty":
+                        helper.touch()
+                    elif damage == "directory":
+                        helper.unlink()
+                        helper.mkdir()
+                    for extra in ((), ("--safe-mode",)):
+                        with self.subTest(helper=name, damage=damage, flags=extra):
+                            self.trace.unlink(missing_ok=True)
+                            result = self.launch("--native", "--no-xwayland", *extra)
+                            self.assertFalse(self.trace.exists(), result.stderr)
+                            self.assertEqual(result.returncode, 1, result.stderr)
+                            self.assertIn(name, result.stderr)
+            finally:
+                if helper.is_dir():
+                    helper.rmdir()
+                original.rename(helper)
+
+    def test_managed_login_checks_shell_dependencies_before_display_takeover(self):
+        self.managed_bundle(trace_guard=True)
+        for name in ("qs", "python3", "busctl", "marshmallow-daemon"):
+            tool = self.tools / name
+            hidden = self.root / name
+            tool.rename(hidden)
+            try:
+                for extra in ((), ("--safe-mode",)):
+                    with self.subTest(missing=name, flags=extra):
+                        self.trace.unlink(missing_ok=True)
+                        result = self.launch("--native", "--no-xwayland", *extra)
+                        self.assertFalse(self.trace.exists(), result.stderr)
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn(name, result.stderr)
+            finally:
+                hidden.rename(tool)
+        self.trace.unlink(missing_ok=True)
+        ready = self.launch("--native", "--no-xwayland")
+        self.assertEqual(ready.returncode, 0, ready.stderr)
+        self.assertEqual(self.trace.read_text(), "run --managed")
+
+    def test_managed_login_rejects_unusable_daemon_override_in_check_and_run(self):
+        self.managed_bundle(trace_guard=True)
+        disabled = self.root / "non-executable daemon"
+        disabled.write_text("#!/bin/sh\nexit 0\n")
+        disabled.chmod(0o600)
+        for path in (self.root / "missing daemon", self.tools, disabled):
+            with self.subTest(override=path):
+                self.trace.unlink(missing_ok=True)
+                self.env["MARSHMALLOW_DAEMON"] = str(path)
+                checked = self.launch("--check")
+                self.assertEqual(checked.returncode, 1, checked.stdout)
+                self.assertIn("required: marshmallow-daemon: missing", checked.stdout)
+                result = self.launch("--native", "--no-xwayland")
+                self.assertFalse(self.trace.exists(), result.stderr)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(str(path), result.stderr)
+        self.env["MARSHMALLOW_DAEMON"] = str(disabled)
+        disabled.chmod(0o700)
+        ready = self.launch("--native", "--safe-mode", "--no-xwayland")
+        self.assertEqual(ready.returncode, 0, ready.stderr)
+        self.assertEqual(self.trace.read_text(), "run --managed")
 
     def test_native_login_owns_control_socket_and_starts_guarded_shell(self):
         runtime = self.managed_bundle()

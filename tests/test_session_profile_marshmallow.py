@@ -479,6 +479,9 @@ exit 2
                 self.assertEqual(launched.stdout.splitlines(), [str(selected), str(selected), str(daemon), *command[1:]])
 
     def test_native_logs_rotate_but_nested_stderr_stays_on_terminal(self):
+        # Exercise direct log rotation for a custom, unmanaged shell without Python.
+        (self.root / "start.sh").write_text("exit 0\n")
+        self.env["MARSHMALLOW_SHELL_DIR"] = str(self.root)
         self.tool("marshmallow-compositor", "echo compositor-output\necho compositor-error >&2\n")
         log = self.root / "state/marshmallow/compositor.log"
         log.parent.mkdir(parents=True)

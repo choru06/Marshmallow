@@ -57,6 +57,26 @@ struct Data {
     fullscreen: bool,
 }
 
+impl Data {
+    fn output<'a>(&self, names: &'a BTreeMap<u32, String>) -> Option<&'a str> {
+        // Count entered resources before resolving names. A second output
+        // awaiting wl_output.done still makes the placement ambiguous.
+        if self.outputs.len() != 1 {
+            return None;
+        }
+        names.get(self.outputs.first()?).map(String::as_str)
+    }
+
+    fn workspace_ref(&self, workspaces: &Published, output: Option<&str>, number: u8) -> Option<String> {
+        // The single-group compatibility path accepts hidden windows (no
+        // outputs), but never a span or an output still awaiting its name.
+        if !self.outputs.is_empty() && output.is_none() {
+            return None;
+        }
+        workspaces.reference(output, number)
+    }
+}
+
 #[derive(Clone)]
 struct Entry {
     proxy: handle::ZwlrForeignToplevelHandleV1,
@@ -157,6 +177,12 @@ impl State {
                 manager.stop();
             }
         }
+    }
+
+    fn owns_output(&self, output: &wl_output::WlOutput) -> bool {
+        output.data::<u32>()
+            .and_then(|name| self.outputs.get(name))
+            .is_some_and(|(bound, _)| bound == output)
     }
 
     /// wl_output protocol ids and their names.
@@ -274,6 +300,19 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     s.retire_workspace(true);
                 }
                 if let Some((output, _)) = s.outputs.remove(&name) {
+                    // A released output may not get output_leave. Forget its
+                    // protocol id before it can be reused for another display.
+                    let id = output.id().protocol_id();
+                    for window in s.windows.values_mut() {
+                        window.pending.outputs.remove(&id);
+                        if let Some(current) = window.current.as_mut() {
+                            current.outputs.remove(&id);
+                        }
+                    }
+                    for group in s.workspace_groups.values_mut() {
+                        group.outputs.remove(&id);
+                    }
+                    s.workspace_published = None;
                     output.release();
                 }
                 if let Some(seat) = s.seats.remove(&name) {
@@ -290,15 +329,13 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
 impl Dispatch<wl_output::WlOutput, u32> for State {
     fn event(
         s: &mut Self,
-        _: &wl_output::WlOutput,
+        proxy: &wl_output::WlOutput,
         e: wl_output::Event,
         name: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let Some((_, v)) = s.outputs.get_mut(name) {
-            v.event(e);
-        }
+        wayland_outputs::owned_output_event(s.outputs.get_mut(name), proxy, e);
     }
 }
 
@@ -481,6 +518,11 @@ impl Dispatch<handle::ZwlrForeignToplevelHandleV1, ()> for State {
             p.destroy();
             return;
         }
+        if matches!(&e, handle::Event::OutputEnter { output } | handle::Event::OutputLeave { output }
+            if !s.owns_output(output))
+        {
+            return;
+        }
         let Some(w) = s.windows.get_mut(&id) else {
             return;
         };
@@ -542,6 +584,9 @@ impl Dispatch<WorkspaceManager, ()> for State {
         match e {
             wm::Event::WorkspaceGroup { workspace_group } => {
                 let id = workspace_group.id().protocol_id();
+                // A cached single-display view must not authorize plain moves
+                // once the topology has started changing, even before done.
+                s.workspace_published = None;
                 s.workspace_settled = false;
                 if s.workspace_groups.len() >= ext_workspace::MAX_GROUPS
                     || s.workspace_groups.contains_key(&id)
@@ -562,6 +607,7 @@ impl Dispatch<WorkspaceManager, ()> for State {
             }
             wm::Event::Workspace { workspace } => {
                 let id = workspace.id().protocol_id();
+                s.workspace_published = None;
                 s.workspace_settled = false;
                 if s.workspace_rows.len() >= 9 * ext_workspace::MAX_GROUPS
                     || s.workspace_rows.contains_key(&id)
@@ -608,6 +654,11 @@ impl Dispatch<Group, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if matches!(&e, wg::Event::OutputEnter { output } | wg::Event::OutputLeave { output }
+            if !s.owns_output(output))
+        {
+            return;
+        }
         let key = proxy.id().protocol_id();
         // A numeric object ID is not a proxy lifetime. Ignore queued events
         // from a retired group rather than mutating a replacement.
@@ -618,6 +669,7 @@ impl Dispatch<Group, ()> for State {
         else {
             return;
         };
+        s.workspace_published = None;
         s.workspace_settled = false;
         match e {
             wg::Event::WorkspaceEnter { workspace } => {
@@ -634,7 +686,6 @@ impl Dispatch<Group, ()> for State {
             }
             wg::Event::Removed => {
                 s.workspace_groups.remove(&key);
-                s.workspace_published = None;
                 proxy.destroy();
             }
             _ => (),
@@ -1023,16 +1074,7 @@ impl WindowBackend for MarshmallowBackend {
             .filter_map(|w| {
                 let d = w.current.as_ref()?;
                 let app = d.app.strip_suffix(".desktop").unwrap_or(&d.app).to_owned();
-                let outputs: BTreeSet<_> = d
-                    .outputs
-                    .iter()
-                    .filter_map(|id| s.outputs.get(id))
-                    .collect();
-                let output = if outputs.len() == 1 {
-                    outputs.iter().next().copied()
-                } else {
-                    None
-                };
+                let output = d.output(&s.outputs);
                 let mut row = json!({
                     "id": format!("marshmallow:{}", w.serial),
                     "appId": app,
@@ -1052,11 +1094,11 @@ impl WindowBackend for MarshmallowBackend {
                 {
                     // With several displays the reference names the
                     // window's display; a window spanning two has none.
-                    let reference = match &s.workspaces {
-                        Some(workspaces) => workspaces.reference(output.map(String::as_str), *number),
-                        None => Some(format!("marshmallow:{number}")),
-                    };
-                    if let Some(reference) = reference {
+                    if let Some(reference) = s
+                        .workspaces
+                        .as_ref()
+                        .and_then(|ws| d.workspace_ref(ws, output, *number))
+                    {
                         row["workspaceRef"] = json!(reference);
                     }
                 }
@@ -1077,7 +1119,7 @@ impl WindowBackend for MarshmallowBackend {
         if s.seats.len() == 1 {
             caps.push("window-focus");
         }
-        if s.joined.is_some() {
+        if s.workspaces.is_some() && s.joined.is_some() {
             caps.push("window-workspace-membership");
             if s.moves.is_some() {
                 caps.push("window-move-workspace-ref");
@@ -1159,12 +1201,22 @@ impl WindowBackend for MarshmallowBackend {
         let s = self.shared.lock().map_err(|_| invalid())?;
         let authority = s.moves.as_ref().ok_or_else(invalid)?;
         let (identifier, number) = authority.targets.get(&serial).ok_or_else(invalid)?;
-        let (source_output, source_number) =
+        let (source_output, _) =
             source.and_then(ext_workspace::parse_id).ok_or_else(invalid)?;
         let (destination_output, destination) =
             ext_workspace::parse_id(destination).ok_or_else(invalid)?;
-        // Membership moves stay on the window's display.
-        if source_number != *number || source_output != destination_output {
+        // A window can cross displays without changing its workspace number
+        // between the action snapshot and dispatch. Recheck under this lock.
+        let window = s
+            .windows
+            .values()
+            .find(|w| w.serial == serial && w.proxy.is_alive())
+            .and_then(|w| w.current.as_ref())
+            .ok_or_else(invalid)?;
+        let workspaces = s.workspaces.as_ref().ok_or_else(invalid)?;
+        if source_output != destination_output
+            || window.workspace_ref(workspaces, window.output(&s.outputs), *number).as_deref() != source
+        {
             return Err(invalid());
         }
         window_workspace::move_window(
@@ -1176,6 +1228,10 @@ impl WindowBackend for MarshmallowBackend {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "marshmallow_hotplug_tests.rs"]
+mod hotplug_tests;
 
 #[cfg(test)]
 mod tests {
