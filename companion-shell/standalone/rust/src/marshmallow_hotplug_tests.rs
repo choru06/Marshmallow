@@ -23,11 +23,13 @@ impl Session {
         state.workspace_manager = Some((11, registry.bind(11, 1, &q, ())));
         state.membership_manager = Some((12, registry.bind(12, 1, &q, ())));
         let proxy: handle::ZwlrForeignToplevelHandleV1 = registry.bind(13, 3, &q, ());
+        let data = Data { app: "editor".into(), active: true, ..Data::default() };
         state.windows.insert(
             proxy.id().protocol_id(),
-            Entry { proxy, serial: 1, pending: Data::default(), current: Some(Data::default()) },
+            Entry { proxy, serial: 1, pending: data.clone(), current: Some(data) },
         );
         let mut entry = ListEntry::new();
+        entry.pending.app = "editor".into();
         entry.pending.identifier = Some("editor".into());
         entry.done().unwrap();
         state.list_entries.insert(1, entry);
@@ -93,6 +95,20 @@ impl Session {
         }
         self.workspace_event(wm::Event::Done);
         output
+    }
+
+    fn enter_group(&mut self, output: wl_output::WlOutput) {
+        let f = &mut self.feed;
+        let group = f.state.workspace_groups.values().next().unwrap().proxy.clone().unwrap();
+        State::event(
+            &mut f.state,
+            &group,
+            wg::Event::OutputEnter { output },
+            &(),
+            &f.connection,
+            &f.queue.handle(),
+        );
+        self.workspace_event(wm::Event::Done);
     }
 
     fn window_output(&mut self, event: handle::Event) {
@@ -214,4 +230,88 @@ fn late_enters_cannot_rebind_an_unplugged_output_or_unsettle_live_groups() {
     );
     assert_eq!(session.window()["workspaceRef"], "marshmallow:DP-1:1");
     session.move_from("marshmallow:DP-1").unwrap();
+}
+
+fn plain_actions(session: &Session) -> (bool, bool) {
+    let action = |verb: &str, targets: Value| {
+        let mut request = json!({
+            "version": 1, "requestId": 42, "sessionEpoch": 1, "verb": verb,
+            "targets": targets, "workspaceRef": "marshmallow:2"
+        });
+        if verb == "move-workspace-ref" {
+            request["sourceWorkspaceRef"] = json!("marshmallow:1");
+        }
+        crate::session_action_reply(&session.backend, &request, || 1)["ok"] == true
+    };
+    (
+        action("move-workspace-ref", json!([{"id": "marshmallow:1", "appId": "editor"}])),
+        action("focus-workspace", json!([])),
+    )
+}
+
+#[test]
+fn plain_actions_wait_for_the_windows_display_to_join_the_group() {
+    let mut session = Session::new();
+    let first = session.display(1, "DP-1");
+    session.window_output(handle::Event::OutputEnter { output: first.clone() });
+    assert_eq!(session.window()["workspaceRef"], "marshmallow:1");
+    assert_eq!(plain_actions(&session), (true, true));
+
+    // A parked display can retain its wl_output global with no group.
+    let extra = session.announce(2);
+    session.commit_name(2, &extra, "DP-2");
+    assert_eq!(session.window()["workspaceRef"], "marshmallow:1");
+    assert_eq!(plain_actions(&session), (true, true));
+
+    // wlr sends placement before ext-workspace has announced the new group.
+    session.window_output(handle::Event::OutputLeave { output: first });
+    session.window_output(handle::Event::OutputEnter { output: extra.clone() });
+    let row = session.window();
+    assert_eq!(row["output"], "DP-2");
+    assert_eq!(
+        (row.get("workspaceRef"), plain_actions(&session), session.move_from("marshmallow").is_ok()),
+        (None, (false, false), false)
+    );
+
+    // A screen can legitimately cover two displays, but the group must say so.
+    session.enter_group(extra);
+    assert_eq!(session.window()["workspaceRef"], "marshmallow:1");
+    assert_eq!(plain_actions(&session), (true, true));
+}
+
+#[test]
+fn removing_the_only_named_display_retires_plain_actions_until_rebound() {
+    let mut session = Session::new();
+    let first = session.display(1, "DP-1");
+    session.window_output(handle::Event::OutputEnter { output: first });
+    assert_eq!(session.window()["workspaceRef"], "marshmallow:1");
+    session.registry_event(wl_registry::Event::GlobalRemove { name: 1 });
+    assert_eq!(
+        (session.window().get("workspaceRef").cloned(), plain_actions(&session)),
+        (None, (false, false))
+    );
+
+    let output = session.announce(1);
+    session.enter_group(output.clone());
+    assert!(session.window().get("workspaceRef").is_none());
+    // The name can arrive after workspace.done. No further group event is due.
+    session.commit_name(1, &output, "DP-1");
+    assert_eq!(session.window()["workspaceRef"], "marshmallow:1");
+    assert_eq!(plain_actions(&session), (true, true));
+}
+
+#[test]
+fn a_legacy_plain_group_needs_no_output_association() {
+    let mut session = Session::new();
+    let first = session.display(1, "DP-1");
+    let state = &mut session.feed.state;
+    for row in state.workspace_rows.values_mut() {
+        row.id = Some(format!("marshmallow:{}", row.name.as_deref().unwrap()));
+    }
+    state.workspace_groups.values_mut().next().unwrap().outputs.clear();
+    session.workspace_event(wm::Event::Done);
+    assert_eq!(session.window()["workspaceRef"], "marshmallow:1");
+    session.window_output(handle::Event::OutputEnter { output: first });
+    assert_eq!(session.window()["workspaceRef"], "marshmallow:1");
+    assert_eq!(plain_actions(&session), (true, true));
 }

@@ -253,3 +253,75 @@ fn same_app_cycle_alternates_with_a_pin_without_selecting_another_app() {
         }
     }
 }
+
+fn chord(server: &mut TestServer, keys: &[u32]) {
+    use smithay::backend::input::KeyState;
+    for key in keys {
+        server.state.on_key((key + 8).into(), KeyState::Pressed, 0);
+    }
+    for key in keys.iter().rev() {
+        server.state.on_key((key + 8).into(), KeyState::Released, 0);
+    }
+}
+
+#[test]
+fn same_app_cycle_reaches_a_dialog_inheriting_its_parents_pin() {
+    let mut server = TestServer::new();
+    let mut editor = server.connect();
+    let mut browser = server.connect();
+    let document = server.window(&mut editor, 220, 160);
+    document.toplevel.set_app_id("org.editor".into());
+    server.roundtrip(&mut editor);
+    let pin = server.window(&mut browser, 180, 120);
+    pin.toplevel.set_app_id("org.browser".into());
+    server.roundtrip(&mut browser);
+    server.state.run_action(Action::TogglePin);
+    let child = server.window_with_parent(&mut browser, 120, 90, Some(&pin.toplevel));
+    child.toplevel.set_app_id("org.editor".into());
+    server.roundtrip(&mut browser);
+    server.state.activate_window(&document.window);
+
+    // Alt+grave and Alt+Shift+grave cycle by the dialog's own live app ID.
+    for keys in [&[56, 41][..], &[56, 42, 41]] {
+        for on_dialog in [true, false] {
+            chord(&mut server, keys);
+            server.roundtrip(&mut browser);
+            server.roundtrip(&mut editor);
+            assert_eq!(browser.data.keyboard_focus.as_ref(), on_dialog.then_some(&child.surface));
+            assert_eq!(editor.data.keyboard_focus.as_ref(), (!on_dialog).then_some(&document.surface));
+            assert_eq!(server.state.stack.top_visible(), Some(&child.window));
+        }
+    }
+}
+
+#[test]
+fn move_and_follow_keeps_typing_in_the_selected_pin() {
+    let mut server = TestServer::new();
+    let mut destination = server.connect();
+    let mut moving = server.connect();
+    assert!(server.state.switch_workspace(2));
+    let other = server.window(&mut destination, 220, 160);
+    assert!(server.state.switch_workspace(1));
+    let pin = server.window(&mut moving, 180, 120);
+    server.state.run_action(Action::TogglePin);
+    server.roundtrip(&mut destination);
+    let last_enter = destination.data.keyboard_enter_serial;
+
+    chord(&mut server, &[125, 42, 109]); // Super+Shift+Page_Down
+    chord(&mut server, &[30]); // A
+    server.roundtrip(&mut destination);
+    server.roundtrip(&mut moving);
+    assert_eq!(server.state.stack.active_workspace(), 2);
+    assert!(server.state.stack.is_visible(&other.window));
+    assert_eq!(server.state.stack.top_visible(), Some(&pin.window));
+    assert!(!destination.data.keyboard_keys.iter().any(|(_, key, _)| *key == 30));
+    assert_eq!(destination.data.keyboard_enter_serial, last_enter);
+    assert_eq!(moving.data.keyboard_focus.as_ref(), Some(&pin.surface));
+    assert_eq!(moving.data.keyboard_keys.iter().filter(|(_, key, _)| *key == 30).count(), 2);
+
+    // Merely switching workspaces carries pins but does not select them.
+    assert!(server.state.switch_workspace(1));
+    assert!(server.state.switch_workspace(2));
+    server.roundtrip(&mut destination);
+    assert_eq!(destination.data.keyboard_focus.as_ref(), Some(&other.surface));
+}

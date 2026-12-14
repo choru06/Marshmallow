@@ -196,6 +196,34 @@ impl State {
             .collect()
     }
 
+    fn current_workspaces(
+        &self,
+        connection: &Connection,
+        names: &BTreeMap<u32, String>,
+    ) -> Option<Published> {
+        // A display's name can arrive after the done that settled its group.
+        let published = self.workspace_published.clone()
+            .or_else(|| self.publish_workspaces(connection))?;
+        if self.workspace_groups.len() == 1 {
+            // Publication hides the connector in single-group references.
+            // Recheck even a cached group: wlr placement and registry changes
+            // may arrive before the corresponding ext-workspace batch.
+            let group = self.workspace_groups.values().next()?;
+            let id = self.workspace_rows.get(group.members.first()?)?.id.as_deref()?;
+            if let (Some(display), _) = ext_workspace::parse_id(id)? {
+                let attached = group.outputs.iter().any(|id| {
+                    names.get(id).is_some_and(|name| name == display)
+                });
+                let outside = self.windows.values().filter_map(|w| w.current.as_ref())
+                    .any(|window| !window.outputs.is_subset(&group.outputs));
+                if !attached || outside {
+                    return None;
+                }
+            }
+        }
+        Some(published)
+    }
+
     fn publish_workspaces(&self, connection: &Connection) -> Option<Published> {
         if self.workspace_failed || !self.workspace_settled || self.workspace_groups.is_empty() {
             return None;
@@ -940,13 +968,7 @@ impl Feed {
             .as_ref()
             .map(|(_, p)| p.version())
             .unwrap_or(0);
-        // A display's name can arrive after the done that settled its
-        // group; publish then rather than waiting for the next change.
-        shared.workspaces = self
-            .state
-            .workspace_published
-            .clone()
-            .or_else(|| self.state.publish_workspaces(&self.connection));
+        shared.workspaces = self.state.current_workspaces(&self.connection, &shared.outputs);
         // The foreign identifier only arrives over
         // ext-foreign-toplevel-list-v1, while window actions use the wlr
         // handles. Join the three inventories strictly; any disagreement

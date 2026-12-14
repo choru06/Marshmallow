@@ -1223,7 +1223,7 @@ impl State {
         }
         // Pinned windows are sticky: they travel with the user.
         self.stack.carry_pinned_on(screen, from);
-        self.finish_workspace_switch(screen, from, workspace, old);
+        self.finish_workspace_switch(screen, from, workspace, old, None);
         let kind = self.workspace_osd_kind_on(screen);
         self.show_osd(kind);
         true
@@ -1232,9 +1232,13 @@ impl State {
     /// Commit one visible-set change after the stack transaction is complete.
     /// Move-and-follow passes the pre-move snapshot so no intermediate source
     /// focus or membership notification is emitted.
-    fn finish_workspace_switch(&mut self, screen: Screen, from: u8, workspace: u8, old: Vec<Window>) {
+    fn finish_workspace_switch(
+        &mut self, screen: Screen, from: u8, workspace: u8, old: Vec<Window>, followed: Option<Window>,
+    ) {
         self.auto_restore = None;
-        self.requested_window_focus = None;
+        // A pin carried by a normal switch is not a focus request. A window
+        // the user explicitly moved and followed keeps the keyboard, even if pinned.
+        self.requested_window_focus = followed;
         self.clear_window_fades();
         self.clear_drag_snap();
         self.cancel_switcher();
@@ -1312,7 +1316,7 @@ impl State {
         let from = self.stack.active_on(screen);
         self.stack.switch_workspace_on(screen, workspace);
         self.stack.carry_pinned_on(screen, from);
-        self.finish_workspace_switch(screen, from, workspace, old);
+        self.finish_workspace_switch(screen, from, workspace, old, Some(window));
         self.refresh_membership_subscribers();
     }
 
@@ -1486,7 +1490,11 @@ impl State {
 
     fn cycle_window_focus(&mut self, focused: &Window, reverse: bool, scope: Option<&[Window]>) -> bool {
         let eligible = |window: &Window| scope.map_or(true, |windows| windows.contains(window));
-        if self.stack.visible_bottom_to_top().any(|window| is_window_pinned(window) && eligible(window)) {
+        // A dialog inherits its parent's stacking layer, but its own app
+        // ID can put it in the cycle without the pinned parent.
+        if self.stack.visible_bottom_to_top().any(is_window_pinned)
+            && scope.map_or(true, |windows| windows.iter().any(|window| self.in_pin_layer(window)))
+        {
             let Some(target) = self.stack.pinned_cycle_target(focused, reverse, eligible).cloned() else {
                 return false;
             };

@@ -101,7 +101,7 @@ class PureLogicTests(unittest.TestCase):
     def test_damaged_records_start_fresh(self):
         for raw in (b"", b"{", b"[]", b'{"version": 2}', b'{"version": 1, "normal_failures": "x"}',
                     b'{"version": 1, "normal_failures": [-1], "pending": {"mode": "x"}}',
-                    b"\xff\xfe"):
+                    b"[" * 2000 + b"]" * 2000, b"\xff\xfe"):
             with self.subTest(raw=raw):
                 record = guard.decode_record(raw)
                 self.assertEqual(record["pending"], None)
@@ -453,6 +453,78 @@ class SessionLauncherTests(unittest.TestCase):
         self.assertEqual(json.loads(status.stdout)["recentFailures"], 1, status.stderr)
         self.assertEqual(self.launch("--reset-recovery").returncode, 0)
         self.assertEqual(json.loads(self.launch("--recovery-status").stdout)["recentFailures"], 0)
+
+    def test_damaged_timestamps_do_not_block_login_status_or_reset(self):
+        state = self.root / "state" / "marshmallow"
+        state.mkdir(parents=True)
+        record = state / "session-recovery.json"
+        damaged = json.dumps(dict(guard.empty_record(), normal_failures=[10 ** 400]))
+        for args in (("--native",), ("--native", "--safe-mode"), ("--recovery-status",), ("--reset-recovery",)):
+            with self.subTest(args=args):
+                record.write_text(damaged)
+                self.trace.unlink(missing_ok=True)
+                result = self.launch(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if args[0] == "--native":
+                    starts = [line for line in self.trace.read_text().splitlines() if line != "--help"]
+                    self.assertEqual(len(starts), 1 if "--safe-mode" in args else 2)
+                    self.assertIn("--config", starts[-1])
+                elif args[0] == "--recovery-status":
+                    self.assertEqual(json.loads(result.stdout)["next"], "normal")
+                    self.assertEqual(record.read_text(), damaged, "status must not modify recovery state")
+                else:
+                    self.assertEqual(json.loads(record.read_text()), guard.empty_record())
+
+    def test_bad_notice_fields_do_not_erase_valid_safe_mode_hold(self):
+        state = self.root / "state" / "marshmallow"
+        state.mkdir(parents=True)
+        record = state / "session-recovery.json"
+        failures = [time.time()] * guard.SAFE_AFTER
+        pending = {"mode": "safe", "kind": "both", "status": "exit 4", "seconds": 1,
+                   "at": failures[-1], "log": "/failed.log"}
+        for field, value in (("at", 1e200), ("status", "\ud800"), ("log", "/failed-\ud800.log"),
+                             ("status", "exit\0"), ("log", "/failed\0.log")):
+            with self.subTest(field=field):
+                record.write_text(json.dumps({"version": 1, "normal_failures": failures,
+                                              "pending": {**pending, field: value}}))
+                status = self.launch("--recovery-status")
+                self.assertEqual(status.returncode, 0, status.stderr)
+                parsed = json.loads(status.stdout)
+                self.assertEqual(parsed["next"], "safe")
+                self.assertEqual(parsed["pending"], dict(pending, log=None) if field == "log" else None)
+                self.trace.unlink(missing_ok=True)
+                result = self.launch("--native")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                starts = [line for line in self.trace.read_text().splitlines() if line != "--help"]
+                self.assertEqual(len(starts), 1)
+                self.assertIn("--config", starts[0])
+                self.assertEqual(json.loads(record.read_text())["normal_failures"], failures)
+
+    def test_reset_reports_lock_and_publication_failures(self):
+        state = self.root / "state" / "marshmallow"
+        state.mkdir(parents=True)
+        record = state / "session-recovery.json"
+        failures = json.dumps(dict(guard.empty_record(), normal_failures=[time.time()] * guard.SAFE_AFTER))
+        record.write_text(failures)
+        lock = state / "session-recovery.lock"
+        lock.mkdir()
+        with self.subTest(failure="lock"):
+            result = self.launch("--reset-recovery")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("cleared", result.stdout)
+            self.assertIn("start recovery unavailable", result.stderr)
+            self.assertEqual(record.read_text(), failures)
+            self.assertEqual(json.loads(self.launch("--recovery-status").stdout)["next"], "safe")
+        lock.rmdir()
+        record.unlink()
+        record.mkdir()
+        with self.subTest(failure="publish"):
+            result = self.launch("--reset-recovery")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("cleared", result.stdout)
+            self.assertIn("start recovery unavailable", result.stderr)
+            self.assertTrue(record.is_dir())
+            self.assertEqual(list(state.glob(".session-recovery.*.tmp")), [])
 
     def test_guarded_start_logs_missing_xwayland(self):
         warning = "xwayland-satellite not found; X11-only apps will not open"

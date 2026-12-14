@@ -232,6 +232,50 @@ fn host_focus_loss_cancels_snap_drop_and_releases_move_grab() {
 }
 
 #[test]
+fn host_focus_loss_cancels_strip_reorder_but_an_ordinary_release_commits_it() {
+    use smithay::input::keyboard::Keycode;
+    for lost_focus in [false, true] {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let first = server.window(&mut client, 240, 160);
+        let second = server.window(&mut client, 240, 160);
+        server.state.config.strip_pointer_reorder = true;
+        server.state.config.viewport_animation_ms = 0;
+        server.state.toggle_strip();
+        server.state.refresh_auto_layout();
+        server.roundtrip(&mut client);
+        let mut expected = server.state.stack.layout_candidates().unwrap();
+        let start = server.state.space.element_geometry(&second.window).unwrap().loc.to_f64()
+            + Point::from((50.0, 50.0));
+        let target = server.state.space.element_geometry(&first.window).unwrap().loc.to_f64()
+            + Point::from((25.0, 50.0));
+        let keys = [Keycode::new(133), Keycode::new(50)]; // Super + Shift
+        server.state.on_pointer_motion(start, 1);
+        server.state.on_key(keys[0], KeyState::Pressed, 2);
+        server.state.on_key(keys[1], KeyState::Pressed, 3);
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 4);
+        server.state.on_pointer_motion(target, 5);
+        assert!(server.state.strip_reorder_preview().unwrap().geometry.marker.is_some(),
+            "the drag must have a valid drop target before focus is lost");
+
+        if lost_focus {
+            server.state.recover_host_input(&keys, &[BTN_LEFT], 6);
+        } else {
+            for key in keys { server.state.on_key(key, KeyState::Released, 6); }
+            server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 7);
+            expected.swap(0, 1);
+        }
+        assert_eq!(server.state.stack.layout_candidates().unwrap(), expected, "lost_focus={lost_focus}");
+        assert!(server.state.strip_reorder_drag.is_none());
+        assert!(server.state.compositor_cursor_override.is_none());
+        assert!(!server.state.seat.get_pointer().unwrap().is_grabbed());
+        assert!(server.state.seat.get_keyboard().unwrap().pressed_keys().is_empty());
+        server.roundtrip(&mut client);
+        assert!(client.data.pointer_buttons.is_empty(), "the grab owns both button edges");
+    }
+}
+
+#[test]
 fn host_focus_loss_delivers_balanced_release_to_ordinary_client_click() {
     let mut server = TestServer::new();
     let mut client = server.connect();
