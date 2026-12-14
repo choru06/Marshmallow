@@ -402,15 +402,29 @@ def _open_repo(paths, config):
 
 @contextmanager
 def _repo_lock(repo):
-    fd = os.open('.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=repo)
+    # Use a separate open file description, not dup(repo): nested callers
+    # must contend even when they share the original repository descriptor.
+    directory = os.open('.', DIR_FLAGS, dir_fd=repo)
     try:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise BackupError('another backup or restore is using this target') from None
-        yield
+        # Retain the legacy lock for interoperability with older versions.
+        fd = os.open('.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                     0o600, dir_fd=repo)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise BackupError('invalid repository lock file')
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise BackupError('another backup or restore is using this target') from None
+            yield
+        finally:
+            os.close(fd)
     finally:
-        os.close(fd)
+        os.close(directory)
 
 
 def _complete_snapshots(snapshots_fd):
