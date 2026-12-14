@@ -30,6 +30,8 @@ sh companion-shell/standalone/start.sh --probe
 sh companion-shell/standalone/start.sh --run
 ```
 
+독립 셸에서 **오른쪽 위 시계**를 누르면 빠른 조작이 열립니다. 상세 설정은 제어 센터에서 **모든 설정**을 누르거나 앱 보관함에서 `설정`을 검색해 엽니다. 원하는 항목을 알고 있다면 앱 보관함에 `설정: 배율`처럼 입력하세요.
+
 사용자 데이터 폴더(`~/.local/share/marshmallow-standalone/0.1.0/`)에 독립 번들을 설치·갱신하거나, 작업 관리자 런처(`--task-manager`)와 그래픽 복구 창(`--recovery-ui`)·안전 점검(`--safe-mode`)을 사용할 수 있습니다.
 
 ```sh

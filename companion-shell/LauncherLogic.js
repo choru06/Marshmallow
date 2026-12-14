@@ -584,6 +584,8 @@ var settingPages = [
     {id:"audio-output", name:"소리 출력", keywords:["소리 출력","출력 장치","스피커 선택","헤드폰 선택","audio output","output device"], page:"controls", hint:"제어 센터 · 소리 출력", feature:"audioOutput", focusTarget:"audioOutputPicker"},
     {id:"audio-input", name:"소리 입력", keywords:["소리 입력","입력 장치","마이크 선택","audio input","input device"], page:"controls", hint:"제어 센터 · 소리 입력", feature:"audioInput", focusTarget:"audioInputPicker"},
     {id:"app-audio", name:"앱별 음량", keywords:["앱별 음량","앱 볼륨","볼륨 믹서","app volume","volume mixer","per app audio"], page:"controls", hint:"제어 센터 · 소리 장치와 앱 음량", feature:"audioDevices", focusTarget:"audioDevicesToggle"},
+    {id:"pointer", name:"마우스·터치패드 설정", keywords:["마우스","터치패드","트랙패드","포인터 속도","마우스 감도","탭 클릭","자연스러운 스크롤","mouse","pointer speed","mouse sensitivity","touchpad","trackpad","tap to click","natural scrolling"], page:"settings", hint:"설정 · 기기 · 마우스와 터치패드", feature:"pointerSettings", focusTarget:"pointerSettingsToggle"},
+    {id:"system-updates", name:"시스템 업데이트", keywords:["업데이트","소프트웨어 업데이트","system updates","software updates"], page:"settings", hint:"설정 · 일반 · 시스템 업데이트", feature:"standalone", focusTarget:"systemUpdatesToggle"},
     {id:"input-test", name:"키보드·마우스 테스트", keywords:["키보드 테스트","마우스 테스트","입력 테스트","keyboard test","mouse test","input test"], page:"controls", hint:"제어 센터 · 기기 정보 · 입력 테스트", focusTarget:"inputCheckToggle"},
     {id:"keep-awake", name:"화면 켜 두기", keywords:["화면 켜 두기","화면 꺼짐 방지","절전 방지","keep awake","prevent sleep","keep screen on"], page:"controls", hint:"제어 센터 · 화면 켜 두기", feature:"keepAwake", focusTarget:"keepAwakeCurrent"},
     {id:"capture", name:"화면 캡처", keywords:["캡처","스크린샷","screenshot","capture"], page:"capture", hint:"화면 캡처 · Spectacle 필요", feature:"captureReady"},
@@ -628,7 +630,7 @@ function doNotDisturbNavigation(text, features) {
 }
 
 // null means ordinary app search. A colon permits browsing the settings index
-// with an empty query; the legacy exact "설정" command still opens Controls.
+// with an empty query; bare "설정" and "Settings" are launcher commands.
 function settingQuery(text) {
     const value = normalized(text);
     const match = /^(?:설정|settings)(?:\s*:\s*|\s+)(.*)$/.exec(value);
@@ -713,7 +715,8 @@ function settingSuggestions(text, features, taken) {
 }
 
 // The only controls a settings result may ask the destination page to focus.
-var settingFocusTargets = ["wifiToggle", "networkInfoToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
+var settingFocusTargets = ["displaySettingsHeading", "pointerSettingsToggle", "systemUpdatesToggle",
+    "wifiToggle", "networkInfoToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
     "fontSelector", "backupSection", "reachHandSelector", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "magnifierToggle", "autoPowerModeToggle", "autoLockToggle", "systemTimeToggle", "startupAppsToggle",
     "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle",
     "screenRecordingToggle", "clipboardCurrent", "timerCurrent", "audioOutputPicker", "audioInputPicker", "audioDevicesToggle", "inputCheckToggle", "keepAwakeCurrent", "dndToggle"];

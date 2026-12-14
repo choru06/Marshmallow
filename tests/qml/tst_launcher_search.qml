@@ -1090,6 +1090,24 @@ Item {
             compare(launcher.actions.length, 0);
             compare(model.shellTimer.started, 0);
         }
+        function test_standalone_settings_command_keeps_app_tiles_and_refuses_stale_results() {
+            model.standaloneMode = true;
+            withApps([{id: "thirdparty", name: "Settings Manager", keywords: [], categories: ["Settings"]}], () => {
+                search.text = "Settings";
+                tryCompare(grid, "count", 1);
+                compare(launcher.enterTarget, "action");
+                const action = launcher.actions[0];
+                compare(action.destination, "settings//");
+                search.text = "Settings Manager";
+                action.run();
+                compare(model.page, "apps");
+                search.text = "설정";
+                search.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                tryCompare(model, "page", "settings");
+                compare(Quickshell.testLastLaunch, "");
+            });
+        }
         function test_everyday_settings_routes_reject_old_queries_and_lost_capabilities() {
             let focused = "";
             model.focusSetting = target => { focused = target; };
@@ -1102,25 +1120,25 @@ Item {
                     ["앱별 음량","audioDevicesToggle"],["키보드 테스트","inputCheckToggle"],["화면 켜 두기","keepAwakeCurrent"]]) {
                 model.page = "apps";
                 search.text = "설정: " + query;
-                const action = launcher.actions.find(row=>row.destination === "controls//" + target);
+                const action = launcher.actions.find(row=>row.destination === "settings//" + target);
                 verify(!!action, query);
                 search.text = "설정: 글꼴";
                 action.run();
                 compare(model.page,"apps");
                 search.text = "설정: " + query;
-                launcher.actions.find(row=>row.destination === "controls//" + target).run();
-                compare(model.page,"controls");
+                launcher.actions.find(row=>row.destination === "settings//" + target).run();
+                compare(model.page,"settings");
                 compare(focused,target);
                 compare(model.shellTimer.started,0);
                 compare(Quickshell.testLastLaunch,"");
             }
             model.page = "apps";
             search.text = "설정: 화면 녹화";
-            const stale = launcher.actions.find(row=>row.destination === "controls//screenRecordingToggle");
+            const stale = launcher.actions.find(row=>row.destination === "settings//screenRecordingToggle");
             model.recordingTool = null;
             stale.run();
             compare(model.page,"apps");
-            verify(!launcher.actions.some(row=>row.destination === "controls//screenRecordingToggle"));
+            verify(!launcher.actions.some(row=>row.destination === "settings//screenRecordingToggle"));
         }
         function test_quiet_search_never_starts_focus_and_respects_capability() {
             let focused = "";

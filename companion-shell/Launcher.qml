@@ -180,6 +180,9 @@ ColumnLayout {
     readonly property bool searching: activeScope !== "" || search.text.trim() !== ""
     readonly property var settingQuery: activeScope === "settings" ? searchContext.query : null
     readonly property bool settingsSearching: settingQuery !== null
+    // A bare command navigates; a colon or the Settings scope still browses the index.
+    readonly property bool settingsCommand: stateModel.standaloneMode === true && activeScope === ""
+        && ["설정", "settings"].includes(Logic.normalized(search.text))
     readonly property var fileQuery: activeScope === "files" ? searchContext.query : null
     readonly property var folderQuery: activeScope === "folder" ? searchContext.query : null
     readonly property var favoriteQuery: activeScope === "favorites" ? searchContext.query : null
@@ -395,6 +398,7 @@ ColumnLayout {
         startupApps: stateModel.startupAppsAvailable === true,
         nightLight: stateModel.standaloneMode === true && !!stateModel.nightLight && stateModel.nightLight.hidden === false,
         standalone: stateModel.standaloneMode === true,
+        pointerSettings: stateModel.standaloneMode === true && stateModel.profileBackend === "marshmallow",
         magnifier: stateModel.magnifierAvailable === true,
         autoPower: stateModel.standaloneMode === true && !!stateModel.powerPolicy
             && (stateModel.powerPolicy.available === true || stateModel.theme.autoPowerMode === true),
@@ -421,19 +425,28 @@ ColumnLayout {
         if (!customize && typeof scene.focusSetting === "function") scene.focusSetting(target);
         library.settingActivated(entry.page, entry.section || "", target);
     }
-    function settingAction(entry) {
+    function settingAction(match) {
+        // Keep the catalog's destination for deduplication. The standalone
+        // shell hosts these controls in Settings, not in its quick sheet.
+        const detailed = settingFeatures.standalone && match.page === "controls";
+        const entry = detailed ? Object.assign({}, match, {
+            page: "settings", hint: match.hint.replace(/^제어 센터/, qsTr("설정")),
+            focusTarget: match.id === "display" ? "displaySettingsHeading" : match.focusTarget
+        }) : match;
         const scope = activeScope;
         const query = search.text;
         return {label: entry.name, hint: entry.hint, symbol: "configure", exact: true, run: () => {
                 if (stateModel.page !== "apps" || activeScope !== scope || search.text !== query
+                        || (detailed && !settingFeatures.standalone)
                         || !Logic.settingAllowed(entry, settingFeatures)) return false;
                 library.openSetting(entry);
             },
+            catalogDestination: Logic.destinationKey(match.page, match.section, Logic.settingFocusTarget(match)),
             destination: Logic.destinationKey(entry.page, entry.section, Logic.settingFocusTarget(entry))};
     }
     // Up to two settings listed below the apps for a search without a prefix.
-    readonly property var settingRows: !searching || navigationSearching || answer !== "" ? []
-        : Logic.settingSuggestions(search.text, settingFeatures, actions.map(action => action.destination || ""))
+    readonly property var settingRows: !searching || navigationSearching || settingsCommand || answer !== "" ? []
+        : Logic.settingSuggestions(search.text, settingFeatures, actions.map(action => action.catalogDestination || action.destination || ""))
             .map(settingAction)
     readonly property bool noResults: searching && entries.length === 0 && answer === ""
         && actions.length === 0 && settingRows.length === 0
@@ -479,6 +492,8 @@ ColumnLayout {
             });
         }
         if (settingsSearching) return Logic.settingMatches(settingQuery, settingFeatures).map(settingAction);
+        if (settingsCommand) return [settingAction({page: "settings", feature: "standalone",
+            name: qsTr("설정 열기"), hint: qsTr("일반 · 연결 · 기기 · 도구")})];
         if (folderQuery !== null) {
             // A paste may have been truncated by TextField. Never open its prefix.
             if (search.length >= search.maximumLength || !Logic.validFolderPath(folderQuery)) return [];
@@ -1013,11 +1028,12 @@ ColumnLayout {
         }
     }
     // What Enter in the search field does, shown on that row or tile:
-    // the calculator answer; else an app named exactly or by its beginning;
+    // the calculator answer; the standalone Settings command; else an app named exactly or by its beginning;
     // else a whole shell command; else the best app; else the best guess at an action;
     // else the first setting.
     readonly property string enterTarget: !searching ? ""
         : answer !== "" ? "answer"
+        : settingsCommand ? "action"
         : strongApp ? "app"
         : actions.length > 0 && actions[0].exact ? "action"
         : entries.length > 0 ? "app"
@@ -1704,6 +1720,7 @@ ColumnLayout {
     RowLayout {
         id: searchToolbar
         readonly property bool compact: library.width < 296 + 10 * library.theme.typeScale.body
+            + (library.stateModel.standaloneMode === true ? Design.touchTarget + Design.spacing[1] : 0)
         Layout.fillWidth: true
         spacing: searchToolbar.compact ? Design.spacing[0] : Design.spacing[1]
         TextField {
@@ -1850,6 +1867,17 @@ ColumnLayout {
                 library.setSearchScope(model[index].id, library.searchContext.query);
                 Qt.callLater(search.forceActiveFocus, Qt.OtherFocusReason);
             }
+        }
+        TouchButton {
+            objectName: "openLauncherSettings"
+            visible: library.stateModel.standaloneMode === true
+            theme: library.theme
+            Layout.preferredWidth: searchToolbar.compact ? Design.touchTarget : 56
+            Layout.preferredHeight: 56
+            curve: 28
+            symbol: "settings"
+            label: qsTr("설정 열기")
+            onClicked: library.stateModel.openPage("settings")
         }
         TouchButton {
             theme: library.theme

@@ -428,7 +428,7 @@ test('all output scenes consume one shell-owned capability monitor', () => {
     assert.match(root, /capabilityMonitor: sharedCapabilities/);
     assert.match(root, /available: sharedCapabilities\.state\.capture/);
     assert.doesNotMatch(screen, /"capabilities"\]/);
-    assert.match(screen, /capabilityMonitor\.probe\(standaloneMode && page === "controls"\)/);
+    assert.match(screen, /capabilityMonitor\.probe\(standaloneMode && \(page === "controls" \|\| page === "settings"\)\)/);
     assert.match(monitor, /ActionQueue\.capabilities\(state, result, standaloneMode\)/);
 });
 

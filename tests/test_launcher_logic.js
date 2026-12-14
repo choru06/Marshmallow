@@ -245,6 +245,17 @@ test('searches without a prefix suggest at most two settings', () => {
         assert.equal(logic.settingSuggestions(typed, {}).length, 0, typed);
 });
 
+test('native pointer and update settings are routes, not commands or fallback modules', () => {
+    for (const keyword of ['마우스', '터치패드', 'mouse', 'trackpad', 'pointer speed']) {
+        const native = logic.settingMatches(keyword, {standalone:true, pointerSettings:true})[0];
+        assert.equal(logic.settingFocusTarget(native), 'pointerSettingsToggle', keyword);
+        assert.equal(native.module, undefined);
+        assert.equal(logic.settingMatches(keyword, {standalone:true}).some(row => row.id === 'pointer'), false);
+    }
+    assert.equal(logic.settingFocusTarget(logic.settingMatches('시스템 업데이트', {standalone:true})[0]), 'systemUpdatesToggle');
+    assert.equal(logic.settingMatches('시스템 업데이트', {}).length, 0);
+});
+
 test('settings only name allowlisted focus targets', () => {
     const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget && !entry.module)
         .map(entry => [entry.id, logic.settingFocusTarget(entry)]));
@@ -256,6 +267,7 @@ test('settings only name allowlisted focus targets', () => {
         'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle',
         'screen-recording':'screenRecordingToggle', 'clipboard-history':'clipboardCurrent', 'timer-settings':'timerCurrent',
         'audio-output':'audioOutputPicker', 'audio-input':'audioInputPicker', 'app-audio':'audioDevicesToggle',
+        pointer:'pointerSettingsToggle', 'system-updates':'systemUpdatesToggle',
         'input-test':'inputCheckToggle', 'keep-awake':'keepAwakeCurrent', 'do-not-disturb':'dndToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');

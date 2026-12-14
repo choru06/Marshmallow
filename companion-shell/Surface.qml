@@ -38,9 +38,13 @@ FocusScope {
     readonly property bool full: shown === "apps"
     readonly property bool quick: shown === "controls" || wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips" || shown === "shortcuts" || shown === "capture"
     readonly property bool sub: wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips" || shown === "shortcuts" || shown === "capture"
-    readonly property bool wide: shown === "appearance" || shown === "motion" || shown === "app-lab" || shown === "weather" || shown === "wallpaper" || shown === "nightlight" || shown === "tools" || shown === "remote"
+    readonly property bool wide: shown === "settings" || shown === "appearance" || shown === "motion" || shown === "app-lab" || shown === "weather" || shown === "wallpaper" || shown === "nightlight" || shown === "tools" || shown === "remote"
     // The standalone wallpaper page opens from, and returns to, the weather page.
-    readonly property string backPage: shown === "motion" ? "appearance" : shown === "wallpaper" ? "weather" : "controls"
+    // Preserve the origin of a detail such as Appearance even through its
+    // Motion subpage. Direct launcher links retain their normal back target.
+    property string settingsChild: ""
+    readonly property string backPage: shown === "motion" ? "appearance" : shown === "wallpaper" ? "weather"
+        : settingsChild !== "" && shown === settingsChild ? "settings" : "controls"
     // Where the sheet was opened from. "lead" (the app chip at the top left)
     // grows a regular sheet from that corner instead of the dock at the bottom.
     // Full-screen and status-chip (quick) sheets keep their own places.
@@ -188,8 +192,9 @@ FocusScope {
     readonly property var previewPose: Motion.backPreviewPose(dragX, backSwipe.effectiveCommitDistance, motion.resolved.sheetBackPreview)
     readonly property bool predictiveVisible: predictiveEnabled && previewPage !== "" && previewPose.opacity > 0
     function beginBackPreview() {
-        // The weather page has its own search state; it is not previewed.
-        if (!predictiveEnabled || !sub || backPage === "weather") return;
+        // Weather and Settings have their own search/category state; do not
+        // preview an unrelated category or build a second active settings page.
+        if (!predictiveEnabled || !sub || backPage === "weather" || backPage === "settings") return;
         // Never instantiate a second editable page with navigation handlers.
         previewPage = backPage;
     }
@@ -215,7 +220,7 @@ FocusScope {
     function navigationParent(page) {
         if (page === "motion") return "appearance";
         if (page === "wallpaper") return "weather";
-        if (["appearance", "app-lab", "weather", "tools", "remote", "notifications", "memo", "tasks", "tips", "capture"].includes(page))
+        if (["settings", "appearance", "app-lab", "weather", "tools", "remote", "notifications", "memo", "tasks", "tips", "capture", "nightlight", "shortcuts"].includes(page))
             return "controls";
         return "";
     }
@@ -373,6 +378,7 @@ FocusScope {
     Connections {
         target: view.stateModel
         function onPageChanged() {
+            if (view.stateModel.page === "") view.settingsChild = "";
             if (view.stateModel.page !== "" && !view.backHandoff) view.cancelGestures();
             if (view.pendingFocusRestore && view.stateModel.page !== view.pendingFocusRestore.page)
                 view.pendingFocusRestore = null;
@@ -437,7 +443,8 @@ FocusScope {
         const page = pageLoader.item;
         let done = false;
         if (page && shown === stateModel.page && pageLoader.itemPage === shown) {
-            if (shown === "controls") done = typeof page.focusControl === "function" && page.focusControl(target);
+            if (shown === "controls" || shown === "settings")
+                done = typeof page.focusControl === "function" && page.focusControl(target);
             else if (shown === "appearance") done = focusAppearanceSetting(target);
         }
         if (done || ++settingAttempts >= 30) {
@@ -497,7 +504,10 @@ FocusScope {
         // Changing the scale origin during an in-flight entry would move its
         // painted bounds even if x/scale themselves remain continuous.
         if (pageMotion && !pageMotion.running)
-            navigationDirection = navigationParent(previousShown) === shown ? -1 : 1;
+            navigationDirection = navigationParent(previousShown) === shown
+                || (shown === "settings" && previousShown === settingsChild) ? -1 : 1;
+        if (previousShown === "settings" && navigationParent(shown) === "controls") settingsChild = shown;
+        else if (["apps", "controls", "windows", "settings"].includes(shown)) settingsChild = "";
         previousShown = shown;
         if (settled && !chipMorph && !backHandoff && pageMotion) pageMotion.replayContinuous();
     }
@@ -775,7 +785,8 @@ FocusScope {
             view.reachable ? view.reachHand : "off", view.shown,
             view.reachable && view.width < view.height ? layout.Layout.minimumHeight + 2 * view.pad : 0)
         readonly property real targetWidth: view.full ? Math.min(1120, view.width)
-             : Math.min(view.shown === "motion" ? 960 : view.wide ? 780 : view.quick ? 400 : 760, Math.max(1, view.width - 2 * view.inset))
+             : Math.min(view.shown === "motion" ? 960 : view.shown === "settings" ? 600
+                 : view.wide ? 780 : view.quick ? 400 : 760, Math.max(1, view.width - 2 * view.inset))
         readonly property real targetHeight: view.full ? view.height
               : Math.min(available, layout.implicitHeight + 2 * view.pad)
         property real layoutWidth: targetWidth
@@ -917,7 +928,9 @@ FocusScope {
                     curve: 24
                     plain: true
                     symbol: "go-previous"
-                    label: view.backPage === "appearance" ? "모양과 움직임으로 돌아가기" : view.backPage === "weather" ? "날씨와 배경으로 돌아가기" : "제어 센터로 돌아가기"
+                    label: view.backPage === "appearance" ? "모양과 움직임으로 돌아가기"
+                        : view.backPage === "weather" ? "날씨와 배경으로 돌아가기"
+                        : view.backPage === "settings" ? qsTr("설정으로 돌아가기") : "제어 센터로 돌아가기"
                     onClicked: view.goBack()
                 }
                 Item {
@@ -943,15 +956,23 @@ FocusScope {
                         commitDistance: Math.min(100, panel.width * 0.25)
                         onCommitted: view.goBack(true)
                     }
-                    ColumnLayout {
+                    GridLayout {
                         id: titleColumn
                         anchors.fill: parent
-                        spacing: 6
+                        // Keep the date's full touch target. Stack only when
+                        // the displayed time and localized date need the room.
+                        readonly property bool inlineDate: view.shown === "controls" && view.stateModel.standaloneMode === true
+                            && width >= sheetTitle.implicitWidth + dateButton.implicitWidth + columnSpacing
+                        columns: inlineDate ? 2 : 1
+                        columnSpacing: 8
+                        rowSpacing: 6
                         Text {
+                            id: sheetTitle
                             Layout.fillWidth: true
                             objectName: "sheetTitle"
                             transform: Translate { x: view.titleLagX; y: view.titleLagY }
                             text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
+                                : view.shown === "settings" ? qsTr("설정")
                                 : view.shown === "motion" ? "모션 스튜디오" : view.shown === "app-lab" ? "앱 꾸미기 실험실"
                                 : view.shown === "weather" ? "날씨와 배경" : view.shown === "wallpaper" ? "바탕화면" : view.shown === "nightlight" ? "야간 모드" : view.shown === "tools" ? "빠른 도구" : view.shown === "capture" ? "화면 캡처" : view.shown === "remote" ? "원격 데스크톱"
                                 : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tasks" ? "할 일" : view.shown === "tips" ? "처음 쓰는 법" : view.shown === "shortcuts" ? "키보드 단축키"
@@ -967,8 +988,8 @@ FocusScope {
                         Button {
                             id: dateButton
                             visible: view.shown === "controls"
-                            Layout.leftMargin: -10
-                            Layout.topMargin: -6
+                            Layout.leftMargin: titleColumn.inlineDate ? 0 : -10
+                            Layout.topMargin: titleColumn.inlineDate ? 0 : -6
                             leftPadding: 10
                             rightPadding: 10
                             implicitHeight: 48
@@ -1048,13 +1069,27 @@ FocusScope {
                 // Test `shown` itself: `full` and `wide` can still describe the last
                 // page here, which briefly built the wrong one.
                 sourceComponent: view.shown === "apps" ? appsPage : view.shown === "controls" ? controlsPage
+                               : view.shown === "settings" ? settingsPage
                                : view.shown === "motion" ? motionPage : view.shown === "app-lab" ? appLabPage
                                : view.shown === "weather" ? weatherPage : view.shown === "wallpaper" ? wallpaperPage : view.shown === "nightlight" ? nightLightPage : view.shown === "tools" ? toolsPage
                                : view.shown === "capture" ? capturePage : view.shown === "remote" ? remotePage : view.shown === "appearance" ? appearancePage : view.shown === "notifications" ? notificationsPage
                                : view.shown === "memo" ? memoPage : view.shown === "tasks" ? tasksPage : view.shown === "tips" ? tipsPage
                                : view.shown === "shortcuts" ? shortcutsPage : windowsPage
                 Component { id: appsPage; Launcher { stateModel: view.stateModel } }
-                Component { id: controlsPage; Controls { stateModel: view.stateModel } }
+                Component {
+                    id: controlsPage
+                    Controls {
+                        stateModel: view.stateModel
+                        compactMode: view.stateModel.standaloneMode === true
+                        onSettingsRequested: view.stateModel.openPage("settings")
+                    }
+                }
+                // A separate loader destination resets scroll, disclosures and
+                // pending confirmations on every switch between these sheets.
+                Component {
+                    id: settingsPage
+                    Controls { stateModel: view.stateModel; settingsMode: true }
+                }
                 Component { id: windowsPage; Windows { stateModel: view.stateModel } }
                 Component { id: notificationsPage; Notifications { stateModel: view.stateModel } }
                 Component { id: memoPage; Memo { stateModel: view.stateModel } }

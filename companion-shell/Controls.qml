@@ -16,12 +16,21 @@ import "ControlTileFinish.js" as TileFinish
 import "ThemeCatalog.js" as Catalog
 import "standalone/StandaloneLogic.js" as Standalone
 
-// The control center in three short tiers: 연결과 소리, 지금 and 바로 가기.
-// Secondary shortcuts and device read-outs wait behind closed disclosures,
-// and the session row is pinned below the scrolling area.
+// The standalone sheet and its settings page share the same live controls.
+// Embedded hosts keep the full, single-page presentation.
 Item {
     id: controls
     required property var stateModel
+    property bool compactMode: false
+    property bool settingsMode: false
+    signal settingsRequested()
+    readonly property bool settings: settingsMode && stateModel.standaloneMode === true
+    readonly property bool compact: compactMode && !settings && stateModel.standaloneMode === true
+    property string settingsCategory: "general"
+    readonly property bool general: !settings || settingsCategory === "general"
+    readonly property bool network: !settings || settingsCategory === "network"
+    readonly property bool hardware: !settings || settingsCategory === "device"
+    readonly property bool tools: !settings || settingsCategory === "tools"
     readonly property var theme: stateModel.theme
     readonly property var recording: stateModel.recordingTool ?? null
     MotionStyle { id: motion; theme: controls.theme; channel: "controls" }
@@ -865,7 +874,7 @@ Item {
     }
     // The helper reads profiles only while someone is looking at them.
     property var watchedExtras: null
-    readonly property bool wantsExtrasPower: visible && !!extras && !devicePower
+    readonly property bool wantsExtrasPower: visible && !compact && hardware && !!extras && !devicePower
     onWantsExtrasPowerChanged: syncPowerWatch()
     onExtrasChanged: syncPowerWatch()
     function syncPowerWatch() {
@@ -1263,13 +1272,24 @@ Item {
                                         ["kcm_mouse", "마우스", "configure"], ["kcm_touchpad", "터치패드", "configure"]]
     readonly property bool hasSystemPages: systemPages.some(page => modules.includes(page[0]))
     implicitHeight: contents.implicitHeight + (sessionFooter.visible ? sessionFooter.height + 8 : 0)
+        + (categories.visible ? categories.height + 8 : 0)
     // Cards follow the roundness setting like every Group on this sheet.
     readonly property real cardRadius: Catalog.roleRadius(theme, "panel", theme.surfaceRoundness ?? theme.radius)
     // Compact split tiles have a fixed outer contour unless the role is customized.
     readonly property real splitTileRadius: Catalog.roleRadius(theme, "control", Design.spacing[2])
     readonly property real tileRadius: Catalog.controlRadius(theme)
 
-    onVisibleChanged: if (!visible) {
+    onVisibleChanged: if (!visible) closeSections()
+    onSettingsCategoryChanged: {
+        // Leave forms exactly as when closing the sheet: cancel pending
+        // confirmations, release devices and retire requests for private data.
+        closeSections();
+        audioDevicesExpanded = false;
+        moreExpanded = false;
+        scroller.cancelFlick();
+        scroller.contentY = scroller.originY;
+    }
+    function closeSections() {
         networkInfoExpanded = false;
         radioDrawer.expanded = false;
         closeSessionConfirmation(false);
@@ -1389,6 +1409,29 @@ Item {
         for (let node = item ? item.parent : null; node && node !== controls; node = node.parent)
             if (node.revealDisclosure === true && !node.expanded && typeof node.opener === "function") node.opener();
     }
+    // Navigate before resolving nested targets: hidden settings do not start
+    // a probe, change a value, or build another category's forms on entry.
+    function selectCategoryFor(name) {
+        if (["wifiToggle", "wifiSettings", "bluetoothToggle", "bluetoothSettings", "networkInfoToggle"].includes(name))
+            settingsCategory = "network";
+        else if (["screenRecordingToggle", "clipboardCurrent", "timerCurrent", "timerStartToggle",
+                  "focusStart", "breakStart", "favoriteFoldersToggle", "recentFilesToggle"].includes(name)
+                || name.startsWith("timerCustom"))
+            settingsCategory = "tools";
+        else if (["settingsAppearance", "settingsBrowseSearch", "quickAccessibilityToggle", "autoLockToggle",
+                  "systemTimeToggle", "systemUpdatesToggle", "defaultAppsToggle", "magnifierToggle",
+                  "dndToggle", "nightLightToggle"].includes(name))
+            settingsCategory = "general";
+        else if (["brightnessSlider", "volumeSlider", "audioOutputPicker", "audioInputPicker", "audioDevicesToggle",
+                  "autoPowerModeToggle", "batteryInfoStatus", "keepAwakeCurrent", "deviceInfoToggle"].includes(name)
+                || inDeviceInfo(name))
+            settingsCategory = "device";
+    }
+    function inDeviceInfo(name) {
+        return ["homeStorageRefresh", "externalStorageRefresh", "standaloneDiagnosticsToggle", "inputCheckToggle",
+                "displaySettingsHeading", "pointerSettingsToggle", "startupAppsToggle", "printersToggle"].includes(name)
+            || name.startsWith("kcm_");
+    }
     // Moves keyboard focus to a named control (e.g. "wifiToggle",
     // "brightnessSlider") and scrolls it into view without activating it.
     // Returns false when that control is absent, hidden or disabled.
@@ -1396,6 +1439,7 @@ Item {
         // Resolve the timer's current surface when focus arrives, not when
         // the launcher created its search result (completion can race navigation).
         let name = String(targetName || "");
+        if (settings) selectCategoryFor(name);
         if (name === "timerCurrent")
             name = timerCard.counting ? "timerPause" : timerCard.finished ? "timerCancel" : "timerStartToggle";
         else if (name === "clipboardCurrent") {
@@ -1410,8 +1454,7 @@ Item {
         if (!target && name) {
             // Launcher destinations have known owners. A storage search must
             // not instantiate every unrelated form and its service bindings.
-            if (["homeStorageRefresh", "externalStorageRefresh", "standaloneDiagnosticsToggle", "inputCheckToggle"].includes(name)
-                    || name.startsWith("kcm_"))
+            if (inDeviceInfo(name))
                 infoSection.build();
             else if (name === "focusStart" || name === "breakStart" || name.startsWith("timerCustom"))
                 timerOptions.build();
@@ -1918,6 +1961,10 @@ Item {
         && (id !== "search" || typeof stateModel.openAppSearch === "function")
         && (id !== "pairing" || stateModel.pairingVerified === true)).join(",")
     readonly property var visibleShortcuts: visibleKeys.split(",")
+    // The unchanged layout gets a single notification action next to Settings.
+    // Any saved reorder or hide choice keeps the user's original six slots.
+    readonly property bool foldedShortcuts: compact && hiddenShortcuts.length === 0
+        && orderedKeys === SettingsSchema.shortcutIds.join(",")
     function moveShortcut(id, offset, restoreFocus) {
         const order = shortcutOrder.slice();
         const from = order.indexOf(id);
@@ -2246,6 +2293,22 @@ Item {
         }
     }
 
+    Segmented {
+        id: categories
+        objectName: "settingsCategories"
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        visible: controls.settings
+        enabled: controls.displayRequest === null && !scroller.holdLocked
+        theme: controls.theme
+        label: qsTr("설정 분류")
+        options: [["general", qsTr("일반")], ["network", qsTr("연결")],
+                  ["device", qsTr("기기")], ["tools", qsTr("도구")]]
+        current: controls.settingsCategory
+        onChosen: value => controls.settingsCategory = value
+    }
+
     Flickable {
         id: scroller
         objectName: "controlsScroller"
@@ -2320,7 +2383,8 @@ Item {
         interactive: !holdLocked
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: parent.top
+        anchors.top: categories.visible ? categories.bottom : parent.top
+        anchors.topMargin: categories.visible ? 8 : 0
         anchors.bottom: sessionFooter.visible ? sessionFooter.top : parent.bottom
         anchors.bottomMargin: sessionFooter.visible ? 8 : 0
         contentWidth: width
@@ -2378,11 +2442,57 @@ Item {
         ColumnLayout {
             id: contents
             width: scroller.width
-            spacing: 12
+            spacing: controls.compact ? 8 : 12
+
+            GridLayout {
+                visible: controls.compact
+                Layout.fillWidth: true
+                columns: controls.foldedShortcuts ? 2 : 1
+                uniformCellWidths: true
+                columnSpacing: 8
+                ActionButton {
+                    objectName: "openSettings"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: 1
+                    text: width >= 5 * controls.theme.typeScale.control + 50 ? qsTr("모든 설정") : qsTr("설정")
+                    symbol: "settings"
+                    onClicked: controls.settingsRequested()
+                }
+                ShortcutGrid {
+                    visible: controls.foldedShortcuts
+                    Layout.minimumWidth: Design.touchTarget
+                    Layout.preferredWidth: 1
+                    keys: controls.foldedShortcuts ? ["notifications"] : []
+                }
+            }
+            GridLayout {
+                visible: controls.settings && controls.general
+                Layout.fillWidth: true
+                columns: width >= 320 && controls.theme.typeScale.control <= 17 ? 2 : 1
+                uniformCellWidths: true
+                columnSpacing: 8
+                rowSpacing: 8
+                ActionButton {
+                    objectName: "settingsAppearance"
+                    Layout.fillWidth: true
+                    text: qsTr("모양과 움직임")
+                    symbol: "palette"
+                    onClicked: controls.stateModel.openPage("appearance")
+                }
+                ActionButton {
+                    objectName: "settingsBrowseSearch"
+                    Layout.fillWidth: true
+                    visible: typeof controls.stateModel.openAppSearch === "function"
+                    text: qsTr("설정 검색")
+                    symbol: "search"
+                    onClicked: controls.stateModel.openAppSearch("설정:")
+                }
+            }
 
             Group {
                 objectName: "beginnerWelcome"
-                visible: controls.theme.tipsSeen !== true
+                visible: !controls.settings && !controls.compact && controls.theme.tipsSeen !== true
                 theme: controls.theme
                 color: "transparent"
                 ListRow {
@@ -2405,7 +2515,7 @@ Item {
             // Month view, opened from the date under the clock. It is only built while open.
             Loader {
                 Layout.fillWidth: true
-                active: controls.stateModel.calendarOpen === true
+                active: !controls.settings && controls.stateModel.calendarOpen === true
                 visible: active
                 sourceComponent: Rectangle {
                     implicitHeight: calendar.implicitHeight + 28
@@ -2427,13 +2537,13 @@ Item {
             // ── Tier 1: 연결과 소리 ─────────────────────────────────────
             SectionHeader {
                 objectName: "connectionHeader"
-                visible: toggles.visible || levels.visible
-                text: "연결과 소리"
+                visible: !controls.compact && (toggles.visible || levels.visible)
+                text: !controls.settings ? "연결과 소리" : controls.network ? qsTr("무선 연결") : qsTr("밝기와 소리")
             }
 
             TileRow {
                 id: toggles
-                visible: controls.wifi !== null || controls.bluetooth !== null
+                visible: controls.network && (controls.wifi !== null || controls.bluetooth !== null)
                 paired: controls.wifi !== null && controls.bluetooth !== null
                 RadioTile {
                     id: wifiTile
@@ -3468,7 +3578,7 @@ Item {
                 objectName: "vpnCard"
                 readonly property var profiles: controls.stateModel.standaloneMode === true && controls.stateModel.vpnReady === true
                     && !!controls.device && Array.isArray(controls.device.vpnProfiles) ? controls.device.vpnProfiles : []
-                visible: profiles.length > 0
+                visible: !controls.compact && controls.network && profiles.length > 0
                 property string pendingUuid: ""
                 property string pendingVerb: ""
                 property string failedUuid: ""
@@ -3586,7 +3696,8 @@ Item {
             AcrylicSection {
                 id: levels
                 Layout.fillWidth: true
-                visible: controls.sound !== null || controls.hasBrightness || controls.micAvailable || controls.hasOutputs || controls.audioInputActive || controls.sourceChoices.length > 0
+                visible: controls.hardware && (controls.sound !== null || controls.hasBrightness || controls.micAvailable
+                    || controls.audioInputActive || (!controls.compact && (controls.hasOutputs || controls.sourceChoices.length > 0)))
                 LevelBar {
                     objectName: "brightnessSlider"
                     theme: controls.theme
@@ -3637,7 +3748,7 @@ Item {
                     theme: controls.theme
                     targetKey: controls.microphoneTarget
                     Layout.fillWidth: true
-                    visible: controls.micAvailable && controls.micLevel >= 0
+                    visible: !controls.compact && controls.micAvailable && controls.micLevel >= 0
                     enabled: !controls.sourceSelectionBusy
                     adaptiveLabel: levels.width < 360
                     label: "마이크 음량"
@@ -3678,9 +3789,10 @@ Item {
                         }
                     }
                 }
-                SectionDivider { visible: controls.hasOutputs || controls.sourceChoices.length > 0 }
+                SectionDivider { visible: outputChoicesRow.visible }
                 TileRow {
-                    visible: controls.hasOutputs || controls.sourceChoices.length > 0
+                    id: outputChoicesRow
+                    visible: !controls.compact && (controls.hasOutputs || controls.sourceChoices.length > 0)
                     paired: controls.hasOutputs && controls.sourceChoices.length > 0
                     split: false
                     ShortcutTile {
@@ -3825,7 +3937,7 @@ Item {
                 DisclosureRow {
                     id: audioDevicesToggle
                     objectName: "audioDevicesToggle"
-                    visible: controls.micAvailable || controls.hasOutputs
+                    visible: !controls.compact && (controls.micAvailable || controls.hasOutputs)
                     plain: true
                     symbol: "speaker"
                     text: "장치 · 앱 음량"
@@ -3854,12 +3966,13 @@ Item {
             // ── Tier 2: 지금 ────────────────────────────────────────────
             SectionHeader {
                 objectName: "nowHeader"
-                text: "지금"
+                visible: !controls.compact && (!controls.settings || (controls.general && quietModes.visible))
+                text: controls.settings ? qsTr("알림과 야간 모드") : "지금"
             }
             TileRow {
                 id: quietModes
                 readonly property bool hasQuiet: !!controls.stateModel.notify || controls.dnd !== null
-                visible: hasQuiet || controls.nightLight !== null
+                visible: controls.general && (hasQuiet || controls.nightLight !== null)
                 paired: hasQuiet && controls.nightLight !== null
                 ToggleTile {
                     objectName: "dndToggle"
@@ -3918,7 +4031,7 @@ Item {
             // Shown only on a device whose accelerometer the daemon found.
             TileRow {
                 objectName: "rotationRow"
-                visible: controls.autoRotate !== null
+                visible: controls.hardware && controls.autoRotate !== null
                 paired: false
                 split: false
                 ToggleTile {
@@ -3937,7 +4050,7 @@ Item {
                 Layout.fillWidth: true
                 // The shared player model already observes MPRIS. A host without
                 // one still needs the card's own observer to discover players.
-                active: controls.stateModel.standaloneMode !== true || controls.stateModel.shellMedia?.present !== false
+                active: !controls.settings && (controls.stateModel.standaloneMode !== true || controls.stateModel.shellMedia?.present !== false)
                 visible: status === Loader.Ready && item?.present === true
                 Component.onCompleted: setSource(Qt.resolvedUrl("MediaCard.qml"), {theme: controls.theme})
                 Binding {
@@ -3950,7 +4063,8 @@ Item {
 
             Group {
                 objectName: "screenRecordingCard"
-                visible: controls.stateModel.standaloneMode === true && !!controls.recording
+                visible: controls.tools && controls.stateModel.standaloneMode === true && !!controls.recording
+                    && (!controls.compact || controls.recording.busy)
                 theme: controls.theme
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -4004,7 +4118,7 @@ Item {
                     }
                     Loader {
                         Layout.fillWidth: true
-                        active: (controls.recording?.recentRecordings?.length ?? 0) > 0
+                        active: !controls.compact && controls.tools && (controls.recording?.recentRecordings?.length ?? 0) > 0
                         visible: active
                         sourceComponent: RecordingResults {
                             theme: controls.theme
@@ -4024,6 +4138,7 @@ Item {
                 readonly property bool counting: !!timer && (timer.running || timer.paused)
                 readonly property bool finished: !!timer && timer.finished
                 readonly property bool idle: !counting && !finished
+                visible: controls.tools && (!controls.compact || !idle)
                 property bool optionsOpen: false
                 onIdleChanged: {
                     if (idle) return;
@@ -4331,7 +4446,8 @@ Item {
             Group {
                 objectName: "powerAndAwake"
                 theme: controls.theme
-                visible: controls.batteryReading !== null || controls.powerOptions.length > 0 || controls.keepAwakeAvailable || controls.powerMessage !== "" || controls.powerPolicy !== null
+                visible: !controls.compact && controls.hardware && (controls.batteryReading !== null || controls.powerOptions.length > 0
+                    || controls.keepAwakeAvailable || controls.powerMessage !== "" || controls.powerPolicy !== null)
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.margins: 12
@@ -4422,7 +4538,7 @@ Item {
                     }
                     Loader {
                         Layout.fillWidth: true
-                        active: controls.powerPolicy !== null
+                        active: !controls.compact && controls.hardware && controls.powerPolicy !== null
                         visible: active
                         sourceComponent: PowerPolicyCard {
                             theme: controls.theme
@@ -4469,7 +4585,7 @@ Item {
                             }
                         }
                         FirstUseLoader {
-                            requested: controls.keepAwakeAvailable
+                            requested: !controls.compact && controls.hardware && controls.keepAwakeAvailable
                             sourceComponent: RowLayout {
                                 spacing: 4
                                 Repeater {
@@ -4500,10 +4616,20 @@ Item {
 
             // ── Tier 3: 바로 가기 ───────────────────────────────────────
             RowLayout {
+                visible: !controls.settings
                 Layout.fillWidth: true
                 SectionHeader {
                     objectName: "shortcutsHeader"
+                    visible: !controls.foldedShortcuts
                     text: "바로 가기"
+                }
+                DisclosureRow {
+                    objectName: "compactShortcutsToggle"
+                    visible: controls.foldedShortcuts
+                    text: qsTr("바로 가기")
+                    symbol: width >= 190 ? "apps" : ""
+                    expanded: controls.moreExpanded
+                    onClicked: controls.moreExpanded = !controls.moreExpanded
                 }
                 ActionButton {
                     objectName: "editShortcuts"
@@ -4591,12 +4717,14 @@ Item {
             }
             ShortcutGrid {
                 objectName: "shellPageShortcuts"
-                keys: controls.visibleShortcuts.slice(0, 6)
+                visible: !controls.settings && !controls.foldedShortcuts
+                keys: controls.settings || controls.foldedShortcuts ? [] : controls.visibleShortcuts.slice(0, 6)
             }
 
             Loader {
                 Layout.fillWidth: true
-                active: !!controls.stateModel.trayParentWindow
+                active: !controls.settings && !!controls.stateModel.trayParentWindow
+                    && (!controls.foldedShortcuts || controls.moreExpanded)
                 visible: active
                 sourceComponent: TrayDrawer {
                     theme: controls.theme
@@ -4607,9 +4735,10 @@ Item {
             DisclosureRow {
                 id: moreToggle
                 objectName: "moreShortcutsToggle"
-                visible: controls.visibleShortcuts.length > 6 || !!controls.stateModel.sessionExtras
-                text: "더 보기"
-                label: controls.moreExpanded ? "바로 가기 접기" : "바로 가기 더 보기"
+                visible: controls.tools && !controls.foldedShortcuts
+                    && ((!controls.settings && controls.visibleShortcuts.length > 6) || !!controls.stateModel.sessionExtras)
+                text: controls.settings ? qsTr("클립보드와 세션 도구") : "더 보기"
+                label: controls.settings ? text : controls.moreExpanded ? "바로 가기 접기" : "바로 가기 더 보기"
                 note: ""
                 symbol: "apps"
                 expanded: controls.moreExpanded
@@ -4625,11 +4754,11 @@ Item {
                 FirstUseLoader {
                     id: secondaryGrid
                     readonly property bool deferredDisclosure: true
-                    requested: moreSection.expanded
-                    visible: active
+                    requested: !controls.settings && moreSection.expanded
+                    visible: active && !controls.settings
                     sourceComponent: ShortcutGrid {
                         objectName: "secondaryShortcuts"
-                        keys: controls.visibleShortcuts.slice(6)
+                        keys: controls.visibleShortcuts.slice(controls.foldedShortcuts ? 1 : 6)
                     }
                 }
                 // Clipboard history, the input candidate window and window previews.
@@ -4693,7 +4822,7 @@ Item {
             DisclosureRow {
                 id: accessibilityToggle
                 objectName: "quickAccessibilityToggle"
-                visible: controls.accessibilityAvailable
+                visible: !controls.compact && controls.general && controls.accessibilityAvailable
                 text: qsTr("접근성")
                 label: controls.accessibilityExpanded ? qsTr("접근성 접기") : qsTr("접근성 열기")
                 symbol: "configure"
@@ -4801,6 +4930,7 @@ Item {
             DisclosureRow {
                 id: favoriteFoldersToggle
                 objectName: "favoriteFoldersToggle"
+                visible: !controls.compact && controls.tools
                 text: qsTr("즐겨찾는 폴더")
                 label: controls.favoriteFoldersExpanded ? qsTr("즐겨찾는 폴더 접기") : qsTr("즐겨찾는 폴더 보기")
                 symbol: "home"
@@ -4823,6 +4953,7 @@ Item {
             DisclosureRow {
                 id: recentFilesToggle
                 objectName: "recentFilesToggle"
+                visible: !controls.compact && controls.tools
                 text: "최근 파일"
                 label: controls.recentFilesExpanded ? "최근 파일 접기" : "최근 파일 보기"
                 symbol: "list"
@@ -4853,7 +4984,7 @@ Item {
             DisclosureRow {
                 id: autoLockToggle
                 objectName: "autoLockToggle"
-                visible: controls.autoLock !== null
+                visible: !controls.compact && controls.general && controls.autoLock !== null
                 text: qsTr("자동 잠금")
                 label: text
                 symbol: "lock"
@@ -4872,7 +5003,7 @@ Item {
             DisclosureRow {
                 id: systemTimeToggle
                 objectName: "systemTimeToggle"
-                visible: controls.stateModel.standaloneMode === true
+                visible: !controls.compact && controls.general && controls.stateModel.standaloneMode === true
                 text: qsTr("날짜와 시간")
                 label: text
                 symbol: "calendar"
@@ -4892,7 +5023,7 @@ Item {
             DisclosureRow {
                 id: systemUpdatesToggle
                 objectName: "systemUpdatesToggle"
-                visible: controls.stateModel.standaloneMode === true
+                visible: !controls.compact && controls.general && controls.stateModel.standaloneMode === true
                 text: qsTr("시스템 업데이트")
                 label: controls.systemUpdatesExpanded ? qsTr("시스템 업데이트 접기") : qsTr("시스템 업데이트 확인")
                 symbol: "restart"
@@ -4913,7 +5044,7 @@ Item {
             DisclosureRow {
                 id: defaultAppsToggle
                 objectName: "defaultAppsToggle"
-                visible: controls.stateModel.standaloneMode === true
+                visible: !controls.compact && controls.general && controls.stateModel.standaloneMode === true
                 text: qsTr("기본 앱과 연결 프로그램")
                 label: text
                 symbol: "apps"
@@ -5082,7 +5213,7 @@ Item {
             DisclosureRow {
                 id: magnifierToggle
                 objectName: "magnifierToggle"
-                visible: controls.stateModel.magnifierAvailable === true
+                visible: !controls.compact && controls.general && controls.stateModel.magnifierAvailable === true
                 text: qsTr("화면 돋보기")
                 label: text
                 symbol: "search"
@@ -5104,6 +5235,7 @@ Item {
             DisclosureRow {
                 id: networkInfoToggle
                 objectName: "networkInfoToggle"
+                visible: !controls.compact && controls.network
                 text: qsTr("네트워크 정보")
                 label: controls.networkInfoExpanded ? qsTr("네트워크 정보 접기") : qsTr("네트워크 정보 열기")
                 symbol: "configure"
@@ -5125,8 +5257,9 @@ Item {
             DisclosureRow {
                 id: infoToggle
                 objectName: "deviceInfoToggle"
-                text: "기기 정보와 문제 해결"
-                label: controls.infoExpanded ? "기기 정보와 문제 해결 접기" : "기기 정보와 문제 해결 열기"
+                visible: !controls.compact && controls.hardware
+                text: controls.settings ? qsTr("화면 · 입력 · 기기 정보") : "기기 정보와 문제 해결"
+                label: controls.settings ? text : controls.infoExpanded ? "기기 정보와 문제 해결 접기" : "기기 정보와 문제 해결 열기"
                 symbol: "configure"
                 filled: false
                 expanded: controls.infoExpanded
@@ -5581,6 +5714,17 @@ Item {
                             implicitHeight: displayHeading.implicitHeight + 24
                             Text {
                                 id: displayHeading
+                                objectName: "displaySettingsHeading"
+                                activeFocusOnTab: controls.settingsMode
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: -4
+                                    radius: 4
+                                    color: "transparent"
+                                    border.color: controls.theme.berry
+                                    border.width: controls.theme.highContrast ? 3 : 2
+                                    visible: displayHeading.activeFocus
+                                }
                                 anchors.left: parent.left
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
@@ -6336,7 +6480,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        visible: controls.sessionActions.length > 0
+        visible: !controls.settings && controls.sessionActions.length > 0
         radius: Math.min(controls.cardRadius, width / 2, height / 2)
         color: Qt.rgba(controls.theme.card.r, controls.theme.card.g, controls.theme.card.b,
             controls.theme.reduceTransparency === true || controls.theme.highContrast === true ? 1 : 0.84)
