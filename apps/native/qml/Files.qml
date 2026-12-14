@@ -604,6 +604,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesPlaces"
+                plain: true
                 theme: root.theme
                 visible: !root.widePlaces && !root.splitVisible
                 text: root.placesOpen ? qsTr("파일") : qsTr("장소")
@@ -612,6 +613,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesHome"
+                plain: true
                 theme: root.theme
                 text: qsTr("홈")
                 enabled: !root.host.busy
@@ -619,6 +621,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesSplit"
+                plain: true
                 theme: root.theme
                 visible: root.width >= 720 && root.height >= 720
                 enabled: root.canChangeTabs && !root.host.copySelectionMode && !root.splitComposing
@@ -629,6 +632,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesRefresh"
+                plain: true
                 theme: root.theme
                 text: qsTr("새로고침")
                 enabled: !root.host.busy
@@ -680,6 +684,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesNewTab"
+                plain: true
                 theme: root.theme
                 text: "+"
                 Accessible.name: qsTr("새 탐색 탭 (Ctrl+T)")
@@ -688,6 +693,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesTabActions"
+                plain: true
                 theme: root.theme
                 text: "…"
                 Accessible.name: qsTr("탭 관리")
@@ -723,6 +729,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesCloseTab"
+                plain: true
                 theme: root.theme
                 text: "×"
                 Accessible.name: qsTr("현재 탐색 탭 닫기 (Ctrl+W)")
@@ -735,6 +742,7 @@ MallowWindow {
             spacing: 4
             MallowButton {
                 objectName: "filesBack"
+                plain: true
                 theme: root.theme
                 text: "←"
                 Accessible.name: qsTr("이전 폴더")
@@ -743,6 +751,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesForward"
+                plain: true
                 theme: root.theme
                 text: "→"
                 Accessible.name: qsTr("다음 폴더")
@@ -751,6 +760,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesUp"
+                plain: true
                 theme: root.theme
                 text: "↑"
                 Accessible.name: qsTr("상위 폴더")
@@ -778,6 +788,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesGo"
+                plain: true
                 theme: root.theme
                 text: qsTr("이동")
                 enabled: !root.host.busy && !pathField.inputMethodComposing && pathField.text.length > 0
@@ -810,6 +821,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesClearSearch"
+                plain: true
                 theme: root.theme
                 text: "×"
                 Accessible.name: qsTr("검색어 지우기")
@@ -819,6 +831,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesViewMode"
+                plain: true
                 theme: root.theme
                 text: root.gridMode ? qsTr("목록") : qsTr("격자")
                 Accessible.name: root.gridMode ? qsTr("목록 보기로 전환") : qsTr("격자 보기로 전환")

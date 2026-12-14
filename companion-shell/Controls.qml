@@ -4,6 +4,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQml.Models
 import "FocusGeometry.js" as Geometry
+import "mallow-kit" as Kit
+import "mallow-kit/SemanticKeys.js" as SemanticKeys
 import Quickshell
 import Quickshell.Io
 import "icons/Fluent.js" as Fluent
@@ -1494,8 +1496,7 @@ Item {
         baseHeight: 48
         property var keyboardAction: () => click()
         function activateFromKey(event) {
-            event.accepted = true;
-            if (!event.isAutoRepeat && enabled) keyboardAction();
+            SemanticKeys.buttonPress(event, enabled, () => keyboardAction());
         }
         Keys.onReturnPressed: event => activateFromKey(event)
         Keys.onEnterPressed: event => activateFromKey(event)
@@ -2021,6 +2022,7 @@ Item {
                 objectName: info[0]
                 text: info[1]
                 symbol: info[2]
+                plain: controls.foldedShortcuts && modelData === "notifications" && !contrastMode
                 stacked: grid.threeAcross
                 Layout.fillHeight: true
                 note: controls.shortcutNote(modelData)
@@ -2113,7 +2115,7 @@ Item {
     readonly property bool tileFinishAllowed: visible && !theme.highContrast
         && (theme.effectiveGraphicsQuality || theme.graphicsQuality) !== "simple"
 
-    component ToggleTile: Button {
+    component ToggleTile: Kit.MallowAction {
         id: tile
         property bool on: false
         property bool split: false
@@ -2130,7 +2132,6 @@ Item {
         padding: 0
         leftPadding: width < 160 ? Design.spacing[1] : Design.spacing[2]
         rightPadding: leftPadding
-        focusPolicy: Qt.StrongFocus
         Accessible.name: text
         Accessible.description: status
         Accessible.role: Accessible.CheckBox
@@ -2140,14 +2141,6 @@ Item {
         readonly property bool visualPressed: pressed || down || tilePull.tracking
         z: (visualPressed || tilePull.activeMotion) ? 20 : 0
         readonly property bool lit: on && (visualPressed || !visualFocus)
-        Keys.onReturnPressed: event => {
-            event.accepted = true;
-            if (!event.isAutoRepeat && enabled) click();
-        }
-        Keys.onEnterPressed: event => {
-            event.accepted = true;
-            if (!event.isAutoRepeat && enabled) click();
-        }
         PointerPull { id: tilePull; objectName: "tilePointerPull"; control: tile; theme: controls.theme; pressed: tile.pressed || tile.down }
         background: Rectangle {
             id: tileFace
@@ -2450,11 +2443,10 @@ Item {
                 columns: controls.foldedShortcuts ? 2 : 1
                 uniformCellWidths: true
                 columnSpacing: 8
-                ActionButton {
+                ShortcutTile {
                     objectName: "openSettings"
-                    Layout.fillWidth: true
+                    plain: !contrastMode
                     Layout.fillHeight: true
-                    Layout.preferredWidth: 1
                     text: width >= 5 * controls.theme.typeScale.control + 50 ? qsTr("모든 설정") : qsTr("설정")
                     symbol: "settings"
                     onClicked: controls.settingsRequested()

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "../../../../../companion-shell/ThemeCatalog.js" as Catalog
 import "../../../../../companion-shell/mallow-kit/SemanticKeys.js" as Activation
 
 TabButton {
@@ -99,9 +100,10 @@ TabButton {
                     xScale: pressMotion.scaleX; yScale: pressMotion.scaleY },
             Rotation { origin.x: face.width / 2; origin.y: face.height / 2; angle: pressMotion.rotation }
         ]
-        inheritedRadius: 9
+        radius: Catalog.controlFaceRadius(control.theme, width, height)
         // Preserve the selected marker even when the tab cannot be activated.
-        border.width: control.visualFocus ? 2 : !control.enabled && control.checked ? 1 : 0
+        border.width: control.visualFocus || (!control.enabled && control.checked)
+            ? Catalog.controlStroke(control.theme.spacing, control.visualFocus) : 0
         border.color: !control.enabled ? control.theme.muted : control.down ? control.contentInk
             : control.checked ? control.theme.onAccent : control.theme.accent
         MallowTactileRim {

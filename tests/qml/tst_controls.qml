@@ -14,6 +14,7 @@ Item {
     Shell.TimerState { id: countdown; theme: config }
     Shell.MediaState { id: sharedMedia }
     Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
+    Component { id: controlReturnFixture; Shortcut { sequence: "Ctrl+Return" } }
     Component { id: networkCopyFixture; Shell.NetworkCopyButton {} }
     Component { id: recordingComponent; Shell.RecordingState { allowed: true } }
     Component { id: extrasComponent; Shell.SessionExtras {} }
@@ -1344,6 +1345,35 @@ Item {
             verify(!controls.hasSystemPages);
             verify(!controls.focusControl("kcm_keys"));
         }
+        function test_radio_tile_activates_once_only_for_plain_keys() {
+            const sheet = controlPage(false, 390);
+            const wifi = findChild(sheet, "wifiToggle");
+            verify(sheet.focusControl("wifiToggle"));
+            for (const mod of [Qt.ControlModifier, Qt.ShiftModifier, Qt.AltModifier, Qt.MetaModifier]) {
+                keyClick(Qt.Key_Return, mod);
+                keyClick(Qt.Key_Enter, mod | Qt.KeypadModifier);
+                keyClick(Qt.Key_Select, mod);
+            }
+            compare(scene.actions.length, 0);
+            verify(wifi.activeFocus && wifi.visualFocus);
+            for (const key of [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Select, Qt.Key_Space]) {
+                keyClick(key, key === Qt.Key_Enter ? Qt.KeypadModifier : Qt.NoModifier);
+                compare(scene.actions, [{action: "wifi", value: "off"}]);
+                scene.actions = [];
+            }
+            const shortcut = createTemporaryObject(controlReturnFixture, root);
+            let activations = 0;
+            shortcut.activated.connect(() => activations++);
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            compare(activations, 1);
+            compare(scene.actions.length, 0);
+            keyClick(Qt.Key_Tab);
+            verify(findChild(sheet, "wifiSettings").activeFocus);
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier);
+            verify(wifi.activeFocus);
+            mouseClick(wifi);
+            compare(scene.actions, [{action: "wifi", value: "off"}]);
+        }
         function test_radio_power_and_drawers_have_separate_targets() {
             scene.device = {wifi: {enabled: false, blocked: true}, bluetooth: {enabled: true}};
             scene.modules = ["kcm_networkmanagement", "kcm_bluetooth"];
@@ -1405,6 +1435,49 @@ Item {
             wait(40);
             return sheet;
         }
+        function test_compact_header_action_faces() {
+            config.reducedMotion = true;
+            const sheet = controlPage(false, 390);
+            const settings = findChild(sheet, "openSettings");
+            const notifications = findChild(sheet, "notificationCenter");
+            compare(notifications.note, "새 2개");
+            for (const button of [settings, notifications]) {
+                verify(button.width >= 48 && button.height >= 48);
+                compare(button.background.baseColor.a, 0);
+                verify(!button.background.quietEdge && button.background.preserveContentColor);
+            }
+            verify(sheet.focusControl("openSettings"));
+            keyClick(Qt.Key_Tab);
+            verify(notifications.visualFocus && notifications.background.keyboardFocus);
+            config.highContrast = true;
+            for (const button of [settings, notifications]) {
+                compare(button.background.baseColor.a, 1);
+                compare(button.background.border.width, 2);
+            }
+            config.highContrast = false;
+        }
+        function test_compact_header_action_keys_respect_modifiers() {
+            const sheet = controlPage(false, 390);
+            const settings = findChild(sheet, "openSettings");
+            let requests = 0;
+            sheet.settingsRequested.connect(() => requests++);
+            verify(sheet.focusControl("openSettings"));
+            for (const mod of [Qt.ControlModifier, Qt.ShiftModifier, Qt.AltModifier, Qt.MetaModifier]) {
+                keyClick(Qt.Key_Return, mod);
+                keyClick(Qt.Key_Enter, mod | Qt.KeypadModifier);
+                keyClick(Qt.Key_Select, mod);
+            }
+            compare(requests, 0);
+            verify(settings.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(requests, 1);
+            keyClick(Qt.Key_Enter, Qt.KeypadModifier);
+            compare(requests, 2);
+            keyClick(Qt.Key_Select);
+            compare(requests, 3);
+            keyClick(Qt.Key_Space);
+            compare(requests, 4);
+        }
         function test_standalone_compact_daily_controls_and_navigation() {
             const sheet = controlPage(false, 360);
             const get = name => findChild(sheet, name);
@@ -1458,6 +1531,7 @@ Item {
             const get = name => findChild(sheet, name);
             compare(visibleTiles(get("shellPageShortcuts")).map(tile => tile.objectName),
                 ["openTools", "appearanceTab", "openTasks", "openTips", "captureScreen", "notificationCenter"]);
+            verify(!get("notificationCenter").plain, "a reordered grid retains its shortcut faces");
             verify(sheet.focusControl("openWeather"));
             verify(sheet.moreExpanded && get("openWeather").activeFocus);
             verify(!get("timerCard").visible);
@@ -4790,19 +4864,42 @@ Item {
             controls.moreExpanded = true;
             verify(section.visible);
             const body = findChild(section, "controlsDisclosureBody");
-            tryVerify(() => section.reveal > 0.05 && section.reveal < 0.95, 2000, "the section is mid-way");
-            verify(body.transform[0].xScale < 1, "content grows from a smaller pose");
-            verify(body.transform[1].y < 0, "content slides into place");
-            verify(section.height < body.implicitHeight, "height follows the reveal");
-            tryCompare(section.transition, "running", false, 3000);
+            const pose = section.transition;
+            verify(pose.running && pose.plannedDuration > 0, "opening starts a real transition");
+            const startScale = body.transform[0].xScale;
+            const startY = body.transform[1].y;
+            verify(startScale < 1 && startY < 0, "content starts smaller and raised");
+
+            // The animation clock can advance before ColumnLayout polishes the
+            // previous frame. Hold one pose through layout, then let it settle.
+            pose.tracking = true;
+            try {
+                pose.trackProgress = 0.5;
+                compare(section.reveal, 0.5);
+                tryVerify(() => body.implicitHeight > 0
+                    && Math.abs(section.height - body.implicitHeight / 2) <= 1,
+                    2000, "layout follows half reveal to the nearest pixel");
+                verify(startScale < body.transform[0].xScale && body.transform[0].xScale < 1,
+                    "content grows from a smaller pose");
+                verify(startY < body.transform[1].y && body.transform[1].y < 0,
+                    "content slides into place");
+            } finally {
+                pose.tracking = false;
+            }
+            tryCompare(pose, "running", false, 3000);
             compare(section.reveal, 1);
+            tryVerify(() => Math.abs(section.height - body.implicitHeight) <= 1);
             compare(body.transform[0].xScale, 1);
             compare(body.transform[1].y, 0);
             controls.moreExpanded = false;
             config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true}));
             compare(section.reveal, 0, "reduced motion finishes at once");
+            compare(body.transform[0].xScale, 1);
+            compare(body.transform[1].y, 0);
             controls.moreExpanded = true;
             compare(section.reveal, 1);
+            compare(body.transform[0].xScale, 1);
+            compare(body.transform[1].y, 0);
             config.applyOptions(config.normalized({animationsEnabled: false}));
             controls.moreExpanded = false;
             compare(section.reveal, 0);

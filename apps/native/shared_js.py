@@ -7,6 +7,7 @@ EXPORTS = {
     "motion.js": ("resolve",),
     "ThemeCatalog.js": ("resolvePalette", "effectiveMaterial", "surfaceTone", "paletteMode"),
     "JsonValueEqual.js": ("equal",),
+    "design.js": ("radius", "spacing"),
 }
 IMPORT = re.compile(r'\.import\s+"([A-Za-z0-9_.-]+\.js)"\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)')
 

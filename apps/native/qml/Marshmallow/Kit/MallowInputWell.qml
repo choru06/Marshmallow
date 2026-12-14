@@ -70,8 +70,8 @@ Rectangle {
         easing.type: Easing.OutCubic
     }
     color: theme.view
-    radius: Math.min(Catalog.roleRadius(theme,"control",theme.radius), width / 2, height / 2)
-    readonly property int outlineWidth: focused || theme.highContrast ? 2 : 1
+    radius: Catalog.controlFaceRadius(theme, width, height)
+    readonly property real outlineWidth: Catalog.controlStroke(theme.spacing, focused || theme.highContrast)
     border.width: outlineWidth
     border.color: focused && enabled ? theme.accent : theme.highContrast || !enabled ? theme.muted : theme.tint
 
@@ -79,8 +79,8 @@ Rectangle {
         id: lip
         objectName: "inputWellLip"
         anchors.fill: parent
-        anchors.margins: 2
-        radius: Math.max(0, well.radius - 2)
+        anchors.margins: Catalog.controlStroke(well.theme.spacing, true)
+        radius: Math.max(0, well.radius - anchors.margins)
         enabled: false
         Accessible.ignored: true
         readonly property var pose: well.edgePose(width, height, well.lipDepth)
