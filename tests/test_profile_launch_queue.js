@@ -20,7 +20,11 @@ function fixture() {
             return state.accept;
         }}},
         Qt: {callLater() {}, md5: text => require("node:crypto").createHash("md5").update(text).digest("hex")},
-        DesktopEntry: function () {}, StandardPaths: {findExecutable: () => "file:///usr/bin/gio"},
+        DesktopEntry: function () {},
+        desktopFiles: {},
+        readFile: url => state.desktopFiles[url] || "",
+        StandardPaths: {ApplicationsLocation: 0, findExecutable: () => "file:///usr/bin/gio",
+            locate: (_, name) => "file:///data/applications/" + name},
         started: [], failed: [], uncertain: [], handedOff: [], routed: [], listeners: [], accept: true,
         routedProfileResult(...args) {
             state.routed.push(args);
@@ -31,7 +35,7 @@ function fixture() {
         profileLaunchAccepted(id) { state.handedOff.push(id); },
         setNow(value) { now = value; }
     };
-    const names = ["launch", "launchFor", "registerOrigin", "receiveProfileResult", "notifyProfileResult", "reportProfileResult",
+    const names = ["launch", "launchFor", "desktopEntryKeys", "usesDBusActivation", "registerOrigin", "receiveProfileResult", "notifyProfileResult", "reportProfileResult",
         "flushProfiles", "hasPendingProfile", "expireQueuedProfiles", "completeProfile", "transportAvailable",
         "hasVisibleProfileWindow", "profileWindowWaitRemaining", "pruneWindowWaits"];
     const functions = names.map(name => {
@@ -62,7 +66,7 @@ function styledFixture(overrides = {}) {
             findExecutable: name => name === "dolphin" ? "file://" + native : "", locate: () => "file://" + desktop},
         Quickshell: {shellPath: path => "/shell/" + path}
     }, overrides);
-    const functions = ["usesNativeExec", "isBaseCommand", "styledCommand"].map(name => {
+    const functions = ["desktopEntryKeys", "usesNativeExec", "isBaseCommand", "styledCommand"].map(name => {
         const start = source.indexOf("    function " + name + "(");
         return source.slice(start, source.indexOf("\n    }", start) + 6)
             .replace(/: (var|bool|string|DesktopEntry)(?=[,)\s])/g, "");
@@ -428,4 +432,48 @@ test("timeout and recovery expire old queued requests but preserve fresh request
     assert.deepEqual(right.state.handedOff, ["c"]);
     assert.deepEqual(left.state.uncertain, ["a"]);
     assert.equal(transport.state.results.length, 2);
+});
+
+test("DBus-only menu entries use the activation route, never an empty Exec", () => {
+    const f = fixture();
+    const app = Object.assign(new f.state.DesktopEntry(), {id: "org.example.Activation", name: "Activation",
+        runInTerminal: false, execString: "", execute() { this.executed = true; }});
+    f.state.desktopFiles["file:///data/applications/org.example.Activation.desktop"] =
+        "[Desktop Entry]\r\nType=Application\r\nDBusActivatable=true\r\n";
+    f.launch(app, false, "");
+    assert.equal(app.executed, undefined);
+    const payload = f.state.activeProfile.payload;
+    assert.equal(payload.op, "launch-desktop");
+    assert.equal(payload.dbus, true);
+    assert.equal(payload.execFingerprint, f.state.Qt.md5(""));
+    f.launch(app, false, "");
+    assert.deepEqual(f.state.started, [app.id]);
+    f.completeProfile(1, {ok:false,outcomeUnknown:true});
+    assert.equal(app.executed, undefined);
+});
+
+test("DBus routing uses the main group and leaves stale Exec checks to the helper", () => {
+    for (const [body, routed] of [
+        ["Exec=legacy\nDBusActivatable=true", true],
+        ["Exec=changed\nDBusActivatable=true", true],
+        ["Exec=legacy\nDBusActivatable=true\nDBusActivatable=false", false],
+        ["Exec=legacy\n[Desktop Action New]\nDBusActivatable=true", false]
+    ]) {
+        const f = fixture();
+        const app = Object.assign(new f.state.DesktopEntry(), {id:"org.example.Activation", name:"Activation",
+            runInTerminal:false, execString:"legacy", execute() { this.executed = true; }});
+        f.state.desktopFiles["file:///data/applications/org.example.Activation.desktop"] =
+            "[Desktop Entry]\nType=Application\n" + body;
+        f.launch(app, false, "");
+        assert.equal(f.state.activeProfile !== null, routed);
+        assert.equal(!!app.executed, !routed);
+        if (!routed) continue;
+        const g = fixture();
+        g.state.desktopFiles = f.state.desktopFiles;
+        g.state.StandardPaths.findExecutable = () => "";
+        const missing = Object.assign(new g.state.DesktopEntry(), app);
+        g.launch(missing, false, "");
+        assert.equal(missing.executed, undefined);
+        assert.deepEqual(g.state.failed, [app.id]);
+    }
 });

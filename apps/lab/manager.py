@@ -23,7 +23,7 @@ REQUEST_FIELDS = {
     "apply-icon": {"op", "appId", "token"}, "reset-icon": {"op", "appId"},
     "save-profile": {"op", "appId", "profile", "dark"}, "reset-profile": {"op", "appId"},
     "launch": {"op", "appId", "profile", "dark"},
-    "launch-desktop": {"op", "appId", "terminal", "execFingerprint"},
+    "launch-desktop": {"op", "appId", "terminal", "execFingerprint", "dbus"},
 }
 CUSTOM_UI = {"blender", "firefox", "chromium", "google-chrome", "code", "codium", "discord",
              "slack", "obsidian", "spotify", "org.gnome.nautilus", "org.gnome.calculator",
@@ -285,10 +285,11 @@ class Manager:
         """Use the installed XDG entry, never an executable or arguments from QML."""
         raw = entry["rawExec"]
         terminal = entry.get("Terminal", "").lower() in ("true", "1")
+        dbus = entry.get("DBusActivatable", "").lower() == "true"
         # Qt.md5 is only a stale-selection check, not a trust decision. The
         # catalog has already selected and validated the highest-priority ID.
-        if (not raw or request.get("terminal") is not terminal
-                or not (terminal or re.search(r"%[ic%]", raw))
+        if (request.get("terminal") is not terminal or request.get("dbus", False) is not dbus
+                or not (dbus or raw and (terminal or re.search(r"%[ic%]", raw)))
                 or request.get("execFingerprint") != hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()):
             raise LabError("changed-app", "앱 실행 항목이 바뀌었습니다. 목록을 새로 고쳐 주세요.")
         gio = shutil.which("gio", path=self.env.get("PATH", os.defpath))

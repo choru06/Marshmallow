@@ -162,6 +162,25 @@ class AppLabTests(unittest.TestCase):
         executable.unlink()
         self.assertEqual(self.cli(request)[1]["code"], "missing-launcher")
 
+    def test_dbus_activation_accepts_no_exec_and_rechecks_entry_mode(self):
+        launcher = self.root / "bin" / "gio"
+        launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/activation"\n')
+        launcher.chmod(0o700)
+        log = self.root / "activation"
+        app = "org.example.Activation"
+        selected = self.write_entry(app, "Name=Activation\nDBusActivatable=true")
+        request = {"op": "launch-desktop", "appId": app, "terminal": False, "dbus": True,
+                   "execFingerprint": hashlib.md5(b"", usedforsecurity=False).hexdigest()}
+        self.assertEqual(self.cli(request), (0, {"ok": True}))
+        self.assertEqual(log.read_text().splitlines(), ["launch", str(selected)])
+        log.unlink()
+        for dbus in (False, "true", 1, None):
+            with self.subTest(dbus=dbus):
+                self.assertEqual(self.cli({**request, "dbus": dbus})[1]["code"], "changed-app")
+        self.write_entry(app, "Name=Activation\nDBusActivatable=false")
+        self.assertEqual(self.cli(request)[1]["code"], "changed-app")
+        self.assertFalse(log.exists())
+
     @unittest.skipUnless(shutil.which("gio"), "GIO is optional on the test host")
     def test_gio_expands_desktop_metadata_and_wraps_only_terminal_apps(self):
         tools = self.root / "bin"
