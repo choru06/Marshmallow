@@ -102,6 +102,8 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover 
 
 ## 셸·앱 공통 기반
 
+처음 만드는 화면은 [공식 UI 가이드](../../docs/MALLOWKIT-GUIDELINES.ko.md)와 [실행용 템플릿](../../examples/mallowkit/README.ko.md)에서 시작하세요. 기본 배치, 사용자가 바꾸는 블록 순서, 앱의 작업 상태를 따로 다룹니다.
+
 마시멜로의 앱·셸은 [멜로우킷 공통 기반](../../docs/MALLOWKIT-ARCHITECTURE.ko.md)을 사용합니다. `Marshmallow.Kit 1.0`의 공개 타입과 설치된 앱 ID는 유지합니다. 독·제어 센터·설정의 `TouchButton`과 기본 앱의 `MallowButton`은 한 `MallowAction`을 상속합니다. 키·클릭 규칙과 재질을 여기서 함께 바꾸되, 앱이 Quickshell을 실행하거나 설치할 필요는 없습니다.
 
 ## 모듈 API (`MallowKit` 1.0 개발 후보)

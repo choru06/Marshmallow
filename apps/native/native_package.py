@@ -18,6 +18,7 @@ COMPAT_RUNTIME = frozenset('apps/compat/' + name for name in (
 SHARED_KIT_FILES = frozenset({
     'companion-shell/mallow-kit/MallowAction.qml',
     'companion-shell/mallow-kit/SemanticKeys.js',
+    'companion-shell/mallow-kit/LayoutOrder.js',
     'companion-shell/mallow-kit/MaterialDecoration.qml',
     'companion-shell/mallow-kit/MaterialFinishPolicy.js',
     'companion-shell/mallow-kit/CrystalFinish.js',

@@ -168,6 +168,8 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 
 - **네이티브 앱과 MallowKit ([`apps/native/`](apps/native/README.ko.md))**: 공통 QML UI 키트(`MallowKit` 공개 컨트롤 13종·내부 모듈 포함 총 17개 `qmldir` 항목)와 **기본 메뉴 앱 16종**(파일·메모·캘린더·할 일·계산기·동영상·음악·작업 관리자 `processes`·레퍼런스·압축 관리자·리더·사진·PDF·글꼴·디스크 분석기·클립보드) 및 내장 유틸리티 2종(앱 센터 `compat`, 컨트롤 `gallery` — 총 **18종 카탈로그**)을 제공합니다. [기획 문서](docs/NATIVE-APPS.ko.md)
 
+멜로우킷 화면을 만들려면 [공식 UI 가이드](docs/MALLOWKIT-GUIDELINES.ko.md)와 [실행용 QML 템플릿](examples/mallowkit/README.ko.md)을 참고하세요. [앱 배치 참고 사례](docs/MALLOWKIT-LAYOUT-REFERENCES.ko.md)에는 사용자가 배치를 바꾸고 복원하는 방식도 정리했습니다.
+
 | MallowKit 컨트롤 갤러리 (`Native-Apps-Gallery.png`) | 네이티브 메모 앱 (`Native-Notes.png`) |
 | --- | --- |
 | ![MallowKit 공통 컨트롤 갤러리 Qt 6.12.1 offscreen 렌더](art/Native-Apps-Gallery.png) | ![네이티브 메모 앱 Qt 6.12.1 offscreen 렌더](art/Native-Notes.png) |

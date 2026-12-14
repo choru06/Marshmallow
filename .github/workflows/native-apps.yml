@@ -5,6 +5,7 @@ name: Native apps / MallowKit
     tags: ['**']
     paths:
       - 'apps/native/**'
+      - 'examples/mallowkit/**'
       - 'apps/compat/**'
       - 'tests/test_native_installed.py'
       - 'tests/test_native_startup_latency.py'
@@ -33,6 +34,7 @@ name: Native apps / MallowKit
   pull_request:
     paths:
       - 'apps/native/**'
+      - 'examples/mallowkit/**'
       - 'apps/compat/**'
       - 'tests/test_native_installed.py'
       - 'tests/test_native_startup_latency.py'
@@ -154,6 +156,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends libgl1 libegl1
           python3 -m venv "$RUNNER_TEMP/mallowkit-qt"
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Run MallowKit starter templates
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B examples/mallowkit/smoke.py
       - name: Installed standalone smoke with Qt Essentials
         if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
         env:
