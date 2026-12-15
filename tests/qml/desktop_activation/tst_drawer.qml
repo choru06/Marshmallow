@@ -43,7 +43,11 @@ Item {
             actionRunning: false
             dockPanel: panel
             sharedAppLauncher: Launch.AppLauncher {}
-            function showNotice(message) { output.islandNotice = message; }
+            property var notices: []
+            function showNotice(message, action) {
+                output.islandNotice = message;
+                output.notices = output.notices.concat([{message: message, action: action}]);
+            }
             Shell.DockScene { id: panel; scene: output }
         }
     }
@@ -76,6 +80,68 @@ Item {
             runHelper(worker);
             tryCompare(scan, "running", false);
         }
+        function clickEntry(scene, pinned) {
+            let tile, page;
+            if (pinned) {
+                scene.pinnedEntries = [{entry: entry, pinned: true, running: ""}];
+                scene.revealDock(false, true);
+                waitForRendering(scene);
+                tile = findChild(scene, "pinned-" + entry.id);
+            } else {
+                scene.page = "apps";
+                page = createTemporaryObject(drawer, scene, {stateModel: scene});
+                verify(!!page);
+                waitForRendering(page);
+                tile = findChild(page, "appTile-0");
+            }
+            verify(tile && tile.visible && tile.enabled);
+            mouseClick(tile);
+            compare(scene.page, "");
+            if (page) {
+                page.destroy();
+                wait(0);
+            }
+        }
+        function test_retry_data() {
+            return [{tag: "drawer-PATH", pinned: false}, {tag: "dock-absolute", pinned: true}];
+        }
+        function test_retry(data) {
+            const program = io.retryProgram(data.pinned, false);
+            entry.id = data.pinned ? "MallowDockRetry" : "MallowDrawerRetry";
+            entry.name = "복구 예제";
+            entry.execString = (data.pinned ? '"' + program + '"' : program) + " %U";
+            entry.command = [program];
+            entry.executions = 0;
+            DesktopEntries.applications.values = [entry];
+            const scene = createTemporaryObject(sceneComponent, root);
+            verify(!!scene);
+            const failed = createTemporaryObject(spy, root, {target: scene.appLauncher, signalName: "launchFailed"});
+            verify(failed.valid);
+            clickEntry(scene, data.pinned);
+            compare(failed.count, 1);
+            compare(failed.signalArguments[0][0], entry.id);
+            compare(entry.executions, 0);
+            compare(scene.pendingLaunch, null);
+            verify(!findChild(scene, "dockLaunchFeedback").running);
+            verify(!scene.appLauncher.hasPendingProfile(entry.id));
+            verify(scene.islandNotice.includes(entry.name) && scene.islandNotice.includes("실행 파일"));
+            verify(!scene.islandNotice.includes(program));
+            const errors = scene.notices.filter(row => row.message === scene.islandNotice);
+            compare(errors.length, 1);
+            compare(errors[0].action.label, "다시 시도");
+            compare(errors[0].action.name, "‘" + entry.name + "’ 실행 다시 시도");
+
+            // Installing the missing program must neither auto-launch it nor
+            // require reopening the drawer before using its surviving action.
+            compare(io.retryProgram(data.pinned, true), program);
+            wait(0);
+            compare(entry.executions, 0);
+            errors[0].action.run();
+            compare(entry.executions, 1);
+            compare(failed.count, 1);
+            compare(scene.pendingLaunch.desktopId, entry.id);
+            compare(scene.sharedAppLauncher.launchToken, 0);
+        }
         function test_click_data() { return io.entries(); }
         function test_click(data) {
             if (data.appId.includes("-")) {
@@ -93,22 +159,7 @@ Item {
             const owner = scene.sharedAppLauncher;
             const accepted = createTemporaryObject(spy, root, {target: scene.appLauncher});
             verify(accepted.valid);
-            let tile;
-            if (data.pinned) {
-                scene.pinnedEntries = [{entry: entry, pinned: true, running: ""}];
-                scene.revealDock(false, true);
-                waitForRendering(scene);
-                tile = findChild(scene, "pinned-" + data.appId);
-            } else {
-                scene.page = "apps";
-                const page = createTemporaryObject(drawer, scene, {stateModel: scene});
-                verify(!!page);
-                waitForRendering(page);
-                tile = findChild(page, "appTile-0");
-            }
-            verify(tile && tile.visible && tile.enabled);
-            mouseClick(tile);
-            compare(scene.page, "");
+            clickEntry(scene, data.pinned);
             const worker = findChild(owner, "appLabProcess");
             compare(entry.executions, 0, "must not execute fallback");
             tryCompare(worker, "running", true);

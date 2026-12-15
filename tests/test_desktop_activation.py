@@ -49,6 +49,16 @@ def run_clicks(home, *, include_paths):
                 entries.extend(row(relative, pinned, PATH_EXEC, False) for relative, pinned in PATH_FIXTURES.items())
             return entries
 
+        @Slot(bool, bool, result=str)
+        def retryProgram(self, pinned, install):
+            # Real PATH lookup, including a quoted absolute path with spaces.
+            # The DesktopEntry double counts execute() calls, not child processes.
+            program = home / "bin" / ("복구 앱" if pinned else "mallow-retry-drawer")
+            if install:
+                program.write_text("#!/bin/sh\nexit 0\n")
+                program.chmod(0o700)
+            return str(program) if pinned else program.name
+
         @Slot(result="QVariantMap")
         def files(self):
             # The FileView double receives both the winning and shadowed files.
@@ -152,7 +162,8 @@ with (Path.home() / "argv").open("a") as output:
                 shutil.copy2(recorder, tools / "path-recorder")
             result = subprocess.run(command, env=env, cwd=ROOT, capture_output=True, text=True, timeout=60)
             output = result.stdout + result.stderr
-            self.assertEqual(inspect_result(result.returncode, output, ["DesktopActivation::test_click"]), [], output)
+            cases = ["DesktopActivation::test_click", "DesktopActivation::test_retry"]
+            self.assertEqual(inspect_result(result.returncode, output, cases), [], output)
             self.assertFalse((home / "fallback-used").exists(), output)
             expected = [Path(relative).name for relative in FIXTURES]
             log = home / ("activations" if live else "argv")

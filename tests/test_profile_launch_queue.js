@@ -104,9 +104,11 @@ test("metadata-dependent entries use GIO, but ordinary and profiled apps keep th
         const f = fixture();
         let executions = 0;
         const entry = Object.assign(new f.state.DesktopEntry(), {id: "org.Editor", runInTerminal: false,
-            execString: "editor " + code, execute() { ++executions; }});
+            command: ["editor"], execString: "editor " + code, execute() { ++executions; }});
+        const needsMetadata = ["%i", "%c", "%%"].includes(code);
+        if (needsMetadata) f.state.StandardPaths.findExecutable = name => name === "gio" ? "file:///usr/bin/gio" : "";
         f.launch(entry, false, "");
-        if (["%i", "%c", "%%"].includes(code)) {
+        if (needsMetadata) {
             assert.equal(executions, 0);
             assert.equal(f.state.activeProfile.payload.op, "launch-desktop");
             assert.equal(f.state.activeProfile.payload.terminal, false);
@@ -117,13 +119,14 @@ test("metadata-dependent entries use GIO, but ordinary and profiled apps keep th
         } else assert.equal(executions, 1);
     }
     const f = fixture();
-    const app = Object.assign(new f.state.DesktopEntry(), {id:"org.Editor", execString:"editor %i",
+    const app = Object.assign(new f.state.DesktopEntry(), {id:"org.Editor", command:["editor"], execString:"editor %i",
         runInTerminal: false, execute() { this.executed = true; }});
-    f.state.StandardPaths.findExecutable = () => "";
+    f.state.StandardPaths.findExecutable = name => name === "editor" ? "file:///usr/bin/editor" : "";
     f.launch(app, false, "");
     assert.equal(app.executed, true, "no GIO: keep the original non-terminal launch");
     app.id = "a";
     app.runInTerminal = true;
+    f.state.StandardPaths.findExecutable = () => "";
     f.launch(app, false, "");
     assert.deepEqual(f.state.activeProfile.payload, {op:"launch", appId:"p-a", dark:false});
 });
@@ -132,7 +135,7 @@ test("desktop location codes use the selected entry without relying on gio or re
     for (const code of ["%k %U", "--desktop=%k", "%%%k"]) {
         const f = fixture();
         const app = Object.assign(new DesktopEntry(), {id: "org.Editor", runInTerminal: false,
-            execString: "editor " + code, execute() { assert.fail("direct execution discards %k"); }});
+            command: ["editor"], execString: "editor " + code, execute() { assert.fail("direct execution discards %k"); }});
         f.state.desktopFiles["file:///data/applications/org.Editor.desktop"] =
             "[Desktop Entry]\nType=Application\nExec=" + app.execString;
         f.state.StandardPaths.findExecutable = () => "";
@@ -149,9 +152,9 @@ test("desktop location codes use the selected entry without relying on gio or re
 
 test("escaped desktop location codes stay literal when gio is missing", () => {
     const f = fixture();
-    f.state.StandardPaths.findExecutable = () => "";
+    f.state.StandardPaths.findExecutable = name => name === "editor" ? "file:///usr/bin/editor" : "";
     const app = Object.assign(new DesktopEntry(), {id: "org.Editor", runInTerminal: false,
-        execString: "editor %%k --literal=%%%%k", execute() { this.executed = true; }});
+        command: ["editor", "--literal=%%%%k"], execString: "editor %%k --literal=%%%%k", execute() { this.executed = true; }});
     f.launch(app, false, "");
     assert.equal(app.executed, true);
     assert.deepEqual(f.state.started, []);
@@ -160,7 +163,7 @@ test("escaped desktop location codes stay literal when gio is missing", () => {
 test("a %k fallback does not replace D-Bus activation or a saved profile", () => {
     const f = fixture();
     const app = Object.assign(new DesktopEntry(), {id: "org.Editor", runInTerminal: false,
-        execString: "editor %k", execute() { assert.fail("unexpected direct execution"); }});
+        command: ["editor"], execString: "editor %k", execute() { assert.fail("unexpected direct execution"); }});
     const file = "/data/applications/org.Editor.desktop";
     f.state.desktopFiles["file://" + file] =
         "[Desktop Entry]\nType=Application\nDBusActivatable=true\nExec=" + app.execString;
@@ -291,6 +294,63 @@ function endpoint(root) {
     root.state.listeners.push(client);
     return client;
 }
+
+for (const [kind, execString, command] of [
+    ["PATH", "gone-editor --private %U", ["gone-editor", "--private"]],
+    ["absolute", '"/home/me/Gone Editor" --private %U', ["/home/me/Gone Editor", "--private"]],
+    ["empty", "%u", []]
+]) {
+    test(`a missing ${kind} command reports only to the initiating output, without dispatch or replay`, () => {
+        const root = fixture(), left = endpoint(root), right = endpoint(root);
+        const app = Object.assign(new DesktopEntry(), {id: "org.example.Editor", name: "글쓰기",
+            execString, command, runInTerminal: false, executions: 0, execute() { ++this.executions; }});
+        left.click("a"); // an unrelated helper request must not delay or absorb the failure
+        root.state.StandardPaths.findExecutable = () => "";
+        right.launch(app, false, "");
+        assert.deepEqual(right.state.failed, [app.id]);
+        const [[id, name, message]] = right.state.notices;
+        assert.deepEqual([id, name], [app.id, app.name]);
+        assert.match(message, /실행 파일/);
+        assert.doesNotMatch(message, /gone|\/home|--private|%u/i);
+        assert.deepEqual(root.state.routed, [[right.state.originId, app.id, app.name, "failed", message]]);
+        assert.deepEqual(left.state.notices, []);
+        assert.deepEqual(root.state.notices, []);
+        assert.equal(root.hasPendingProfile(app.id), false);
+        root.complete();
+        assert.deepEqual(left.state.handedOff, ["a"]);
+        assert.deepEqual(root.state.started, ["p-a"]);
+        assert.equal(app.executions, 0);
+
+        // A fresh click after installation must use the already parsed argv, including spaces.
+        if (command.length) {
+            root.state.StandardPaths.findExecutable = program => program === command[0] ? "file:///installed" : "";
+            right.launch(app, false, "");
+            assert.equal(app.executions, 1);
+            assert.deepEqual(right.state.failed, [app.id]);
+        }
+    });
+}
+
+test("relative programs, wrappers and synthetic actions stay out of the profile queue", () => {
+    for (const app of [
+        Object.assign(new DesktopEntry(), {execString: "./tool %f", command: ["./tool"], workingDirectory: "/opt/tools"}),
+        Object.assign(new DesktopEntry(), {execString: "env MODE=quiet tool", command: ["env", "MODE=quiet", "tool"]}),
+        {command: ["not-on-path"]}
+    ]) {
+        const f = fixture();
+        f.state.StandardPaths.findExecutable = name => name === "env" ? "file:///usr/bin/env" : "";
+        Object.assign(app, {id: "org.example.Tool", runInTerminal: false, executions: 0, execute() { ++this.executions; }});
+        f.launch(app, false, "");
+        assert.equal(app.executions, 1);
+        assert.equal(f.hasPendingProfile(app.id), false);
+        f.state.setNow(f.state.Date.now() + f.state.profileWindowTimeout);
+        f.seeWindows([]); // slow or background-only app
+        assert.deepEqual(f.state.started, []);
+        assert.deepEqual(f.state.notices, []);
+        assert.deepEqual(f.state.uncertain, []);
+        assert.equal(app.executions, 1);
+    }
+});
 
 test("two outputs share one queue and only the initiating output receives completion", () => {
     const root = fixture(), left = endpoint(root), right = endpoint(root);
@@ -490,7 +550,7 @@ test("timeout and recovery expire old queued requests but preserve fresh request
 test("DBus-only menu entries use the activation route, never an empty Exec", () => {
     const f = fixture();
     const app = Object.assign(new f.state.DesktopEntry(), {id: "org.example.Activation", name: "Activation",
-        runInTerminal: false, execString: "", execute() { this.executed = true; }});
+        runInTerminal: false, command: [], execString: "", execute() { this.executed = true; }});
     f.state.desktopFiles["file:///data/applications/org.example.Activation.desktop"] =
         "[Desktop Entry]\r\nType=Application\r\nDBusActivatable=true\r\n";
     f.launch(app, false, "");
@@ -516,7 +576,7 @@ test("DBus routing rejects stale metadata and uses the last key in the main grou
     ]) {
         const f = fixture();
         const app = Object.assign(new f.state.DesktopEntry(), {id:"org.example.Activation", name:"Activation",
-            runInTerminal:false, execString:"legacy", execute() { this.executed = true; }});
+            runInTerminal:false, command:["legacy"], execString:"legacy", execute() { this.executed = true; }});
         f.state.desktopFiles["file:///data/applications/org.example.Activation.desktop"] =
             "[Desktop Entry]\nType=Application\n" + body;
         f.launch(app, false, "");
@@ -540,7 +600,7 @@ function activationFixture() {
     const {root, transport, resume} = connectedFixture();
     const left = endpoint(root), right = endpoint(root);
     const app = Object.assign(new left.state.DesktopEntry(), {
-        id: "tools-org.example.Viewer", name: "문서 보기", execString: "viewer %U", runInTerminal: false,
+        id: "tools-org.example.Viewer", name: "문서 보기", command: ["viewer"], execString: "viewer %U", runInTerminal: false,
         executions: 0, execute() { ++this.executions; }
     });
     const desktopFile = "/data/앱 모음/applications/tools/org.example.Viewer.desktop";
@@ -667,7 +727,7 @@ test("an unambiguous flat app with a dash still works while the nested catalogue
     paths.locate = (_, name, option) => option !== paths.LocateDirectory && name === id + ".desktop"
         ? "file://" + encodeURI(file) : "";
     f.state.desktopFiles["file://" + file] = "[Desktop Entry]\nType=Application\nDBusActivatable=true\n";
-    const app = Object.assign(new f.state.DesktopEntry(), {id, runInTerminal: false, execString: "",
+    const app = Object.assign(new f.state.DesktopEntry(), {id, runInTerminal: false, command: [], execString: "",
         execute() { assert.fail("a D-Bus only app has no command"); }});
     f.launch(app, false, "");
     assert.deepEqual(f.state.started, [id]);

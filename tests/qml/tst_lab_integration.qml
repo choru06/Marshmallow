@@ -22,10 +22,12 @@ Item {
             paint.startupClass = "paint-window";
             paint.executions = 0;
             paint.runInTerminal = false;
-            paint.execString = "paint";
+            paint.execString = "true";
+            paint.command = ["true"];
             other.id = "example.Other";
             other.name = "Other";
-            other.execString = "other";
+            other.execString = "true";
+            other.command = ["true"];
             other.icon = "fixture-icon";
             other.executions = 0;
             DesktopEntries.applications.values = [paint, other];
@@ -74,6 +76,7 @@ Item {
         }
         function test_unresolved_empty_command_reports_failure_instead_of_executing() {
             paint.execString = "";
+            paint.command = [];
             launcher.launch(paint, false, "Mint");
             compare(paint.executions, 0);
             compare(failed.count, 1);
@@ -83,6 +86,7 @@ Item {
         function test_terminal_request_uses_only_catalog_identity_and_never_retries_directly() {
             paint.runInTerminal = true;
             paint.execString = "paint --flag %F";
+            paint.command = ["paint", "--flag"];
             launcher.launch(paint, true, "Mint");
             compare(paint.executions, 0);
             tryVerify(() => process() && process().running);
