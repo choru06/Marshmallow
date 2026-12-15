@@ -338,6 +338,66 @@ exit 2
                 else:
                     self.assertFalse(activation.exists(), "nested launch must not replace the host activation environment")
 
+    def test_native_catalog_inherits_flatpak_exports_without_reordering_xdg_roots(self):
+        # Exercise both the actual login wrapper and its --spawn command, not
+        # dry-run text. No display, D-Bus or systemd instance is contacted.
+        (self.tools / "sh").symlink_to(shutil.which("sh"))
+        shell = self.root / "shell"
+        shell.mkdir()
+        (shell / "start.sh").write_text('printf "%s" "${XDG_DATA_DIRS-unset}" > "$HOME/child"\n')
+        self.env["MARSHMALLOW_SHELL_DIR"] = str(shell)
+        self.tool("marshmallow-compositor", '''printf "%s" "${XDG_DATA_DIRS-unset}" > "$HOME/parent"
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --spawn ]; then shift; exec sh -c "$1"; fi
+    shift
+done
+exit 2
+''')
+        for name in ("dbus-update-activation-environment", "systemctl"):
+            self.tool(name, 'printf "%s\\n" "$@" >> "$HOME/imports"\n')
+
+        data = self.root / "내 앱"
+        own = data / "flatpak/exports/share"
+        local = self.root / ".local/share/flatpak/exports/share"
+        system = Path("/var/lib/flatpak/exports/share")
+        suffix = ":" + str(system) if system.is_dir() else ""
+        defaults = "/usr/local/share:/usr/share"
+
+        def check(inherited, expected, *, mode="--native", home=data):
+            with self.subTest(inherited=inherited, mode=mode, data=home):
+                if home is None:
+                    self.env.pop("XDG_DATA_HOME", None)
+                else:
+                    self.env["XDG_DATA_HOME"] = str(home)
+                if inherited is None:
+                    self.env.pop("XDG_DATA_DIRS", None)
+                else:
+                    self.env["XDG_DATA_DIRS"] = inherited
+                for name in ("parent", "child", "imports"):
+                    (self.root / name).unlink(missing_ok=True)
+                result = self.launch(mode, "--no-xwayland")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for name in ("parent", "child"):
+                    self.assertEqual((self.root / name).read_text(), expected, name)
+                imports = self.root / "imports"
+                if imports.exists():
+                    self.assertNotIn("XDG_DATA_DIRS", imports.read_text())
+
+        check(None, defaults + suffix if suffix else "unset")
+        check("", defaults + suffix if suffix else "")
+        own.mkdir(parents=True)
+        local.mkdir(parents=True)
+        for inherited in (None, ""):
+            check(inherited, f"{defaults}:{own}:{local}{suffix}")
+        check("/first share:/second", f"/first share:/second:{own}:{local}{suffix}")
+        check(f"/first:{local}/:/last", f"/first:{local}/:/last:{own}{suffix}")
+        check("/first", f"/first:{local}{suffix}", home=None)
+        invalid = self.root / "not:one-root"
+        (invalid / "flatpak/exports/share").mkdir(parents=True)
+        check("/first", f"/first:{local}{suffix}", home=invalid)
+        check(None, "unset", mode="--nested")
+        check("/first", "/first", mode="--nested")
+
     def test_native_wayland_only_spawn_retires_stale_x11_activation(self):
         (self.tools / "sh").symlink_to(shutil.which("sh"))
         shell = self.root / "shell"
