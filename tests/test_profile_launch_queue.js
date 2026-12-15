@@ -42,7 +42,7 @@ function fixture() {
         profileLaunchAccepted(id) { state.handedOff.push(id); },
         setNow(value) { now = value; }
     };
-    const names = ["launch", "launchFor", "desktopEntryKeys", "desktopSelection", "registerOrigin", "receiveProfileResult", "notifyProfileResult", "reportProfileResult",
+    const names = ["launch", "launchWithResult", "launchFor", "settleLaunch", "desktopEntryKeys", "desktopSelection", "registerOrigin", "receiveProfileResult", "notifyProfileResult", "reportProfileResult",
         "flushProfiles", "hasPendingProfile", "expireQueuedProfiles", "completeProfile", "transportAvailable",
         "hasVisibleProfileWindow", "profileWindowWaitRemaining", "pruneWindowWaits"];
     const functions = names.map(name => {
@@ -763,4 +763,70 @@ test("a terminal app without gio forwards the helper error without a direct laun
     assert.deepEqual(right.state.notices, []);
     assert.deepEqual(root.state.started, [app.id]);
     assert.equal(app.executions, 0);
+});
+
+test("a drawer receipt distinguishes synchronous rejection from unconfirmed detached dispatch", () => {
+    const root = fixture(), drawer = endpoint(root);
+    const outcomes = [];
+    const app = Object.assign(new DesktopEntry(), {id: "org.example.Editor", name: "Editor",
+        execString: "editor", command: ["editor"], runInTerminal: false,
+        execute() { outcomes.push("execute"); }});
+    root.state.StandardPaths.findExecutable = () => "";
+    drawer.launchWithResult(app, false, "", kind => outcomes.push(kind));
+    assert.deepEqual(outcomes, ["failed"]);
+    root.state.StandardPaths.findExecutable = () => "file:///bin/editor";
+    drawer.launchWithResult(app, false, "", kind => outcomes.push(kind));
+    assert.deepEqual(outcomes, ["failed", "execute", "dispatched"]);
+    assert.deepEqual(drawer.state.handedOff, []);
+    assert.deepEqual(drawer.state.failed, [app.id]);
+});
+
+test("a suppressed menu click cannot inherit a different output's helper acceptance", () => {
+    const root = fixture(), dock = endpoint(root), drawer = endpoint(root);
+    const outcomes = [];
+    dock.click("a");
+    drawer.launchWithResult({id:"a"}, false, "", kind => outcomes.push(kind));
+    drawer.launchWithResult({id:"b"}, false, "", kind => outcomes.push(kind));
+    assert.deepEqual(outcomes, ["failed"]);
+    assert.deepEqual(drawer.state.failed, []); // no new failure notice for a duplicate
+    root.complete();
+    assert.deepEqual(outcomes, ["failed"]);
+    assert.deepEqual(root.state.activeProfile.payload, {op:"launch", appId:"p-b", dark:false});
+    root.completeProfile(1, {ok:true}); // stale dock result
+    assert.deepEqual(outcomes, ["failed"]);
+    root.complete();
+    root.complete();
+    assert.deepEqual(outcomes, ["failed", "accepted"]);
+});
+
+test("failed, expired and unknown helper requests finish once, even if the old worker replies later", () => {
+    const root = fixture(), drawer = endpoint(root);
+    const outcomes = [];
+    const click = id => drawer.launchWithResult({id}, false, "", kind => outcomes.push([id, kind]));
+    root.state.accept = false;
+    click("a");
+    root.state.accept = true;
+    click("b"); click("c");
+    root.expireQueuedProfiles(9000);
+    root.completeProfile(root.state.launchToken, {ok:false, outcomeUnknown:true});
+    root.complete();
+    assert.deepEqual(outcomes, [["a","failed"], ["c","failed"], ["b","unknown"]]);
+});
+
+test("a reentrant or retired drawer receipt cannot stall another output's queue", () => {
+    const root = fixture(), drawer = endpoint(root), other = endpoint(root);
+    const outcomes = [];
+    root.state.console = {warn() { outcomes.push("warn"); }};
+    drawer.launchWithResult({id:"a"}, false, "", kind => {
+        outcomes.push(kind);
+        drawer.launchWithResult({id:"a"}, false, "", result => outcomes.push(result));
+        throw new Error("retired");
+    });
+    other.click("b");
+    root.completeProfile(1, {ok:false, message:"no"});
+    assert.deepEqual(root.state.started, ["p-a","p-b"]);
+    root.complete();
+    root.complete();
+    assert.deepEqual(other.state.handedOff, ["b"]);
+    assert.deepEqual(outcomes, ["failed", "warn", "accepted"]);
 });

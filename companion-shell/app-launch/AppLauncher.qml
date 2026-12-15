@@ -59,11 +59,21 @@ Scope {
         else if (kind === "failed") launchFailed(appId, appName, message);
         else if (kind === "accepted") profileLaunchAccepted(appId);
     }
+    // The caller owns one receipt, not all outcomes for an app or output.
+    // Retire it before a callback can re-enter, including during helper drain.
+    function settleLaunch(request, kind) {
+        const callback = request.callback;
+        if (typeof callback !== "function") return;
+        request.callback = null;
+        try { callback(kind); }
+        catch (_) { console.warn("Could not deliver app launch result."); }
+    }
     function reportProfileResult(request, kind, message) {
         if (request.origin > 0)
             routedProfileResult(request.origin, request.appId, request.appName, kind, message || "");
         else
             notifyProfileResult(request.appId, request.appName, kind, message || "");
+        settleLaunch(request, kind);
     }
     function transportAvailable() {
         if (!profileTransport.item || !profileTransport.item.available) return;
@@ -289,20 +299,27 @@ Scope {
     }
 
     function launch(entry: var, enabled: bool, flavour: string): void {
-        if (!entry) return;
+        launchWithResult(entry, enabled, flavour, null);
+    }
+    function launchWithResult(entry: var, enabled: bool, flavour: string, callback: var): void {
         if (sharedLauncher) {
             if (!originId) originId = sharedLauncher.registerOrigin();
-            sharedLauncher.launchFor(entry, enabled, flavour, originId);
+            sharedLauncher.launchFor(entry, enabled, flavour, originId, callback);
             return;
         }
-        launchFor(entry, enabled, flavour, 0);
+        launchFor(entry, enabled, flavour, 0, callback);
     }
-    function launchFor(entry: var, enabled: bool, flavour: string, origin: int): void {
-        if (!entry) return;
+    function launchFor(entry: var, enabled: bool, flavour: string, origin: int, callback: var): void {
         // Also expire old observation records before accepting a deliberate
         // new request for an ID whose previous window never appeared.
         pruneWindowWaits(Date.now());
-        if (hasPendingProfile(entry.id)) return;
+        if (!entry || hasPendingProfile(entry.id)) {
+            // Preserve silent suppression; never inherit the first click's result.
+            settleLaunch({callback: callback}, "failed");
+            return;
+        }
+        const request = {origin: origin, appId: String(entry.id),
+            appName: String(entry.name || entry.id), callback: callback};
         const savedId = Object.prototype.hasOwnProperty.call(Artwork.AppIcons.profiles, entry.id)
             ? Artwork.AppIcons.profiles[entry.id] : "";
         // DesktopEntry.execute() ignores Terminal and metadata field codes.
@@ -312,14 +329,12 @@ Scope {
         const selected = realDesktop ? desktopSelection(entry) : {};
         if (!selected) {
             if (entry.id.includes("-") && entry.id.includes(".")) Artwork.AppIcons.requestDesktopSources();
-            reportProfileResult({origin: origin, appId: String(entry.id), appName: String(entry.name || entry.id)},
-                "failed", "앱 실행 항목을 확인하지 못했습니다. 잠시 후 다시 선택해 주세요.");
+            reportProfileResult(request, "failed", "앱 실행 항목을 확인하지 못했습니다. 잠시 후 다시 선택해 주세요.");
             return;
         }
         const dbus = selected.dbus === true;
         if (dbus && !StandardPaths.findExecutable("gapplication").toString()) {
-            reportProfileResult({origin: origin, appId: String(entry.id), appName: String(entry.name || entry.id)},
-                "failed", "이 앱을 열려면 D-Bus 실행 도구(gapplication)가 필요합니다.");
+            reportProfileResult(request, "failed", "이 앱을 열려면 D-Bus 실행 도구(gapplication)가 필요합니다.");
             return;
         }
         // Quickshell drops %k and gio launch loses the desktop filename.
@@ -332,8 +347,7 @@ Scope {
             || ((needsLocation || gio) && /^[A-Za-z0-9_.-]{1,200}$/.test(entry.id)));
         if (savedId || desktop) {
             if (queuedProfiles.length >= 8) {
-                reportProfileResult({origin: origin, appId: String(entry.id), appName: String(entry.name || entry.id)},
-                    "failed", "앱 실행 요청이 많습니다. 잠시 후 다시 눌러 주세요.");
+                reportProfileResult(request, "failed", "앱 실행 요청이 많습니다. 잠시 후 다시 눌러 주세요.");
                 return;
             }
             const payload = savedId ? {op: "launch", appId: savedId, dark: dark}
@@ -343,14 +357,16 @@ Scope {
                 payload.dbus = true;
                 payload.desktopFile = selected.desktopFile;
             }
-            queuedProfiles = queuedProfiles.concat([{appId: String(entry.id), appName: String(entry.name || entry.id),
-                origin: origin, queuedAt: Date.now(), payload: payload}]);
+            request.queuedAt = Date.now();
+            request.payload = payload;
+            queuedProfiles = queuedProfiles.concat([request]);
             flushProfiles();
             return;
         }
         const command = enabled && realDesktop ? styledCommand(entry, flavour) : null;
         if (command) {
             Quickshell.execDetached({command: command, workingDirectory: entry.workingDirectory});
+            settleLaunch(request, "dispatched");
             return;
         }
         if (realDesktop) {
@@ -360,11 +376,12 @@ Scope {
             const program = entry.command[0];
             if (!program || ((program.startsWith("/") || !program.includes("/"))
                     && !StandardPaths.findExecutable(program).toString())) {
-                reportProfileResult({origin: origin, appId: String(entry.id), appName: String(entry.name || entry.id)},
-                    "failed", "실행 파일 오류. 앱 설치 상태를 확인해 주세요.");
+                reportProfileResult(request, "failed", "실행 파일 오류. 앱 설치 상태를 확인해 주세요.");
                 return;
             }
         }
+        // Detached routes have no receipt from the app or compositor.
         entry.execute();
+        settleLaunch(request, "dispatched");
     }
 }
