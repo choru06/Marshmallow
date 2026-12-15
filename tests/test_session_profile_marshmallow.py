@@ -287,11 +287,27 @@ fi
                                     MARSHMALLOW_PRIVATE_STARTUP_BUS=self.outer)
         self.assertEqual(trace, [self.update(), self.start(self.private)])
 
-    def test_inherited_bus_opt_out_and_other_backends_never_update(self):
+    def test_manual_apps_get_private_display_without_enabling_startup(self):
+        # A missing address, not just an empty one, is common at a fresh TTY.
+        self.env.pop("DBUS_SESSION_BUS_ADDRESS")
+        for name, policy, env in (
+            ("private", "private", {"DBUS_SESSION_BUS_ADDRESS": self.outer}),
+            ("missing", "inherit", {}),
+            ("empty", "inherit", {"DBUS_SESSION_BUS_ADDRESS": ""}),
+        ):
+            with self.subTest(name=name):
+                trace, _ = self.run_profile(name, policy=policy, startup=False, RESTART="1",
+                                            MARSHMALLOW_STARTUP_APPS="1", **env)
+                start = self.start(self.private, "unset")
+                self.assertEqual(trace, [self.update(), start, start])
+
+    def test_inherited_bus_and_other_backends_never_update(self):
+        inherited = {"policy": "inherit", "MARSHMALLOW_PRIVATE_STARTUP_BUS": self.outer}
         for name, options, bus, startup in (
-            ("existing", {"policy": "inherit", "MARSHMALLOW_PRIVATE_STARTUP_BUS": self.outer}, self.outer, "1"),
-            ("opt-out", {"startup": False}, self.private, "unset"),
+            ("existing", inherited, self.outer, "1"),
+            ("existing-off", {**inherited, "startup": False}, self.outer, "unset"),
             ("other", {"backend": "labwc"}, self.private, "1"),
+            ("other-off", {"backend": "labwc", "startup": False}, self.private, "unset"),
         ):
             with self.subTest(name=name):
                 trace, _ = self.run_profile(name, **options, MARSHMALLOW_STARTUP_APPS="1")

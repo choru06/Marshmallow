@@ -16,6 +16,13 @@ on:
       - 'tests/folder_bridge_qs.py'
       - 'tests/folder_nested*.py'
       - 'tests/launch_wayland_qs.py'
+      - 'companion-shell/Launcher.qml'
+      - 'companion-shell/standalone/session_profile.py'
+      - 'tests/test_manual_activation.py'
+      - 'tests/manual_activation_drawer.py'
+      - 'tests/manual_activation.qml'
+      - 'tests/test_startup_activation.py'
+      - 'tests/test_folder_activation.py'
       - 'tests/remote_state_helper.py'
       - 'tests/remote_state_qs.qml'
       - 'tests/test_folder_nested.py'
@@ -55,6 +62,7 @@ jobs:
             dbus-daemon dbus-bin systemd libglib2.0-bin fonts-noto-cjk \
             python3 python3-venv python3-pyside6.qtcore python3-pyside6.qtgui \
             python3-pyside6.qtqml python3-pyside6.qtquick python3-pyside6.qtquickcontrols2 \
+            python3-gi gir1.2-glib-2.0 python3-pyside6.qtwidgets python3-pyside6.qttest \
             qt6-wayland qt6-qpa-plugins qt6-svg-plugins \
             qml6-module-qtcore qml6-module-qtqml qml6-module-qtqml-models qml6-module-qtqml-workerscript \
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-dialogs \
@@ -149,4 +157,13 @@ jobs:
             PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
           cd "$HOME/src"
           python3 -B tests/launch_wayland_qs.py
+          TEST
+
+      - name: Open a cold D-Bus app from the Wayland menu with login autostart off
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_manual_activation.py -v
           TEST
