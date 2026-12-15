@@ -223,7 +223,7 @@ fn folder_dbus_uses_the_installed_basename_and_one_folder_with_or_without_exec()
         let found = found.unwrap();
         assert_eq!((found.route, skipped, &found.app["id"]), ("default", None, &json!(id)));
         assert_eq!(found.argv, ["/bin/gapplication", "launch", "org.example.Files", folder]);
-        // Other MIME types and startup apps still require Exec.
+        // Other MIME types still require Exec.
         assert_eq!(usable(&apps[id], "text/plain"), !exec.is_empty());
         let (found, skipped) = plan(folder, &fm, &apps, &[], tools(&["gio", "nautilus"]), None);
         assert_eq!((found.unwrap().route, skipped), ("file-manager", Some("launcher-unavailable")));
