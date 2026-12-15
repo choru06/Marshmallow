@@ -1483,25 +1483,27 @@ Item {
             tasks.appCounts = {"test.app3": 1};
             compare(scene.islandNotice, "", "the notice leaves once the app is running");
             compare(feedback.running, false);
-            // No window: the island says so and offers to try again.
+            // A background app can start successfully without opening a window.
+            tasks.standalone = true;
             scene.launchFeedbackTimeout = 1000;
             scene.revealDock(false, true);
             wait(120);
             mouseClick(part("pinned-test.app4"));
             compare(scene.islandNotice, "‘테스트 앱 4’ 여는 중…");
-            const retry = scene.pendingLaunch.retry;
-            verify(typeof retry === "function");
-            tryCompare(scene, "islandNotice", "‘테스트 앱 4’이(가) 열리지 않았습니다", 3000);
+            verify(typeof scene.pendingLaunch.retry === "function");
+            tryCompare(scene, "islandNotice", "‘테스트 앱 4’ 창을 확인하지 못했습니다. 열린 창을 확인해 주세요.", 3000);
             compare(scene.pendingLaunch, null);
-            scene.retryLaunch({id: "test.app4", name: "테스트 앱 4", retry: retry});
+            compare(feedback.running, false);
+            compare(scene.launches, 2, "a missing window must never retrigger a launch");
+            compare(scene.islandNoticeAction.label, "다시 시도");
+            compare(scene.islandNoticeAction.name, "‘테스트 앱 4’ 실행 다시 시도");
+            scene.islandNoticeAction.run();
             compare(scene.launches, 3, "다시 시도 launches it again");
             compare(scene.islandNotice, "‘테스트 앱 4’ 여는 중…");
             scene.cancelLaunchFeedback();
             compare(scene.islandNotice, "");
             // An app that is already running needs no feedback.
             compare(scene.trackLaunch("test.app3", "테스트 앱 3"), false);
-            compare(scene.subjectParticle("카카오톡"), "이");
-            compare(scene.subjectParticle("메모"), "가");
             scene.taskMonitor = null;
         }
         function test_launch_feedback_does_not_accept_case_collisions_or_wrong_retry() {
@@ -1663,6 +1665,7 @@ Item {
             compare(scene.pendingLaunch, null);
             verify(!timer.running);
             compare(scene.islandNotice, "‘테스트 앱 5’: 실행 실패");
+            compare(scene.islandNoticeAction.name, "‘테스트 앱 5’ 실행 다시 시도");
         }
         // C23: a full dock says so instead of ignoring the request.
         function test_pinning_a_ninth_app_explains_the_limit() {

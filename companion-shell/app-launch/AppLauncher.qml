@@ -348,10 +348,23 @@ Scope {
             flushProfiles();
             return;
         }
-        const command = enabled && entry instanceof DesktopEntry ? styledCommand(entry, flavour) : null;
-        if (command)
+        const command = enabled && realDesktop ? styledCommand(entry, flavour) : null;
+        if (command) {
             Quickshell.execDetached({command: command, workingDirectory: entry.workingDirectory});
-        else
-            entry.execute();
+            return;
+        }
+        if (realDesktop) {
+            // execute() has no failure signal. Check only Quickshell's parsed
+            // program, never arguments or whether a window appeared. Relative
+            // paths with a slash resolve under the entry's Path, not our cwd.
+            const program = entry.command[0];
+            if (!program || ((program.startsWith("/") || !program.includes("/"))
+                    && !StandardPaths.findExecutable(program).toString())) {
+                reportProfileResult({origin: origin, appId: String(entry.id), appName: String(entry.name || entry.id)},
+                    "failed", "실행 파일 오류. 앱 설치 상태를 확인해 주세요.");
+                return;
+            }
+        }
+        entry.execute();
     }
 }
