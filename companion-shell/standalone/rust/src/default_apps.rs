@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Default apps by category, read by the XDG MIME Applications Associations
 //! rules (mimeapps.list), and opening a folder when its default cannot be used.
-use super::{desktop_apps::{label, lock, private, sorted, valid_id, App, Catalog},
+use super::{desktop_apps::{bus_name, label, lock, private, sorted, valid_id, App, Catalog},
             shell_helpers::{hidden, home, readable_dir, refusal, run_tool_in, which, Refusal, Reply, NO_FILE_MANAGER}};
 use crate::capture::hand_off;
 use serde_json::{json, Value};
@@ -112,14 +112,6 @@ fn read_lists(paths: &[PathBuf]) -> Vec<(PathBuf, MimeApps)> {
 }
 
 // ---- resolution ------------------------------------------------------------------
-
-/// The installed filename, not a flattened XDG ID or a symlink target.
-fn bus_name(app: &App) -> Option<&str> {
-    let name = app.path.file_name()?.to_str()?.strip_suffix(".desktop")?;
-    if name.ends_with('.') { return None; }
-    zbus::names::WellKnownName::try_from(name).ok()?;
-    Some(name)
-}
 
 /// Installed and able to take the type; GLib skips a default that cannot open an address.
 fn usable(app: &App, mime: &str) -> bool {

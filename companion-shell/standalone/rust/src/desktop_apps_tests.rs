@@ -86,6 +86,37 @@ fn only_apps_that_can_be_shown_and_started_are_listed() {
 }
 
 #[test]
+fn startup_accepts_bus_only_apps_but_requires_a_visible_unambiguous_entry() {
+    let temp = Temp::new("startup-list");
+    temp.entry("a/applications/tools/org.example.Reader-Pro.desktop", "Name=Reader\nDBusActivatable=true");
+    temp.entry("a/applications/org.example.Mixed.desktop", "Exec=sh\nDBusActivatable=true");
+    temp.entry("a/applications/tools/org.example.Clash.desktop", "DBusActivatable=true");
+    temp.entry("a/applications/tools-org.example.Clash.desktop", "Exec=sh");
+    for (name, extra) in [
+        ("org.example.Hidden", "Hidden=true"), ("org.example.Private", "NoDisplay=true"),
+        ("org.example.Other", "OnlyShowIn=KDE;"), ("org.example.Unavailable", "TryExec=/mm-no-program"),
+        ("org.example.Broken", "Exec=sh '"), ("NoDot", "Exec=sh"), ("org.example.", "Exec=sh"),
+        ("org.2invalid", "Exec=sh"), ("org..Empty", "Exec=sh"),
+    ] {
+        temp.entry(&format!("a/applications/{name}.desktop"), &format!("DBusActivatable=true\n{extra}"));
+        // A rejected high-priority entry must not expose a different installed one.
+        temp.entry(&format!("b/applications/{name}.desktop"), "Exec=sh");
+    }
+    let catalog = temp.catalog();
+    let reader = "tools-org.example.Reader-Pro.desktop";
+    let mut ids: Vec<_> = catalog.startup(None).into_keys().collect();
+    ids.sort();
+    assert_eq!(ids, ["org.example.Mixed.desktop", reader]);
+    let edit = |id, expected| startup_edit(&temp.0, &temp.0, &catalog, "add", id, expected);
+    assert_eq!(code(edit(reader, "[]")), "startup-not-ready");
+    fs::write(temp.0.join("startup-apps.ready"), "").unwrap();
+    assert_eq!(code(edit("tools-org.example.Clash.desktop", "[]")), "startup-id");
+    assert_eq!(edit(reader, "[]").unwrap()["selected"], json!([{"id": reader, "label": "Reader", "available": true}]));
+    assert_eq!(code(edit("org.example.Mixed.desktop", "[]")), "startup-changed");
+    assert_eq!(startup_read(&temp.0).unwrap(), [reader]);
+}
+
+#[test]
 fn startup_apps_run_once_per_login_and_edits_apply_to_the_next() {
     let temp = Temp::new("startup");
     for id in ["a", "b"] { temp.entry(&format!("a/applications/{id}.desktop"), "Exec=sh"); }
@@ -93,7 +124,8 @@ fn startup_apps_run_once_per_login_and_edits_apply_to_the_next() {
     for path in [&config, &first, &second, &third] { fs::create_dir(path).unwrap(); }
     let edit = |action, id, expected| startup_edit(&config, &first, &temp.catalog(), action, id, expected);
     let launched = RefCell::new(Vec::new());
-    let run = |session: &Path| startup_run(&config, session, || temp.catalog(), |path| {
+    let run = |session: &Path| startup_run(&config, session, || temp.catalog(), |target, _| {
+        let StartupTarget::Exec(path) = target else { panic!("ordinary startup must launch by desktop path") };
         launched.borrow_mut().push(path.file_name().unwrap().to_owned());
         !path.ends_with("b.desktop")
     }, || true).unwrap();
@@ -113,7 +145,76 @@ fn startup_apps_run_once_per_login_and_edits_apply_to_the_next() {
     assert_eq!(startup_read(&config).unwrap(), ["b.desktop"]);
     assert_eq!(fs::metadata(config.join(STARTUP_FILE)).unwrap().mode() & 0o777, 0o600);
     // The session has ended.
-    assert_eq!(startup_run(&config, &third, || temp.catalog(), |_| panic!("ended"), || false).unwrap()["failed"], json!(["b.desktop"]));
+    assert_eq!(startup_run(&config, &third, || temp.catalog(), |_, _| panic!("ended"), || false).unwrap()["failed"], json!(["b.desktop"]));
+}
+
+#[test]
+fn startup_activates_each_service_once_even_if_the_reply_is_lost() {
+    let temp = Temp::new("startup-dispatch");
+    let nested = "tools-org.example.Player-Pro.desktop";
+    let alias = "org.example.Player-Pro.desktop";
+    temp.entry("a/applications/tools/org.example.Player-Pro.desktop", "DBusActivatable=true\nExec=sh");
+    temp.entry("a/applications/org.example.Player-Pro.desktop", "DBusActivatable=true");
+    temp.entry("a/applications/org.example.Reader.desktop", "DBusActivatable=true");
+    temp.entry("a/applications/editor.desktop", "Exec=sh");
+    temp.entry("a/applications/unselected.desktop", "Exec=sh");
+    startup_save(&temp.0, &[nested, "editor.desktop", alias, "org.example.Reader.desktop"].map(String::from)).unwrap();
+    for (login, replied) in [("first", false), ("second", true)] {
+        let session = temp.0.join(login);
+        fs::create_dir(&session).unwrap();
+        let attempts = RefCell::new(Vec::new());
+        let run = || startup_run(&temp.0, &session, || temp.catalog(), |target, budget| {
+            assert!(!budget.is_zero() && budget <= LAUNCH_LIMIT);
+            match target {
+                StartupTarget::Activate(name) => {
+                    attempts.borrow_mut().push(name.to_owned());
+                    name != "org.example.Player-Pro" || replied
+                }
+                StartupTarget::Exec(path) => {
+                    assert_eq!(path, temp.0.join("a/applications/editor.desktop"));
+                    attempts.borrow_mut().push("editor.desktop".to_owned());
+                    true
+                }
+            }
+        }, || true).unwrap();
+        let failed = if replied { json!([]) } else { json!([nested, alias]) };
+        assert_eq!(run(), json!({"alreadyStarted": false, "failed": failed}));
+        assert_eq!(run(), json!({"alreadyStarted": true, "failed": []}));
+        assert_eq!(*attempts.borrow(), ["org.example.Player-Pro", "editor.desktop", "org.example.Reader"]);
+    }
+}
+
+#[test]
+fn concurrent_startup_claims_have_exactly_one_winner() {
+    use std::sync::{atomic::{AtomicUsize, Ordering}, Barrier};
+    let temp = Temp::new("startup-claim");
+    temp.entry("a/applications/org.example.Reader.desktop", "DBusActivatable=true");
+    startup_save(&temp.0, &["org.example.Reader.desktop".into()]).unwrap();
+    let barrier = Barrier::new(2);
+    let attempts = AtomicUsize::new(0);
+    let run = || {
+        barrier.wait();
+        startup_run(&temp.0, &temp.0, || temp.catalog(), |target, _| {
+            assert_eq!(target, StartupTarget::Activate("org.example.Reader"));
+            attempts.fetch_add(1, Ordering::Relaxed);
+            true
+        }, || true).unwrap()
+    };
+    let replies = std::thread::scope(|scope| {
+        let other = scope.spawn(run);
+        [run(), other.join().unwrap()]
+    });
+    assert!(replies.contains(&json!({"alreadyStarted": false, "failed": []})));
+    assert!(replies.contains(&json!({"alreadyStarted": true, "failed": []})));
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn startup_reserves_time_for_later_apps() {
+    assert_eq!(startup_budget(Duration::from_secs(50), 1), Duration::from_secs(10));
+    assert_eq!(startup_budget(Duration::from_secs(50), STARTUP_LIMIT), Duration::from_millis(2500));
+    assert_eq!(startup_budget(Duration::from_millis(120), 3), Duration::from_millis(40));
+    assert_eq!(startup_budget(Duration::ZERO, 1), Duration::ZERO);
 }
 
 #[test]

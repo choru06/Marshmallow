@@ -20,6 +20,7 @@ on:
       - 'tests/dock_fixture.py'
       - 'tests/test_folder_shortcut.py'
       - 'tests/test_folder_activation.py'
+      - 'tests/test_startup_activation.py'
       - 'tests/qml_js_loader.js'
       - 'tests/test_marshmallow_backend.js'
       - 'tests/test_standalone_logic.js'
@@ -43,6 +44,7 @@ on:
       - 'tests/dock_fixture.py'
       - 'tests/test_folder_shortcut.py'
       - 'tests/test_folder_activation.py'
+      - 'tests/test_startup_activation.py'
       - 'tests/qml_js_loader.js'
       - 'tests/test_marshmallow_backend.js'
       - 'tests/test_standalone_logic.js'
@@ -73,6 +75,8 @@ jobs:
           # Qt lives in the venv; python3-gi belongs to Ubuntu's Python.
           python3 -B tests/test_folder_shortcut.py -v
           /usr/bin/python3 -B tests/test_folder_activation.py -v
+      - name: Verify native login activation and repeated shell requests on a private bus
+        run: /usr/bin/python3 -B tests/test_startup_activation.py -v
       - name: Verify live Rust window records and workspace commands
         env:
           MARSHMALLOW_REQUIRE_HEADLESS: '1'
