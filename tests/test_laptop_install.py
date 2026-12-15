@@ -598,6 +598,34 @@ class LaptopInstallation(unittest.TestCase):
         result = subprocess.run(["sh", launch], env=self.env, capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.splitlines(), ["--native"])
 
+    def test_installed_login_finds_and_preserves_personal_flatpak_export(self):
+        export = self.home / "data/flatpak/exports/share"
+        entry = export / "applications/org.example.Notebook.desktop"
+        entry.parent.mkdir(parents=True)
+        original = "[Desktop Entry]\nType=Application\nName=Notebook\nExec=notebook\n"
+        entry.write_text(original)
+        self.laptop_manage("install")
+        _, bundle, _ = self.laptop_paths()
+
+        # Exercise the display-manager wrapper and the installed launcher, but
+        # record the hand-off instead of starting a seat or a desktop session.
+        for tool in ("qs", "busctl"):
+            self.script(tool, "unused")
+        guard = self.bins / "python3"
+        guard.write_text('#!/bin/sh\nprintf "%s\\n" "$2" "$XDG_DATA_DIRS"\n')
+        guard.chmod(0o755)
+        prior = str(self.home / "preferred")
+        env = dict(self.env, PATH=str(self.bins) + os.pathsep + os.defpath, XDG_DATA_DIRS=prior)
+        wrapper = ROOT / "companion-shell/standalone/marshmallow-laptop-session"
+        run = subprocess.run(["sh", wrapper], env=env, cwd=self.home, check=True,
+                             capture_output=True, text=True, timeout=10)
+        script, roots = run.stdout.splitlines()
+        installed_guard = bundle / "companion-shell/standalone/compositor_start_guard.py"
+        self.assertEqual(Path(script).resolve(), installed_guard.resolve())
+        self.assertEqual(roots.split(os.pathsep)[:2], [prior, str(export)])
+        self.laptop_manage("remove")
+        self.assertEqual(entry.read_text(), original)
+
     def test_gpu_report_distinguishes_outputs_wired_to_different_cards(self):
         import laptop
         for card, port, status in [("card1", "eDP-1", "connected"), ("card1", "DP-1", "disconnected"),
