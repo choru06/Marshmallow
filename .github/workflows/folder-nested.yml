@@ -6,10 +6,14 @@ on:
       - '.github/workflows/folder-nested.yml'
       - 'companion-shell/BridgeProcess.qml'
       - 'companion-shell/BridgeRequestLogic.js'
+      - 'companion-shell/standalone/TouchKeyboardState.qml'
+      - 'companion-shell/standalone/TouchKeyboardEdits.js'
+      - 'companion-shell/standalone/TouchHangul.js'
       - 'docs/FOLDER-NESTED.ko.md'
       - 'tests/folder_bridge_qs.py'
       - 'tests/folder_nested*.py'
       - 'tests/test_folder_nested.py'
+      - 'tests/touch_keyboard_qs.qml'
 
 permissions:
   contents: read
@@ -72,6 +76,28 @@ jobs:
             PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
           cd "$HOME/src"
           python3 -B tests/folder_bridge_qs.py
+          TEST
+      - name: Exercise the on-screen keyboard state with real Quickshell
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
+          export DBUS_SESSION_BUS_ADDRESS=disabled: DBUS_SYSTEM_BUS_ADDRESS=disabled:
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          export HOME="$tmp" XDG_RUNTIME_DIR="$tmp/runtime"
+          mkdir -m 700 "$XDG_RUNTIME_DIR" "$tmp/standalone"
+          cp companion-shell/standalone/{TouchKeyboardState.qml,TouchKeyboardEdits.js,TouchHangul.js} "$tmp/standalone/"
+          cp tests/touch_keyboard_qs.qml "$tmp/shell.qml"
+          # A failed QML load can still leave qs with a zero exit status.
+          timeout -k 5s 15s qs --no-color --path "$tmp/shell.qml" 2>&1 | awk '
+            { print }
+            /[[:space:]]qml: MARSHMALLOW_KEYBOARD_QS_PASS$/ { passes++ }
+            /MARSHMALLOW_KEYBOARD_QS_FAIL|ERROR qml:|\.(qml|js)(:|\[)-?[0-9]/ { failed = 1 }
+            END { exit failed || passes != 1 }
+          '
           TEST
       - name: Build and verify both routes with live nested Super+E input
         # Keep exercising the two routes even if the focused bridge check fails.
