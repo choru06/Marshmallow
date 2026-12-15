@@ -329,7 +329,7 @@ def staged_profile(dest):
 # dbus-run-session starts before the compositor selects its Wayland socket.
 # Only the generated private-bus branch passes its address to this --spawn
 # child. Never guess a bus from the user's runtime directory or call systemd.
-PRIVATE_STARTUP_DISPLAY = r"""
+PRIVATE_BUS_DISPLAY = r"""
 update_private_display() {
     [ "$MARSHMALLOW_PRIVATE_STARTUP_BUS" = "${DBUS_SESSION_BUS_ADDRESS:-}" ] || return 1
     case "$DBUS_SESSION_BUS_ADDRESS" in
@@ -337,7 +337,7 @@ update_private_display() {
         unix:path=/*|unix:abstract=?*) ;;
         *) return 1 ;;
     esac
-    [ "${MARSHMALLOW_STARTUP_APPS:-}" = 1 ] && [ "${MARSHMALLOW_STANDALONE:-}" = 1 ] &&
+    [ "${MARSHMALLOW_STANDALONE:-}" = 1 ] &&
         [ "${MARSHMALLOW_COMPOSITOR:-}" = marshmallow ] && [ "${XDG_SESSION_TYPE:-}" = wayland ] &&
         [ -z "${WAYLAND_SOCKET+x}" ] || return 1
     case ${XDG_RUNTIME_DIR:-} in /*) ;; *) return 1 ;; esac
@@ -410,9 +410,11 @@ def generate(backend, destination, repo, hypr_format="lua", *, session_bus="inhe
                         if backend != "kwin" else "unset MARSHMALLOW_PROFILE_KEYMAP\n")
     shortcut_marker += ("export MARSHMALLOW_TASK_MANAGER_SHORTCUT=1\n" if task_manager
                         else "unset MARSHMALLOW_TASK_MANAGER_SHORTCUT\n")
-    private_startup = backend == "marshmallow" and startup_apps
+    # Manual launches also need the compositor display. Only the branch that
+    # creates a private bus at login sets the matching address marker.
+    publish_private_display = backend == "marshmallow"
     files.append(("shell.sh", "#!/bin/sh\nset -eu\n" + shortcut_marker
-              + (PRIVATE_STARTUP_DISPLAY if private_startup else "")
+              + (PRIVATE_BUS_DISPLAY if publish_private_display else "")
               + "exec " + shlex.quote(start) + " --run\n", True))
     login = """#!/bin/sh
 set -eu
@@ -469,7 +471,7 @@ export MARSHMALLOW_DAEMON="$daemon"
         command += ' "$@"'
     private_bus = ("command -v dbus-run-session >/dev/null || { echo 'Missing dbus-run-session.' >&2; exit 1; }\n"
                    "unset DBUS_SESSION_BUS_ADDRESS DBUS_SESSION_BUS_PID DBUS_SESSION_BUS_WINDOWID DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE\n")
-    if private_startup:
+    if publish_private_display:
         login += "unset MARSHMALLOW_PRIVATE_STARTUP_BUS\n"
         # Mirror the compositor's child environment before the bus snapshots
         # it. Even an empty WAYLAND_SOCKET takes precedence in libwayland.

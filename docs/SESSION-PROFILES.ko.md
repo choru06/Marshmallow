@@ -36,11 +36,12 @@ Niri private 모드는 `--session`을 넘기지 않아 Niri의 사용자 systemd
 피한다. 기본 inherit 모드의 Niri는 기존 `--session` 실행을 유지한다.
 선택 정책은 profile.json의 sessionBus에 기록된다.
 
-`marshmallow --startup-apps` 프로필에서 로그인 스크립트가 새 버스를 만든 경우에만
+`marshmallow` 프로필에서 로그인 스크립트가 새 버스를 만든 경우에만
 (`private` 또는 기존 주소가 없는 `inherit`) 셸 시작 전에 해당 버스의 앱 실행 환경에
 컴포지터가 정한 `WAYLAND_DISPLAY`를 전달한다. 버스가 컴포지터보다 먼저 시작돼
 D-Bus로 실행한 앱이 어느 Wayland 소켓에 연결할지 모를 수 있기 때문이다.
-이 단계는 상속한 버스나 사용자 systemd 환경을 바꾸지 않는다.
+앱 메뉴에서 직접 여는 앱에도 필요하므로 `--startup-apps`를 지정하지 않아도 전달한다.
+이 단계는 자동 시작을 켜거나 상속한 버스·사용자 systemd 환경을 바꾸지 않는다.
 
 참고: https://dbus.freedesktop.org/doc/dbus-run-session.1.html
 https://github.com/niri-wm/niri/wiki/Getting-Started
