@@ -335,6 +335,7 @@ ColumnLayout {
         recentClearTarget = null;
         if (!recentHistoryWritable || !recentRecording || !Logic.sameRecentApps(target,recentIds)) return false;
         const accepted = disable ? theme.setOption("recentAppsRecording", false) : theme.setOption("recentApps", []);
+        if (accepted !== false) Logic.cancelRecentApps(theme);
         search.forceActiveFocus(Qt.TabFocusReason);
         return accepted !== false;
     }
@@ -352,6 +353,7 @@ ColumnLayout {
         menuFocusSearch = true;
         const accepted = theme.setOption("recentApps", next);
         if (accepted === false) return false;
+        Logic.cancelRecentApps(theme, target.id);
         return true;
     }
     readonly property var recents: recentRecording ? Catalog.LauncherCatalog.ranker.recents(recentIds) : []
@@ -1060,8 +1062,8 @@ ColumnLayout {
         return Shelf.runningId(entry, runningCatalog, runningSnapshot);
     }
     // Brings a running app's window forward. Unlike a dock tap it never minimizes
-    // or cycles. "shown", "refused" (it cannot be focused here) or "gone".
-    function activateRunning(entry, running) {
+    // or cycles. Native focus can still be pending after successful dispatch.
+    function activateRunning(entry, running, receipt) {
         const scene = stateModel;
         const monitor = scene.taskMonitor;
         if (scene.standaloneMonitor === true) {
@@ -1070,7 +1072,9 @@ ColumnLayout {
             const local = rows.filter(row => row.output === output);
             const choices = local.length > 0 ? local : rows;
             const row = choices.find(window => window.active) || choices[0];
-            if (row && monitor.windowAction("activate", row.id, scene)) return "shown";
+            if (row && receipt && typeof monitor.windowActionWithResult === "function") {
+                if (monitor.windowActionWithResult("activate", row.id, scene, receipt)) return "pending";
+            } else if (row && monitor.windowAction("activate", row.id, scene)) return "shown";
             const message = "창 전환을 시작할 수 없습니다. 새 창은 앱의 ⋯ 메뉴에서 열 수 있습니다.";
             if (typeof scene.showNotice === "function") scene.showNotice(message);
             else scene.actionMessage = message;
@@ -1089,28 +1093,33 @@ ColumnLayout {
         }
         return "gone";
     }
-    function startApp(entry) {
+    function startApp(entry, receipt) {
         const scene = stateModel;
         if (typeof scene.trackLaunch === "function") {
             // The retry outlives this page, so it only goes through the scene.
             const retry = typeof scene.launchPinned === "function"
-                ? () => scene.launchPinned({entry: entry, pinned: false, running: ""}, null) : entry;
+                ? () => scene.launchPinned({entry: entry, pinned: false, running: "", menuRetry: true}, null) : entry;
             scene.trackLaunch(entry.id, entry.name, retry);
         }
-        library.appLauncher.launch(entry, theme.styleApps, theme.flavour);
+        if (typeof appLauncher.launchWithResult === "function")
+            appLauncher.launchWithResult(entry, theme.styleApps, theme.flavour, receipt);
+        else {
+            appLauncher.launch(entry, theme.styleApps, theme.flavour);
+            if (receipt) receipt("dispatched");
+        }
     }
     // Opens an app, or shows its window when it has one unless a new one is asked for.
     function launch(entry, newWindow) {
         if (!entry) return;
         const running = newWindow === true ? "" : runningId(entry);
-        const shown = running === "" ? "gone" : activateRunning(entry, running);
-        if (shown === "refused") return;
-        if (shown === "gone") startApp(entry);
-        if (recentRecording) {
-            const ids = savedList("recentApps");
-            const next = Logic.recordRecentApp(ids, entry.id);
-            if (next !== ids && !Logic.sameRecentApps(ids,next)) theme.setOption("recentApps", next);
+        const receipt = Logic.recentAppReceipt(theme, entry.id);
+        const shown = running === "" ? "gone" : activateRunning(entry, running, receipt);
+        if (shown === "refused") {
+            if (receipt) receipt(false);
+            return;
         }
+        if (shown === "gone") startApp(entry, receipt);
+        else if (shown === "shown" && receipt) receipt("dispatched");
         stateModel.page = "";
     }
     // Use the same exact-first identity as the dock and running shelf.

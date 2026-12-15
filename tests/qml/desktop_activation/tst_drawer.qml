@@ -80,6 +80,9 @@ Item {
             runHelper(worker);
             tryCompare(scan, "running", false);
         }
+        function init() {
+            testTheme.recentApps = ["previous"];
+        }
         function clickEntry(scene, pinned) {
             let tile, page;
             if (pinned) {
@@ -119,6 +122,7 @@ Item {
             verify(failed.valid);
             clickEntry(scene, data.pinned);
             compare(failed.count, 1);
+            compare(testTheme.recentApps, ["previous"], "a missing executable never enters history");
             compare(failed.signalArguments[0][0], entry.id);
             compare(entry.executions, 0);
             compare(scene.pendingLaunch, null);
@@ -141,6 +145,8 @@ Item {
             compare(failed.count, 1);
             compare(scene.pendingLaunch.desktopId, entry.id);
             compare(scene.sharedAppLauncher.launchToken, 0);
+            compare(testTheme.recentApps, data.pinned ? ["previous"] : [entry.id, "previous"],
+                    "only a deliberate drawer retry enters history after the page closes");
         }
         function test_click_data() { return io.entries(); }
         function test_click(data) {
@@ -160,6 +166,7 @@ Item {
             const accepted = createTemporaryObject(spy, root, {target: scene.appLauncher});
             verify(accepted.valid);
             clickEntry(scene, data.pinned);
+            compare(testTheme.recentApps, ["previous"], "enqueueing a helper is not acceptance");
             const worker = findChild(owner, "appLabProcess");
             compare(entry.executions, 0, "must not execute fallback");
             tryCompare(worker, "running", true);
@@ -178,6 +185,8 @@ Item {
             compare(request.execFingerprint, Qt.md5(data.rawExec));
             runHelper(worker);
             compare(accepted.count, 1);
+            compare(testTheme.recentApps, data.pinned ? ["previous"] : [data.appId, "previous"],
+                    "only a drawer acceptance enters history, even without a visible window");
             compare(accepted.signalArguments[0][0], data.appId);
             compare(owner.launchToken, 1);
             compare(owner.queuedProfiles.length, 0);

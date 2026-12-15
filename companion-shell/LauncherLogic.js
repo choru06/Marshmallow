@@ -814,9 +814,63 @@ function forgetRecentApp(ids, expected, id) {
 function recentRecordingAllowed(saved, pending) {
     return saved !== false && pending !== false;
 }
+const recentAppLimit = 7;
 function recordRecentApp(ids, id) {
     if (typeof id !== "string" || !/^[\w.-]{1,120}$/.test(id)) return ids;
-    return [id].concat(ids.filter(value => value !== id)).slice(0,7);
+    return [id].concat(ids.filter(value => value !== id)).slice(0, recentAppLimit);
+}
+
+// A shared settings object can serve several outputs. Keep only unresolved
+// menu clicks for that object, never a page, scene, launcher or settings copy.
+// This library outlives the drawer, including a queued desktop helper request.
+const pendingRecents = new WeakMap();
+function mayRecordRecent(theme) {
+    return !!theme && recentRecordingAllowed(theme.recentAppsRecording,
+        theme.editingOptions ? theme.editingOptions.recentAppsRecording : undefined);
+}
+function cancelRecentApps(theme, id) {
+    const queue = pendingRecents.get(theme);
+    if (!queue) return;
+    for (let i = queue.length - 1; i >= 0; --i) {
+        if (id === undefined || queue[i].id === id) queue.splice(i, 1);
+        else queue[i].newer = queue[i].newer.filter(value => value !== id);
+    }
+}
+function recentAppReceipt(theme, id) {
+    if (!mayRecordRecent(theme) || !recordRecentApp([], id).length) return null;
+    let queue = pendingRecents.get(theme);
+    if (!queue) {
+        queue = [];
+        pendingRecents.set(theme, queue);
+        // Also observe a setting change made while no drawer is alive.
+        const observe = () => { if (!mayRecordRecent(theme)) cancelRecentApps(theme); };
+        if (theme.recentAppsRecordingChanged) theme.recentAppsRecordingChanged.connect(observe);
+        if (theme.editingOptionsChanged) theme.editingOptionsChanged.connect(observe);
+    }
+    const ticket = {id: id, newer: []};
+    queue.push(ticket);
+    return outcome => {
+        const index = queue.indexOf(ticket);
+        if (index < 0) return; // cancelled or already answered
+        queue.splice(index, 1);
+        // Native focus returns a boolean. Detached apps have no launch
+        // receipt: a completed dispatch is not proof that a window appeared.
+        if (outcome !== true && outcome !== "accepted" && outcome !== "dispatched") return;
+        if (!mayRecordRecent(theme) || ticket.newer.includes(id) || ticket.newer.length >= recentAppLimit) return;
+        const options = theme.editingOptions || theme;
+        const ids = Array.isArray(options.recentApps) ? options.recentApps : [];
+        // A slow helper must not jump ahead of later successful clicks.
+        // Only reorder IDs still present in the newest requested settings.
+        const front = ids.filter(value => ticket.newer.includes(value));
+        const rest = ids.filter(value => !ticket.newer.includes(value));
+        const next = front.concat(recordRecentApp(rest, id)).slice(0, recentAppLimit);
+        // setOption can synchronously retire tickets or start another launch.
+        const older = queue.slice(0, index);
+        if (!sameRecentApps(ids, next) && theme.setOption("recentApps", next) === false) return;
+        for (const other of older) {
+            if (queue.includes(other)) other.newer = recordRecentApp(other.newer, id);
+        }
+    };
 }
 
 // Query-only fallback work is shared across all rows in this search.

@@ -5,6 +5,7 @@ import Quickshell
 import "motion.js" as Motion
 import "ReachLayout.js" as Reach
 import "DockEntries.js" as DockEntries
+import "LauncherLogic.js" as LauncherLogic
 import "app-icons" as Artwork
 import "app-launch" as AppLaunch
 
@@ -122,8 +123,15 @@ Scope {
         }
         const entry = row.entry;
         if (!pinnedLauncher.hasPendingProfile(entry.id)) scene.trackFirstLaunch(row,source);
-        scene.trackLaunch(entry.id, entry.name, () => scene.launchPinned({entry: entry, pinned: row.pinned, running: ""}, null));
-        pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
+        const menuRetry = row.menuRetry === true;
+        scene.trackLaunch(entry.id, entry.name, () => scene.launchPinned(
+            {entry: entry, pinned: row.pinned, running: "", menuRetry: menuRetry}, null));
+        // A deliberate retry is a fresh request from its original surface.
+        // Ordinary dock launches never participate in the drawer's history.
+        if (menuRetry && typeof pinnedLauncher.launchWithResult === "function")
+            pinnedLauncher.launchWithResult(entry, scene.theme.styleApps, scene.theme.flavour,
+                LauncherLogic.recentAppReceipt(scene.theme, entry.id));
+        else pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
     }
 
     readonly property bool dockPinned: theme.dockAutoHide === false
