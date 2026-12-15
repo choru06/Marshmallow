@@ -4,10 +4,10 @@ const source=fs.readFileSync(path.join(__dirname,"../companion-shell/RemoteState
 function fixture(){
     const notices=[];
     const s={phase:"connecting",statusText:"connecting",errorMessage:"",activeBrightness:-1,
-        sessionLaunchGate:{attempt:null,finishing:false},sessionProcess:{running:true,ticket:1,processId:1234,signals:0,signal(){this.signals++;},finishedReported:false,exitObserved:false,terminal:null,exitCode:-1,exitStatus:-1,environment:{}},
+        emptySessionEnvironment:{environment:{}},sessionLaunchGate:{attempt:null,finishing:false},sessionProcess:{running:true,ticket:1,processId:1234,signals:0,signal(){this.signals++;},finishedReported:false,exitObserved:false,terminal:null,exitCode:-1,exitStatus:-1,environment:{}},
         sessionLaunchCheck:{stop(){},restart(){}},sessionDrain:{running:false,stop(){this.running=false},restart(){this.running=true}},notified:m=>notices.push(m),refresh(){}};
     Object.defineProperty(s,"active",{get:()=>s.phase!=="idle"});
-    const names=["finishSession","observeSessionStopped","finishObservedSession","handleSessionLine","sessionCurrent","signalSession","disconnect"].filter(n=>source.includes("    function "+n+"("));
+    const names=["clearSessionEnvironment","finishSession","observeSessionStopped","finishObservedSession","handleSessionLine","sessionCurrent","signalSession","disconnect"].filter(n=>source.includes("    function "+n+"("));
     const functions=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6)}).join("\n");
     Object.assign(s,new Function("s","with(s){"+functions+";return {"+names.join(",")+"};}")(s));
     const terminal=(ok,message)=>s.handleSessionLine(JSON.stringify({event:"finished",ok,message}));
@@ -63,4 +63,27 @@ test("terminal line before dispatch is ignored, even during launch publication",
     s.sessionLaunchGate.attempt={dispatched:false};
     terminal(true,"stale");assert.equal(s.sessionProcess.terminal,null);
     assert.equal(s.phase,"connecting");assert.deepEqual(notices,[]);
+});
+
+test("a helper that never started clears the payload before publishing its result",()=>{
+    const {s,notices}=fixture();
+    s.sessionProcess.environment={MARSHMALLOW_RDP_PAYLOAD:"fixture"};
+    s.sessionProcess.running=false;
+    s.notified=m=>{
+        assert.deepEqual(s.sessionProcess.environment,{});
+        notices.push(m);
+    };
+    s.finishSession(false,"fixture failure",true);
+    assert.deepEqual(notices,["fixture failure"]);
+    assert.equal(s.sessionLaunchGate.finishing,false);
+    assert.equal(s.phase,"idle");
+});
+test("a failed reset cannot suppress retirement or the failure notice",()=>{
+    const {s,notices}=fixture();
+    s.sessionProcess.running=false;
+    Object.defineProperty(s.sessionProcess,"environment",{set(){throw Error("fixture");}});
+    s.finishSession(false,"fixture failure",true);
+    assert.deepEqual(notices,["fixture failure"]);
+    assert.equal(s.sessionLaunchGate.finishing,false);
+    assert.equal(s.phase,"idle");
 });
