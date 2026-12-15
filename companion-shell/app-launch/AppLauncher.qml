@@ -322,10 +322,14 @@ Scope {
                 "failed", "이 앱을 열려면 D-Bus 실행 도구(gapplication)가 필요합니다.");
             return;
         }
+        // Quickshell drops %k and gio launch loses the desktop filename.
+        // Let the helper expand it from the installed entry, never QML input.
+        // Each %% is a literal percent, not a desktop location field.
+        const needsLocation = realDesktop && !dbus && /%k/.test(entry.execString.replace(/%%/g, ""));
         const gio = realDesktop && !dbus && /%[ic%]/.test(entry.execString)
             && StandardPaths.findExecutable("gio").toString() !== "";
         const desktop = realDesktop && (dbus || entry.runInTerminal
-            || (gio && /^[A-Za-z0-9_.-]{1,200}$/.test(entry.id)));
+            || ((needsLocation || gio) && /^[A-Za-z0-9_.-]{1,200}$/.test(entry.id)));
         if (savedId || desktop) {
             if (queuedProfiles.length >= 8) {
                 reportProfileResult({origin: origin, appId: String(entry.id), appName: String(entry.name || entry.id)},

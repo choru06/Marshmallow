@@ -162,6 +162,75 @@ class AppLabTests(unittest.TestCase):
         executable.unlink()
         self.assertEqual(self.cli(request)[1]["code"], "missing-launcher")
 
+    def test_desktop_location_reaches_the_app_as_one_argument(self):
+        # The selected entry is a symlink in an XDG directory with spaces.
+        # Neither its target nor an escaped URL is the installed desktop name.
+        data = self.root / "개인 앱 %c"
+        self.env.update(XDG_DATA_HOME=str(data), PATH=str(self.root / "bin"),
+                        DBUS_SESSION_BUS_ADDRESS="disabled:")
+        selected = data / "applications/org.example.Locator.desktop"
+        selected.parent.mkdir(parents=True)
+        target = self.root / "package.desktop"
+        selected.symlink_to(target)
+        folder = self.root / "작업 폴더"
+        folder.mkdir()
+        log = self.root / "receipt"
+        self.executable.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" done >> "$HOME/receipt"\n')
+        for fields, expected in (
+                ("%k", [str(selected)]),
+                ('--desktop=%k %i %c "two words" %U %%', [
+                    "--desktop=" + str(selected), "--icon", "locator", "문서 보기", "two words", "%"])):
+            with self.subTest(fields=fields):
+                log.unlink(missing_ok=True)
+                raw = "lab-fixture " + fields
+                target.write_text("[Desktop Entry]\nType=Application\nName=문서 보기\nIcon=locator\n"
+                                  f"Exec={raw}\nPath={folder}\n", encoding="utf-8")
+                request = {"op": "launch-desktop", "appId": selected.stem, "terminal": False,
+                           "execFingerprint": hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()}
+                self.assertEqual(self.cli(request), (0, {"ok": True}))
+                deadline = time.monotonic() + 3
+                while not (log.is_file() and log.read_bytes().endswith(b"done\n")) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(log.read_text().splitlines(), [str(folder), *expected, "done"])
+
+    def test_desktop_location_rechecks_the_winner_and_never_retries(self):
+        app = "suite-org.example.Locator"
+        raw = "lab-fixture %k"
+        body = f"Name=Locator\nExec={raw}"
+        selected = self.write_entry("suite/org.example.Locator", body)
+        request = {"op": "launch-desktop", "appId": app, "terminal": False,
+                   "execFingerprint": hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()}
+        spawn = Mock()
+
+        def dispatch(**changes):
+            return Manager(self.env, spawn=spawn).dispatch({**request, **changes})
+
+        def refused(code, **changes):
+            with self.assertRaises(LabError) as failure:
+                dispatch(**changes)
+            self.assertEqual(failure.exception.code, code)
+
+        refused("changed-app", execFingerprint="0" * 32)
+        refused("invalid-request", desktopFile=str(selected))
+        conflict = self.write_entry(app, body)
+        refused("changed-app")
+        conflict.unlink()
+        self.write_entry(app, body, system=True)
+        self.write_entry("suite/org.example.Locator", body + "\nHidden=true")
+        refused("missing-app")
+        spawn.assert_not_called()
+        self.write_entry("suite/org.example.Locator", body)
+        spawn.side_effect = OSError("fixture unavailable")
+        refused("launch-failed")
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args.args[0][1:], [str(selected)])
+        # This child is the app, not an activation tool waiting for a reply.
+        spawn.reset_mock()
+        spawn.side_effect = None
+        self.assertEqual(dispatch(), {"ok": True})
+        spawn.assert_called_once()
+        self.assertEqual(spawn.return_value.mock_calls, [])
+
     def test_desktop_helper_does_not_take_over_plain_launches(self):
         # The drawer already opens ordinary entries, including file-less placeholders.
         for suffix in ("", " %f", " %F", " %u", " %U"):
@@ -185,7 +254,8 @@ class AppLabTests(unittest.TestCase):
             tool.write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$@" "$SESSION_TAG" >> "$HOME/argv"\n'
                             'exit "$LAUNCH_STATUS"\n')
             tool.chmod(0o700)
-        for terminal, field in ((True, "%F"), (False, "%i"), (False, "%c"), (False, "%%")):
+        for terminal, field in ((True, "%F"), (True, "%k"), (False, "%i"), (False, "%c"),
+                                (False, "%%"), (False, "%%k")):
             with self.subTest(terminal=terminal, field=field):
                 raw = f'lab-fixture "two words" {field}'
                 app = "org.example.Viewer"

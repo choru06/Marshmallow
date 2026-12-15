@@ -14,7 +14,7 @@ from . import catalog
 from .file_io import read_regular
 from .icon_renderer import IconError, load_icon, render_icon, validate_rendered_svg
 from .storage import LabError, Store, atomic_write, checked_path, digest, json_bytes, private_dir, strict_json
-from .theme_adapter import build_launch_plan, profile_support, recommend_engine, validate_profile
+from .theme_adapter import EntryError, _expand_exec, build_launch_plan, profile_support, recommend_engine, validate_profile
 
 STYLES = (("badge", "원래 로고"), ("engraved", "단색 각인"), ("monogram", "이니셜"))
 PROFILE_FIELDS = {"engine", "flavour", "appearance", "accent", "radius"}
@@ -295,10 +295,12 @@ class Manager:
         raw = entry["rawExec"]
         terminal = entry.get("Terminal", "").lower() in ("true", "1")
         dbus = entry.get("DBusActivatable", "").lower() == "true"
+        # A literal %%k is not a request for the desktop entry location.
+        location = not terminal and not dbus and "%k" in raw.replace("%%", "")
         # Qt.md5 is only a stale-selection check, not a trust decision. The
         # catalog has already selected and validated the highest-priority ID.
         if (request.get("terminal") is not terminal or request.get("dbus", False) is not dbus
-                or not (dbus or raw and (terminal or re.search(r"%[ic%]", raw)))
+                or not (dbus or raw and (terminal or location or re.search(r"%[ic%]", raw)))
                 or request.get("execFingerprint") != hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()):
             raise LabError("changed-app", "앱 실행 항목이 바뀌었습니다. 목록을 새로 고쳐 주세요.")
         if dbus:
@@ -315,6 +317,22 @@ class Manager:
         else:
             if "desktopFile" in request:
                 raise LabError("invalid-request", "실험실 요청의 형식을 확인해 주세요.")
+            if location:
+                # gio launch parses a keyfile without its filename, so %k is
+                # lost. Use the existing no-files adapter, with the selected
+                # XDG source rather than the target of a possible symlink.
+                source = entry.get("desktopSource", "")
+                if entry.get("desktopAmbiguous") or not Path(source).is_absolute():
+                    raise LabError("changed-app", "앱 실행 항목을 확인하지 못했습니다. 목록을 새로 고쳐 주세요.")
+                cwd = entry.get("Path") or None
+                if cwd and not Path(cwd).is_absolute():
+                    raise LabError("unsupported-entry", "앱 실행 폴더의 전체 경로를 확인해 주세요.")
+                try:
+                    argv = _expand_exec({**entry, "desktopFile": source})
+                except EntryError as exc:
+                    raise LabError("unsupported-entry", str(exc)) from exc
+                self._start_application(argv, self.env, cwd)
+                return {"ok": True}
             target = entry["desktopFile"]
             tool = "gio"
         launcher = shutil.which(tool, path=self.env.get("PATH", os.defpath))
@@ -367,6 +385,10 @@ class Manager:
             argv, cwd = plan["argv"], plan.get("cwd") or None
             environment = {**self.env, **plan["env"]}
             self.prune_themes(themes, Path(plan["styleFile"]))
+        self._start_application(argv, environment, cwd)
+
+    def _start_application(self, argv, environment, cwd):
+        # The app may outlive the helper. Spawn acceptance is not a window.
         try:
             self.spawn(argv, env=environment, cwd=cwd, stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)

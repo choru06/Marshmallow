@@ -128,6 +128,51 @@ test("metadata-dependent entries use GIO, but ordinary and profiled apps keep th
     assert.deepEqual(f.state.activeProfile.payload, {op:"launch", appId:"p-a", dark:false});
 });
 
+test("desktop location codes use the selected entry without relying on gio or replaying a lost result", () => {
+    for (const code of ["%k %U", "--desktop=%k", "%%%k"]) {
+        const f = fixture();
+        const app = Object.assign(new DesktopEntry(), {id: "org.Editor", runInTerminal: false,
+            execString: "editor " + code, execute() { assert.fail("direct execution discards %k"); }});
+        f.state.desktopFiles["file:///data/applications/org.Editor.desktop"] =
+            "[Desktop Entry]\nType=Application\nExec=" + app.execString;
+        f.state.StandardPaths.findExecutable = () => "";
+        f.launch(app, false, "");
+        assert.deepEqual(f.state.activeProfile.payload, {
+            op: "launch-desktop", appId: app.id, terminal: false, execFingerprint: f.state.Qt.md5(app.execString)
+        });
+        f.completeProfile(1, {ok: false, outcomeUnknown: true});
+        f.launch(app, false, "");
+        assert.deepEqual(f.state.started, [app.id]);
+        assert.deepEqual(f.state.uncertain, [app.id]);
+    }
+});
+
+test("escaped desktop location codes stay literal when gio is missing", () => {
+    const f = fixture();
+    f.state.StandardPaths.findExecutable = () => "";
+    const app = Object.assign(new DesktopEntry(), {id: "org.Editor", runInTerminal: false,
+        execString: "editor %%k --literal=%%%%k", execute() { this.executed = true; }});
+    f.launch(app, false, "");
+    assert.equal(app.executed, true);
+    assert.deepEqual(f.state.started, []);
+});
+
+test("a %k fallback does not replace D-Bus activation or a saved profile", () => {
+    const f = fixture();
+    const app = Object.assign(new DesktopEntry(), {id: "org.Editor", runInTerminal: false,
+        execString: "editor %k", execute() { assert.fail("unexpected direct execution"); }});
+    const file = "/data/applications/org.Editor.desktop";
+    f.state.desktopFiles["file://" + file] =
+        "[Desktop Entry]\nType=Application\nDBusActivatable=true\nExec=" + app.execString;
+    f.launch(app, false, "");
+    assert.equal(f.state.activeProfile.payload.dbus, true);
+    assert.equal(f.state.activeProfile.payload.desktopFile, file);
+    f.complete();
+    app.id = "a";
+    f.launch(app, false, "");
+    assert.deepEqual(f.state.activeProfile.payload, {op: "launch", appId: "p-a", dark: false});
+});
+
 test("same desktop ID cannot queue another launch while active or waiting", () => {
     const f = fixture();
     f.click("a"); f.click("a"); f.click("b"); f.click("b");

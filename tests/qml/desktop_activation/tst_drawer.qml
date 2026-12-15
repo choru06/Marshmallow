@@ -82,7 +82,7 @@ Item {
                 const source = Artwork.AppIcons.desktopSources[data.appId];
                 verify(!!source, data.appId);
                 compare(source.desktopFile, data.path);
-                compare(source.dbus, true);
+                compare(source.dbus, data.dbus);
             }
             entry.executions = 0;
             entry.id = data.appId;
@@ -115,9 +115,15 @@ Item {
             const request = JSON.parse(worker.command[3]);
             compare(request.op, "launch-desktop");
             compare(request.appId, data.appId);
-            compare(request.dbus, true);
             compare(request.terminal, false);
-            compare(request.desktopFile, data.path);
+            if (data.dbus) {
+                compare(request.dbus, true);
+                compare(request.desktopFile, data.path);
+            } else {
+                // The helper resolves %k from the desktop ID, never from a supplied path.
+                compare(request.dbus, undefined);
+                compare(request.desktopFile, undefined);
+            }
             compare(request.execFingerprint, Qt.md5(data.rawExec));
             runHelper(worker);
             compare(accepted.count, 1);
