@@ -326,6 +326,38 @@ def staged_profile(dest):
         os.close(directory)
 
 
+# dbus-run-session starts before the compositor selects its Wayland socket.
+# Only the generated private-bus branch passes its address to this --spawn
+# child. Never guess a bus from the user's runtime directory or call systemd.
+PRIVATE_STARTUP_DISPLAY = r"""
+update_private_display() {
+    [ "$MARSHMALLOW_PRIVATE_STARTUP_BUS" = "${DBUS_SESSION_BUS_ADDRESS:-}" ] || return 1
+    case "$DBUS_SESSION_BUS_ADDRESS" in
+        *';'*) return 1 ;;
+        unix:path=/*|unix:abstract=?*) ;;
+        *) return 1 ;;
+    esac
+    [ "${MARSHMALLOW_STARTUP_APPS:-}" = 1 ] && [ "${MARSHMALLOW_STANDALONE:-}" = 1 ] &&
+        [ "${MARSHMALLOW_COMPOSITOR:-}" = marshmallow ] && [ "${XDG_SESSION_TYPE:-}" = wayland ] &&
+        [ -z "${WAYLAND_SOCKET+x}" ] || return 1
+    case ${XDG_RUNTIME_DIR:-} in /*) ;; *) return 1 ;; esac
+    case ${MARSHMALLOW_SESSION_CONTROL:-} in
+        "${XDG_RUNTIME_DIR%/}"/mm-session-*/control) [ -S "$MARSHMALLOW_SESSION_CONTROL" ] || return 1 ;;
+        *) return 1 ;;
+    esac
+    case ${WAYLAND_DISPLAY:-} in ''|-*|*/*) return 1 ;; esac
+    [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] || return 1
+    busctl --address="$DBUS_SESSION_BUS_ADDRESS" --timeout=2s call \
+        org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus \
+        UpdateActivationEnvironment 'a{ss}' 1 WAYLAND_DISPLAY "$WAYLAND_DISPLAY" >/dev/null 2>&1
+}
+if [ -n "${MARSHMALLOW_PRIVATE_STARTUP_BUS:-}" ]; then
+    update_private_display || echo 'Wayland activation environment update failed; D-Bus apps may not open.' >&2
+fi
+unset MARSHMALLOW_PRIVATE_STARTUP_BUS
+"""
+
+
 def generate(backend, destination, repo, hypr_format="lua", *, session_bus="inherit", sleep_guard=False, startup_apps=False, shortcuts=(), task_manager_python=None):
     keymap = shortcut_map(shortcuts)
     if backend == "kwin" and shortcuts:
@@ -378,7 +410,9 @@ def generate(backend, destination, repo, hypr_format="lua", *, session_bus="inhe
                         if backend != "kwin" else "unset MARSHMALLOW_PROFILE_KEYMAP\n")
     shortcut_marker += ("export MARSHMALLOW_TASK_MANAGER_SHORTCUT=1\n" if task_manager
                         else "unset MARSHMALLOW_TASK_MANAGER_SHORTCUT\n")
+    private_startup = backend == "marshmallow" and startup_apps
     files.append(("shell.sh", "#!/bin/sh\nset -eu\n" + shortcut_marker
+              + (PRIVATE_STARTUP_DISPLAY if private_startup else "")
               + "exec " + shlex.quote(start) + " --run\n", True))
     login = """#!/bin/sh
 set -eu
@@ -434,8 +468,17 @@ export MARSHMALLOW_DAEMON="$daemon"
                   "Install the xwayland-satellite package.' >&2\nfi\n")
         command += ' "$@"'
     private_bus = ("command -v dbus-run-session >/dev/null || { echo 'Missing dbus-run-session.' >&2; exit 1; }\n"
-                   "unset DBUS_SESSION_BUS_ADDRESS DBUS_SESSION_BUS_PID DBUS_SESSION_BUS_WINDOWID DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE\n"
-                   "exec dbus-run-session -- " + command + "\n")
+                   "unset DBUS_SESSION_BUS_ADDRESS DBUS_SESSION_BUS_PID DBUS_SESSION_BUS_WINDOWID DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE\n")
+    if private_startup:
+        login += "unset MARSHMALLOW_PRIVATE_STARTUP_BUS\n"
+        # Mirror the compositor's child environment before the bus snapshots
+        # it. Even an empty WAYLAND_SOCKET takes precedence in libwayland.
+        private_bus += "unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID\n"
+        private_bus += ("exec dbus-run-session -- /bin/sh -c "
+                        "'export MARSHMALLOW_PRIVATE_STARTUP_BUS=\"${DBUS_SESSION_BUS_ADDRESS:?}\"; exec \"$@\"' sh "
+                        + command + "\n")
+    else:
+        private_bus += "exec dbus-run-session -- " + command + "\n"
     if session_bus == "private":
         login += private_bus
     else:

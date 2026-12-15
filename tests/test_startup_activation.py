@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Exercise native startup helpers in disposable supervised sessions, without a GUI."""
+"""Exercise native startup helpers in disposable supervised sessions, including headless Wayland."""
 import json
+import os
 from pathlib import Path
 import shlex
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -12,7 +15,41 @@ import unittest
 from test_folder_activation import DAEMON, RECORDER, ROOT, SERVICE
 
 sys.path.insert(0, str(ROOT / "companion-shell/standalone"))
+from session_profile import generate
 from session_supervisor import run_session
+
+
+# GIO belongs to the distribution Python, Qt to the CI venv. Start the
+# window from the activated service, never from the shell with its display.
+WAYLAND_SERVICE = """import json, os, subprocess, sys
+from pathlib import Path
+from gi.repository import Gio
+
+def activate(app):
+    keys = ("DISPLAY", "WAYLAND_SOCKET", "XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID",
+            "MARSHMALLOW_PRIVATE_STARTUP_BUS", "MARSHMALLOW_SESSION_CONTROL")
+    with (Path.home() / "events").open("a") as log:
+        print(json.dumps(["Activate", app.get_application_id(), os.getenv("WAYLAND_DISPLAY"),
+                          [key for key in keys if key in os.environ]]), file=log)
+    subprocess.run([sys.argv[2], "-B", str(Path.home() / "window.py")], check=True, timeout=6)
+
+app = Gio.Application(application_id=sys.argv[1])
+app.connect("activate", activate)
+sys.exit(app.run([sys.argv[0], "--gapplication-service"]))
+"""
+
+WINDOW = """import json
+from pathlib import Path
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLabel
+
+app = QApplication([])
+window = QLabel("Startup activation")
+window.show()
+exposed = QTest.qWaitForWindowExposed(window.windowHandle(), 3000)
+with (Path.home() / "events").open("a") as log:
+    print(json.dumps(["Window", app.platformName(), exposed]), file=log)
+"""
 
 
 class StartupActivationTests(unittest.TestCase):
@@ -111,6 +148,71 @@ class StartupActivationTests(unittest.TestCase):
         time.sleep(.25)
         self.assertTrue(events.exists(), "no application received a startup request")
         self.assertCountEqual([json.loads(row) for row in events.read_text().splitlines()], expected)
+
+    def test_generated_private_login_exposes_activated_window_on_its_own_display(self):
+        compositor = Path(os.environ.get("MARSHMALLOW_COMPOSITOR_BIN")
+                          or ROOT / "compositor/target/debug/marshmallow-compositor").resolve()
+        self.assertTrue(compositor.is_file(), f"Build marshmallow-compositor: {compositor}")
+        qt = os.environ.get("MARSHMALLOW_QT_PYTHON") or sys.executable
+        tools = self.home / "bin"
+        for tool in ("id", "python3", "busctl", "dbus-run-session", "dbus-daemon", "dirname"):
+            (tools / tool).symlink_to("/usr/bin/" + tool)
+        (tools / "qs").symlink_to("/usr/bin/true")
+
+        # Preserve the generated --spawn command, never request a real seat,
+        # input device or DRM output. A nondefault socket rules out wayland-0.
+        wrapper = tools / "marshmallow-compositor"
+        wrapper.write_text("""#!/bin/sh
+set -eu
+while [ "$1" != --spawn ]; do shift; done
+[ "$#" = 2 ]
+exec """ + shlex.quote(str(compositor)) + """ --backend headless --no-autostart \\
+    --socket wayland-startup --exit-after 12 "$@"
+""")
+        wrapper.chmod(0o700)
+
+        # Exercise the real supervisor, generated shell and startup guard.
+        # Stand in only for the final UI that requests the Rust helper.
+        standalone = self.home / "companion-shell/standalone"
+        standalone.mkdir(parents=True)
+        for script in ("session_supervisor.py", "gesture.sh", "start.sh", "session_start_guard.py"):
+            shutil.copy(ROOT / "companion-shell/standalone" / script, standalone)
+        (standalone.parent / "start.sh").write_text("""#!/bin/sh
+set -eu
+[ "$1" = --run ]
+[ -z "${MARSHMALLOW_PRIVATE_STARTUP_BUS+x}" ]
+exec "$MARSHMALLOW_DAEMON" --helper startup-apps-run > "$HOME/reply"
+""")
+        profile = generate("marshmallow", self.home / "profile", self.home,
+                           session_bus="private", startup_apps=True)
+        name = "org.example.MallowWindow"
+        selected = profile / "config/marshmallow-startup-apps.json"
+        selected.write_text(json.dumps([name + ".desktop"]))
+        selected.chmod(0o600)
+        desktop = self.home / f"data/applications/{name}.desktop"
+        desktop.parent.mkdir(parents=True)
+        desktop.write_text("[Desktop Entry]\nType=Application\nName=Window\nDBusActivatable=true\n")
+        (self.home / "window.py").write_text(WINDOW)
+        service = self.home / "service.py"
+        service.write_text(WAYLAND_SERVICE)
+        entry = self.home / f"data/dbus-1/services/{name}.service"
+        entry.parent.mkdir(parents=True)
+        command = shlex.join(["/usr/bin/python3", "-B", str(service), name, qt])
+        entry.write_text(f"[D-BUS Service]\nName={name}\nExec={command}\n")
+
+        env = dict(self.env, MARSHMALLOW_DAEMON=str(DAEMON), QT_QPA_PLATFORM="wayland",
+                   WAYLAND_SOCKET="", XDG_ACTIVATION_TOKEN="stale", DESKTOP_STARTUP_ID="stale")
+        for key in ("MARSHMALLOW_STANDALONE", "MARSHMALLOW_STARTUP_APPS", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP"):
+            del env[key]
+        result = subprocess.run([profile / "login.sh"], cwd=self.home, env=env,
+                                capture_output=True, text=True, timeout=25)
+        details = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, details)
+        reply, events = self.home / "reply", self.home / "events"
+        self.assertTrue(reply.is_file() and events.is_file(), details)
+        self.assertEqual(json.loads(reply.read_text())["value"], {"alreadyStarted": False, "failed": []}, details)
+        self.assertEqual([json.loads(row) for row in events.read_text().splitlines()],
+                         [["Activate", name, "wayland-startup", []], ["Window", "wayland", True]], details)
 
 
 if __name__ == "__main__":
