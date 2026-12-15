@@ -4,7 +4,7 @@
 from pathlib import Path
 from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import patch, Mock
+from unittest.mock import patch, Mock, call
 import hashlib
 import json
 import os
@@ -161,6 +161,146 @@ class AppLabTests(unittest.TestCase):
         self.assertEqual(log.read_text().splitlines(), ["launch", str(self.root / "system/applications/org.Editor.desktop")])
         executable.unlink()
         self.assertEqual(self.cli(request)[1]["code"], "missing-launcher")
+
+    def test_desktop_helper_does_not_take_over_plain_launches(self):
+        # The drawer already opens ordinary entries, including file-less placeholders.
+        for suffix in ("", " %f", " %F", " %u", " %U"):
+            with self.subTest(suffix=suffix):
+                raw = "lab-fixture" + suffix
+                self.write_entry("org.example.Plain", f"Name=Plain\nExec={raw}\nDBusActivatable=false")
+                spawn = Mock()
+                with self.assertRaises(LabError) as failure:
+                    Manager(self.env, spawn=spawn).dispatch({
+                        "op": "launch-desktop", "appId": "org.example.Plain", "terminal": False,
+                        "execFingerprint": hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()})
+                self.assertEqual(failure.exception.code, "changed-app")
+                spawn.assert_not_called()
+
+    def test_terminal_and_individual_metadata_codes_keep_the_gio_route(self):
+        tools = self.root / "bin"
+        self.env.update(PATH=str(tools), DBUS_SESSION_BUS_ADDRESS="disabled:", SESSION_TAG="isolated")
+        log = self.root / "argv"
+        for name in ("gio", "gapplication", "lab-fixture"):
+            tool = tools / name
+            tool.write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$@" "$SESSION_TAG" >> "$HOME/argv"\n'
+                            'exit "$LAUNCH_STATUS"\n')
+            tool.chmod(0o700)
+        for terminal, field in ((True, "%F"), (False, "%i"), (False, "%c"), (False, "%%")):
+            with self.subTest(terminal=terminal, field=field):
+                raw = f'lab-fixture "two words" {field}'
+                app = "org.example.Viewer"
+                selected = self.write_entry(app, f"Name=Viewer\nExec={raw}\nTerminal={str(terminal).lower()}")
+                request = {"op": "launch-desktop", "appId": app, "terminal": terminal,
+                           "execFingerprint": hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()}
+                for status in ("0", "1"):
+                    log.unlink(missing_ok=True)
+                    self.env["LAUNCH_STATUS"] = status
+                    code, reply = self.cli(request)
+                    if status == "0":
+                        self.assertEqual((code, reply), (0, {"ok": True}))
+                    else:
+                        self.assertEqual((code, reply["code"]), (1, "launch-failed"))
+                    self.assertEqual(log.read_text().splitlines(),
+                                     [str(tools / "gio"), "launch", str(selected), "isolated"])
+                log.unlink()
+                self.assertEqual(self.cli({**request, "desktopFile": str(selected)})[1]["code"], "invalid-request")
+                self.assertFalse(log.exists())
+
+    def test_desktop_sources_require_explicit_opt_in_even_for_an_empty_mapping(self):
+        original = {"ok": True, "icons": {}, "profiles": {}}
+        with patch("apps.lab.catalog.data_dirs", return_value=[self.root / "share"]):
+            self.assertEqual(self.request("overrides", None), original)
+            self.assertEqual(self.request("overrides", None, includeDesktopSources=False), original)
+            self.assertEqual(self.request("overrides", None, includeDesktopSources=True),
+                             {**original, "desktopSources": {}})
+            for value in (1, "true", None):
+                with self.subTest(value=value):
+                    with self.assertRaises(LabError) as failure:
+                        self.request("overrides", None, includeDesktopSources=value)
+                    self.assertEqual(failure.exception.code, "invalid-request")
+
+    def test_dbus_activation_accepts_no_exec_and_rechecks_entry_mode(self):
+        self.env.update(PATH=str(self.root / "bin"), DBUS_SESSION_BUS_ADDRESS="disabled:")
+        launcher = self.root / "bin" / "gapplication"
+        launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$HOME/activation"\n')
+        launcher.chmod(0o700)
+        log = self.root / "activation"
+        app = "org.example.Activation"
+        selected = self.write_entry(app, "Name=Activation\nDBusActivatable=true")
+        request = {"op": "launch-desktop", "appId": app, "terminal": False, "dbus": True,
+                   "desktopFile": str(selected),
+                   "execFingerprint": hashlib.md5(b"", usedforsecurity=False).hexdigest()}
+        self.assertEqual(self.cli(request), (0, {"ok": True}))
+        self.assertEqual(log.read_text().splitlines(), ["launch", app])
+        log.unlink()
+        for dbus in (False, "true", 1, None):
+            with self.subTest(dbus=dbus):
+                self.assertEqual(self.cli({**request, "dbus": dbus})[1]["code"], "changed-app")
+        launcher.unlink()
+        self.assertEqual(self.cli(request)[1]["code"], "missing-launcher")
+        self.write_entry(app, "Name=Activation\nDBusActivatable=false")
+        self.assertEqual(self.cli(request)[1]["code"], "changed-app")
+        self.assertFalse(log.exists())
+
+    def test_nested_bus_activation_uses_selected_basename_not_flat_menu_id(self):
+        self.env.update(PATH=str(self.root / "bin"), DBUS_SESSION_BUS_ADDRESS="disabled:")
+        tool = self.root / "bin" / "gapplication"
+        tool.write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$@" >> "$HOME/activation"\n')
+        tool.chmod(0o700)
+        log = self.root / "activation"
+        bus = "org.example.Reader"
+        app = "suite-" + bus
+        raw = "lab-fixture %U"
+        body = f"Name=Reader\nExec={raw}\nDBusActivatable=true"
+        other = self.write_entry(app, body, system=True)
+        selected = self.write_entry("suite/" + bus, body)
+        # The installed name, not the symlink target, identifies the service.
+        target = selected.rename(self.root / "package.desktop")
+        selected.symlink_to(target)
+        query = {"op": "overrides", "includeDesktopSources": True}
+        code, reply = self.cli(query)
+        self.assertEqual(code, 0, reply)
+        source = {"desktopFile": str(selected), "terminal": False, "dbus": True,
+                  "execFingerprint": hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()}
+        self.assertEqual(reply["desktopSources"].get(app), source)
+        request = {"op": "launch-desktop", "appId": app, **source}
+        self.assertEqual(self.cli(request), (0, {"ok": True}))
+        self.assertEqual(log.read_text().splitlines(), [str(tool), "launch", bus])
+        log.unlink()
+        self.assertEqual(self.cli({**request, "desktopFile": str(other)})[1]["code"], "changed-app")
+        conflict = self.write_entry(app, body)
+        self.assertNotIn(app, self.cli(query)[1]["desktopSources"])
+        code, reply = self.cli(request)
+        self.assertEqual((code, reply.get("code")), (1, "changed-app"))
+        conflict.unlink()
+        selected.unlink()
+        self.assertEqual(self.cli(query)[1]["desktopSources"][app], {**source, "desktopFile": str(other)})
+        self.assertEqual(self.cli(request)[1]["code"], "changed-app")
+        self.assertFalse(log.exists())
+
+    def test_desktop_launch_timeout_only_stops_the_bus_helper_and_never_retries(self):
+        self.env["PATH"] = str(self.root / "bin")
+        raw = "lab-fixture %c"
+        app = "org.example.Memo"
+        for dbus, name in ((False, "gio"), (True, "gapplication")):
+            with self.subTest(dbus=dbus):
+                tool = self.root / "bin" / name
+                tool.symlink_to(self.executable)
+                selected = self.write_entry(app, f"Name=Memo\nExec={raw}\nDBusActivatable={str(dbus).lower()}")
+                request = {"op": "launch-desktop", "appId": app, "terminal": False, "dbus": dbus,
+                           "execFingerprint": hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()}
+                if dbus:
+                    request["desktopFile"] = str(selected)
+                spawn = Mock()
+                child = spawn.return_value
+                child.wait.side_effect = [subprocess.TimeoutExpired(name, 8), -9]
+                reply = Manager(self.env, spawn=spawn).dispatch(request)
+                self.assertEqual(reply, {"ok": False, "outcomeUnknown": True})
+                spawn.assert_called_once()
+                self.assertEqual(spawn.call_args.args[0], [str(tool), "launch", app if dbus else str(selected)])
+                self.assertEqual(spawn.call_args.kwargs["env"], self.env)
+                self.assertEqual(child.mock_calls, [call.wait(timeout=8)] +
+                                 ([call.kill(), call.wait(timeout=1)] if dbus else []))
 
     @unittest.skipUnless(shutil.which("gio"), "GIO is optional on the test host")
     def test_gio_expands_desktop_metadata_and_wraps_only_terminal_apps(self):

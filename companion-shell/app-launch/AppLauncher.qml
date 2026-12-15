@@ -189,7 +189,7 @@ Scope {
         return text;
     }
 
-    function usesNativeExec(text: string, expectedExec: string): bool {
+    function desktopEntryKeys(text: string): var {
         const keys = Object.create(null);
         let main = false;
         for (const raw of text.split("\n")) {
@@ -203,6 +203,53 @@ Scope {
             if (separator > 0)
                 keys[line.slice(0, separator).trim()] = line.slice(separator + 1).trim();
         }
+        return keys;
+    }
+
+    function desktopSelection(entry: var): var {
+        // DesktopEntry exposes neither DBusActivatable nor the source file.
+        // Never turn an unresolved empty command into a silent execute().
+        const id = entry.id;
+        const raw = entry.execString.trim();
+        if (!/^[A-Za-z0-9_.-]{1,200}$/.test(id) || !id.includes("."))
+            return raw ? {} : null;
+
+        if (id.includes("-")) {
+            // A dash can be a literal dash or a directory separator. Use the
+            // same XDG winner as the helper, not the first flat file on disk.
+            const sources = Artwork.AppIcons.desktopSources;
+            if (sources) {
+                const row = sources[id];
+                if (!row || typeof row.dbus !== "boolean" || row.terminal !== entry.runInTerminal
+                        || row.execFingerprint !== Qt.md5(raw) || (!row.dbus && !raw)
+                        || typeof row.desktopFile !== "string" || !row.desktopFile.startsWith("/"))
+                    return null;
+                return row;
+            }
+            // During startup or a failed scan, keep an unambiguously flat
+            // app usable. Check only possible first directories, never guess
+            // at every combination of dashes or trust a lower flat override.
+            for (let i = id.indexOf("-"); i >= 0; i = id.indexOf("-", i + 1)) {
+                if (i > 0 && StandardPaths.locate(StandardPaths.ApplicationsLocation,
+                        id.slice(0, i), StandardPaths.LocateDirectory).toString()) return null;
+            }
+        }
+        const location = StandardPaths.locate(StandardPaths.ApplicationsLocation, id + ".desktop").toString();
+        if (!location) return raw ? {} : null;
+        if (!location.startsWith("file:///")) return null;
+        // FileView strips file:// but does not decode URL-escaped characters.
+        const path = decodeURIComponent(location.slice(7));
+        const keys = desktopEntryKeys(readFile("file://" + path));
+        const dbus = String(keys.DBusActivatable || "").toLowerCase() === "true";
+        const terminal = ["true", "1"].includes(String(keys.Terminal || "").toLowerCase());
+        if (keys.Type !== "Application" || String(keys.Hidden || "").toLowerCase() === "true"
+                || String(keys.NoDisplay || "").toLowerCase() === "true" || terminal !== entry.runInTerminal
+                || (keys.Exec || "") !== raw || (!dbus && !raw)) return null;
+        return {dbus: dbus, desktopFile: path};
+    }
+
+    function usesNativeExec(text: string, expectedExec: string): bool {
+        const keys = desktopEntryKeys(text);
         return keys.Type === "Application" && keys.Exec === expectedExec
                 && (!keys.DBusActivatable || keys.DBusActivatable === "false")
                 && !keys["X-DBUS-StartupType"] && !keys["X-Flatpak"] && !keys["X-SnapInstanceName"]
@@ -261,10 +308,24 @@ Scope {
         // DesktopEntry.execute() ignores Terminal and metadata field codes.
         // Keep the ordinary launch path (including file-less %F/%U) intact.
         // The helper re-resolves this desktop ID. Never pass Exec as a command.
-        const desktop = !savedId && entry instanceof DesktopEntry
-            && (entry.runInTerminal || (/%[ic%]/.test(entry.execString)
-                && /^[A-Za-z0-9_.-]{1,200}$/.test(entry.id)
-                && StandardPaths.findExecutable("gio").toString() !== ""));
+        const realDesktop = !savedId && entry instanceof DesktopEntry;
+        const selected = realDesktop ? desktopSelection(entry) : {};
+        if (!selected) {
+            if (entry.id.includes("-") && entry.id.includes(".")) Artwork.AppIcons.requestDesktopSources();
+            reportProfileResult({origin: origin, appId: String(entry.id), appName: String(entry.name || entry.id)},
+                "failed", "앱 실행 항목을 확인하지 못했습니다. 잠시 후 다시 선택해 주세요.");
+            return;
+        }
+        const dbus = selected.dbus === true;
+        if (dbus && !StandardPaths.findExecutable("gapplication").toString()) {
+            reportProfileResult({origin: origin, appId: String(entry.id), appName: String(entry.name || entry.id)},
+                "failed", "이 앱을 열려면 D-Bus 실행 도구(gapplication)가 필요합니다.");
+            return;
+        }
+        const gio = realDesktop && !dbus && /%[ic%]/.test(entry.execString)
+            && StandardPaths.findExecutable("gio").toString() !== "";
+        const desktop = realDesktop && (dbus || entry.runInTerminal
+            || (gio && /^[A-Za-z0-9_.-]{1,200}$/.test(entry.id)));
         if (savedId || desktop) {
             if (queuedProfiles.length >= 8) {
                 reportProfileResult({origin: origin, appId: String(entry.id), appName: String(entry.name || entry.id)},
@@ -274,6 +335,10 @@ Scope {
             const payload = savedId ? {op: "launch", appId: savedId, dark: dark}
                 : {op: "launch-desktop", appId: entry.id, terminal: entry.runInTerminal,
                    execFingerprint: Qt.md5(entry.execString.trim())};
+            if (dbus) {
+                payload.dbus = true;
+                payload.desktopFile = selected.desktopFile;
+            }
             queuedProfiles = queuedProfiles.concat([{appId: String(entry.id), appName: String(entry.name || entry.id),
                 origin: origin, queuedAt: Date.now(), payload: payload}]);
             flushProfiles();

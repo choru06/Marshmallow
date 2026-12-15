@@ -6,6 +6,9 @@ const test = require("node:test");
 const {transportFixture} = require("./app_lab_transport_fixture");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/app-launch/AppLauncher.qml"), "utf8");
 
+// The same Quickshell type is visible to the queue and every display endpoint.
+class DesktopEntry {}
+
 // Exercise the exact QML functions with a deterministic clock and the
 // transport boundary replaced. Qt signal/timer integration is tested separately.
 function fixture() {
@@ -14,24 +17,32 @@ function fixture() {
         queuedProfiles: [], launchToken: 0, profileBusy: false, activeProfile: null, drainingProfile: null,
         dark: false, sharedLauncher: null, originId: 0, nextOriginId: 0,
         profileQueueTimeout: 8000, profileWindowTimeout: 10000, visibleAppIds: [], awaitingWindows: [], Date: {now: () => now},
-        Artwork: {AppIcons: {entries: {}, profiles: {a: "p-a", b: "p-b", c: "p-c", A: "p-A"}}},
+        Artwork: {AppIcons: {entries: {}, profiles: {a: "p-a", b: "p-b", c: "p-c", A: "p-A"},
+            desktopSources: null, refreshes: 0, requestDesktopSources() { ++this.refreshes; }}},
         profileTransport: {item: {available: true, run(token, payload) {
             state.started.push(payload.appId);
             return state.accept;
         }}},
         Qt: {callLater() {}, md5: text => require("node:crypto").createHash("md5").update(text).digest("hex")},
-        DesktopEntry: function () {}, StandardPaths: {findExecutable: () => "file:///usr/bin/gio"},
-        started: [], failed: [], uncertain: [], handedOff: [], routed: [], listeners: [], accept: true,
+        DesktopEntry,
+        desktopFiles: {},
+        readFile: url => state.desktopFiles[url] || "",
+        StandardPaths: {ApplicationsLocation: 0, LocateDirectory: 1, findExecutable: name => "file:///usr/bin/" + name,
+            locate(_, name) {
+                const url = "file:///data/applications/" + name;
+                return state.desktopFiles[url] ? url : "";
+            }},
+        started: [], failed: [], notices: [], uncertain: [], handedOff: [], routed: [], listeners: [], accept: true,
         routedProfileResult(...args) {
             state.routed.push(args);
             for (const listener of state.listeners) listener.receiveProfileResult(...args);
         },
-        launchFailed(id) { state.failed.push(id); },
+        launchFailed(id, name, message) { state.failed.push(id); state.notices.push([id, name, message]); },
         launchOutcomeUnknown(id) { state.uncertain.push(id); },
         profileLaunchAccepted(id) { state.handedOff.push(id); },
         setNow(value) { now = value; }
     };
-    const names = ["launch", "launchFor", "registerOrigin", "receiveProfileResult", "notifyProfileResult", "reportProfileResult",
+    const names = ["launch", "launchFor", "desktopEntryKeys", "desktopSelection", "registerOrigin", "receiveProfileResult", "notifyProfileResult", "reportProfileResult",
         "flushProfiles", "hasPendingProfile", "expireQueuedProfiles", "completeProfile", "transportAvailable",
         "hasVisibleProfileWindow", "profileWindowWaitRemaining", "pruneWindowWaits"];
     const functions = names.map(name => {
@@ -62,7 +73,7 @@ function styledFixture(overrides = {}) {
             findExecutable: name => name === "dolphin" ? "file://" + native : "", locate: () => "file://" + desktop},
         Quickshell: {shellPath: path => "/shell/" + path}
     }, overrides);
-    const functions = ["usesNativeExec", "isBaseCommand", "styledCommand"].map(name => {
+    const functions = ["desktopEntryKeys", "usesNativeExec", "isBaseCommand", "styledCommand"].map(name => {
         const start = source.indexOf("    function " + name + "(");
         return source.slice(start, source.indexOf("\n    }", start) + 6)
             .replace(/: (var|bool|string|DesktopEntry)(?=[,)\s])/g, "");
@@ -99,6 +110,7 @@ test("metadata-dependent entries use GIO, but ordinary and profiled apps keep th
             assert.equal(executions, 0);
             assert.equal(f.state.activeProfile.payload.op, "launch-desktop");
             assert.equal(f.state.activeProfile.payload.terminal, false);
+            assert.equal(f.state.activeProfile.payload.desktopFile, undefined);
             f.completeProfile(1, {ok:false, outcomeUnknown:true});
             assert.equal(executions, 0);
             assert.deepEqual(f.state.uncertain, ["org.Editor"]);
@@ -428,4 +440,222 @@ test("timeout and recovery expire old queued requests but preserve fresh request
     assert.deepEqual(right.state.handedOff, ["c"]);
     assert.deepEqual(left.state.uncertain, ["a"]);
     assert.equal(transport.state.results.length, 2);
+});
+
+test("DBus-only menu entries use the activation route, never an empty Exec", () => {
+    const f = fixture();
+    const app = Object.assign(new f.state.DesktopEntry(), {id: "org.example.Activation", name: "Activation",
+        runInTerminal: false, execString: "", execute() { this.executed = true; }});
+    f.state.desktopFiles["file:///data/applications/org.example.Activation.desktop"] =
+        "[Desktop Entry]\r\nType=Application\r\nDBusActivatable=true\r\n";
+    f.launch(app, false, "");
+    assert.equal(app.executed, undefined);
+    const payload = f.state.activeProfile.payload;
+    assert.equal(payload.op, "launch-desktop");
+    assert.equal(payload.dbus, true);
+    assert.equal(payload.desktopFile, "/data/applications/org.example.Activation.desktop");
+    assert.equal(payload.execFingerprint, f.state.Qt.md5(""));
+    f.launch(app, false, "");
+    assert.deepEqual(f.state.started, [app.id]);
+    f.completeProfile(1, {ok:false,outcomeUnknown:true});
+    assert.equal(app.executed, undefined);
+});
+
+test("DBus routing rejects stale metadata and uses the last key in the main group", () => {
+    for (const [body, route] of [
+        ["Exec=legacy\nDBusActivatable=true", "activate"],
+        ["Exec=changed\nDBusActivatable=true", "reject"],
+        ["Exec=legacy\nDBusActivatable=true\nHidden=true", "reject"],
+        ["Exec=legacy\nDBusActivatable=true\nDBusActivatable=false", "direct"],
+        ["Exec=legacy\n[Desktop Action New]\nDBusActivatable=true", "direct"]
+    ]) {
+        const f = fixture();
+        const app = Object.assign(new f.state.DesktopEntry(), {id:"org.example.Activation", name:"Activation",
+            runInTerminal:false, execString:"legacy", execute() { this.executed = true; }});
+        f.state.desktopFiles["file:///data/applications/org.example.Activation.desktop"] =
+            "[Desktop Entry]\nType=Application\n" + body;
+        f.launch(app, false, "");
+        assert.equal(f.state.activeProfile !== null, route === "activate", body);
+        assert.equal(!!app.executed, route === "direct", body);
+        assert.deepEqual(f.state.failed, route === "reject" ? [app.id] : [], body);
+        if (route !== "activate") continue;
+        const g = fixture();
+        g.state.desktopFiles = f.state.desktopFiles;
+        g.state.StandardPaths.findExecutable = () => "";
+        const missing = Object.assign(new g.state.DesktopEntry(), app);
+        g.launch(missing, false, "");
+        assert.equal(missing.executed, undefined);
+        assert.deepEqual(g.state.failed, [app.id]);
+    }
+});
+
+// One launcher queue and transport, two display endpoints. No flat file
+// exists for this desktop ID, and only the D-Bus activation tool is installed.
+function activationFixture() {
+    const {root, transport, resume} = connectedFixture();
+    const left = endpoint(root), right = endpoint(root);
+    const app = Object.assign(new left.state.DesktopEntry(), {
+        id: "tools-org.example.Viewer", name: "문서 보기", execString: "viewer %U", runInTerminal: false,
+        executions: 0, execute() { ++this.executions; }
+    });
+    const desktopFile = "/data/앱 모음/applications/tools/org.example.Viewer.desktop";
+    const selected = {desktopFile, dbus: true, terminal: false, execFingerprint: root.state.Qt.md5(app.execString)};
+    root.state.Artwork.AppIcons.desktopSources = {[app.id]: selected};
+    root.state.StandardPaths.findExecutable = name => name === "gapplication" ? "file:///usr/bin/gapplication" : "";
+    function settle(result) {
+        transport.output(JSON.stringify(result));
+        transport.running(false);
+        transport.exit(result.ok ? 0 : 1);
+        resume();
+    }
+    return {root, left, right, app, selected, transport, resume, settle};
+}
+
+test("a missing activation tool reports the app to its owner even with gio and Exec", () => {
+    const {root, left, right, app} = activationFixture();
+    root.state.StandardPaths.findExecutable = name => name === "gio" ? "file:///usr/bin/gio" : "";
+    right.launch(app, false, "");
+    assert.deepEqual(right.state.failed, [app.id]);
+    assert.deepEqual(left.state.failed, []);
+    const [[id, name, message]] = right.state.notices;
+    assert.deepEqual([id, name], [app.id, app.name]);
+    assert.match(message, /gapplication/);
+    assert.equal(app.executions, 0);
+    assert.deepEqual(root.state.started, []);
+    assert.equal(root.hasPendingProfile(app.id), false);
+});
+
+test("a queued activation keeps its selection and reports a stale entry only to its owner", () => {
+    const {root, left, right, app, selected, transport, settle} = activationFixture();
+    left.click("a");
+    transport.started();
+    const name = app.name;
+    right.launch(app, false, "");
+    left.launch(app, false, "");
+    root.state.Artwork.AppIcons.desktopSources[app.id] = {
+        ...selected, desktopFile: "/system/applications/" + app.id + ".desktop"
+    };
+    app.name = "바뀐 앱";
+    settle({ok: true});
+    assert.deepEqual(root.state.started, ["p-a", app.id]);
+    assert.deepEqual(JSON.parse(transport.state.process.command[3]), {
+        op: "launch-desktop", appId: app.id, dbus: true, terminal: false,
+        desktopFile: selected.desktopFile, execFingerprint: root.state.Qt.md5(app.execString)
+    });
+    transport.started();
+    const message = "앱 실행 항목이 바뀌었습니다. 목록을 새로 고쳐 주세요.";
+    settle({ok: false, code: "changed-app", message});
+    assert.deepEqual(right.state.notices, [[app.id, name, message]]);
+    assert.deepEqual(left.state.notices, []);
+    assert.deepEqual(left.state.handedOff, ["a"]);
+    assert.equal(root.hasPendingProfile(app.id), false);
+    assert.deepEqual(root.state.started, ["p-a", app.id]);
+    assert.equal(app.executions, 0);
+});
+
+test("an uncertain activation never falls back to Exec or replays a duplicate during drain", () => {
+    const {root, left, right, app, transport, resume} = activationFixture();
+    left.launch(app, false, "");
+    transport.started();
+    right.launch(app, false, "");
+    transport.deadline();
+    right.launch(app, false, "");
+    assert.equal(root.hasPendingProfile(app.id), true);
+    transport.output('{"ok":true}'); // late reply cannot turn a timeout into a second result
+    transport.running(false);
+    transport.exit();
+    resume();
+    assert.deepEqual(left.state.uncertain, [app.id]);
+    assert.deepEqual(right.state.uncertain, []);
+    assert.deepEqual(root.state.routed, [[left.state.originId, app.id, app.name, "unknown", ""]]);
+    assert.equal(root.hasPendingProfile(app.id), false);
+    assert.deepEqual(root.state.started, [app.id]);
+    assert.equal(app.executions, 0);
+});
+
+test("accepted D-Bus activation blocks duplicate clicks until its window appears", () => {
+    const {root, left, right, app, transport, settle} = activationFixture();
+    right.launch(app, false, "");
+    transport.started();
+    right.launch(app, false, "");
+    left.launch(app, false, "");
+    settle({ok: true});
+    left.launch(app, false, "");
+    assert.deepEqual(root.state.started, [app.id]);
+    assert.deepEqual(right.state.handedOff, [app.id]);
+    assert.deepEqual(left.state.handedOff, []);
+    assert.equal(app.executions, 0);
+    root.seeWindows([app.id]);
+    assert.equal(left.hasPendingProfile(app.id), false);
+});
+
+test("an unresolved nested ID cannot run a flat namesake or replay a click after refresh", () => {
+    for (const sources of [null, {}]) {
+        const {root, left, right, app, selected, resume} = activationFixture();
+        const icons = root.state.Artwork.AppIcons;
+        icons.desktopSources = sources;
+        const flat = "file:///system/applications/" + app.id + ".desktop";
+        const paths = root.state.StandardPaths;
+        paths.locate = (_, name, option) => {
+            if (option === paths.LocateDirectory) return name === "tools" ? "file:///data/앱 모음/applications/tools" : "";
+            return name === app.id + ".desktop" ? flat : "";
+        };
+        root.state.desktopFiles[flat] = "[Desktop Entry]\nType=Application\nExec=" + app.execString;
+        left.launch(app, false, "");
+        assert.deepEqual(left.state.failed, [app.id]);
+        assert.deepEqual(right.state.failed, []);
+        if (sources === null) assert.equal(icons.refreshes, 1);
+        icons.desktopSources = {[app.id]: selected};
+        resume();
+        assert.equal(app.executions, 0);
+        assert.deepEqual(root.state.started, []);
+        right.launch(app, false, ""); // only a new, deliberate click may start it
+        assert.deepEqual(root.state.started, [app.id]);
+    }
+});
+
+test("an unambiguous flat app with a dash still works while the nested catalogue loads", () => {
+    const f = fixture();
+    const id = "org.example.Viewer-beta";
+    const file = "/data/앱 모음/applications/" + id + ".desktop";
+    const paths = f.state.StandardPaths;
+    paths.locate = (_, name, option) => option !== paths.LocateDirectory && name === id + ".desktop"
+        ? "file://" + encodeURI(file) : "";
+    f.state.desktopFiles["file://" + file] = "[Desktop Entry]\nType=Application\nDBusActivatable=true\n";
+    const app = Object.assign(new f.state.DesktopEntry(), {id, runInTerminal: false, execString: "",
+        execute() { assert.fail("a D-Bus only app has no command"); }});
+    f.launch(app, false, "");
+    assert.deepEqual(f.state.started, [id]);
+    assert.equal(f.state.activeProfile.payload.desktopFile, file);
+    assert.deepEqual(f.state.failed, []);
+});
+
+test("a stale nested Exec or terminal mode fails before dispatch, not through Exec", () => {
+    for (const change of [{execFingerprint: "0".repeat(32)}, {terminal: true}]) {
+        const {root, left, right, app, selected} = activationFixture();
+        root.state.Artwork.AppIcons.desktopSources[app.id] = {...selected, ...change};
+        right.launch(app, false, "");
+        assert.deepEqual(right.state.failed, [app.id]);
+        assert.deepEqual(left.state.failed, []);
+        assert.equal(app.executions, 0);
+        assert.deepEqual(root.state.started, []);
+    }
+});
+
+test("a terminal app without gio forwards the helper error without a direct launch", () => {
+    const {root, left, right, app, selected, transport, settle} = activationFixture();
+    app.runInTerminal = true;
+    root.state.Artwork.AppIcons.desktopSources[app.id] = {...selected, dbus: false, terminal: true};
+    left.launch(app, false, "");
+    assert.deepEqual(root.state.started, [app.id]);
+    const payload = JSON.parse(transport.state.process.command[3]);
+    assert.equal(payload.terminal, true);
+    assert.equal(payload.desktopFile, undefined);
+    transport.started();
+    const message = "이 앱을 열려면 기본 실행 도구(gio)가 필요합니다.";
+    settle({ok: false, code: "missing-launcher", message});
+    assert.deepEqual(left.state.notices, [[app.id, app.name, message]]);
+    assert.deepEqual(right.state.notices, []);
+    assert.deepEqual(root.state.started, [app.id]);
+    assert.equal(app.executions, 0);
 });

@@ -23,11 +23,15 @@ appLauncher.launch(entry, theme.styleApps, theme.flavour)
 
 테마 실행 경로는 우선순위가 가장 높은 항목이 `/usr/share/applications`의 원본이고 프로그램이 `/usr/bin`의 해당 실행 파일일 때 사용합니다. 보관함에서 파일 없이 여는 동작이어서 기본 명령 뒤의 `%f`, `%F`, `%u`, `%U`는 빈 파일 목록에 해당합니다. 다른 인수나 필드 코드가 있거나 스타일 파일이 빠진 경우에는 아래의 기본 실행 경로를 사용합니다. 테마 경로는 인수 배열로 전달하며 원래 작업 폴더를 보존합니다. [Desktop Entry 실행 규격](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html)
 
-## 기본 실행과 터미널 앱
+## 기본 실행, 터미널 앱, D-Bus 활성화
 
 개별 프로필이 없는 일반 앱은 기존처럼 `entry.execute()`로 엽니다. Quickshell 0.3.2의 이 메서드는 터미널 실행과 필드 코드 치환을 지원하지 않습니다. 그래서 앱 서랍과 독에서 `Terminal=true`인 앱을 열 때는 설치된 항목을 다시 확인하고 `gio launch`로 실행합니다. `gio`와 GIO가 찾을 수 있는 터미널이 필요합니다. 이 경로에서는 실험실의 앱 ID 규칙(영문자·숫자·`_`·`.`·`-`, 1~200자)을 사용합니다.
 
-`Exec`에 `%i`(아이콘), `%c`(앱 이름), `%%`(퍼센트 기호)가 있는 일반 앱도 ID가 위 규칙에 맞고 `gio`가 있으면 같은 경로를 사용합니다. 실행 요청을 전달한 뒤에는 결과가 불확실해도 자동으로 다시 실행하지 않습니다. 전달 성공은 창이 열렸다는 뜻이 아니며, 터미널 안에서 열린 앱은 터미널의 창으로 표시될 수 있습니다.
+`Exec`에 `%i`(아이콘), `%c`(앱 이름), `%%`(퍼센트 기호)가 있는 일반 앱도 ID가 위 규칙에 맞고 `gio`가 있으면 같은 경로를 사용합니다.
+
+`DBusActivatable=true`인 앱은 `Exec` 유무와 관계없이 `gapplication launch`로 활성화합니다. 도우미가 선택한 항목의 경로와 실행 설정을 다시 확인한 뒤, 하위 폴더가 합쳐진 ID나 심볼릭 링크의 대상이 아니라 설치된 원래 파일명에서 `.desktop`을 뺀 이름을 사용합니다. 항목을 구분할 수 없거나 `gapplication`이 없으면 직접 실행으로 우회하지 않고 앱 이름과 함께 오류를 알립니다. [Desktop Entry D-Bus 규격](https://specifications.freedesktop.org/desktop-entry/latest/dbus.html)
+
+실행 요청을 전달한 뒤에는 결과가 불확실해도 자동으로 다시 실행하지 않습니다. 전달 성공은 창이 열렸다는 뜻이 아니며, 터미널 안에서 열린 앱은 터미널의 창으로 표시될 수 있습니다.
 
 ## 확인한 동작
 
