@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,9 +20,12 @@ FIXTURES = {"org.example.MallowActivation": True,
             "tools/org.example.MallowNested": False,
             "vendor/org.example.MallowOverride": True,
             PINNED: True}
+# A flat drawer item and a nested pinned item must each get their own source path.
+PATH_FIXTURES = {"org.example.MallowDrawerPath": False, "pins/org.example.MallowDockPath": True}
+PATH_EXEC = "path-recorder --desktop %k %U"
 
 
-def run_clicks(home):
+def run_clicks(home, *, include_paths):
     from PySide6.QtCore import QObject, Slot
     from PySide6.QtQml import qmlRegisterType
     from PySide6.QtQuickTest import QUICK_TEST_MAIN
@@ -34,10 +38,16 @@ def run_clicks(home):
     class DrawerIO(QObject):
         @Slot(result="QVariantList")
         def entries(self):
-            return [{"tag": relative, "pinned": relative == PINNED, "appId": relative.replace("/", "-"),
-                     "path": str(home / USER_DATA / "applications" / (relative + ".desktop")),
-                     "rawExec": "fallback" if fallback else ""}
-                    for relative, fallback in FIXTURES.items()]
+            def row(relative, pinned, raw_exec, dbus):
+                return {"tag": relative, "pinned": pinned, "appId": relative.replace("/", "-"),
+                        "path": str(home / USER_DATA / "applications" / (relative + ".desktop")),
+                        "rawExec": raw_exec, "dbus": dbus}
+
+            entries = [row(relative, relative == PINNED, "fallback" if fallback else "", True)
+                       for relative, fallback in FIXTURES.items()]
+            if include_paths:
+                entries.extend(row(relative, pinned, PATH_EXEC, False) for relative, pinned in PATH_FIXTURES.items())
+            return entries
 
         @Slot(result="QVariantMap")
         def files(self):
@@ -120,19 +130,26 @@ sys.exit(app.run([sys.argv[0], "--gapplication-service"]))
                    "XDG_CACHE_HOME": str(home / "cache"), "XDG_RUNTIME_DIR": str(runtime),
                    "XDG_CURRENT_DESKTOP": "marshmallow", "GIO_USE_VFS": "local",
                    "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"}
-            command = [sys.executable, "-B", str(Path(__file__).resolve()), "--clicks", str(home)]
+            mode = "--clicks" if live else "--recorded-clicks"
+            command = [sys.executable, "-B", str(Path(__file__).resolve()), mode, str(home)]
             if live:
                 command = ["dbus-run-session", "--", *command]
             else:
                 # This separate test proves argv only, never D-Bus delivery.
+                for relative in PATH_FIXTURES:
+                    source = applications / (relative + ".desktop")
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    source.write_text("[Desktop Entry]\nType=Application\nName=Path fixture\n"
+                                      f"Exec={PATH_EXEC}\n")
                 recorder = tools / "gapplication"
                 recorder.write_text("""#!/usr/bin/python3
 import json, sys
 from pathlib import Path
 with (Path.home() / "argv").open("a") as output:
-    print(json.dumps(sys.argv[1:]), file=output)
+    print(json.dumps([Path(sys.argv[0]).name, *sys.argv[1:]]), file=output)
 """)
                 recorder.chmod(0o700)
+                shutil.copy2(recorder, tools / "path-recorder")
             result = subprocess.run(command, env=env, cwd=ROOT, capture_output=True, text=True, timeout=60)
             output = result.stdout + result.stderr
             self.assertEqual(inspect_result(result.returncode, output, ["DesktopActivation::test_click"]), [], output)
@@ -144,11 +161,18 @@ with (Path.home() / "argv").open("a") as output:
             if live:
                 self.assertCountEqual(events, expected, output)
             else:
-                self.assertCountEqual([json.loads(row) for row in events],
-                                      [["launch", name] for name in expected], output)
+                # Direct children run asynchronously; a helper acknowledgement is not evidence of argv.
+                records = [["gapplication", "launch", name] for name in expected]
+                records.extend(["path-recorder", "--desktop", str(applications / (relative + ".desktop"))]
+                               for relative in PATH_FIXTURES)
+                deadline = time.monotonic() + 3
+                while len(events) < len(records) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                    events = log.read_text().splitlines()
+                self.assertCountEqual([json.loads(row) for row in events], records, output)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--clicks":
-        sys.exit(run_clicks(Path(sys.argv[2])))
+    if len(sys.argv) == 3 and sys.argv[1] in ("--clicks", "--recorded-clicks"):
+        sys.exit(run_clicks(Path(sys.argv[2]), include_paths=sys.argv[1] == "--recorded-clicks"))
     unittest.main()
