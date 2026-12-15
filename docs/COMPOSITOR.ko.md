@@ -197,6 +197,8 @@ env -u DISPLAY XDG_CURRENT_DESKTOP=marshmallow XDG_RUNTIME_DIR=$RT \
 
 X11 전용 앱은 외부 [`xwayland-satellite`](https://github.com/Supreeeme/xwayland-satellite)가 컴포지터에 일반 Wayland 클라이언트로 붙어 처리합니다. 컴포지터는 이 프로세스를 감독(`src/xwayland.rs`: 빈 디스플레이 번호 선택, 지수 백오프 재시작)할 뿐이며, 설정 기본값은 꺼짐입니다. 세션 래퍼(`marshmallow-session.sh`)와 프로필 로그인 스크립트(`session_profile.py`의 `login.sh`)는 시작할 때 `xwayland-satellite`가 PATH에 있으면 `--xwayland-satellite`를 붙입니다.
 
+셸은 시작할 때 받은 X11 디스플레이 번호를 이후에 여는 앱에도 전달합니다. 예를 들어 처음 자동으로 고른 번호가 `:2`였다면, `xwayland-satellite`를 다시 시작할 때 더 낮은 `:1`이 비어도 `:2`를 계속 쓸 수 있는 한 그대로 사용합니다. 이미 닫힌 X11 창을 복원하는 기능은 아닙니다.
+
 설치되어 있지 않으면 세션은 그대로 시작하지만, 조용히 넘어가지 않고 다음처럼 알립니다.
 
 | 위치 | 안내 |
