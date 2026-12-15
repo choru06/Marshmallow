@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """App-lab operations; previews and saved profiles never launch an app."""
+from contextlib import suppress
 from pathlib import Path
 import hashlib
 import json
@@ -17,13 +18,15 @@ from .theme_adapter import build_launch_plan, profile_support, recommend_engine,
 
 STYLES = (("badge", "원래 로고"), ("engraved", "단색 각인"), ("monogram", "이니셜"))
 PROFILE_FIELDS = {"engine", "flavour", "appearance", "accent", "radius"}
+# Well-known bus names have at least two non-empty, non-numeric-leading elements.
+BUS_NAME = re.compile(r"[A-Za-z_-][A-Za-z0-9_-]*(?:[.][A-Za-z_-][A-Za-z0-9_-]*)+")
 REQUEST_FIELDS = {
-    "list": {"op"}, "overrides": {"op"}, "detail": {"op", "appId"},
+    "list": {"op"}, "overrides": {"op", "includeDesktopSources"}, "detail": {"op", "appId"},
     "preview-icons": {"op", "appId", "profile", "dark"},
     "apply-icon": {"op", "appId", "token"}, "reset-icon": {"op", "appId"},
     "save-profile": {"op", "appId", "profile", "dark"}, "reset-profile": {"op", "appId"},
     "launch": {"op", "appId", "profile", "dark"},
-    "launch-desktop": {"op", "appId", "terminal", "execFingerprint", "dbus"},
+    "launch-desktop": {"op", "appId", "terminal", "execFingerprint", "dbus", "desktopFile"},
 }
 CUSTOM_UI = {"blender", "firefox", "chromium", "google-chrome", "code", "codium", "discord",
              "slack", "obsidian", "spotify", "org.gnome.nautilus", "org.gnome.calculator",
@@ -134,6 +137,9 @@ class Manager:
         if set(request) - REQUEST_FIELDS[op] or "dark" in request and type(request["dark"]) is not bool:
             raise LabError("invalid-request", "실험실 요청의 형식을 확인해 주세요.")
         if op == "overrides":
+            include_sources = request.get("includeDesktopSources", False)
+            if type(include_sources) is not bool:
+                raise LabError("invalid-request", "실험실 요청의 형식을 확인해 주세요.")
             state = self.store.read()
             icons, profiles = {}, {}
             for app_id, record in state["icons"].items():
@@ -146,7 +152,10 @@ class Manager:
                         profiles[app_id] = app_id
                 except ValueError:
                     pass
-            return {"ok": True, "icons": icons, "profiles": profiles}
+            result = {"ok": True, "icons": icons, "profiles": profiles}
+            if include_sources:
+                result["desktopSources"] = catalog.desktop_sources(self.env)
+            return result
         if op == "list":
             state = self.store.read()
             apps = [self.public_app(entry, state) for entry in self.entries.values()]
@@ -292,11 +301,29 @@ class Manager:
                 or not (dbus or raw and (terminal or re.search(r"%[ic%]", raw)))
                 or request.get("execFingerprint") != hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()):
             raise LabError("changed-app", "앱 실행 항목이 바뀌었습니다. 목록을 새로 고쳐 주세요.")
-        gio = shutil.which("gio", path=self.env.get("PATH", os.defpath))
-        if not gio:
-            raise LabError("missing-launcher", "이 앱을 열려면 기본 실행 도구(gio)가 필요합니다.")
+        if dbus:
+            # gio launch reads a keyfile without a desktop filename. Activate
+            # the installed basename directly, not a flattened XDG ID, a symlink
+            # target, or a bus name supplied by the caller.
+            source = entry["desktopSource"]
+            if entry.get("desktopAmbiguous") or request.get("desktopFile") != source:
+                raise LabError("changed-app", "앱 실행 항목이 바뀌었습니다. 목록을 새로 고쳐 주세요.")
+            target = Path(source).name.removesuffix(".desktop")
+            if len(target) > 255 or not BUS_NAME.fullmatch(target):
+                raise LabError("changed-app", "앱의 D-Bus 실행 이름이 올바르지 않습니다. 설치 상태를 확인해 주세요.")
+            tool = "gapplication"
+        else:
+            if "desktopFile" in request:
+                raise LabError("invalid-request", "실험실 요청의 형식을 확인해 주세요.")
+            target = entry["desktopFile"]
+            tool = "gio"
+        launcher = shutil.which(tool, path=self.env.get("PATH", os.defpath))
+        if not launcher:
+            message = ("이 앱을 열려면 D-Bus 실행 도구(gapplication)가 필요합니다." if dbus
+                       else "이 앱을 열려면 기본 실행 도구(gio)가 필요합니다.")
+            raise LabError("missing-launcher", message)
         try:
-            child = self.spawn([gio, "launch", entry["desktopFile"]], env=self.env, stdin=subprocess.DEVNULL,
+            child = self.spawn([launcher, "launch", target], env=self.env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError as exc:
             raise LabError("launch-failed", "앱 실행 도구를 시작하지 못했습니다.") from exc
@@ -304,11 +331,22 @@ class Manager:
         # cannot safely trigger a second, direct launch.
         try:
             code = child.wait(timeout=8)
-        except (subprocess.TimeoutExpired, OSError):
+        except subprocess.TimeoutExpired:
+            if dbus:
+                # Stop only our helper, not the application. The bus may already
+                # have delivered Activate, so this is never a safe retry.
+                with suppress(OSError):
+                    child.kill()
+                with suppress(OSError, subprocess.TimeoutExpired):
+                    child.wait(timeout=1)
+            return {"ok": False, "outcomeUnknown": True}
+        except OSError:
             return {"ok": False, "outcomeUnknown": True}
         if code < 0:
             return {"ok": False, "outcomeUnknown": True}
         if code:
+            if dbus:
+                raise LabError("launch-failed", "D-Bus로 앱을 열지 못했습니다. 앱과 세션 서비스의 상태를 확인해 주세요.")
             message = ("터미널이나 앱을 열지 못했습니다. 터미널과 앱이 설치되어 있는지 확인해 주세요."
                        if terminal else "앱을 열지 못했습니다. 설치 상태와 실행 폴더를 확인해 주세요.")
             raise LabError("launch-failed", message)

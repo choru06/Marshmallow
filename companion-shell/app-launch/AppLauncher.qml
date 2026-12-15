@@ -206,17 +206,46 @@ Scope {
         return keys;
     }
 
-    function usesDBusActivation(entry: var): bool {
-        // DesktopEntry does not expose DBusActivatable, and execute() just
-        // detaches the Exec command. Look only at the selected desktop ID.
-        if (!/^[A-Za-z0-9_.-]{1,200}$/.test(entry.id) || !entry.id.includes("."))
-            return false;
-        const location = StandardPaths.locate(StandardPaths.ApplicationsLocation,
-                                               entry.id + ".desktop").toString();
-        if (!location) return false;
-        const keys = desktopEntryKeys(readFile(location));
-        return keys.Type === "Application"
-            && String(keys.DBusActivatable || "").toLowerCase() === "true";
+    function desktopSelection(entry: var): var {
+        // DesktopEntry exposes neither DBusActivatable nor the source file.
+        // Never turn an unresolved empty command into a silent execute().
+        const id = entry.id;
+        const raw = entry.execString.trim();
+        if (!/^[A-Za-z0-9_.-]{1,200}$/.test(id) || !id.includes("."))
+            return raw ? {} : null;
+
+        if (id.includes("-")) {
+            // A dash can be a literal dash or a directory separator. Use the
+            // same XDG winner as the helper, not the first flat file on disk.
+            const sources = Artwork.AppIcons.desktopSources;
+            if (sources) {
+                const row = sources[id];
+                if (!row || typeof row.dbus !== "boolean" || row.terminal !== entry.runInTerminal
+                        || row.execFingerprint !== Qt.md5(raw) || (!row.dbus && !raw)
+                        || typeof row.desktopFile !== "string" || !row.desktopFile.startsWith("/"))
+                    return null;
+                return row;
+            }
+            // During startup or a failed scan, keep an unambiguously flat
+            // app usable. Check only possible first directories, never guess
+            // at every combination of dashes or trust a lower flat override.
+            for (let i = id.indexOf("-"); i >= 0; i = id.indexOf("-", i + 1)) {
+                if (i > 0 && StandardPaths.locate(StandardPaths.ApplicationsLocation,
+                        id.slice(0, i), StandardPaths.LocateDirectory).toString()) return null;
+            }
+        }
+        const location = StandardPaths.locate(StandardPaths.ApplicationsLocation, id + ".desktop").toString();
+        if (!location) return raw ? {} : null;
+        if (!location.startsWith("file:///")) return null;
+        // FileView strips file:// but does not decode URL-escaped characters.
+        const path = decodeURIComponent(location.slice(7));
+        const keys = desktopEntryKeys(readFile("file://" + path));
+        const dbus = String(keys.DBusActivatable || "").toLowerCase() === "true";
+        const terminal = ["true", "1"].includes(String(keys.Terminal || "").toLowerCase());
+        if (keys.Type !== "Application" || String(keys.Hidden || "").toLowerCase() === "true"
+                || String(keys.NoDisplay || "").toLowerCase() === "true" || terminal !== entry.runInTerminal
+                || (keys.Exec || "") !== raw || (!dbus && !raw)) return null;
+        return {dbus: dbus, desktopFile: path};
     }
 
     function usesNativeExec(text: string, expectedExec: string): bool {
@@ -280,14 +309,21 @@ Scope {
         // Keep the ordinary launch path (including file-less %F/%U) intact.
         // The helper re-resolves this desktop ID. Never pass Exec as a command.
         const realDesktop = !savedId && entry instanceof DesktopEntry;
-        const dbus = realDesktop && usesDBusActivation(entry);
-        const gio = realDesktop && (dbus || /%[ic%]/.test(entry.execString))
-            && StandardPaths.findExecutable("gio").toString() !== "";
-        if (dbus && !gio) {
+        const selected = realDesktop ? desktopSelection(entry) : {};
+        if (!selected) {
+            if (entry.id.includes("-") && entry.id.includes(".")) Artwork.AppIcons.requestDesktopSources();
             reportProfileResult({origin: origin, appId: String(entry.id), appName: String(entry.name || entry.id)},
-                "failed", "이 앱을 열려면 기본 실행 도구(gio)가 필요합니다.");
+                "failed", "앱 실행 항목을 확인하지 못했습니다. 잠시 후 다시 선택해 주세요.");
             return;
         }
+        const dbus = selected.dbus === true;
+        if (dbus && !StandardPaths.findExecutable("gapplication").toString()) {
+            reportProfileResult({origin: origin, appId: String(entry.id), appName: String(entry.name || entry.id)},
+                "failed", "이 앱을 열려면 D-Bus 실행 도구(gapplication)가 필요합니다.");
+            return;
+        }
+        const gio = realDesktop && !dbus && /%[ic%]/.test(entry.execString)
+            && StandardPaths.findExecutable("gio").toString() !== "";
         const desktop = realDesktop && (dbus || entry.runInTerminal
             || (gio && /^[A-Za-z0-9_.-]{1,200}$/.test(entry.id)));
         if (savedId || desktop) {
@@ -299,7 +335,10 @@ Scope {
             const payload = savedId ? {op: "launch", appId: savedId, dark: dark}
                 : {op: "launch-desktop", appId: entry.id, terminal: entry.runInTerminal,
                    execFingerprint: Qt.md5(entry.execString.trim())};
-            if (dbus) payload.dbus = true;
+            if (dbus) {
+                payload.dbus = true;
+                payload.desktopFile = selected.desktopFile;
+            }
             queuedProfiles = queuedProfiles.concat([{appId: String(entry.id), appName: String(entry.name || entry.id),
                 origin: origin, queuedAt: Date.now(), payload: payload}]);
             flushProfiles();

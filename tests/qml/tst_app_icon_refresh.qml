@@ -77,6 +77,48 @@ Item {
             tryVerify(() => !original.running && !override.running);
             verify(!override.running && !overrideReload.running && !reload.running);
         }
+        function test_desktop_sources_do_not_resurrect_an_old_catalogue() {
+            const icons = Artwork.AppIcons;
+            const scan = findChild(icons, "appIconOverrideScan");
+            const reload = findChild(icons, "appIconOverrideReload");
+            const original = findChild(icons, "appIconOriginalScan");
+            if (scan.running) finish(scan);
+            if (original.running) finish(original);
+            tryVerify(() => !original.running && !scan.running);
+            const daemon = scan.daemon;
+            scan.daemon = "/opt/daemon";
+            icons.refreshOverrides();
+            scan.daemon = daemon;
+            const command = findChild(scan, "bridgeWorker").command;
+            compare(command[0], "python3");
+            compare(JSON.parse(command[3]).includeDesktopSources, true);
+            const payload = JSON.stringify({ok: true, icons: {}, profiles: {}, desktopSources: {
+                "sub-org.example.Paint": {desktopFile: "/apps/sub/org.example.Paint.desktop",
+                    terminal: false, dbus: true, execFingerprint: Qt.md5("")}
+            }});
+            finish(scan, payload);
+            tryVerify(() => !scan.running);
+            verify(icons.desktopSources["sub-org.example.Paint"].dbus);
+            icons.refreshOverrides();
+            DesktopEntries.applicationsChanged();
+            compare(icons.desktopSources, null);
+            finish(scan, payload);
+            tryVerify(() => !scan.running);
+            compare(icons.desktopSources, null, "a scan started before invalidation cannot publish old sources");
+            trigger(reload);
+            finish(scan, "", 1);
+            tryVerify(() => !scan.running);
+            compare(icons.desktopSources, null);
+            icons.requestDesktopSources();
+            verify(scan.running);
+            finish(scan, '{"ok":true,"icons":{},"profiles":{},"desktopSources":{}}');
+            tryVerify(() => !scan.running);
+            compare(Object.keys(icons.desktopSources).length, 0);
+            const originalReload = findChild(icons, "appIconOriginalReload");
+            if (originalReload.running) trigger(originalReload);
+            if (original.running) finish(original);
+            tryVerify(() => !original.running);
+        }
         function test_pack_switch_ignores_stale_reply_and_preserves_custom_overrides() {
             const icons = Artwork.AppIcons;
             const scan = findChild(icons,"appIconPackScan");

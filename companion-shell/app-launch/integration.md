@@ -29,7 +29,7 @@ appLauncher.launch(entry, theme.styleApps, theme.flavour)
 
 `Exec`에 `%i`(아이콘), `%c`(앱 이름), `%%`(퍼센트 기호)가 있는 일반 앱도 ID가 위 규칙에 맞고 `gio`가 있으면 같은 경로를 사용합니다.
 
-`DBusActivatable=true`인 앱은 `Exec` 유무와 관계없이 같은 GIO 경로를 사용합니다. Quickshell의 직접 실행 대신 데스크톱 항목의 D-Bus 활성화 방식을 따릅니다. 도우미는 선택한 항목과 실행 방식이 그대로인지 다시 확인하며, `gio`가 없으면 조용히 실패하지 않고 앱 이름과 함께 원인을 알립니다. [Desktop Entry D-Bus 규격](https://specifications.freedesktop.org/desktop-entry/latest/dbus.html)
+`DBusActivatable=true`인 앱은 `Exec` 유무와 관계없이 `gapplication launch`로 활성화합니다. 도우미가 선택한 항목의 경로와 실행 설정을 다시 확인한 뒤, 하위 폴더가 합쳐진 ID나 심볼릭 링크의 대상이 아니라 설치된 원래 파일명에서 `.desktop`을 뺀 이름을 사용합니다. 항목을 구분할 수 없거나 `gapplication`이 없으면 직접 실행으로 우회하지 않고 앱 이름과 함께 오류를 알립니다. [Desktop Entry D-Bus 규격](https://specifications.freedesktop.org/desktop-entry/latest/dbus.html)
 
 실행 요청을 전달한 뒤에는 결과가 불확실해도 자동으로 다시 실행하지 않습니다. 전달 성공은 창이 열렸다는 뜻이 아니며, 터미널 안에서 열린 앱은 터미널의 창으로 표시될 수 있습니다.
 

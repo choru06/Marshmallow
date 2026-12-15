@@ -22,9 +22,10 @@ Item {
             paint.startupClass = "paint-window";
             paint.executions = 0;
             paint.runInTerminal = false;
-            paint.execString = "";
+            paint.execString = "paint";
             other.id = "example.Other";
             other.name = "Other";
+            other.execString = "other";
             other.icon = "fixture-icon";
             other.executions = 0;
             DesktopEntries.applications.values = [paint, other];
@@ -70,6 +71,14 @@ Item {
             launcher.launch(paint, false, "Mint");
             compare(paint.executions, 1);
             compare(launcher.queuedProfiles.length, 0);
+        }
+        function test_unresolved_empty_command_reports_failure_instead_of_executing() {
+            paint.execString = "";
+            launcher.launch(paint, false, "Mint");
+            compare(paint.executions, 0);
+            compare(failed.count, 1);
+            compare(failed.signalArguments[0][0], paint.id);
+            verify(!launcher.hasPendingProfile(paint.id));
         }
         function test_terminal_request_uses_only_catalog_identity_and_never_retries_directly() {
             paint.runInTerminal = true;
