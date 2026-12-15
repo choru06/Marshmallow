@@ -1,12 +1,13 @@
 # 독립 로그인 세션 실험 프로필
 
-이 도구는 5개 후보별 별도의 실험 디렉터리를 생성한다. 기존 사용자 설정, Plasma 세션,
+이 도구는 컴포지터별로 별도의 실험 디렉터리를 생성한다. 기존 사용자 설정, Plasma 세션,
 display manager, systemd 서비스를 수정하지 않는다. 새 프로필의 XDG_CONFIG_HOME은
 프로필 안의 config 디렉터리다. 앱의 설정도 해당 디렉터리를 사용하므로 기존 설정과
 다르게 보일 수 있다. 홈 디렉터리/데이터를 완전히 격리하는 샌드박스는 아니다.
 
 Rust 데몬을 빌드하거나 설치한 뒤, 저장소 또는 설치본 루트에서 (실제 절대 경로로 변경):
 
+    python3 -B companion-shell/standalone/session_profile.py marshmallow --output "$HOME/mm-test-marshmallow"
     python3 -B companion-shell/standalone/session_profile.py kwin --output "$HOME/mm-test-kwin"
     python3 -B companion-shell/standalone/session_profile.py wayfire --output "$HOME/mm-test-wayfire"
     python3 -B companion-shell/standalone/session_profile.py labwc --output "$HOME/mm-test-labwc"
@@ -27,12 +28,19 @@ Plasma 등 기존 데스크톱의 세션 bus와 이름 소유권을 분리해 �
 
     python3 -B companion-shell/standalone/session_profile.py niri --session-bus private --output "$HOME/mm-test-niri-private"
 
-다섯 후보 모두 private 정책을 선택할 수 있다. 상속된 D-Bus 주소와 activation 관련 환경을
-제거한 뒤 dbus-run-session으로 새 bus에서 supervisor를 실행한다. dbus-run-session이 없으면
+모든 컴포지터에서 `private` 정책을 선택할 수 있다. 상속된 세션 버스 주소와
+`DBUS_STARTER_ADDRESS`, `DBUS_STARTER_BUS_TYPE` 등을 제거한 뒤
+`dbus-run-session`으로 새 버스에서 supervisor를 실행한다. dbus-run-session이 없으면
 기존 bus로 자동 복귀하지 않고 시작 전 거절한다. 새 bus는 이 실행 수명에 연결된다.
 Niri private 모드는 `--session`을 넘기지 않아 Niri의 사용자 systemd 환경 전역 import를
 피한다. 기본 inherit 모드의 Niri는 기존 `--session` 실행을 유지한다.
 선택 정책은 profile.json의 sessionBus에 기록된다.
+
+`marshmallow --startup-apps` 프로필에서 로그인 스크립트가 새 버스를 만든 경우에만
+(`private` 또는 기존 주소가 없는 `inherit`) 셸 시작 전에 해당 버스의 앱 실행 환경에
+컴포지터가 정한 `WAYLAND_DISPLAY`를 전달한다. 버스가 컴포지터보다 먼저 시작돼
+D-Bus로 실행한 앱이 어느 Wayland 소켓에 연결할지 모를 수 있기 때문이다.
+이 단계는 상속한 버스나 사용자 systemd 환경을 바꾸지 않는다.
 
 참고: https://dbus.freedesktop.org/doc/dbus-run-session.1.html
 https://github.com/niri-wm/niri/wiki/Getting-Started
@@ -211,7 +219,8 @@ Rust 네이티브 실험 모드(`--native-sleep-guard`, [NATIVE-SLEEP-GUARD.ko.m
 - **적용 시점:** 다음 로그인부터다. 로그인할 때 목록을 한 번 읽고 셸을 다시 시작하거나 화면을 추가해도 다시 실행하지 않는다. 목록에서 제외해도 실행 중인 앱은 닫지 않는다.
 - **앱 선택:** 프로필의 `$XDG_CONFIG_HOME/marshmallow-startup-apps.json`에 설치 앱의 XDG Desktop Entry ID만 저장한다. 후보는 최대 300개, 등록은 최대 20개다. 삭제된 앱도 목록에서 뺄 수 있다. 별도 명령이나 스크립트를 입력받지 않는다. 동시 편집 시 저장 전 목록을 재확인하고 손상된 목록은 자동 초기화하지 않는다.
 - **실행 방식:** Rust 데몬이 `DBusActivatable=true`인 앱에는 세션 D-Bus로 `Activate`를 요청한다. 유효한 서비스 이름이 있으면 `Exec`가 없어도 후보가 될 수 있다. 같은 서비스로 연결되는 항목이 여럿이어도 한 번만 요청하며, 응답을 확인하지 못해도 `Exec`로 다시 실행하지 않는다. 일반 `Exec` 앱에는 `gio launch`를 쓴다.
-- **실행되지 않을 때:** 셸 로그에서 자동 시작 경고를 확인한다. 요청에 성공해도 창 표시나 앱 준비 완료를 보장하지 않는다. 실패한 요청은 같은 로그인에서 자동으로 재시도하지 않는다.
+- **D-Bus 앱의 창이 열리지 않을 때:** 이 변경을 적용하려면 기존 프로필을 덮어쓰지 말고 새 디렉터리에 다시 생성한다. [독립 세션 D-Bus 실험](#독립-세션-d-bus-실험)처럼 위 명령에 `--session-bus private`를 추가하면 기존 버스와 분리해 시험할 수 있다. 로그인 로그에 `Wayland activation environment update failed`가 보이면 새 버스에 화면 정보를 전달했는지 확인하지 못한 것이다. 이 갱신에 실패해도 셸 시작 절차는 계속된다. 기존 실행 요건을 갖췄다면 일반 앱도 자동 시작할 수 있다.
+- **실행 결과:** 셸 로그에서 자동 시작 경고를 확인한다. 요청에 성공해도 창 표시나 앱 준비 완료를 보장하지 않는다. 실패한 요청은 같은 로그인에서 자동으로 재시도하지 않는다.
 - **범위:** 관리형 `marshmallow` 프로필은 `--no-autostart`로 컴포지터 목록을 끈다. 반대로 일반 로그인(`marshmallow-session --native`)은 [컴포지터의 `autostart`](COMPOSITOR.ko.md)만 쓴다. 사용자·시스템 XDG Autostart 디렉터리는 읽거나 변경하거나 실행하지 않는다. 외부 자동 시작 서비스에도 같은 앱을 등록하면 중복 실행될 수 있다.
 
 실기 검증: 일반 앱과 D-Bus 앱을 추가한 뒤 다시 로그인해 각각 한 번만 요청되는지 확인한다. 셸 재시작·화면 추가 후에는 중복 요청이 없어야 한다. 앱을 제외하고 다음 로그인에서 실행되지 않는지, 다른 프로필과 기존 자동 시작 파일이 보존되는지도 확인한다.
