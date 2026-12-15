@@ -10,6 +10,16 @@ on:
       - 'compositor/**'
       - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/NanumSquareRoundR.ttf'
       - 'companion-shell/standalone/**'
+      - 'companion-shell/shell.qml'
+      - 'companion-shell/BridgeProcess.qml'
+      - 'companion-shell/BridgeRequestLogic.js'
+      - 'touch_session.py'
+      - 'laptop.py'
+      - 'apps/native/native_package.py'
+      - 'apps/native/files_launch.py'
+      - 'tests/dock_fixture.py'
+      - 'tests/test_folder_shortcut.py'
+      - 'tests/test_folder_activation.py'
       - 'tests/qml_js_loader.js'
       - 'tests/test_marshmallow_backend.js'
       - 'tests/test_standalone_logic.js'
@@ -23,6 +33,16 @@ on:
       - 'compositor/**'
       - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/NanumSquareRoundR.ttf'
       - 'companion-shell/standalone/**'
+      - 'companion-shell/shell.qml'
+      - 'companion-shell/BridgeProcess.qml'
+      - 'companion-shell/BridgeRequestLogic.js'
+      - 'touch_session.py'
+      - 'laptop.py'
+      - 'apps/native/native_package.py'
+      - 'apps/native/files_launch.py'
+      - 'tests/dock_fixture.py'
+      - 'tests/test_folder_shortcut.py'
+      - 'tests/test_folder_activation.py'
       - 'tests/qml_js_loader.js'
       - 'tests/test_marshmallow_backend.js'
       - 'tests/test_standalone_logic.js'
@@ -40,7 +60,7 @@ jobs:
       - name: Install headless Wayland and Qt client dependencies
         run: |
           bash .github/scripts/apt-update.sh
-          sudo apt-get install --no-install-recommends -y pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data libgl1 libegl1 libxkbcommon-x11-0 python3-venv
+          sudo apt-get install --no-install-recommends -y pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data libgl1 libegl1 libxkbcommon-x11-0 python3-venv dbus-daemon libglib2.0-bin python3-gi
           python3 -m venv "$RUNNER_TEMP/window-contract-qt"
           "$RUNNER_TEMP/window-contract-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
           echo "$RUNNER_TEMP/window-contract-qt/bin" >> "$GITHUB_PATH"
@@ -48,6 +68,11 @@ jobs:
         run: |
           cargo build --locked --manifest-path compositor/Cargo.toml --bin marshmallow-compositor
           cargo build --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --bin marshmallow-daemon
+      - name: Exercise Super+E and directory activation in a private session
+        run: |
+          # Qt lives in the venv; python3-gi belongs to Ubuntu's Python.
+          python3 -B tests/test_folder_shortcut.py -v
+          /usr/bin/python3 -B tests/test_folder_activation.py -v
       - name: Verify live Rust window records and workspace commands
         env:
           MARSHMALLOW_REQUIRE_HEADLESS: '1'
@@ -59,7 +84,7 @@ jobs:
           MARSHMALLOW_COMPOSITOR_BIN: ${{ github.workspace }}/compositor/target/debug/marshmallow-compositor
         run: |
           # The package index was refreshed by the install step above.
-          sudo apt-get install --no-install-recommends -y wlr-randr dbus-daemon
+          sudo apt-get install --no-install-recommends -y wlr-randr
           cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --test auto_rotate_process headless_auto_rotate_turns_the_compositor_output -- --ignored --exact
       - name: Verify virtual keyboard typing into a focused Qt field
         env:

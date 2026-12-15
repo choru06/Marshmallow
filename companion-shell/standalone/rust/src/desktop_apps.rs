@@ -155,6 +155,8 @@ fn installed(program: &str, folder: &str) -> bool {
 pub(super) struct App {
     pub(super) path: PathBuf, pub(super) label: String, pub(super) hidden: bool, pub(super) shown: bool,
     pub(super) runs: bool, pub(super) uris: bool,
+    /// Separate from Exec eligibility: only folder opening supports bus activation.
+    pub(super) dbus: bool, pub(super) ambiguous: bool,
     /// `MimeType`, in lowercase.
     pub(super) types: Vec<String>,
 }
@@ -185,7 +187,7 @@ impl Place {
     }
 
     /// An installed application, or None where GLib would not load it.
-    fn app(&self, path: &Path) -> Option<App> {
+    fn app(&self, path: &Path, ambiguous: bool) -> Option<App> {
         let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
         if !file.metadata().ok()?.is_file() { return None; }
         let mut raw = Vec::new();
@@ -214,6 +216,7 @@ impl Place {
         let types = keys.get(&b"MimeType"[..]).and_then(|raw| unescape_list(raw, Some(';'))).unwrap_or_default();
         let types = types.into_iter().filter(|name| !name.is_empty()).map(|name| name.to_ascii_lowercase()).collect();
         Some(App { path: path.to_owned(), label, hidden: flag("Hidden"), shown: shown && !flag("NoDisplay"),
+            dbus: flag("DBusActivatable"), ambiguous,
             runs: !exec.is_empty(), uris: exec.contains("%u") || exec.contains("%U"), types })
     }
 }
@@ -226,18 +229,25 @@ pub(super) fn label(app: &App, id: &str) -> String {
     if name.is_empty() { id.to_owned() } else { name }
 }
 
+/// Keep the existing last path per ID, but remember when a flattened ID
+/// has no unique basename within this data root.
+struct Entry { path: PathBuf, ambiguous: bool }
+
 /// Every desktop entry below each applications folder, most important first.
-pub(super) struct Catalog { roots: Vec<HashMap<String, PathBuf>>, place: Place }
+pub(super) struct Catalog { roots: Vec<HashMap<String, Entry>>, place: Place }
 
 impl Catalog {
     pub(super) fn new(data: impl IntoIterator<Item = PathBuf>, place: Place) -> Self {
-        fn scan(folder: &Path, prefix: &str, depth: usize, found: &mut HashMap<String, PathBuf>) {
+        fn scan(folder: &Path, prefix: &str, depth: usize, found: &mut HashMap<String, Entry>) {
             let Ok(entries) = fs::read_dir(folder) else { return };
             for entry in entries.flatten() {
                 let Ok(name) = entry.file_name().into_string() else { continue };
                 let path = entry.path();
-                if name.ends_with(".desktop") { found.insert(format!("{prefix}{name}"), path); }
-                else if depth < MAX_DEPTH && path.is_dir() { scan(&path, &format!("{prefix}{name}-"), depth + 1, found); }
+                if name.ends_with(".desktop") {
+                    let id = format!("{prefix}{name}");
+                    let ambiguous = found.contains_key(&id);
+                    found.insert(id, Entry { path, ambiguous });
+                } else if depth < MAX_DEPTH && path.is_dir() { scan(&path, &format!("{prefix}{name}-"), depth + 1, found); }
             }
         }
         let roots = data.into_iter().filter(|path| path.is_absolute()).map(|path| {
@@ -257,7 +267,7 @@ impl Catalog {
 
     /// By ID; a broken entry gives way to the next folder's.
     pub(super) fn find(&self, id: &str) -> Option<App> {
-        self.roots.iter().filter_map(|root| root.get(id)).find_map(|path| self.place.app(path))
+        self.roots.iter().filter_map(|root| root.get(id)).find_map(|entry| self.place.app(&entry.path, entry.ambiguous))
     }
 
     /// Every entry that `find` would load, by ID.
@@ -273,9 +283,9 @@ impl Catalog {
     /// Those that may be started at login. A broken entry hides others here.
     fn startup(&self, wanted: Option<&[String]>) -> HashMap<String, App> {
         let (mut seen, mut apps) = (HashSet::new(), HashMap::new());
-        for (id, path) in self.roots.iter().flatten() {
+        for (id, entry) in self.roots.iter().flatten() {
             if !seen.insert(id) || !valid_id(id) || wanted.is_some_and(|wanted| !wanted.contains(id)) { continue; }
-            if let Some(app) = self.place.app(path).filter(|app| !app.hidden && app.shown && app.runs) { apps.insert(id.clone(), app); }
+            if let Some(app) = self.place.app(&entry.path, entry.ambiguous).filter(|app| !app.hidden && app.shown && app.runs) { apps.insert(id.clone(), app); }
         }
         apps
     }

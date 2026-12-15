@@ -421,11 +421,13 @@ Rust 데몬의 `--helper`에 디스크 확인용 동사 세 개를 추가했습�
 
 ### 기본 앱 범주와 폴더 열기 (데몬 helper)
 
-`marshmallow-daemon --helper`에 다음 동사가 있습니다. 응답은 다른 helper와 같은 `{"ok":true,"value":{...}}` / `{"ok":false,"error":코드,"message":안내}` 형식입니다. 셸 연결(설정 화면, Super+E, `BridgeRequestLogic.js` 경로)은 남아 있습니다.
+`marshmallow-daemon --helper`에 다음 동사가 있습니다. 응답은 다른 helper와 같은 `{"ok":true,"value":{...}}` / `{"ok":false,"error":코드,"message":안내}` 형식입니다. 독립 세션의 기본 단축키 `Super+E`는 `open-folder ~`로 홈 폴더를 엽니다. 기본 앱 범주를 설정 화면에서 바꾸는 기능은 아직 연결되지 않았습니다.
 
 - `default-apps`: 웹(`x-scheme-handler/http`·`https`), 메일(`mailto`), 폴더(`inode/directory`), PDF, 이미지(JPEG·PNG), 음악(MP3), 동영상(MP4), 텍스트의 현재 기본 앱과 후보를 범주마다 돌려줍니다. 목록은 XDG MIME 연결 명세 순서(`$XDG_CONFIG_HOME`, `$XDG_CONFIG_DIRS`, `$XDG_DATA_HOME/applications`, `$XDG_DATA_DIRS/applications`, 각 폴더의 `데스크톱-mimeapps.list` 먼저)로 읽습니다. 가장 앞선 목록의 설치된 기본 앱을 쓰고, 없으면 추가 연결과 앱의 MimeType에서 제거된 연결을 뺀 첫 앱을 `fallback`으로 표시합니다. 주소 형식은 주소를 받을 수 있는 앱만 인정합니다. 형식별 현재 앱(`byType`)과 목록에 적힌 첫 기본 앱(`configured`)을 함께 주며, 범주 안의 형식끼리 기본 앱이 다르면(예: http와 https) `mismatch`가 참입니다. 후보는 범주의 모든 형식에 연결되고 메뉴에 보이는 앱입니다.
 - `set-default-app 범주 앱ID --confirm`: `--confirm`이 없으면 바꾸지 않습니다. 후보에 있는 앱만 받고, 사용자 `$XDG_CONFIG_HOME/mimeapps.list`의 `[Default Applications]`에서 범주의 모든 형식을 한 번에 바꿉니다. 다른 그룹·주석·줄은 그대로 둡니다. 링크이거나 다른 사용자 소유, 그룹·기타 쓰기 권한이 있는 파일은 거절합니다. 임시 파일에 쓰고 동기화한 뒤 이름을 바꾸며, 읽은 뒤 다른 프로그램이 파일을 바꿨으면 거절합니다. 같은 폴더의 데스크톱 전용 목록이 먼저 결정하면 쓰지 않고 `association-shadowed`로 그 파일을 알립니다. 쓴 뒤 다시 읽어 모든 형식이 새 앱으로 확인될 때만 성공입니다. 기존 단일 형식 `set-default-app 형식 앱 이전앱`(GIO)은 그대로입니다.
-- `open-folder 경로`: 절대 경로나 `~` 경로의 읽을 수 있는 폴더를 실제 경로로 바꾼 뒤 한 번만 요청합니다. 폴더 기본 앱이 있고 `gio`가 있으면 `gio launch`로 그 앱을 쓰고(`route: default`), 기본 앱이 없거나 설치·실행할 수 없으면 현재 데스크톱의 파일 관리자를 앞에 둔 nautilus·dolphin·nemo·thunar·caja·pcmanfm-qt·pcmanfm·io.elementary.files·cosmic-files 중 설치된 첫 프로그램(`file-manager`), 그것도 없으면 등록된 `org.marshmallow.files.desktop` 또는 데몬과 함께 있는 번들의 `python3 -m apps.native files`(`marshmallow`)를 씁니다. 결과의 `default.skipped`가 기본 앱을 건너뛴 이유입니다. 요청이 실패해도 다른 프로그램으로 다시 열지 않습니다. 요청 접수가 앱의 실제 창 표시를 보장하지는 않습니다.
+- `open-folder 경로`: 절대 경로나 `~`로 시작하는 경로를 읽을 수 있는 폴더의 실제 경로로 바꿉니다. 기본 앱(`route: default`)이 `DBusActivatable=true`이면 `gapplication launch`로 설치된 파일명에서 `.desktop`을 뺀 이름과 폴더 경로를 전달합니다. 그 외에는 `gio launch`로 데스크톱 항목과 경로를 전달합니다.
+  - **요청 전**에 기본 앱이나 필요한 실행 도구를 찾지 못하면 설치된 파일 관리자(`file-manager`), 등록된 `org.marshmallow.files.desktop` 또는 번들의 내장 파일 앱(`marshmallow`) 순으로 선택합니다. `default.skipped`에 기본 앱을 건너뛴 이유가 나옵니다. `gapplication`은 D-Bus 기본 앱을 쓸 때만 필요하며 독립 세션 시작 요건은 아닙니다.
+  - **요청 후**에는 실패하거나 응답을 확인하지 못해도 다른 앱으로 다시 열지 않습니다. `requested: true`는 요청을 보냈다는 뜻이며, 창이 보인다는 보장은 아닙니다. 결과가 불확실하다는 알림이 뜨면 열린 창을 먼저 확인하세요.
 
 ### 인터넷 연결 문제 안내
 
