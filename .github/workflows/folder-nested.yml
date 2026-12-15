@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/folder-nested.yml'
+      - 'compositor/src/ipc.rs'
       - 'companion-shell/BridgeProcess.qml'
       - 'companion-shell/BridgeRequestLogic.js'
       - 'companion-shell/RemoteState.qml'
