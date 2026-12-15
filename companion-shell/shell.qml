@@ -133,6 +133,24 @@ ShellRoot {
         repeat: false
         onTriggered: startupApps.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "startup-apps-run"])
     }
+    // Super+E is one session-wide request. Only the daemon chooses a
+    // fallback, before hand-off. A lost reply must never open a second window.
+    BridgeProcess {
+        id: homeFolder
+        objectName: "homeFolderRequest"
+        timeoutMs: 15000
+        onFinished: result => {
+            if (result.ok && result.value && result.value.requested === true) return;
+            const scene = root.sceneFor("");
+            if (!scene) return;
+            if (!result.ok && result.error === "folder-invalid")
+                scene.showNotice("홈 폴더의 위치와 접근 권한을 확인해 주세요.");
+            else if (!result.ok && ["file-manager-unavailable", "file-manager-open-failed"].includes(result.error))
+                scene.showNotice("홈 폴더를 열지 못했습니다. 기본 파일 관리자를 확인해 주세요.");
+            else
+                scene.showNotice("홈 폴더 열기 결과를 확인하지 못했습니다. 열린 창을 먼저 확인해 주세요.");
+        }
+    }
     BlurMonitor { id: blurMonitor; wanted: palette.usesBackdropBlur }
     QtObject { id: focusHold; property int count: 0 }
     // The output whose sheet is open; opening a sheet elsewhere closes it.
@@ -528,17 +546,20 @@ ShellRoot {
             const scene = root.sceneFor("controls");
             return !!scene && scene.openSessionExtras(true);
         }
-        // Delegate to the user's default directory handler, not a hard-coded app.
+        // The IPC reply acknowledges starting the request, not a visible window.
         function openFileManager(): bool {
             if (root.standaloneMode) {
-                Quickshell.execDetached({
-                    command: ["python3", "-E", "-s", "-B", "-m", "apps.native.files_launch"],
-                    workingDirectory: Quickshell.shellPath("..")
-                });
-                return true;
+                if (homeFolder.running) {
+                    const scene = root.sceneFor("");
+                    if (scene) scene.showNotice("홈 폴더 열기 요청을 처리 중입니다.");
+                    return false;
+                }
+                if (homeFolder.start([homeFolder.daemon || "marshmallow-daemon", "--helper", "open-folder", "~"]))
+                    return true;
+            } else {
+                const home = StandardPaths.writableLocation(StandardPaths.HomeLocation);
+                if (home.toString().startsWith("file:///") && Qt.openUrlExternally(home)) return true;
             }
-            const home = StandardPaths.writableLocation(StandardPaths.HomeLocation);
-            if (home.toString().startsWith("file:///") && Qt.openUrlExternally(home)) return true;
             const scene = root.sceneFor("");
             if (scene) scene.showNotice("파일 관리자를 열지 못했습니다. 앱 보관함에서 찾아 주세요.");
             return false;

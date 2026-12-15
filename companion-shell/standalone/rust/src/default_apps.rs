@@ -2,11 +2,12 @@
 //! Default apps by category, read by the XDG MIME Applications Associations
 //! rules (mimeapps.list), and opening a folder when its default cannot be used.
 use super::{desktop_apps::{label, lock, private, sorted, valid_id, App, Catalog},
-            shell_helpers::{hidden, home, readable_dir, refusal, which, Refusal, Reply, NO_FILE_MANAGER}};
+            shell_helpers::{hidden, home, readable_dir, refusal, run_tool_in, which, Refusal, Reply, NO_FILE_MANAGER}};
 use crate::capture::hand_off;
 use serde_json::{json, Value};
 use std::{collections::{HashMap, HashSet}, env, fs::{self, File, OpenOptions}, io::{self, Read, Write},
-          os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt}, path::{Path, PathBuf}};
+          os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt}, path::{Path, PathBuf},
+          process::{Command, Stdio}, time::Duration};
 
 const MAX_LIST: u64 = 1 << 20;
 const LIST: &str = "mimeapps.list";
@@ -38,6 +39,7 @@ const SHADOWED: Refusal = refusal("association-shadowed", "데스크톱 전용 �
 const UNCONFIRMED: Refusal = refusal("association-unconfirmed", "변경 결과를 확인하지 못했습니다. 새로 고침하세요.");
 const NO_FOLDER: Refusal = refusal("folder-invalid", "열 수 있는 폴더의 절대 경로를 입력하세요.");
 const OPEN_FAILED: Refusal = refusal("file-manager-open-failed", "파일 관리자를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
+const OPEN_UNKNOWN: Refusal = refusal("file-manager-open-unknown", "파일 관리자가 폴더 열기 요청을 받았는지 확인하지 못했습니다. 열린 창을 확인하세요.");
 
 // ---- mimeapps.list ---------------------------------------------------------------
 
@@ -111,8 +113,25 @@ fn read_lists(paths: &[PathBuf]) -> Vec<(PathBuf, MimeApps)> {
 
 // ---- resolution ------------------------------------------------------------------
 
+/// The installed filename, not a flattened XDG ID or a symlink target.
+fn bus_name(app: &App) -> Option<&str> {
+    let name = app.path.file_name()?.to_str()?.strip_suffix(".desktop")?;
+    if name.ends_with('.') { return None; }
+    zbus::names::WellKnownName::try_from(name).ok()?;
+    Some(name)
+}
+
 /// Installed and able to take the type; GLib skips a default that cannot open an address.
-fn usable(app: &App, mime: &str) -> bool { !app.hidden && app.runs && (app.uris || !mime.starts_with("x-scheme-handler/")) }
+fn usable(app: &App, mime: &str) -> bool {
+    if app.hidden { return false; }
+    if mime == FOLDER {
+        // A flat/nested collision can mix Exec and D-Bus entries. Neither
+        // should win just because the directory happened to list it last.
+        if app.ambiguous { return false; }
+        if app.dbus { return bus_name(app).is_some(); }
+    }
+    app.runs && (app.uris || !mime.starts_with("x-scheme-handler/"))
+}
 
 /// An app chosen for a type, and the list that named it: None for an associated fallback.
 #[derive(Debug, PartialEq)]
@@ -366,15 +385,19 @@ fn folder_path(value: &str) -> Option<String> {
 }
 
 /// One request: how, the program in a row and its full argument list.
-struct Plan { route: &'static str, app: Value, argv: Vec<String> }
+struct Plan { route: &'static str, app: Value, argv: Vec<String>, dbus: bool }
 
 /// The folder default, else an installed file manager, else Marshmallow's own Files app.
 /// Also says why the default was passed over.
 fn plan(folder: &str, resolved: &Resolved, apps: &HashMap<String, App>, desktops: &[String],
         find: impl Fn(&str) -> Option<PathBuf>, bundle: Option<&Path>) -> (Option<Plan>, Option<&'static str>) {
-    let gio = find("gio").and_then(|gio| text(&gio));
-    let launch = |route, id: &str, app: &App| Some(Plan { route, app: app_row(apps, id),
-        argv: vec![gio.clone()?, "launch".into(), text(&app.path)?, folder.to_owned()] });
+    let launch = |route, id: &str, app: &App| {
+        // gio launch loads a key file without its bus identity. Passing one
+        // path to gapplication selects Open (one URI), not Activate.
+        let (tool, target) = if app.dbus { ("gapplication", bus_name(app)?.to_owned()) } else { ("gio", text(&app.path)?) };
+        Some(Plan { route, app: app_row(apps, id), dbus: app.dbus,
+            argv: vec![text(&find(tool)?)?, "launch".into(), target, folder.to_owned()] })
+    };
     let skipped = match resolved.current.as_ref().and_then(|choice| Some((choice, apps.get(&choice.id)?))) {
         Some((choice, app)) => match launch("default", &choice.id, app) {
             Some(plan) => return (Some(plan), None),
@@ -385,7 +408,7 @@ fn plan(folder: &str, resolved: &Resolved, apps: &HashMap<String, App>, desktops
     };
     for name in file_managers(desktops) {
         if let Some(program) = find(name).and_then(|program| text(&program)) {
-            return (Some(Plan { route: "file-manager", app: json!({"program": name}), argv: vec![program, folder.to_owned()] }), Some(skipped));
+            return (Some(Plan { route: "file-manager", dbus: false, app: json!({"program": name}), argv: vec![program, folder.to_owned()] }), Some(skipped));
         }
     }
     if let Some(plan) = apps.get(MARSHMALLOW_FILES).filter(|app| usable(app, FOLDER)).and_then(|app| launch("marshmallow", MARSHMALLOW_FILES, app)) {
@@ -395,7 +418,7 @@ fn plan(folder: &str, resolved: &Resolved, apps: &HashMap<String, App>, desktops
         Some(vec![text(&find("sh")?)?, "-c".into(), BUNDLE_FILES.into(), "marshmallow-files".into(),
             text(bundle?)?, text(&find("python3")?)?, folder.to_owned()])
     };
-    let plan = bundled().map(|argv| Plan { route: "marshmallow", app: json!({"program": "apps.native files"}), argv });
+    let plan = bundled().map(|argv| Plan { route: "marshmallow", dbus: false, app: json!({"program": "apps.native files"}), argv });
     (plan, Some(skipped))
 }
 
@@ -404,7 +427,25 @@ fn bundle() -> Option<PathBuf> {
     let program = env::current_exe().ok()?.canonicalize().ok()?;
     let ships = |dir: &Path| ["apps/native/__main__.py", "apps/native/files_launch.py", "apps/native/qml/Files.qml"]
         .iter().all(|name| dir.join(name).is_file());
-    program.ancestors().skip(1).take(5).find(|dir| ships(dir)).map(Path::to_path_buf)
+    program.ancestors().skip(1).take(5).find(|dir| ships(dir)).map(Path::to_path_buf).or_else(|| {
+        // install_compositor.py may install the daemon outside the session bundle.
+        let shell = var_path("MARSHMALLOW_SHELL_DIR")?;
+        let dir = shell.parent()?;
+        (shell.is_dir() && ships(dir)).then(|| dir.to_path_buf())
+    })
+}
+
+fn request_open(plan: &Plan) -> Reply<()> {
+    if !plan.dbus { return hand_off(&plan.argv).map_err(|_| OPEN_FAILED); }
+    // gapplication waits for the Open reply. Do not report success on a
+    // short hand-off grace period; only the launcher, not the app, is timed out.
+    let mut command = Command::new(&plan.argv[0]);
+    command.args(&plan.argv[1..]).stdin(Stdio::null());
+    match run_tool_in(command, Duration::from_secs(8), 4096, "C.UTF-8") {
+        Some((0, _)) => Ok(()),
+        Some((code, _)) if code > 0 => Err(OPEN_FAILED),
+        _ => Err(OPEN_UNKNOWN),
+    }
 }
 
 fn open_folder(value: &str) -> Reply<Value> {
@@ -417,7 +458,7 @@ fn open_folder(value: &str) -> Reply<Value> {
     let default = json!({"current": choice_row(&apps, resolved.current.as_ref()), "configured": resolved.configured, "skipped": skipped});
     let Some(plan) = plan else { return Err(Refusal { value: Some(json!({"default": default})), ..NO_FILE_MANAGER }) };
     // One request only: a second opener could show the folder twice.
-    hand_off(&plan.argv).map_err(|_| Refusal { value: Some(json!({"route": plan.route, "app": plan.app})), ..OPEN_FAILED })?;
+    request_open(&plan).map_err(|error| Refusal { value: Some(json!({"route": plan.route, "app": plan.app})), ..error })?;
     Ok(json!({"path": folder, "route": plan.route, "app": plan.app, "default": default, "requested": true}))
 }
 
