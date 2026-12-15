@@ -85,6 +85,31 @@ Scope {
         return !!server && startManagement("clear-secret", ["clear-secret", String(server)], {}, "");
     }
 
+    // Qt 6.8 accepts a native QVariantHash, not a JS object, on a running
+    // shell's Process. As in BridgeProcess, use initial property conversion.
+    Component {
+        id: sessionEnvironmentCarrier
+        Process {}
+    }
+    // A commandless template keeps cleanup independent of object creation.
+    Process { id: emptySessionEnvironment }
+    function setSessionEnvironment(payload) {
+        const carrier = sessionEnvironmentCarrier.createObject(remote, {
+            environment: {MARSHMALLOW_RDP_PAYLOAD: payload}
+        });
+        if (!carrier) throw new Error("Unable to prepare session environment");
+        try {
+            sessionProcess.environment = carrier.environment;
+        } finally {
+            carrier.destroy();
+        }
+    }
+    function clearSessionEnvironment() {
+        // Cleanup must not strand cancellation or retirement. Every launch
+        // requires its own successful replacement before dispatch.
+        try { sessionProcess.environment = emptySessionEnvironment.environment; } catch (_) {}
+    }
+
     // Reserve the request before any notifying property or caller-owned
     // payload accessor is evaluated. Cancel is monotonic until dispatch.
     readonly property var sessionLaunchGate: ({attempt:null,finishing:false})
@@ -117,7 +142,7 @@ Scope {
             sessionDrain.stop();
             if (attempt.cancelled || phase !== "connecting" || !available) return false;
             sessionProcess.command = ["python3", "-B", helper, "connect"];
-            sessionProcess.environment = ({MARSHMALLOW_RDP_PAYLOAD:payload});
+            setSessionEnvironment(payload);
             if (attempt.cancelled || phase !== "connecting" || !available) return false;
             // Arm before dispatch: a synchronous terminal callback can stop
             // the timer without the old launch rearming it afterward.
@@ -135,7 +160,7 @@ Scope {
             return false;
         } finally {
             if (!launched && !attempt.dispatched) {
-                sessionProcess.environment = {};
+                clearSessionEnvironment();
                 sessionLaunchCheck.stop();
                 sessionDrain.stop();
                 activeBrightness = -1;
@@ -165,7 +190,7 @@ Scope {
     function sessionStarted() {
         const ticket=sessionProcess.ticket;
         // The child inherited its launch environment; release the secret.
-        sessionProcess.environment={};
+        clearSessionEnvironment();
         if (ticket!==sessionProcess.ticket) return;
         if (!sessionCurrent(ticket) || phase==="disconnecting") signalSession(ticket);
     }
@@ -196,7 +221,7 @@ Scope {
         try {
             sessionProcess.finishedReported = true;
             // Also covers FailedToStart, which never emits started.
-            sessionProcess.environment = {};
+            clearSessionEnvironment();
             sessionLaunchCheck.stop();
             sessionDrain.stop();
             activeBrightness = -1;
