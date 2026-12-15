@@ -648,7 +648,40 @@ pub fn subscribe_stream(path: &Path, mut on_line: impl FnMut(&str) -> bool) -> R
 
 /// Send one validated request and read a size-limited UTF-8 response.
 pub fn send_request(path: &Path, request: &IpcRequest) -> Result<String, String> {
-    let line = format_request(request);
+    send_request_with(request, |frame, deadline| {
+        let mut stream = UnixStream::connect(path).map_err(|error| {
+            format!("could not connect to IPC socket {}: {error}", path.display())
+        })?;
+        stream
+            .set_write_timeout(Some(remaining_time(deadline)?))
+            .map_err(|error| format!("could not configure IPC timeouts: {error}"))?;
+        // Offer the complete line in one write rather than leaving the server
+        // waiting for a second dispatch just to read the newline.
+        stream
+            .write_all(frame)
+            .and_then(|()| stream.flush())
+            .and_then(|()| stream.shutdown(Shutdown::Write))
+            .map_err(|error| format!("could not send IPC request: {error}"))?;
+        stream
+            .set_read_timeout(Some(remaining_time(deadline)?))
+            .map_err(|error| format!("could not configure IPC timeouts: {error}"))?;
+        Ok(stream)
+    })
+}
+
+fn remaining_time(deadline: Duration) -> Result<Duration, String> {
+    let remaining = deadline.saturating_sub(ipc_clock());
+    if remaining.is_zero() {
+        return Err("IPC request timed out".into());
+    }
+    Ok(remaining)
+}
+
+fn send_request_with<R: Read>(
+    request: &IpcRequest,
+    mut exchange: impl FnMut(&[u8], Duration) -> Result<R, String>,
+) -> Result<String, String> {
+    let mut line = format_request(request);
     // Public enum construction must not permit newline injection or lossy round trips.
     if parse_request(&line).as_ref() != Ok(request) {
         return Err("request cannot be represented as a single valid request line".into());
@@ -656,31 +689,39 @@ pub fn send_request(path: &Path, request: &IpcRequest) -> Result<String, String>
     if line.len() > MAX_REQUEST_BYTES {
         return Err("request too large".into());
     }
-    let mut stream = UnixStream::connect(path).map_err(|error| {
-        format!(
-            "could not connect to IPC socket {}: {error}",
-            path.display()
-        )
-    })?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(2))))
-        .map_err(|error| format!("could not configure IPC timeouts: {error}"))?;
-    stream
-        .write_all(line.as_bytes())
-        .and_then(|()| stream.write_all(b"\n"))
-        .and_then(|()| stream.flush())
-        .and_then(|()| stream.shutdown(Shutdown::Write))
-        .map_err(|error| format!("could not send IPC request: {error}"))?;
-    let mut response = String::new();
-    // One sentinel byte detects truncation instead of returning partial JSON as success.
-    stream
-        .take(MAX_RESPONSE_BYTES as u64 + 1)
-        .read_to_string(&mut response)
-        .map_err(|error| format!("could not read IPC response: {error}"))?;
-    if response.len() > MAX_RESPONSE_BYTES {
+    line.push('\n');
+    let deadline = ipc_clock() + Duration::from_secs(2);
+    // A reset during startup can interrupt a snapshot before its first byte.
+    // Only these two reads may reconnect once, within the same I/O budget.
+    let mut can_retry = matches!(request, IpcRequest::Status | IpcRequest::Windows);
+    let mut bytes = Vec::new();
+    loop {
+        let stream = exchange(line.as_bytes(), deadline)?;
+        // Keep every byte even on read failure, including partial UTF-8.
+        // The sentinel distinguishes an oversized response from a complete one.
+        match stream.take(MAX_RESPONSE_BYTES as u64 + 1).read_to_end(&mut bytes) {
+            Ok(_) => break,
+            Err(error)
+                if can_retry
+                    && bytes.is_empty()
+                    && error.kind() == io::ErrorKind::ConnectionReset
+                    && ipc_clock() < deadline =>
+            {
+                can_retry = false;
+                let _ = writeln!(
+                    io::stderr(),
+                    "marshmallow-compositor msg: {} reset before response; retrying once",
+                    line.trim_end()
+                );
+            }
+            Err(error) => return Err(format!("could not read IPC response: {error}")),
+        }
+    }
+    if bytes.len() > MAX_RESPONSE_BYTES {
         return Err("response too large".into());
     }
+    let mut response = String::from_utf8(bytes)
+        .map_err(|_| "could not read IPC response: stream did not contain valid UTF-8".to_owned())?;
     // A timed-out writer may close after sending only a prefix. EOF alone
     // is not a complete response; the server always terminates its frame.
     if !response.ends_with('\n') {
@@ -693,6 +734,10 @@ pub fn send_request(path: &Path, request: &IpcRequest) -> Result<String, String>
     }
     Ok(response)
 }
+
+#[cfg(test)]
+#[path = "ipc_snapshot_tests.rs"]
+mod snapshot_tests;
 
 #[cfg(test)]
 mod tests {

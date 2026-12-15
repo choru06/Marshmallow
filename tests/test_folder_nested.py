@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Negative controls for the nested Super+E check; no live display or key input."""
+from contextlib import ExitStack, nullcontext
 from copy import deepcopy
+import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -25,6 +28,57 @@ def snapshot(opened):
 
 
 class NestedFolderTests(unittest.TestCase):
+    def test_failed_snapshot_reports_stage_and_exits_without_replaying_input(self):
+        commands = ("status", "windows") * 3
+        for configured in (False, True):
+            for failure, command in enumerate(commands):
+                stage = ("before", "focus", "settled")[failure // 2]
+                with self.subTest(configured=configured, stage=stage, command=command):
+                    self._check_snapshot_failure(configured, stage, list(commands[:failure + 1]))
+
+    def _check_snapshot_failure(self, configured, stage, expected_calls):
+        import folder_nested as nested
+
+        command = expected_calls[-1]
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            work = Path(tmp)
+            env = nested.build_env(work, work / "bin")
+            env["MARSHMALLOW_COMPOSITOR_BIN"] = "compositor"
+            display = Mock(environment={})
+            children = [Mock(poll=Mock(return_value=None)) for _ in range(3)]
+            compositor = children[1]
+            calls = []
+
+            def read(argv, **kwargs):
+                calls.append(argv[-1])
+                if len(calls) == len(expected_calls):
+                    if command == "windows":
+                        compositor.poll.return_value = 7
+                    raise subprocess.CalledProcessError(1, argv)
+                sample = snapshot(display.send_super_e.called)
+                sample["status"]["socket"] = nested.SOCKET
+                return json.dumps(sample[argv[-1]]).encode()
+
+            stack.enter_context(patch.object(nested, "prepare", return_value=(env, "cfg", "shell")))
+            processes = [nullcontext(child) for child in children]
+            stack.enter_context(patch.object(nested, "running", side_effect=processes))
+            stack.enter_context(patch.object(nested, "start_display", return_value=nullcontext(display)))
+            stack.enter_context(patch.object(Path, "is_socket", return_value=True))
+            stack.enter_context(patch.object(nested.time, "sleep"))
+            ready = Mock(returncode=0, stdout="target marshmallow")
+            stack.enter_context(patch.object(subprocess, "run", return_value=ready))
+            stack.enter_context(patch.object(subprocess, "check_output", side_effect=read))
+            with self.assertRaises(RuntimeError) as caught:
+                nested.scenario(work, {"dbus-daemon": "dbus"}, configured)
+            self.assertIsInstance(caught.exception.__cause__, subprocess.CalledProcessError)
+            self.assertEqual(calls, expected_calls)
+            self.assertEqual(display.send_super_e.call_count, int(stage != "before"))
+            for part in ("route=configured" if configured else "route=fallback",
+                         f"stage={stage}", f"msg {command}", "dbus=running", "qs=running",
+                         "key_sent=no" if stage == "before" else "key_sent=yes",
+                         "compositor=exit(7)" if command == "windows" else "compositor=running"):
+                self.assertIn(part, str(caught.exception))
+
     def test_profile_and_display_do_not_inherit_the_desktop(self):
         from folder_nested import build_env
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {

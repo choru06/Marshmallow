@@ -130,39 +130,54 @@ def scenario(work, paths, configured):
             return reply.returncode == 0 and any(line.split()[:2] == ["target", "marshmallow"]
                                                  for line in reply.stdout.splitlines())
 
-        def snapshot():
-            result = {key: json.loads(subprocess.check_output([compositor, "msg", key], cwd=work,
-                                                              env=env, timeout=5))
-                      for key in ("status", "windows")}
+        def child_state(proc):
+            code = proc.poll()
+            return "running" if code is None else f"exit({code})"
+
+        def snapshot(stage):
+            result = {}
+            for key in ("status", "windows"):
+                try:
+                    result[key] = json.loads(subprocess.check_output(
+                        [compositor, "msg", key], cwd=work, env=env, timeout=5))
+                except (OSError, subprocess.SubprocessError, ValueError) as error:
+                    # Capture liveness before teardown. Never replay the chord or a failed probe.
+                    raise RuntimeError(
+                        f"route={route} stage={stage} key_sent={key_sent} msg {key}: "
+                        f"dbus={child_state(bus)} compositor={child_state(nested)} "
+                        f"qs={child_state(qs)}: {error}") from error
             status = result["status"]
             if status["socket"] != SOCKET or status["backend"] != "winit":
                 raise ValueError("not the expected nested compositor")
             return result
 
-        start(env, paths["dbus-daemon"], "--nofork", "--config-file=" + str(conf))
+        route = "configured" if configured else "fallback"
+        key_sent = "no"
+        bus = start(env, paths["dbus-daemon"], "--nofork", "--config-file=" + str(conf))
         wait("private D-Bus", (work / "bus").is_socket)
         display = stack.enter_context(start_display())
         nested = start({**env, **display.environment}, compositor, "--backend", "winit", "--no-autostart",
                        "--socket", SOCKET, "--config", config, "--size", "1280x800")
         wait("nested Wayland", (Path(env["XDG_RUNTIME_DIR"]) / SOCKET).is_socket)
         env["WAYLAND_DISPLAY"] = SOCKET
-        start(env, "qs", "--path", shell)
+        qs = start(env, "qs", "--path", shell)
         wait("packaged shell IPC", ready)
-        before = snapshot()
+        before = snapshot("before")
         if before["windows"]["windows"] != [] or before["status"]["locked"] is not False:
             raise ValueError("expected a clean, unlocked session before Super+E")
         display.send_super_e(nested)
+        key_sent = "yes"
 
         def focused():
-            sample = snapshot()
+            sample = snapshot("focus")
             return sample if sample["status"]["focused_app_id"] == APP_ID else None
 
         after = wait("Files focus", focused)
         time.sleep(1)
-        row = validate(before, after, wait("settled session", snapshot), APP_ID)
+        row = validate(before, after, wait("settled session", lambda: snapshot("settled")), APP_ID)
         check_files_argv(work, env)
         check_receipt(work, env, configured=configured)
-        print("PASS", "configured" if configured else "fallback", row["app_id"], row["width"], row["height"])
+        print("PASS", route, row["app_id"], row["width"], row["height"])
 
 
 def main():
