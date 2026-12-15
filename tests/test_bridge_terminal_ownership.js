@@ -9,12 +9,13 @@ const Logic=new Function(logic+"\nreturn {copyLaunch};")();
 function fixture(){
     const timer=()=>({running:false,restart(){this.running=true},stop(){this.running=false}});
     const results=[],later=[];
-    const s={Logic,active:false,timedOut:false,serial:0,completionGate:{busy:false,launching:false},
+    const s={Logic,active:false,timedOut:false,serial:0,completionGate:{busy:false,launching:false,environmentDirty:false},
         worker:{running:false,ticket:0,resultCode:-1,resultStatus:0,reply:"",exitDone:false,outputDone:false},
+        environmentCarrier:{createObject:(_,props)=>({environment:props.environment||{},destroy(){}})},
         launchCheck:timer(),deadline:timer(),drain:timer(),Qt:{callLater:f=>later.push(f)},finished:r=>results.push(r)};
     s.request=s;
     Object.defineProperty(s,"running",{get:()=>s.active||s.worker.running});
-    const names=["startWithEnvironment","complete","finishWhenReady","checkLaunch"];
+    const names=["setEnvironment","startWithEnvironment","complete","finishWhenReady","checkLaunch"];
     const available=names.filter(n=>source.includes("    function "+n+"("));
     const fns=available.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6)}).join("\n");
     Object.assign(s,new Function("s","with(s){"+fns+";return {"+available.join(",")+"}}")(s));
@@ -61,4 +62,57 @@ test("throwing launch accessor releases the reservation",()=>{
     assert.equal(s.startWithEnvironment(["helper"],env),false);
     assert.equal(s.active,false);
     assert.equal(s.startWithEnvironment(["next"],{}),true);
+});
+test("failed environment preparation starts no process, leaves timers idle and permits retry",()=>{
+    const {s,results}=fixture();
+    const create=s.environmentCarrier.createObject;
+    let reentered;
+    s.environmentCarrier.createObject=()=>{
+        reentered=s.startWithEnvironment(["reentrant"],{});
+        return null;
+    };
+    assert.equal(s.startWithEnvironment(["helper"],{PAYLOAD:"private"}),false);
+    assert.equal(reentered,false);
+    assert.equal(s.active,false);
+    assert.equal(s.worker.running,false);
+    assert.equal(s.serial,0);
+    assert.equal(s.launchCheck.running,false);
+    assert.equal(s.deadline.running,false);
+    assert.deepEqual(results,[]);
+    s.environmentCarrier.createObject=create;
+    assert.equal(s.startWithEnvironment(["next"],{PAYLOAD:"new"}),true);
+    assert.deepEqual(s.worker.environment,{PAYLOAD:"new"});
+});
+test("a failed environment write is cleared before releasing the start reservation",()=>{
+    const {s,results}=fixture();
+    let current={},reentered;
+    Object.defineProperty(s.worker,"environment",{get:()=>current,set:value=>{
+        current=value;
+        if (value.PAYLOAD) {
+            reentered=s.startWithEnvironment(["reentrant"],{});
+            throw Error("fixture setter failed");
+        }
+    }});
+    assert.equal(s.startWithEnvironment(["helper"],{PAYLOAD:"private"}),false);
+    assert.equal(reentered,false);
+    assert.deepEqual(s.worker.environment,{});
+    assert.equal(s.running,false);
+    assert.equal(s.serial,0);
+    assert.deepEqual(results,[]);
+    assert.equal(s.startWithEnvironment(["next"],{}),true);
+});
+test("failed environment reset does not suppress the reply or start another command with stale values",()=>{
+    const {s,exit,results}=fixture();
+    assert.equal(s.startWithEnvironment(["helper"],{PAYLOAD:"private"}),true);
+    const create=s.environmentCarrier.createObject;
+    s.environmentCarrier.createObject=()=>null;
+    s.worker.running=false;exit();s.worker.reply='{"ok":true}';
+    s.complete(s.worker.ticket,0,0);
+    assert.deepEqual(results,[{ok:true}]);
+    assert.equal(s.running,false);
+    assert.equal(s.startWithEnvironment(["next"],{}),false);
+    assert.equal(s.worker.running,false);
+    s.environmentCarrier.createObject=create;
+    assert.equal(s.startWithEnvironment(["next"],{}),true);
+    assert.deepEqual(s.worker.environment,{});
 });

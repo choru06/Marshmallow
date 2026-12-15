@@ -1,0 +1,87 @@
+name: Nested Super+E
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/folder-nested.yml'
+      - 'companion-shell/BridgeProcess.qml'
+      - 'companion-shell/BridgeRequestLogic.js'
+      - 'docs/FOLDER-NESTED.ko.md'
+      - 'tests/folder_bridge_qs.py'
+      - 'tests/folder_nested*.py'
+      - 'tests/test_folder_nested.py'
+
+permissions:
+  contents: read
+
+jobs:
+  folder-nested:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Provision the disposable container before checking out any PR code.
+      - name: Install Debian build and nested Wayland dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get -o Acquire::Retries=3 update
+          apt-get install -y --no-install-recommends ca-certificates git
+          echo 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian trixie-backports main' > /etc/apt/sources.list.d/marshmallow-backports.list
+          apt-get -o Acquire::Retries=3 update
+          qs='quickshell=0.3.0-1~bpo13+1'
+          apt-cache show "$qs" | grep -Fx 'SHA256: 012f56172843a5d51c08b93a713a5b9afb1bc4b926b645c5c7aba39f9783fd72'
+          apt-get install -y --no-install-recommends \
+            "$qs" libcpptrace1=1.0.4-2~bpo13+1 \
+            passwd util-linux build-essential pkg-config cargo rustc \
+            libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev \
+            libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libgl1 libxkbcommon-x11-0 \
+            libxcursor1 libxi6 libxrandr2 libx11-xcb1 libxcb-cursor0 \
+            xvfb xauth xdotool x11-utils x11-xkb-utils xkb-data \
+            dbus-daemon dbus-bin systemd libglib2.0-bin fonts-noto-cjk \
+            python3 python3-venv python3-pyside6.qtcore python3-pyside6.qtgui \
+            python3-pyside6.qtqml python3-pyside6.qtquick python3-pyside6.qtquickcontrols2 \
+            qt6-wayland qt6-qpa-plugins qt6-svg-plugins \
+            qml6-module-qtcore qml6-module-qtqml qml6-module-qtqml-models qml6-module-qtqml-workerscript \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-dialogs \
+            qml6-module-qtquick-effects qml6-module-qtquick-layouts qml6-module-qtquick-shapes \
+            qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtmultimedia
+          useradd --create-home --shell /bin/bash nested
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Prepare a private checkout for the normal user
+        id: prepare
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          test "$(id -u)" -ne 0
+          mkdir "$HOME/src"
+          tar --exclude=.git -cf - . | tar -C "$HOME/src" -xf -
+          cd "$HOME/src"
+          qs --version
+          python3 -E -s -B -c 'from PySide6 import QtCore, QtGui, QtQml, QtQuick, QtQuickControls2; print(QtCore.qVersion())'
+          TEST
+      - name: Exercise the bridge with real Quickshell
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          python3 -B tests/folder_bridge_qs.py
+          TEST
+      - name: Build and verify both routes with live nested Super+E input
+        # Keep exercising the two routes even if the focused bridge check fails.
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          python3 -B tests/test_folder_nested.py -v
+          cargo build --locked --manifest-path compositor/Cargo.toml --bin marshmallow-compositor
+          cargo build --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --bin marshmallow-daemon
+          python3 -B tests/folder_nested.py
+          TEST
