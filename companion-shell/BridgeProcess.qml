@@ -17,37 +17,57 @@ Scope {
     property bool timedOut: false
     property int serial: 0
     // Non-notifying gate: reject reentry while retiring the old result.
-    readonly property var completionGate: ({busy:false,launching:false})
+    readonly property var completionGate: ({busy:false,launching:false,environmentDirty:false})
     readonly property bool running: active || worker.running
     signal finished(var result)
+
+    Component {
+        id: environmentCarrier
+        Process {}
+    }
+    function setEnvironment(values) {
+        const overrides = Object.keys(values).length !== 0;
+        if (!overrides && !completionGate.environmentDirty) return;
+        // Qt 6.8 cannot assign a JS object directly to Quickshell's
+        // QVariantHash property. Initial properties take the native
+        // conversion path, preserving strings and null (unset).
+        const carrier = environmentCarrier.createObject(request, overrides ? {environment: values} : {});
+        if (!carrier) throw new Error("Unable to prepare helper environment");
+        try {
+            completionGate.environmentDirty = true;
+            worker.environment = carrier.environment;
+            completionGate.environmentDirty = overrides;
+        } finally {
+            carrier.destroy();
+        }
+    }
 
     function start(command) { return startWithEnvironment(command, {}); }
     // Some helpers take private payloads through their environment, not argv.
     // Reset it for every accepted request and release it before completion.
     function startWithEnvironment(command, environment) {
         if (running || completionGate.busy || completionGate.launching) return false;
-        let launch;
         completionGate.launching = true;
-        // Accessors on caller-owned JS containers can reenter before active
-        // has been published. Reserve the start during validation as well.
+        // Reserve both validation and process setup: caller accessors and
+        // property change handlers can reenter before active is published.
         try {
-            launch = Logic.copyLaunch(command, environment, request.daemon, request.compositor);
+            const launch = Logic.copyLaunch(command, environment, request.daemon, request.compositor);
             if (!launch) return false;
+            setEnvironment(launch.environment);
+            worker.command = launch.command;
+            timedOut = false;
+            worker.reply = "";
+            worker.outputDone = false;
+            worker.exitDone = false;
+            worker.signaledPid = 0;
+            worker.ticket = ++serial;
             active = true;
         } catch (_) {
+            try { setEnvironment({}); } catch (_) {}
             return false;
         } finally {
             completionGate.launching = false;
         }
-        timedOut = false;
-        worker.reply = "";
-        worker.outputDone = false;
-        worker.exitDone = false;
-        worker.signaledPid = 0;
-        const ticket = ++serial;
-        worker.ticket = ticket;
-        worker.command = launch.command;
-        worker.environment = launch.environment;
         // Arm before requesting the process: a synchronous exit callback
         // can retire both timers without start rearming them afterward.
         launchCheck.restart();
@@ -76,7 +96,9 @@ Scope {
             // exit; never accept an ok:true reply from a failed/crashed helper.
             if (!valid || result.ok || exitStatus !== 0) result = {ok: false, error: "process-exit"};
         } else if (!valid) result = {ok: false, error: "invalid-response"};
-        worker.environment = {};
+        // A cleanup failure must not suppress completion. The dirty flag
+        // requires a fresh environment before any next launch can proceed.
+        try { setEnvironment({}); } catch (_) {}
         active = false;
         completionGate.busy = false;
         finished(result);
