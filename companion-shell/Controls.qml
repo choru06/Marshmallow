@@ -6920,8 +6920,23 @@ Item {
                     sourceComponent: GridLayout {
                         id: confirmationGrid
                         readonly property alias cancelButton: sessionCancel
-                        readonly property string logoutFocus: sessionCancel.activeFocus ? "cancel"
-                            : sessionSubmit.activeFocus ? "confirm" : "open"
+                        // Qt can keep activeFocus on a hidden layer between two
+                        // offers. Report a keyboard target only after this visible
+                        // confirmation has had a frame on its own active window.
+                        readonly property var logoutWindow: controls.logoutConfirmation && visible && enabled
+                            && confirmBar.opacity > 0 && Window.window?.visible && Window.active ? Window.window : null
+                        property bool logoutPresented: false
+                        onLogoutWindowChanged: {
+                            logoutPresented = false;
+                            if (logoutWindow) logoutWindow.update();
+                        }
+                        Connections {
+                            target: confirmationGrid.logoutPresented ? null : confirmationGrid.logoutWindow
+                            function onFrameSwapped() { confirmationGrid.logoutPresented = true; }
+                        }
+                        readonly property string logoutFocus: !logoutPresented || !logoutWindow ? "open"
+                            : sessionCancel.activeFocus && logoutWindow.activeFocusItem === sessionCancel ? "cancel"
+                            : sessionSubmit.activeFocus && logoutWindow.activeFocusItem === sessionSubmit ? "confirm" : "open"
                         readonly property bool stacked: controls.inspectingPower
                             && width < sessionCancel.implicitWidth + sessionRefresh.implicitWidth
                                 + sessionSubmit.implicitWidth + 2 * columnSpacing

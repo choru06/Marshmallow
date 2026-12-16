@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Drive only a private nested compositor. No real login, power or logout service."""
+from collections import deque
 from contextlib import ExitStack, contextmanager
 import json
 import os
@@ -15,6 +16,35 @@ import unittest
 
 from folder_nested import ROOT, prepare, running
 from folder_nested_input import start_display
+
+
+def _prompt_state(result):
+    # Neither unexpected IPC output nor the shell's invocation belongs in CI logs.
+    if result is None:
+        return "timed-out"
+    if result.returncode != 0 or not result.stdout.strip():
+        return "no-reply"
+    state = result.stdout.strip()
+    return state if state in ("closed", "open", "cancel", "confirm", "unavailable") else "invalid"
+
+
+class _PromptTrace:
+    """Keep only recent state changes for this one observation, not earlier prompts."""
+
+    def __init__(self, phase, expected):
+        self.phase = phase
+        self.expected = expected
+        self.states = deque(maxlen=6)
+
+    def observe(self, result):
+        state = _prompt_state(result)
+        if not self.states or self.states[-1] != state:
+            self.states.append(state)
+        return state == self.expected
+
+    def __str__(self):
+        states = ">".join(self.states) or "none"
+        return f"phase={self.phase} expected={self.expected} observed={states}"
 
 
 # No terminate, suspend or power methods: only the read-only lifecycle snapshot
@@ -107,11 +137,11 @@ class NestedQuitTests(unittest.TestCase):
                 end = time.monotonic() + timeout
                 while time.monotonic() < end:
                     for proc in live:
-                        self.assertIsNone(proc.poll(), "process stopped before " + label)
+                        self.assertIsNone(proc.poll(), f"process stopped before {label}")
                     if condition():
                         return
                     time.sleep(.1)
-                self.fail("missing witness: " + label)
+                self.fail(f"missing witness: {label}")
 
             live = [stack.enter_context(running(work, env, "/usr/bin/dbus-daemon", "--nofork",
                                                 "--config-file=" + str(conf)))]
@@ -132,45 +162,55 @@ class NestedQuitTests(unittest.TestCase):
                 self.assertTrue(row["ok"] and row["socket"] == "mm-quit" and row["backend"] == "winit")
                 return row["workspace"]
 
-            def expect(state, timeout=8):
+            def expect(phase, state, timeout=8):
+                trace = _PromptTrace(phase, state)
+
                 def observed():
-                    result = subprocess.run(["qs", "ipc", "--path", shell, "call", "marshmallow",
-                                             "logoutPrompt"], env=env, cwd=work, capture_output=True,
-                                            text=True, timeout=4)
-                    return result.returncode == 0 and result.stdout.strip() == state
-                wait("prompt " + state, observed, timeout)
+                    try:
+                        result = subprocess.run(["qs", "ipc", "--path", shell, "call", "marshmallow",
+                                                 "logoutPrompt"], env=env, cwd=work, capture_output=True,
+                                                text=True, errors="replace", timeout=4)
+                    except subprocess.TimeoutExpired:
+                        result = None
+                    matched = trace.observe(result)
+                    if result is None:
+                        self.fail(f"IPC timeout: {trace}")
+                    return matched
+
+                wait(trace, observed, timeout)
+                print(f"logout prompt: {trace}", flush=True)
 
             def key(step):
                 display.session_key(nested, step)
 
             with running(work, env, "qs", "--path", shell) as qs:
                 live.append(qs)
-                expect("closed", timeout=25)
+                expect("startup", "closed", timeout=25)
                 self.assertEqual(workspace(), 1)
-                for dismiss in ("escape", "activate", None):
+                for phase, dismiss in (("escape", "escape"), ("default-return", "activate"), ("expiry", None)):
                     started = time.monotonic()
                     key("prompt")
-                    expect("cancel")
+                    expect(phase, "cancel")
                     if dismiss:
                         key(dismiss)
-                    expect("closed", timeout=8 if dismiss else 22)
+                    expect(phase, "closed", timeout=8 if dismiss else 22)
                     elapsed = time.monotonic() - started
                     if dismiss:
-                        self.assertLess(elapsed, 13, "expiry must not pass as a keyboard cancellation")
+                        self.assertLess(elapsed, 13, f"{phase}: expiry must not pass as a keyboard cancellation")
                     else:
                         self.assertGreater(elapsed, 12, "the untouched confirmation closed early")
-                    self.assertEqual(logouts, [])
+                    self.assertEqual(logouts, [], phase)
                     # New intentional presses are distinct from the native
                     # half-second repeat guard, including on fast CI hosts.
                     time.sleep(.75)
                 key("prompt")
-                expect("cancel")
+                expect("explicit-confirm", "cancel")
                 key("next")
-                expect("confirm")
+                expect("explicit-confirm", "confirm")
                 self.assertEqual(logouts, [])
                 key("activate")
                 wait("one private logout request", lambda: len(logouts) == 1)
-                expect("closed")
+                expect("explicit-confirm", "closed")
                 live.remove(qs)
 
             # Only the disposable compositor is alive now. An actual workspace

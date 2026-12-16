@@ -47,6 +47,13 @@ Item {
             sourceComponent: Shell.Surface { stateModel: scene }
         }
     }
+    Component {
+        id: sheetWindow
+        Window {
+            property int frames: 0
+            onFrameSwapped: frames++
+        }
+    }
     Component { id: extrasComponent; Shell.SessionExtras {} }
     Component { id: timedQuietCenterComponent; Shell.NotifyCenter {} }
     Component {
@@ -3169,6 +3176,43 @@ Item {
             keyClick(Qt.Key_Return);
             tryCompare(scene, "actions", [{action:"session", value:"logout"}]);
             tryCompare(sheet, "page", "");
+        }
+        function test_logout_shortcut_remapped_window_data() {
+            return [{tag:"instant", motion:false}, {tag:"animated", motion:true}];
+        }
+        function test_logout_shortcut_remapped_window(data) {
+            config.applyOptions(config.normalized({animationsEnabled:data.motion, reducedMotion:false, fades:true}));
+            const gate = logoutShortcut();
+            const win = createTemporaryObject(sheetWindow, root);
+            verify(!!win);
+            const sheet = createTemporaryObject(liveSheet, win.contentItem);
+            verify(!!sheet);
+            win.width = sheet.width;
+            win.height = sheet.height;
+            // A hidden overlay can retain Qt keyboard focus across the
+            // Escape -> reopen -> Return sequence on a new Loader item.
+            for (const key of [Qt.Key_Escape, Qt.Key_Return]) {
+                verify(gate.request(sheet, "wayland-private", "mm-session-test", String(gate.lastSeen + 1)));
+                tryVerify(() => !!gate.panel);
+                const cancel = findChild(gate.panel, "cancelStandaloneLogout");
+                verify(!!cancel && cancel.focus);
+                compare(gate.status, "open", "a hidden window is not ready");
+                const before = win.frames;
+                win.visible = true;
+                win.requestActivate();
+                if (win.frames === before) compare(gate.status, "open", "no frame after remapping");
+                tryCompare(gate, "status", "cancel");
+                verify(win.frames > before);
+                verify(win.active && win.activeFocusItem === cancel);
+                verify(findChild(gate.panel, "sessionConfirmBar").opacity > 0);
+                keyClick(key);
+                tryCompare(gate, "status", "closed");
+                tryCompare(sheet, "page", "");
+                win.visible = false;
+                compare(scene.actions, []);
+            }
+            root.Window.window.requestActivate();
+            tryVerify(() => root.Window.active);
         }
         function test_standalone_logout_requires_explicit_confirmation() {
             scene.standaloneMode = true;
