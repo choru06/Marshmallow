@@ -239,6 +239,10 @@ fn suspend_scope_changed(message: &Message, session: &str) -> bool {
 /// Recheck both the lock and the authority for this one explicit suspend request.
 fn suspend(mut secure: impl FnMut() -> Reply<()>, mut still_secure: impl FnMut() -> Reply<()>) -> Reply<Value> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| SUSPEND_FAILED)?;
+    // zbus signal streams schedule match-rule removal in Drop. Keep the
+    // Tokio context entered until scope and connection are dropped, including
+    // every early refusal below. The guard must outlive both of them.
+    let _entered = runtime.enter();
     let conn = runtime.block_on(timed(Connection::system())).map_err(|_| NO_SUSPEND)?;
     let mut scope = runtime.block_on(timed(SuspendScope::new(&conn))).ok().flatten().ok_or(NO_SUSPEND)?;
     let _guard = suspend_guard().ok_or(SUSPEND_FAILED)?;
