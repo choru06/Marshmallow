@@ -98,7 +98,9 @@ fn unescape_list(raw: &[u8], separator: Option<char>) -> Option<Vec<String>> {
 }
 
 /// The first word of a command line; None where a shell could not split it.
-fn program(exec: &str) -> Option<String> {
+fn program(exec: &str) -> Option<String> { words(exec)?.into_iter().next() }
+
+fn words(exec: &str) -> Option<Vec<String>> {
     let (mut words, mut word): (Vec<String>, Option<String>) = (Vec::new(), None);
     let mut chars = exec.chars().peekable();
     let mut before = None;
@@ -130,7 +132,7 @@ fn program(exec: &str) -> Option<String> {
         before = Some(c);
     }
     words.extend(word);
-    words.into_iter().next()
+    Some(words)
 }
 
 fn executable(path: &Path) -> bool {
@@ -160,6 +162,8 @@ pub(super) struct App {
     pub(super) dbus: bool, pub(super) ambiguous: bool,
     /// `MimeType`, in lowercase.
     pub(super) types: Vec<String>,
+    // The exact installed entry seen by the one-file chooser.
+    revision: super::snap_zones::Stamp, terminal: bool, exec: String,
 }
 
 /// The installed filename, not a flattened XDG ID or a symlink target.
@@ -198,7 +202,8 @@ impl Place {
     /// An installed application, or None where GLib would not load it.
     fn app(&self, path: &Path, ambiguous: bool) -> Option<App> {
         let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
-        if !file.metadata().ok()?.is_file() { return None; }
+        let info = file.metadata().ok()?;
+        if !info.is_file() { return None; }
         let mut raw = Vec::new();
         file.take(MAX_ENTRY + 1).read_to_end(&mut raw).ok()?;
         if raw.len() as u64 > MAX_ENTRY { return None; }
@@ -226,7 +231,8 @@ impl Place {
         let types = types.into_iter().filter(|name| !name.is_empty()).map(|name| name.to_ascii_lowercase()).collect();
         Some(App { path: path.to_owned(), label, hidden: flag("Hidden"), shown: shown && !flag("NoDisplay"),
             dbus: flag("DBusActivatable"), ambiguous,
-            runs: !exec.is_empty(), uris: exec.contains("%u") || exec.contains("%U"), types })
+            runs: !exec.is_empty(), uris: exec.contains("%u") || exec.contains("%U"), types,
+            revision: super::snap_zones::stamp(&info), terminal: flag("Terminal"), exec })
     }
 }
 
@@ -573,7 +579,11 @@ fn launch_startup(target: StartupTarget<'_>, budget: Duration) -> bool {
 /// GLib starts the app, which must not inherit this helper's reply pipe.
 fn launch(path: &Path, budget: Duration) -> bool {
     let Some(gio) = which("gio") else { return false };
-    let child = Command::new(gio).arg("launch").arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    launch_request(Command::new(gio).arg("launch").arg(path), budget)
+}
+
+fn launch_request(command: &mut Command, budget: Duration) -> bool {
+    let child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     let Ok(mut child) = child else { return false };
     match wait_child(&mut child, Instant::now() + budget, false) {
         Ok(Waited::Exited(code)) => code == 0,
@@ -603,6 +613,7 @@ pub(super) fn launch_known(app: &KnownApp) -> bool { launch(&app.path, LAUNCH_LI
 /// None for anything that is not exactly one known request.
 pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {
     Some(match *args {
+        ["open-with-list" | "open-with", ..] => open_with::dispatch(args),
         ["default-app", mime] => default_app(mime),
         ["set-default-app", mime, choice, expected] => set_default_app(mime, choice, expected),
         ["startup-apps"] => startup_list(),
@@ -615,6 +626,9 @@ pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {
         _ => return None,
     })
 }
+
+#[path = "open_with.rs"]
+mod open_with;
 
 #[cfg(test)]
 #[path = "desktop_apps_tests.rs"]

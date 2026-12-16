@@ -53,7 +53,7 @@ MallowWindow {
     }
     readonly property bool filtersActive: host.searchQuery.length > 0 || host.filterCategory !== "all"
     readonly property bool automaticRefreshBlocked: previewDialog.visible || propertiesDialog.visible || nameDialog.visible
-        || transferDialog.visible || compatDialog.visible || trashConfirm.visible || trashDialog.visible
+        || transferDialog.visible || openWithDialog.visible || compatDialog.visible || trashConfirm.visible || trashDialog.visible
     onAutomaticRefreshBlockedChanged: host.setAutoRefreshBlocked(automaticRefreshBlocked)
     readonly property bool thumbnailsEnabled: root.visible && listing.visible && gridMode
         && !host.busy && !host.previewBusy && !root.automaticRefreshBlocked
@@ -137,7 +137,8 @@ MallowWindow {
     }
     readonly property bool selectedFile: !!listing.currentItem
         && listing.currentItem.modelData.kind === "file"
-    readonly property bool canOpen: !host.copySelectionMode && selectedFile && listing.currentItem.modelData.canOpen === true
+    readonly property bool openDocument: selectedFile && listing.currentItem.modelData.canOpen === true
+    readonly property bool canOpen: !host.copySelectionMode && openDocument && !host.openWithPending
         && !host.busy && !host.previewBusy && !root.automaticRefreshBlocked && !showingCompactPlaces
     readonly property bool canCompat: !host.copySelectionMode && selectedFile && listing.currentIndex >= 0
         && listing.currentIndex < host.rows.length && host.rows[listing.currentIndex].path === selectedPath
@@ -217,6 +218,12 @@ MallowWindow {
         if (canPreview && !root.automaticRefreshBlocked && host.requestPreview(selectedPath)) {
             previewDialog.targetPath = selectedPath
             previewDialog.open()
+        }
+    }
+    function showOpenWith() {
+        if (canOpen && host.requestOpenWith(selectedPath)) {
+            closeTools()
+            openWithDialog.open()
         }
     }
     function showCompat() {
@@ -356,6 +363,14 @@ MallowWindow {
         theme: root.theme
         host: root.host
         onClosed: if (root.visible && placesTrash.visible) placesTrash.forceActiveFocus()
+    }
+    FilesOpenWithDialog {
+        id: openWithDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        host: root.host
+        selectedPath: root.selectedPath
+        onClosed: if (root.visible) listing.forceActiveFocus(Qt.TabFocusReason)
     }
     FilesCompatDialog {
         id: compatDialog
@@ -554,6 +569,13 @@ MallowWindow {
     Shortcut { sequence: "Alt+Right"; enabled: !root.automaticRefreshBlocked && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
     Shortcut { sequence: "Alt+Up"; enabled: !root.automaticRefreshBlocked && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
     Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen; onActivated: root.host.openEntry(root.selectedPath) }
+    Shortcut {
+        sequence: "Ctrl+Alt+O"
+        autoRepeat: false
+        enabled: root.canOpen && !pathField.inputMethodComposing && !searchField.inputMethodComposing
+            && !root.splitComposing
+        onActivated: root.showOpenWith()
+    }
     Shortcut { sequence: "Ctrl+Shift+O"; enabled: root.canCompat; onActivated: root.showCompat() }
     Shortcut {
         sequence: "Ctrl+Shift+C"
@@ -1589,24 +1611,44 @@ MallowWindow {
             text: root.host.placesError
         }
         RowLayout {
+            id: openActions
             Layout.fillWidth: true
             visible: !root.showingCompactPlaces && root.selectedFile && !root.host.copySelectionMode
+            FontMetrics { id: actionMetrics; font: defaultOpen.font }
+            readonly property bool compact: (width - spacing) / 2 < Math.max(
+                actionMetrics.advanceWidth(defaultOpen.label) + defaultOpen.leftPadding + defaultOpen.rightPadding,
+                actionMetrics.advanceWidth(otherOpen.label) + otherOpen.leftPadding + otherOpen.rightPadding)
             MallowButton {
+                id: defaultOpen
+                readonly property string label: qsTr("기본 앱으로 열기")
                 objectName: "filesOpen"
                 theme: root.theme
                 Layout.fillWidth: true
                 visible: !root.showingCompactPlaces && root.selectedFile
                 enabled: root.canOpen
-                text: qsTr("기본 앱으로 열기")
-                Accessible.name: text
+                text: openActions.compact ? qsTr("기본 앱") : label
+                Accessible.name: label
                 Accessible.description: enabled ? qsTr("Ctrl+O") : qsTr("지원하는 일반 파일만 열 수 있습니다.")
                 onClicked: root.host.openEntry(root.selectedPath)
+            }
+            MallowButton {
+                id: otherOpen
+                readonly property string label: qsTr("다른 앱으로 열기")
+                objectName: "filesOpenWith"
+                theme: root.theme
+                Layout.fillWidth: true
+                visible: root.openDocument
+                enabled: root.canOpen
+                text: openActions.compact ? qsTr("다른 앱…") : label
+                Accessible.name: label
+                Accessible.description: qsTr("Ctrl+Alt+O · 이번만 열기")
+                onClicked: root.showOpenWith()
             }
             MallowButton {
                 objectName: "filesCompat"
                 theme: root.theme
                 Layout.fillWidth: true
-                visible: !root.showingCompactPlaces && root.selectedFile
+                visible: !root.openDocument || root.canCompat
                 enabled: root.canCompat
                 text: qsTr("호환 엔진 확인")
                 Accessible.name: text

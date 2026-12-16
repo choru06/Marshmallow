@@ -912,7 +912,8 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["capabilities"] | ["session", ..] | ["session-inhibitors", ..] => return session_actions::dispatch(&args),
         ["default-apps" | "open-folder", ..] | ["set-default-app", _, _, "--confirm", ..] | ["set-default-app", _, _] =>
             return default_apps::dispatch(&args),
-        ["default-app" | "set-default-app" | "startup-apps" | "startup-apps-run", ..] => return desktop_apps::dispatch(&args),
+        ["default-app" | "set-default-app" | "startup-apps" | "startup-apps-run" | "open-with-list" | "open-with", ..] =>
+            return desktop_apps::dispatch(&args),
         ["open-trash"] => open_trash(),
         ["open-file-manager"] => open_file_manager(),
         ["file-place", place] => file_place(place),
