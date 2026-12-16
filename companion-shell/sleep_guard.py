@@ -99,7 +99,7 @@ def watcher_command(executable, python, helper):
 
 
 @contextmanager
-def singleton(path):
+def _guard_lock(path, *, reserve_directory):
     path = Path(path)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     directory = os.open(path.parent, flags)
@@ -113,11 +113,13 @@ def singleton(path):
                 raise ValueError('Invalid guard directory')
 
         check_directory()
-        # Keep the session directory locked for the watcher's entire lifetime.
-        # A removed/replaced lock file must not admit a second watcher.
-        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        check_directory()
-        # Retain the file lock for older guard instances and reject unsafe files.
+        if reserve_directory:
+            # Keep the session directory locked for the watcher's entire lifetime.
+            # A removed/replaced lock file must not admit a second watcher.
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            check_directory()
+        # Watchers share their file with older and native instances. Sleep
+        # callbacks instead share the transaction file with explicit Suspend.
         fd = os.open(path.name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
                      0o600, dir_fd=directory)
         try:
@@ -135,6 +137,15 @@ def singleton(path):
             os.close(fd)
     finally:
         os.close(directory)
+
+
+def singleton(path):
+    return _guard_lock(path, reserve_directory=True)
+
+
+def suspend_guard(path):
+    # The event runs while its own watcher still reserves the directory.
+    return _guard_lock(path, reserve_directory=False)
 
 
 def lock_before_deadline(executable, deadline, *, validate=None):
@@ -243,7 +254,7 @@ def marshmallow_lock(expected, deadline, resumed):
     # A concurrent callback may observe a live lock but must not compete for it.
     with ExitStack() as stack:
         try:
-            stack.enter_context(singleton(Path(os.environ['MARSHMALLOW_SESSION_CONTROL']).parent / 'suspend.lock'))
+            stack.enter_context(suspend_guard(Path(os.environ['MARSHMALLOW_SESSION_CONTROL']).parent / 'suspend.lock'))
         except BlockingIOError:
             observe_only = True
         else:

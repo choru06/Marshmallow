@@ -693,6 +693,19 @@ impl State {
         self.vrr_failed.remove(&name);
         // Dropping disables the CRTC and frees its cursor and framebuffers.
         drop(extra);
+        // With no active secondary to run the lock completion path, the
+        // primary's unchanged scene could skip every remaining frame. Let its
+        // next scheduled redraw confirm a fresh frame, not a receipt checked
+        // before the rest of this hotplug batch or recovery has settled.
+        if matches!(self.lock, LockState::Pending(_))
+            && self.primary_lock_epoch == Some(self.lock_epoch)
+            && self.extra_outputs.iter().all(|extra| extra.backend.parked())
+        {
+            if let Backend::Headless(backend) = &mut self.backend {
+                self.primary_lock_epoch = None;
+                backend.reset_damage(&self.output);
+            }
+        }
         // Output slots shifted; decoded cursor images are re-resolved lazily.
         self.hw_cursor_images.clear();
         self.needs_redraw = true;

@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Sleep guard tests without a compositor, real logind or a system sleep."""
+from contextlib import contextmanager
+import fcntl
 import os
 from pathlib import Path
 import shlex
@@ -455,11 +457,66 @@ class MarshmallowEventTests(unittest.TestCase):
         for event, callback in zip(argv[4::2], argv[5::2]):
             self.assertEqual(shlex.split(callback), ['/tmp/python space', '-B', '/tmp/guard; test.py', event])
 
+    @contextmanager
+    def menu_suspend_in_progress(self):
+        # The menu and Rust helper hold only this file through Suspend.
+        fd = os.open(self.directory / 'suspend.lock',
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(fd)
+
     def test_held_menu_suspend_lock_is_observed_without_launching_another_locker(self):
-        with guard.singleton(self.directory / 'suspend.lock'):
+        with self.menu_suspend_in_progress():
             self.assertEqual(guard.main(['before-sleep']), 1)
-        self.assertNotIn('lockForSleep', self.methods())
+        self.assertEqual(self.methods(), ['lockState'])
         self.locker.assert_not_called()
+
+    def test_running_watcher_allows_callbacks_but_not_a_competing_locker(self):
+        child = Mock()
+        child.poll.return_value = None
+        paths = {'swayidle': '/fixture/swayidle', 'swaylock': '/fixture/swaylock'}
+
+        def dispatch_callbacks(process, _parent, stopping):
+            self.assertIs(process, child)
+            self.assertFalse(stopping())
+            argv, = launch.call_args.args
+            callback_env = launch.call_args.kwargs['env']
+            self.assertEqual(argv[:4], [paths['swayidle'], '-C', '/dev/null', '-w'])
+            self.assertEqual(argv[4::2], ['before-sleep', 'after-resume'])
+
+            def callbacks(*, menu_active):
+                for event, command in zip(argv[4::2], argv[5::2]):
+                    with self.subTest(event=event, menu_active=menu_active):
+                        prefix = [sys.executable, '-B', str(Path(guard.__file__).resolve())]
+                        self.assertEqual(shlex.split(command), [*prefix, event])
+                        self.ipc.reset_mock()
+                        self.locker.reset_mock()
+                        result = guard.main(shlex.split(command)[len(prefix):])
+                        expected = (1, ['lockState'], 0) if menu_active else (0, ['lockForSleep'], 1)
+                        self.assertEqual((result, self.methods(), self.locker.call_count), expected)
+
+            # Use the watch entry point's environment and real fcntl locks,
+            # but run each callback with the mocked external lock providers.
+            with patch.dict(os.environ, callback_env, clear=True):
+                self.assertEqual((os.environ['MARSHMALLOW_GUARD_OWNER'],
+                                  os.environ['MARSHMALLOW_GUARD_SESSION']), self.context)
+                callbacks(menu_active=False)
+                with self.menu_suspend_in_progress():
+                    callbacks(menu_active=True)
+            return True
+
+        with patch.object(guard.shutil, 'which', side_effect=paths.get), \
+             patch.object(guard.os, 'getppid', return_value=123), \
+             patch.object(guard.subprocess, 'Popen', return_value=child) as launch, \
+             patch.object(guard.subprocess, 'run', side_effect=AssertionError('only fixture IPC')), \
+             patch.object(guard, 'wait_watcher', side_effect=dispatch_callbacks):
+            self.assertEqual(guard.main(['watch']), 0)
+        launch.assert_called_once()
+        child.terminate.assert_called_once_with()
+        child.kill.assert_not_called()
 
     def test_existing_pending_lock_is_observed_until_secure_without_a_new_request(self):
         self.status.return_value = self.snapshot(True)
