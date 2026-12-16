@@ -454,7 +454,8 @@ test('recent results reject malformed or duplicate rows and nonlocal or unsafe U
 });
 
 test('default app search only navigates to the independent session control', () => {
-    for (const word of ['기본 앱','연결 프로그램','파일 연결','default apps','file associations','default browser']) {
+    for (const word of ['기본 앱','연결 프로그램','파일 연결','default apps','file associations','default browser',
+            '웹 브라우저','web browser','HTTP','HTTPS','이미지 뷰어','사진 뷰어','image viewer','JPEG','JPG','PNG']) {
         assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'default-apps'), false);
         const found = logic.settingMatches(word, {standalone:true}).find(entry => entry.id === 'default-apps');
         assert.ok(found, word);
@@ -463,6 +464,8 @@ test('default app search only navigates to the independent session control', () 
         assert.equal(found.run, undefined);
         assert.ok(logic.settingSuggestions(word, {standalone:true}).some(entry => entry.id === 'default-apps'), word);
     }
+    for (const literal of ['https://example.org', 'file:///home/demo.jpeg', 'my-image.png'])
+        assert.ok(!logic.settingSuggestions(literal, {standalone:true}).some(entry => entry.id === 'default-apps'), literal);
 });
 
 test('folder path namespace preserves case, Unicode and literal percent characters', () => {

@@ -119,21 +119,22 @@ fn the_users_list_is_replaced_atomically_and_never_through_a_link() {
     let temp = Temp::new("write");
     let folder = temp.0.join("config");
     let list = folder.join(LIST);
-    assert_eq!(code(write_defaults(&folder, &["x/y"], "a.desktop")), "ok");
+    let save = || write_defaults(&folder, &["x/y"], "a.desktop", list_signature(&list).unwrap());
+    assert_eq!(code(save()), "ok");
     assert_eq!(fs::read_to_string(&list).unwrap(), "[Default Applications]\nx/y=a.desktop;\n");
     assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o777, 0o700);
     fs::write(&list, "#keep\n[Default Applications]\nx/y=b.desktop;\n").unwrap();
     fs::set_permissions(&list, fs::Permissions::from_mode(0o600)).unwrap();
-    write_defaults(&folder, &["x/y"], "a.desktop").unwrap();
+    save().unwrap();
     assert_eq!(fs::read_to_string(&list).unwrap(), "#keep\n[Default Applications]\nx/y=a.desktop;\n");
     assert_eq!(fs::metadata(&list).unwrap().mode() & 0o777, 0o600);
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
     fs::set_permissions(&list, fs::Permissions::from_mode(0o664)).unwrap();
-    assert_eq!(code(write_defaults(&folder, &["x/y"], "a.desktop")), "association-config");
+    assert_eq!(code(save()), "association-config");
     fs::remove_file(&list).unwrap();
     fs::write(temp.0.join("elsewhere"), "").unwrap();
     symlink(temp.0.join("elsewhere"), &list).unwrap();
-    assert_eq!(code(write_defaults(&folder, &["x/y"], "a.desktop")), "association-config");
+    assert_eq!(code(save()), "association-config");
     assert_eq!(fs::read_to_string(temp.0.join("elsewhere")).unwrap(), "");
 }
 
@@ -205,6 +206,9 @@ fn changes_need_a_known_category_and_confirmation() {
     assert!(dispatch(&["set-default-app", "x/y", "a.desktop"]).is_none());
     assert_eq!(code(dispatch(&["set-default-app", "x-scheme-handler/http", "a.desktop", "--confirm"]).unwrap()), "association-category");
     assert_eq!(code(dispatch(&["set-default-app", "web", "../a.desktop", "--confirm"]).unwrap()), "association-id");
+    assert!(dispatch(&["set-default-app", "web", "a.desktop", "--confirm", "b.desktop"]).is_none());
+    assert!(dispatch(&["default-apps", "mail"]).is_none());
+    assert_eq!(code(dispatch(&["set-default-app", "mail", "a.desktop", "--confirm", "", ""]).unwrap()), "association-category");
     assert!(dispatch(&["default-apps", "x"]).is_none() && dispatch(&["open-folder"]).is_none());
     assert_eq!(code(dispatch(&["open-folder", "relative"]).unwrap()), "folder-invalid");
 }

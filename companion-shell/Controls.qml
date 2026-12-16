@@ -5060,11 +5060,20 @@ Item {
                     theme: controls.theme
                     readonly property bool requested: controls.visible && controls.defaultAppsExpanded && defaultAppsToggle.visible
                     property int generation: 0
-                    property string mime: "x-scheme-handler/https"
+                    property string mime: ""
                     property var snapshot: null
                     property string chosen: ""
                     property string message: ""
-                    readonly property var types: [
+                    // Only the native helper supports checking and writing a pair together.
+                    readonly property bool groupsAvailable: !!associationRequest.daemon
+                    readonly property var groups: [
+                        {id:"web", label:qsTr("웹 브라우저 (HTTP·HTTPS)"), members:["x-scheme-handler/http", "x-scheme-handler/https"]},
+                        {id:"image", label:qsTr("이미지 뷰어 (JPEG·PNG)"), members:["image/jpeg", "image/png"]}
+                    ]
+                    readonly property var members: groups.find(row => row.id === mime)?.members ?? []
+                    readonly property bool grouped: members.length > 0
+                    readonly property var types: groupsAvailable ? groups.concat(singleTypes) : singleTypes
+                    readonly property var singleTypes: [
                         {id:"x-scheme-handler/https", label:qsTr("웹 링크 (HTTPS)")},
                         {id:"x-scheme-handler/http", label:qsTr("웹 링크 (HTTP)")},
                         {id:"x-scheme-handler/mailto", label:qsTr("이메일 링크")},
@@ -5076,43 +5085,67 @@ Item {
                         {id:"audio/mpeg", label:qsTr("MP3 오디오")},
                         {id:"video/mp4", label:qsTr("MP4 동영상")}
                     ]
+                    readonly property bool canApply: requested && !associationRequest.running && !!snapshot && chosen !== ""
+                        && snapshot.apps.some(row => row.id === chosen)
+                        && (grouped ? groupsAvailable && !confirmed(snapshot, chosen) : snapshot.current?.id !== chosen)
+
                     function validApp(row) {
                         return row && typeof row.id === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,247}\.desktop$/.test(row.id)
                             && typeof row.label === "string" && row.label.length > 0 && row.label.length <= 320
                             && !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(row.label);
                     }
-                    function validSnapshot(value) {
-                        return value && value.mime === mime && (value.current === null || validApp(value.current))
-                            && Array.isArray(value.apps) && value.apps.length <= 100
-                            && value.apps.every(validApp) && new Set(value.apps.map(row => row.id)).size === value.apps.length;
+                    function readSnapshot(value) {
+                        if (!value || (value.current !== null && !validApp(value.current))
+                                || !Array.isArray(value.apps) || value.apps.length > 100 || !value.apps.every(validApp)
+                                || new Set(value.apps.map(row => row.id)).size !== value.apps.length) return null;
+                        if (!grouped) return value.mime === mime ? value : null;
+                        // Expected IDs are positional. Never reorder, fill in or omit a missing member.
+                        if (!groupsAvailable || value.category !== mime || typeof value.truncated !== "boolean"
+                                || !Array.isArray(value.types) || value.types.length !== members.length
+                                || !Array.isArray(value.byType) || value.byType.length !== members.length
+                                || !value.byType.every((row, i) => row && row.mime === members[i] && value.types[i] === row.mime
+                                    && (row.current === null || (validApp(row.current)
+                                        && ["default", "fallback"].includes(row.current.source))))) return null;
+                        // The native category's current mirrors the first type, even for a mixed pair.
+                        const first = value.byType[0].current;
+                        const mixed = value.byType.some(row => row.current?.id !== first?.id);
+                        if (value.current?.id !== first?.id || value.mismatch !== mixed) return null;
+                        return {current:mixed ? null : first, mismatch:mixed, byType:value.byType,
+                            apps:value.apps, truncated:value.truncated};
+                    }
+                    function confirmed(row, id) {
+                        if (!grouped) return row.current?.id === id;
+                        return row.byType.every(item => item.current?.id === id && item.current.source === "default");
                     }
                     function refresh() {
-                        if (!requested || associationRequest.running) return false;
+                        if (!requested || associationRequest.running || (grouped && !groupsAvailable)) return false;
                         snapshot = null;
                         chosen = "";
                         message = qsTr("확인하는 중입니다.");
                         associationRequest.generation = generation;
                         associationRequest.kind = "read";
-                        if (associationRequest.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "default-app", mime])) return true;
+                        if (associationRequest.start(["python3", "-B", Quickshell.shellPath("bridge.py"),
+                                grouped ? "default-apps" : "default-app", mime])) return true;
                         message = qsTr("기본 앱을 확인하지 못했습니다. 다시 시도하세요.");
                         return false;
                     }
                     function selectType(value) {
                         if (!requested || associationRequest.running || value === mime || !types.some(row => row.id === value)) return;
+                        snapshot = null;
                         mime = value;
                         generation++;
                         refresh();
                     }
                     function apply() {
-                        if (!requested || associationRequest.running || !snapshot || !chosen
-                                || !snapshot.apps.some(row => row.id === chosen)) return false;
-                        const current = snapshot.current ? snapshot.current.id : "";
-                        if (chosen === current) return false;
+                        if (!canApply) return false;
+                        const command = ["python3", "-B", Quickshell.shellPath("bridge.py"), "set-default-app", mime, chosen];
+                        const expected = grouped ? ["--confirm"].concat(snapshot.byType.map(row => row.current?.id ?? ""))
+                            : [snapshot.current?.id ?? ""];
                         associationRequest.generation = generation;
                         associationRequest.kind = "write";
                         associationRequest.expected = chosen;
                         message = qsTr("변경하는 중입니다.");
-                        if (associationRequest.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "set-default-app", mime, chosen, current])) return true;
+                        if (associationRequest.start(command.concat(expected))) return true;
                         message = qsTr("변경을 시작하지 못했습니다. 다시 시도하세요.");
                         return false;
                     }
@@ -5121,12 +5154,14 @@ Item {
                         snapshot = null;
                         chosen = "";
                         message = "";
+                        if (requested && !types.some(row => row.id === mime)) mime = types[0].id;
                         if (requested && !associationRequest.running) refresh();
                     }
                     BridgeProcess {
                         id: associationRequest
                         objectName: "defaultAppsRequest"
-                        timeoutMs: 10000
+                        // The native group checks two effective defaults both before and after writing.
+                        timeoutMs: associations.grouped ? 20000 : 10000
                         property int generation: -1
                         property string kind: ""
                         property string expected: ""
@@ -5137,29 +5172,69 @@ Item {
                                 return;
                             }
                             associations.chosen = "";
-                            if (!result.ok || !associations.validSnapshot(result.value)
-                                    || (kind === "write" && (!result.value.current || result.value.current.id !== expected))) {
+                            const observed = result.ok ? associations.readSnapshot(result.value) : null;
+                            if (!observed || (kind === "write" && !associations.confirmed(observed, expected))) {
                                 associations.snapshot = null;
-                                associations.message = result.message || qsTr("기본 앱을 확인하지 못했습니다. 새로 고침하세요.");
+                                const uncertain = kind === "write" && associations.grouped;
+                                associations.message = (!result.ok && result.message) || (uncertain
+                                    ? qsTr("두 형식 모두 변경됐는지 확인하지 못했습니다. 새로 고침하세요.")
+                                    : qsTr("기본 앱을 확인하지 못했습니다. 새로 고침하세요."));
                                 return;
                             }
-                            associations.snapshot = result.value;
+                            associations.snapshot = observed;
                             associations.message = kind === "write" ? qsTr("기본 앱을 변경했습니다.")
-                                : result.value.apps.length ? "" : qsTr("선택할 수 있는 연결 프로그램이 없습니다.");
+                                : observed.apps.length ? "" : qsTr("선택할 수 있는 연결 프로그램이 없습니다.");
                         }
                     }
                     ColumnLayout {
+                        id: associationForm
                         Layout.fillWidth: true
-                        Layout.margins: 12
-                        spacing: 8
+                        Layout.margins: Design.spacing[2]
+                        spacing: Design.spacing[1]
+                        readonly property var byType: associations.grouped ? associations.snapshot?.byType ?? [] : []
+                        // Hide desktop IDs in the common case, not when two
+                        // apps (including a current-only one) share a name.
+                        readonly property var ambiguous: {
+                            const ids = new Map(), names = new Set();
+                            if (byType.length && associations.snapshot) {
+                                for (const app of associations.snapshot.apps.concat(byType.map(row => row.current))) {
+                                    if (!app) continue;
+                                    if (ids.has(app.label) && ids.get(app.label) !== app.id) names.add(app.label);
+                                    ids.set(app.label, app.id);
+                                }
+                            }
+                            return names;
+                        }
+                        function appName(app) {
+                            return byType.length && !ambiguous.has(app.label) ? app.label : app.label + " (" + app.id + ")";
+                        }
+                        function effectiveName(app) {
+                            if (!app) return qsTr("지정되지 않음");
+                            return app.source === "fallback" ? qsTr("%1 (자동 선택)").arg(appName(app)) : appName(app);
+                        }
+                        function currentText() {
+                            const value = associations.snapshot;
+                            if (!value) return qsTr("현재 기본 앱: 확인되지 않음");
+                            if (!byType.length || (!value.mismatch && byType.every(row => row.current?.source === byType[0].current?.source))) {
+                                if (value.current?.source === "fallback") return qsTr("자동 선택: %1").arg(appName(value.current));
+                                return qsTr("현재 기본 앱: %1").arg(effectiveName(value.current));
+                            }
+                            const lines = byType.map(row => {
+                                const format = associations.singleTypes.find(item => item.id === row.mime);
+                                return qsTr("%1: %2").arg(format.label).arg(effectiveName(row.current));
+                            });
+                            if (value.mismatch) lines.unshift(qsTr("형식마다 연결된 앱이 다릅니다."));
+                            return lines.join("\n");
+                        }
                         ToolLabel {
                             theme: controls.theme
-                            text: qsTr("파일 형식이나 링크별로 기본 앱을 지정합니다. 다른 형식은 변경하지 않습니다.")
+                            text: associations.grouped ? qsTr("따로 설정하려면 목록에서 한 형식만 선택하세요.")
+                                : qsTr("선택한 형식의 기본 앱만 변경합니다.")
                         }
                         ToolChoice {
                             objectName: "defaultAppType"
                             theme: controls.theme
-                            label: qsTr("파일 형식 또는 링크")
+                            label: associations.groupsAvailable ? qsTr("기본 앱 종류 또는 파일 형식") : qsTr("파일 형식 또는 링크")
                             model: associations.types
                             currentIndex: associations.types.findIndex(row => row.id === associations.mime)
                             enabled: associations.requested && !associationRequest.running
@@ -5168,27 +5243,44 @@ Item {
                         ToolLabel {
                             objectName: "defaultAppCurrent"
                             theme: controls.theme
-                            text: !associations.snapshot ? qsTr("현재 기본 앱: 확인되지 않음")
-                                : associations.snapshot.current ? qsTr("현재 기본 앱: %1 (%2)").arg(associations.snapshot.current.label).arg(associations.snapshot.current.id)
-                                : qsTr("현재 기본 앱: 지정되지 않음")
+                            text: associationForm.currentText()
+                        }
+                        ToolLabel {
+                            objectName: "defaultAppTruncated"
+                            theme: controls.theme
+                            visible: associations.snapshot?.truncated === true
+                            text: qsTr("연결 가능한 앱이 많아 일부만 표시합니다.")
                         }
                         ToolChoice {
+                            id: associationChoice
                             objectName: "defaultAppChoice"
                             theme: controls.theme
                             label: qsTr("연결 프로그램 선택")
                             model: [{id:"", label:qsTr("연결 프로그램 선택")}].concat(associations.snapshot
-                                ? associations.snapshot.apps.map(row => ({id:row.id, label:row.label + " (" + row.id + ")"})) : [])
+                                ? associations.snapshot.apps.map(row => ({id:row.id, label:associationForm.appName(row)})) : [])
                             currentIndex: Math.max(0, model.findIndex(row => row.id === associations.chosen))
                             enabled: associations.requested && !associationRequest.running && !!associations.snapshot && associations.snapshot.apps.length > 0
                             onActivated: associations.chosen = currentValue
+                        }
+                        ToolLabel {
+                            id: associationConfirmation
+                            objectName: "defaultAppConfirmation"
+                            theme: controls.theme
+                            visible: associations.grouped && associations.canApply
+                            text: qsTr("%1 모두에 적용: %2")
+                                .arg(associations.mime === "web" ? qsTr("HTTP·HTTPS") : qsTr("JPEG·PNG"))
+                                .arg(associationChoice.currentText)
                         }
                         TouchButton {
                             objectName: "defaultAppApply"
                             theme: controls.theme
                             Layout.fillWidth: true
-                            text: qsTr("선택한 앱을 기본으로 지정")
-                            enabled: associations.requested && !associationRequest.running && !!associations.snapshot
-                                && associations.chosen !== "" && (!associations.snapshot.current || associations.chosen !== associations.snapshot.current.id)
+                            text: associations.grouped ? qsTr("두 형식에 적용") : qsTr("기본 앱으로 지정")
+                            label: associationConfirmation.visible ? text + " · " + associationConfirmation.text : text
+                            enabled: associations.canApply
+                            strong: enabled
+                            disabledReason: associationRequest.running || !associations.snapshot?.apps.length ? associations.message
+                                : !associations.chosen ? qsTr("먼저 앱을 선택하세요.") : qsTr("이미 기본 앱입니다.")
                             onClicked: associations.apply()
                         }
                         TouchButton {
@@ -5196,6 +5288,7 @@ Item {
                             theme: controls.theme
                             Layout.fillWidth: true
                             text: qsTr("새로 고침")
+                            plain: true
                             enabled: associations.requested && !associationRequest.running
                             onClicked: associations.refresh()
                         }

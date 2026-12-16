@@ -848,7 +848,7 @@ Item {
             vpnCard.message = "";
             wait(20);
         }
-        function cleanup() { countdown.cancel(); }
+        function cleanup() { countdown.cancel(); Quickshell.testDaemon = ""; }
         function button(name) {
             const item = findChild(controls, name);
             verify(item !== null, name + " exists");
@@ -3609,6 +3609,7 @@ Item {
             activate("defaultAppsToggle");
             const {card, request, worker} = loadedDisclosure("defaultAppsCard", "defaultAppsRequest");
             tryVerify(() => request.running);
+            verify(!card.types.some(row => row.id === "web" || row.id === "image"), "no group writes on the Python bridge");
             compare(worker.command.slice(-2), ["default-app", mime]);
             finishRequest(request, {mime:mime,current:a,apps:[a,b]});
             verify(!button("defaultAppApply").enabled);
@@ -3640,6 +3641,164 @@ Item {
             finishRequest(request, {mime:"application/pdf",current:null,apps:[a,a]});
             compare(card.snapshot,null,"duplicate ids are not accepted");
             controls.defaultAppsExpanded = false;
+        }
+        function openDefaultGroups() {
+            Quickshell.testDaemon = "fixture-daemon";
+            const sheet = controlPage(true, 300);
+            verify(sheet.focusControl("defaultAppsToggle"));
+            verify(!sheet.defaultAppsExpanded);
+            keyClick(Qt.Key_Space);
+            tryVerify(() => findChild(sheet, "defaultAppsRequest")?.running);
+            const card = findChild(sheet, "defaultAppsCard");
+            const get = name => findChild(card, "defaultApp" + name);
+            const request = findChild(card, "defaultAppsRequest");
+            const worker = findChild(request, "bridgeWorker");
+            compare(worker.command, ["fixture-daemon","--helper","default-apps","web"]);
+            return {sheet, request, worker, get, card};
+        }
+        // The native row mirrors the first format in current, even for a split pair.
+        function defaultPair(category, a, b, apps) {
+            const web = category === "web";
+            const types = web ? ["x-scheme-handler/http","x-scheme-handler/https"] : ["image/jpeg","image/png"];
+            const byType = [a,b].map((app, index) => {
+                const fallback = app?.source === "fallback";
+                const current = app ? Object.assign({source:"default",file:fallback ? null : "/test/mimeapps.list"}, app) : null;
+                return {mime:types[index],current,configured:app && !fallback ? app.id : null};
+            });
+            return {category,label:web ? "웹 브라우저" : "이미지",types,byType,current:byType[0].current,
+                mismatch:a?.id !== b?.id,apps,truncated:false};
+        }
+        function test_default_groups_mixed_web_keyboard_pick_and_touch_confirm() {
+            const {sheet,card,get,request,worker} = openDefaultGroups();
+            const a = {id:"a.desktop",label:"브라우저"};
+            const b = {id:"b.desktop",label:"브라우저"};
+            finishRequest(request, defaultPair("web",a,b,[a,b]));
+            const current = get("Current");
+            verify(/\bHTTP\b/.test(current.text) && /\bHTTPS\b/.test(current.text));
+            for (const id of [a.id,b.id])
+                verify(current.text.includes(id), "distinguish same-name browsers: " + id);
+            verify(!get("Apply").enabled && !get("Confirmation").visible);
+            verify(sheet.focusControl("defaultAppChoice"));
+            keyClick(Qt.Key_Down);
+            compare(card.chosen,a.id);
+            verify(!request.running, "the first browser is still a change for HTTPS, not an immediate write");
+            const summary = get("Confirmation");
+            tryVerify(() => summary.visible && summary.text.includes(a.id)
+                && /\bHTTP\b/.test(summary.text) && /\bHTTPS\b/.test(summary.text));
+            verify(summary.textFormat === Text.PlainText && current.textFormat === Text.PlainText);
+            verify(sheet.focusControl("defaultAppApply"));
+            const apply = get("Apply");
+            verify(apply.width >= 48 && apply.height >= 48);
+            tryVerify(() => apply.mapToItem(sheet,0,0).y >= 0 && apply.mapToItem(sheet,0,apply.height).y <= sheet.height);
+            const tap = touchEvent(apply);
+            tap.press(0,apply,apply.width / 2,apply.height / 2).commit();
+            tap.release(0,apply,apply.width / 2,apply.height / 2).commit();
+            tryVerify(() => request.running);
+            compare(worker.command, ["fixture-daemon","--helper","set-default-app","web",a.id,"--confirm",a.id,b.id]);
+            verify(!apply.enabled && !get("Type").enabled && !get("Refresh").enabled);
+            finishRequest(request, defaultPair("web",a,a,[a,b]));
+            compare(card.chosen,"");
+            verify(card.message.includes("변경했습니다"));
+            verify(!summary.visible && !apply.enabled);
+            card.chosen = a.id;
+            verify(!apply.enabled && !card.apply(), "no-op for two explicit defaults");
+        }
+        function test_default_groups_image_fallback_pin_and_individual_exception() {
+            const {sheet,card,get,request,worker} = openDefaultGroups();
+            finishRequest(request, defaultPair("web",null,null,[]));
+            verify(!get("Choice").enabled && !get("Apply").enabled && get("Message").visible);
+            verify(sheet.focusControl("defaultAppType"));
+            keyClick(Qt.Key_Down);
+            compare(worker.command, ["fixture-daemon","--helper","default-apps","image"]);
+            const a = {id:"photo.desktop",label:"사진"};
+            const b = {id:"edit.desktop",label:"편집기"};
+            const automatic = Object.assign({source:"fallback"}, a);
+            finishRequest(request, defaultPair("image",automatic,a,[a,b]));
+            const current = get("Current");
+            for (const text of ["JPEG","PNG","자동 선택"])
+                verify(current.text.includes(text), text);
+            keyClick(Qt.Key_Tab);
+            verify(get("Choice").activeFocus, "after changing group, Tab reaches the app picker");
+            keyClick(Qt.Key_Down);
+            verify(get("Apply").enabled, "pin an automatic fallback even if IDs match");
+            keyClick(Qt.Key_Tab);
+            verify(get("Apply").activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(worker.command, ["fixture-daemon","--helper","set-default-app","image",a.id,"--confirm",a.id,a.id]);
+            finishRequest(request, defaultPair("image",a,a,[a,b]));
+            card.selectType("image/png");
+            compare(worker.command, ["fixture-daemon","--helper","default-app","image/png"]);
+            finishRequest(request, {mime:"image/png",current:a,apps:[a,b]});
+            card.chosen = b.id;
+            verify(!get("Confirmation").visible);
+            verify(card.apply());
+            compare(worker.command, ["fixture-daemon","--helper","set-default-app","image/png",b.id,a.id]);
+            finishRequest(request, {mime:"image/png",current:b,apps:[a,b]});
+            compare(card.snapshot.current.id,b.id);
+        }
+        function test_default_groups_stale_partial_failed_and_reloaded() {
+            const {sheet,card,get,request,worker} = openDefaultGroups();
+            const a = {id:"first.desktop",label:"A"};
+            const b = {id:"other.desktop",label:"B"};
+            const ready = defaultPair("web",a,null,[a,b]);
+            finishRequest(request, ready);
+            verify(get("Current").text.includes("지정되지 않음"));
+            card.chosen = b.id;
+            verify(card.apply());
+            compare(worker.command.slice(-6), ["set-default-app","web",b.id,"--confirm",a.id,""]);
+            // A stale success after reopening must not enable a second write.
+            sheet.defaultAppsExpanded = false;
+            sheet.defaultAppsExpanded = true;
+            worker.stdout.text = JSON.stringify({ok:true,value:defaultPair("web",b,b,[a,b])});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => request.running && request.generation === card.generation);
+            compare(worker.command.slice(-2), ["default-apps","web"]);
+            compare(card.snapshot,null);
+            for (const result of [defaultPair("web",b,a,[a,b]),
+                    defaultPair("web",b,Object.assign({source:"fallback"},b),[a,b])]) {
+                finishRequest(request, ready);
+                card.chosen = b.id;
+                verify(card.apply());
+                finishRequest(request, result);
+                compare(card.snapshot,null,"one explicit result or a fallback does not confirm a group write");
+                verify(!get("Apply").enabled && !card.message.includes("변경했습니다"));
+                verify(card.refresh());
+            }
+            finishRequest(request, ready);
+            card.chosen = b.id;
+            verify(card.apply());
+            const changed = "기본 앱 설정이 바뀌었습니다. 새로 고침한 뒤 다시 선택하세요.";
+            worker.stdout.text = JSON.stringify({ok:false,error:"association-changed",message:changed});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(1,0);
+            tryVerify(() => !request.running);
+            compare(get("Message").text,changed);
+            compare(card.snapshot,null);
+            verify(!get("Apply").enabled && !card.apply());
+            verify(sheet.focusControl("defaultAppRefresh"));
+            keyClick(Qt.Key_Space);
+            finishRequest(request, defaultPair("web",a,a,[a,b]));
+            compare(card.chosen,"");
+            compare(card.snapshot.current.id,a.id);
+        }
+        function test_default_groups_reject_malformed_or_unrelated_snapshots() {
+            const {card,get,request} = openDefaultGroups();
+            const a = {id:"a.desktop",label:"A"};
+            const row = defaultPair("web",a,null,[a]);
+            for (const change of [{category:"image"}, {byType:row.byType.slice(0,1)},
+                    {byType:row.byType.slice().reverse()}, {byType:[row.byType[0],row.byType[0]]},
+                    {mismatch:false}, {apps:[a,a]}]) {
+                finishRequest(request, Object.assign({},row,change));
+                compare(card.snapshot,null, JSON.stringify(change));
+                verify(!get("Choice").enabled && !get("Apply").enabled);
+                verify(card.refresh());
+            }
+            finishRequest(request, row);
+            compare(card.chosen,"");
+            verify(get("Choice").enabled && !get("Apply").enabled);
         }
         function test_magnifier_explicit_apply_reset_and_stale_response() {
             verify(!findChild(controls,"magnifierToggle").visible);
