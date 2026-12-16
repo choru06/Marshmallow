@@ -21,6 +21,11 @@ on:
       - 'tests/test_folder_shortcut.py'
       - 'tests/test_folder_activation.py'
       - 'tests/test_default_apps.py'
+      - 'tests/test_open_with.py'
+      - 'tests/test_files_other_app_qt.py'
+      - 'apps/native/files_open*.py'
+      - 'apps/native/files_host.py'
+      - 'apps/native/qml/Files*.qml'
       - 'tests/test_startup_activation.py'
       - 'tests/qml_js_loader.js'
       - 'tests/test_marshmallow_backend.js'
@@ -46,6 +51,11 @@ on:
       - 'tests/test_folder_shortcut.py'
       - 'tests/test_folder_activation.py'
       - 'tests/test_default_apps.py'
+      - 'tests/test_open_with.py'
+      - 'tests/test_files_other_app_qt.py'
+      - 'apps/native/files_open*.py'
+      - 'apps/native/files_host.py'
+      - 'apps/native/qml/Files*.qml'
       - 'tests/test_startup_activation.py'
       - 'tests/qml_js_loader.js'
       - 'tests/test_marshmallow_backend.js'
@@ -79,6 +89,18 @@ jobs:
           /usr/bin/python3 -B tests/test_folder_activation.py -v
       - name: Verify grouped defaults and single-format exceptions against GIO in a private XDG profile
         run: /usr/bin/python3 -B tests/test_default_apps.py -v
+      - name: Verify one-time file receipts via Exec and private D-Bus Open
+        run: /usr/bin/python3 -B tests/test_open_with.py -v
+      - name: Verify the Files chooser with Qt and the built Rust daemon
+        env:
+          QT_QPA_PLATFORM: offscreen
+          MARSHMALLOW_DAEMON: ${{ github.workspace }}/companion-shell/standalone/rust/target/debug/marshmallow-daemon
+        run: python3 -B tests/test_files_other_app_qt.py -v
+      - name: Open one document from installed Files on the headless Wayland compositor
+        env:
+          MARSHMALLOW_DAEMON: ${{ github.workspace }}/companion-shell/standalone/rust/target/debug/marshmallow-daemon
+          MM_TEST_OPEN_WITH_COMPOSITOR: ${{ github.workspace }}/compositor/target/debug/marshmallow-compositor
+        run: python3 -B tests/test_files_other_app_qt.py -v InstalledOpenWithTests.test_same_name_app_receives_only_the_one_file_from_installed_qml
       - name: Verify private startup activation, shell restarts and a native Wayland window
         env:
           MARSHMALLOW_QT_PYTHON: ${{ runner.temp }}/window-contract-qt/bin/python

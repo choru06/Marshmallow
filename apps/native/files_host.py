@@ -17,6 +17,7 @@ from .worker_submission import WorkerStartError, submit_lane
 from .files import FILTER_CATEGORIES, SORT_ORDERS, scan_directory
 from .files_open import validate_open, verify_open_dispatch
 from .files_open_request import OpenDispatch
+from .files_open_with import OpenWithCall, choices, daemon_path
 from .files_compat import (inspect_compat, prepare_compat, start_approved, apk_readiness,
                            elf_library_readiness)
 from .files_image_preview import load_preview, load_preview_channel, load_thumbnail
@@ -55,6 +56,7 @@ class FilesHost(AppHost):
     tabRestoreFailedChanged = Signal()
     viewChanged = Signal()
     openMessageChanged = Signal()
+    openWithChanged = Signal()
     compatChanged = Signal()
     thumbnailsChanged = Signal()
     _thumbnail_ready = Signal()
@@ -112,6 +114,12 @@ class FilesHost(AppHost):
         self._copy_cancel = Event()
         self._copy_message = ''
         self._open_dispatch = OpenDispatch()
+        self._open_with_info = {}
+        self._open_with_tokens = {}
+        self._open_with_call = None
+        self._open_with_helper = None
+        self.snapshotChanged.connect(self.cancelOpenWith)
+        self.copySelectionChanged.connect(self.cancelOpenWith)
         self._open_message = ''
         self._compat = {}
         self._compat_target = ''
@@ -825,7 +833,7 @@ class FilesHost(AppHost):
         if self._action in ('mkdir', 'rename'):
             self._finish_mutation(future)
             return
-        if self._action == 'open-file':
+        if self._action in ('open-file', 'open-with-file'):
             self._finish_open(future)
             self.busyChanged.emit()
             return
@@ -929,8 +937,98 @@ class FilesHost(AppHost):
             self._open_message = message
             self.openMessageChanged.emit()
 
+    @Property('QVariantMap', notify=openWithChanged)
+    def openWithInfo(self):
+        return self._open_with_info
+
+    @Property(bool, notify=openWithChanged)
+    def openWithPending(self):
+        return self._open_with_call is not None and not self._open_with_info
+
+    @Slot(str, result=bool)
+    def requestOpenWith(self, path):
+        return self._begin_open(path, choose=True)
+
+    @Slot()
+    def cancelOpenWith(self):
+        # Dismissal can cancel discovery, never a submitted launch.
+        if self._open_with_info:
+            self._open_dispatch.cancel()
+            self._open_with_info = {}
+            self._open_with_tokens.clear()
+            call, self._open_with_call = self._open_with_call, None
+            if call is not None:
+                call.kill()
+            self.openWithChanged.emit()
+
+    def _open_with_error(self, message):
+        self._open_dispatch.cancel()
+        self._open_with_tokens.clear()
+        self._open_with_info.update(state='error', message=message, apps=[])
+        self.openWithChanged.emit()
+
+    def _call_open_with(self, *args):
+        call = self._open_with_call = OpenWithCall(self)
+        call.replied.connect(self._open_with_reply)
+        if self.openWithPending:
+            self._set_open_message('선택한 앱에 열기를 요청하는 중…')
+        call.run(self._open_with_helper, *args)
+
+    def _open_with_reply(self, call, value, refusal):
+        if self._closed or call is not self._open_with_call:
+            return
+        self._open_with_call = None
+        message = {
+            'changed': '파일이나 앱이 변경되었습니다. 다시 선택하세요.',
+            'unavailable': '실행 도구나 앱을 사용할 수 없습니다. 설치 상태를 확인하세요.',
+            'invalid': '파일 상태나 형식이 맞지 않습니다. 새로고침 후 다시 선택하세요.',
+        }.get(refusal)
+        if self._open_with_info:
+            try:
+                apps, self._open_with_tokens = choices(value or {})
+            except ValueError:
+                self._open_with_error(message or '앱 목록을 불러오지 못했습니다. 마시멜로 실행 도구를 확인하세요.')
+                return
+            if not apps:
+                self._open_with_error('이 파일 형식을 지원하는 앱을 찾지 못했습니다.')
+                return
+            self._open_with_info.update(state='ready', apps=apps, message='')
+        else:
+            self._set_open_message('선택한 앱에 열기 요청을 전달했습니다.' if value and value.get('code') == 'requested'
+                                   else message or '열기 요청을 확인하지 못했습니다. 파일과 앱 상태를 확인하세요.')
+        self.openWithChanged.emit()
+
+    @Slot(str, str, result=bool)
+    def confirmOpenWith(self, path, desktop_id):
+        if self._closed or self._open_with_info.get('state') != 'ready':
+            return False
+        # Consume before any observable state change, even on rejection.
+        request = self._open_dispatch.consume(self._tab, self._rows)
+        token = self._open_with_tokens.get(desktop_id)
+        if (not token or not request or path != request.path or self.copySelectionMode
+                or self.busy or self.previewBusy or self._preview or self._compat_target):
+            self._set_open_message('선택이 변경되었습니다. 파일과 앱을 다시 선택하세요.')
+            self.cancelOpenWith()
+            return False
+        try:
+            verify_open_dispatch(request.path, request.identity, path)
+        except (OSError, ValueError):
+            self._set_open_message('파일이 변경되었습니다. 새로고침 후 다시 선택하세요.')
+            self.cancelOpenWith()
+            return False
+        self._open_with_info = {}
+        self._open_with_tokens.clear()
+        self._call_open_with('open-with', path, desktop_id, token, '--confirm')
+        self.openWithChanged.emit()
+        return True
+
     @Slot(str, result=bool)
     def openEntry(self, path):
+        return self._begin_open(path, choose=False)
+
+    def _begin_open(self, path, *, choose):
+        if self._open_with_info or self.openWithPending:
+            return False
         if self.copySelectionMode or self._closed or self.busy or self.previewBusy or self._preview or self._compat_target:
             return False
         if not any(row['path'] == path and row.get('canOpen') is True for row in self._rows):
@@ -940,9 +1038,14 @@ class FilesHost(AppHost):
             return False
         self._invalidate_auto_refresh()
         self._open_dispatch.begin(self._tab, path, expected)
-        self._action = 'open-file'
+        self._action = 'open-with-file' if choose else 'open-file'
         self._future = self._submit_foreground(validate_open, path, expected)
-        self._set_open_message('파일을 확인하는 중…')
+        if choose:
+            self._open_with_info = dict(state='loading', message='앱을 찾는 중…', apps=[], path=path)
+            self._set_open_message('')
+            self.openWithChanged.emit()
+        else:
+            self._set_open_message('파일을 확인하는 중…')
         self.busyChanged.emit()
         self._completion.watch(self._future)
         return True
@@ -950,6 +1053,7 @@ class FilesHost(AppHost):
     def _finish_open(self, future):
         request = self._open_dispatch.consume(self._tab, self._rows)
         if self._closed or request is None:
+            self.cancelOpenWith()
             return
         target, expected = request.path, request.identity
         try:
@@ -957,7 +1061,16 @@ class FilesHost(AppHost):
             # dispatch a different inode at the approved pathname.
             verify_open_dispatch(target, expected, future.result())
         except (OSError, ValueError, RuntimeError):
-            self._set_open_message('파일 상태나 형식이 맞지 않습니다. 새로고침 후 다시 확인하세요.')
+            report = self._open_with_error if self._action == 'open-with-file' else self._set_open_message
+            report('파일 상태나 형식이 맞지 않습니다. 새로고침 후 다시 확인하세요.')
+            return
+        if self._action == 'open-with-file':
+            self._open_with_helper = daemon_path()
+            if not self._open_with_helper:
+                self._open_with_error('마시멜로 실행 도구가 없습니다. 기본 앱으로 열기를 이용하세요.')
+                return
+            self._open_dispatch.begin(self._tab, target, expected)
+            self._call_open_with('open-with-list', target)
             return
         # Only a local URL, never an executable command or a shell argument.
         # openUrl confirms dispatch, not the external application's success.
@@ -2136,6 +2249,13 @@ class FilesHost(AppHost):
     def closeBrowser(self):
         if not self._closed:
             self._closed = True
+            self.cancelOpenWith()
+            # Reap only our transient helper on teardown, not the chosen application.
+            for call in self.findChildren(OpenWithCall):
+                if call.state() != OpenWithCall.ProcessState.NotRunning:
+                    call.kill()
+                    call.waitForFinished(100)
+            self._open_with_call = None
             self._completion.close()
             self._preview_completion.close()
             self._auto_completion.close()
