@@ -121,6 +121,18 @@ class CoverageTests(unittest.TestCase):
                 self.assertIn("/bin/bash -euo pipefail", step)
                 self.assertNotIn("continue-on-error", step)
 
+    def test_session_actions_recheck_wake_and_installed_rollback(self):
+        path = "companion-shell/standalone/rust/src/session_actions.rs"
+        for name, event in (("compositor.yml", "push"), ("compositor.yml", "pull_request"),
+                            ("folder-nested.yml", "pull_request")):
+            with self.subTest(workflow=name, event=event):
+                source = (WORKFLOWS / name).read_text(encoding="utf-8")
+                block = re.search(rf"^  {event}:\n((?:    .*\n)+)", source, re.MULTILINE)
+                self.assertIsNotNone(block)
+                paths = re.search(r"^    paths:\n((?:      - .*\n)+)", block.group(1), re.MULTILINE)
+                self.assertIsNotNone(paths)
+                self.assertIn(f"      - '{path}'", paths.group(1).splitlines())
+
     def test_candidate_changes_recheck_the_compositor_and_apps(self):
         for name in ("folder-nested.yml", "compositor.yml", "native-apps.yml"):
             source = (WORKFLOWS / name).read_text(encoding="utf-8")

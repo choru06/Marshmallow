@@ -31,6 +31,7 @@ on:
       - 'companion-shell/standalone/StandaloneWindowMonitor.qml'
       - 'companion-shell/standalone/rust/src/marshmallow.rs'
       - 'companion-shell/standalone/rust/src/window_actions.rs'
+      - 'companion-shell/standalone/rust/src/session_actions.rs'
       - 'companion-shell/app-launch/AppLauncher.qml'
       - 'companion-shell/BridgeProcess.qml'
       - 'companion-shell/BridgeRequestLogic.js'
