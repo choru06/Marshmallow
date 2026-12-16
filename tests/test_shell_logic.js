@@ -108,7 +108,7 @@ test('capability answers only add features and report whether shortcuts are know
     assert.deepEqual(plain(ready.modules), ['kcm_kscreen'], 'a malformed list does not erase modules');
     assert.equal(ready.windowState, true, 'a found module is never turned off');
     assert.equal(ready.pairing, true);
-    assert.deepEqual(plain(queue.capabilities(null, null)), {shortcuts: [], homeAction: '', modules: [], session: [],
+    assert.deepEqual(plain(queue.capabilities(null, null)), {shortcuts: [], homeAction: '', modules: [], session: [], sessionBlocked: [],
         nativeSuspend: false, capture: false, pairing: false, windowState: false, notifications: false, complete: false});
 });
 
@@ -464,4 +464,16 @@ test('production dispatch and queue pump refuse synchronous legacy reentry', () 
         nextAction();
         assert.deepEqual(scope.actionQueue,[['volume','30']]);
     }
+});
+
+test('a blocked power reason is standalone, inspect-only and never retained after a failed probe', () => {
+    const answer = {ok:true, value:{session:['lock','reboot'], sessionBlocked:['poweroff', 7, 'logout', 'poweroff', 'reboot']}};
+    const current = queue.capabilities({}, answer, true);
+    assert.deepEqual(plain(current.session), ['lock']);
+    assert.deepEqual(plain(current.sessionBlocked), ['poweroff','reboot']);
+    for (const reply of [{ok:false, value:answer.value}, null, {ok:true, value:{}},
+            {ok:true, value:{sessionBlocked:'reboot'}}])
+        assert.deepEqual(plain(queue.capabilities(current, reply, true).sessionBlocked), []);
+    assert.deepEqual(plain(queue.capabilities(current, answer, false).sessionBlocked), []);
+    assert.deepEqual(plain(queue.capabilities(current, {ok:true,value:{sessionBlocked:['poweroff']}}, true).sessionBlocked), ['poweroff']);
 });

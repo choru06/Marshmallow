@@ -3,7 +3,7 @@
 //! power off, and what the control center may offer. KWin keeps bridge.py.
 //! Nothing suspends unless the lock is confirmed, immediately before the request.
 //! Inhibitors, the confirmed unmanaged logout and `--check` are in session_end.rs.
-use super::{shell_helpers::{on_bus, refusal, which, Refusal, Reply}, LOGIN_MANAGER, LOGIN_PATH};
+use super::{add_session_blocked, capability, shell_helpers::{on_bus, refusal, which, Refusal, Reply}, LOGIN_MANAGER, LOGIN_PATH};
 use crate::{auto_lock::{boottime, configured_locker_plan, local_session, managed_endpoint, managed_ready, managed_request, swaylock, timed, Context, Plan}, capture};
 use serde_json::{json, Value};
 use std::{env, ffi::CString, fs::{File, OpenOptions}, io, os::{fd::{AsRawFd, FromRawFd}, unix::{fs::{FileExt, MetadataExt, OpenOptionsExt},
@@ -20,6 +20,7 @@ const NO_SUSPEND: Refusal = refusal("suspend-unavailable", "현재 세션에서 
 const SUSPEND_CHANGED: Refusal = refusal("suspend-unavailable", "잠금 이후 세션 또는 절전 권한이 변경되었습니다.");
 const SUSPEND_FAILED: Refusal = refusal("suspend-unconfirmed", "절전 요청을 확인하지 못했습니다. 잠금은 유지될 수 있습니다.");
 const NO_POWER: Refusal = refusal("power-unavailable", "현재 로컬 세션에서 전원 제어 권한을 확인하지 못했습니다.");
+const POWER_UNCONFIRMED: Refusal = refusal("power-unconfirmed", "전원 요청을 확인하지 못했습니다. 잠시 후 다시 시도하세요.");
 const NO_LOGOUT: Refusal = refusal("session-unsupported", "독립 세션 종료 기능을 사용할 수 없습니다.");
 
 fn variable(name: &str) -> String { env::var(name).unwrap_or_default() }
@@ -41,19 +42,18 @@ fn color(value: &str) -> Option<&str> {
     (value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(value)
 }
 
-/// Whether logind lets this session do it without asking for a password.
-async fn can(conn: &Connection, context: &Context, method: &str) -> bool {
-    let asked = timed(async {
+/// Keep an explicit inhibitor distinguishable from denied or unknown access.
+async fn can(conn: &Connection, context: &Context, method: &str) -> Option<String> {
+    timed(async {
         let manager = Proxy::new(conn, context.owner.as_str(), LOGIN_PATH, LOGIN_MANAGER).await?;
         manager.call::<_, _, String>(format!("Can{method}"), &()).await
-    }).await;
-    asked.is_ok_and(|reply| reply == "yes")
+    }).await.ok()
 }
 
 /// The caller's session if logind allows `method` in it.
 async fn allowed(conn: &Connection, method: &str) -> Option<Context> {
     let context = timed(local_session(conn)).await.ok().flatten()?;
-    can(conn, &context, method).await.then_some(context)
+    capability(can(conn, &context, method).await.as_deref()).then_some(context)
 }
 
 /// Ask logind once, never interactively.
@@ -68,7 +68,7 @@ fn power(method: &'static str) -> Reply<Value> {
         let conn = Connection::system().await?;
         let Some(context) = allowed(&conn, method).await else { return Ok(Err(NO_POWER)) };
         Ok(request(&conn, &context, method).await.map(|()| Value::Null)
-            .map_err(|_| refusal("power-unconfirmed", "전원 요청을 확인하지 못했습니다. 잠시 후 다시 시도하세요.")))
+            .map_err(|_| POWER_UNCONFIRMED))
     }).unwrap_or(Err(NO_POWER))
 }
 
@@ -203,13 +203,17 @@ fn capabilities() -> Value {
         let capture = scope.spawn(capture::available);
         let powers = on_bus(Duration::from_secs(9), async {
             let conn = Connection::system().await?;
-            let Some(context) = timed(local_session(&conn)).await.ok().flatten() else { return Ok([false; 3]) };
+            let Some(context) = timed(local_session(&conn)).await? else { return Ok([None, None, None]) };
             let (suspend, reboot, off) = tokio::join!(can(&conn, &context, "Suspend"), can(&conn, &context, "Reboot"), can(&conn, &context, "PowerOff"));
+            if timed(local_session(&conn)).await?.as_ref() != Some(&context) { return Ok([None, None, None]); }
             Ok([suspend, reboot, off])
-        }).unwrap_or([false; 3]);
+        }).unwrap_or_default();
         (managed.join().unwrap_or(false), capture.join().unwrap_or(false), powers)
     });
-    offer(managed, capture, powers, locker().is_some())
+    let [suspend, reboot, power_off] = &powers;
+    let mut result = offer(managed, capture, [suspend, reboot, power_off].map(|v| capability(v.as_deref())), locker().is_some());
+    add_session_blocked(&mut result, reboot.as_deref(), power_off.as_deref());
+    result
 }
 
 fn offer(managed: bool, capture: bool, [suspend, reboot, off]: [bool; 3], locker: bool) -> Value {
@@ -235,9 +239,9 @@ pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {
         ["session", "logout"] => logout(),
         ["session", "logout", "--confirm"] => session_end::confirmed_logout(),
         ["session", "reboot"] => power("Reboot"),
-        ["session", "reboot", "--check"] => session_end::checked_power(Action::Reboot, "Reboot"),
+        ["session", "reboot", "--check"] => session_end::checked_power(Action::Reboot),
         ["session", "poweroff"] => power("PowerOff"),
-        ["session", "poweroff", "--check"] => session_end::checked_power(Action::PowerOff, "PowerOff"),
+        ["session", "poweroff", "--check"] => session_end::checked_power(Action::PowerOff),
         ["session-inhibitors", "logout"] => session_end::inhibitors(Action::Logout),
         ["session-inhibitors", "reboot"] => session_end::inhibitors(Action::Reboot),
         ["session-inhibitors", "poweroff"] => session_end::inhibitors(Action::PowerOff),
