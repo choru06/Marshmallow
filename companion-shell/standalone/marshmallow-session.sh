@@ -354,6 +354,8 @@ export MARSHMALLOW_COMPOSITOR=marshmallow
 # No new session may control its parent, including a nested test session.
 unset MARSHMALLOW_SESSION_CONTROL MARSHMALLOW_STARTUP_APPS MARSHMALLOW_SESSION_SAFE_MODE
 if [ -n "$managed" ]; then
+    # Scope the compositor's logout offer to this managed shell, not a host session.
+    export MARSHMALLOW_SHELL_DIR="$shell_dir"
     SHELL_START=$shell_dir/standalone/start.sh
     export MARSHMALLOW_SLEEP_GUARD="${MARSHMALLOW_SLEEP_GUARD:-1}"
 else

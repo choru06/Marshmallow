@@ -322,7 +322,7 @@ Rust `--helper`에 로그아웃·재시작·종료 전에 쓸 동사를 추가�
 - `session reboot --check`, `session poweroff --check`: 앱의 막는 항목이 하나라도 있으면 요청하지 않고 `power-inhibited`와 같은 목록(`value`)을 돌려줍니다. 목록을 읽지 못하면 `power-unchecked`로 거절합니다. 없을 때만 기존 `session reboot|poweroff`와 같은 경로(로컬 활성 세션과 `Can*` 재확인, 비대화형 요청)로 요청하고 성공하면 목록을 돌려줍니다. 늦추는 항목은 logind가 정한 시간만큼만 기다립니다. 점검과 요청 사이에 새로 생긴 항목은 logind 정책에 맡깁니다. `--check`가 없는 기존 동사는 바뀌지 않았습니다.
 - `session logout --confirm`: `MARSHMALLOW_SESSION_CONTROL`이 설정된 관리 세션은 기존 관리 경로만 사용하며 준비되지 않았으면 logind로 우회하지 않고 거절합니다. 비관리형 세션은 이 프로세스의 `GetSessionByPID` 세션이 활성·로컬이고, 현재 UID 소유의 `user` 세션이며, `XDG_SESSION_ID`가 있으면 그 값과 같을 때만 요청 직전에 같은 logind 소유자와 세션 객체를 다시 확인한 뒤 그 세션의 `Terminate`를 비대화형으로 호출합니다. 다른 세션과 다른 사용자 세션은 대상으로 삼지 않으며 권한 판단은 logind·polkit에 맡깁니다. 세션이 끝나며 helper가 먼저 종료될 수 있어 응답이 없으면 `logout-unconfirmed`입니다. `--confirm` 없는 `session logout`과 `capabilities`의 `session` 목록(비관리형에는 `logout`을 제공하지 않음)은 그대로입니다.
 
-셸 연결은 남음: 확인 창에서 목록을 보여 주고 취소하거나 확정하는 UI, 비관리형 로그아웃 표시가 필요합니다. 앱이 inhibitor를 걸지 않으면 저장하지 않은 문서를 알 수 없습니다. 컴포지터의 Super+Shift+E 종료는 확인 없이 바로 끝나며 컴포지터 몫입니다. 판단 로직은 `session_end_tests.rs`의 단위 시험으로 고정했고, 실제 logind·polkit·로그인 관리자 복귀는 실기기에서 확인해야 합니다.
+관리 세션에서 `Super+Shift+E`는 제어 센터의 로그아웃 확인을 엽니다. 초점은 **취소**에 놓입니다. Esc 또는 15초 경과 시 취소하며, 직접 로그아웃을 선택해야 관리 세션에 요청합니다. 셸이 없거나 관리 세션을 확인하지 못하면 즉시 종료나 logind 호출로 우회하지 않습니다. [비상 종료와 사용자 지정 키](COMPOSITOR.ko.md)는 별도입니다. 비관리형 로그아웃과 저장하지 않은 문서 감지는 보장하지 않습니다. 판단 로직은 `session_end_tests.rs`의 단위 시험으로 고정했고, 실제 logind·polkit·로그인 관리자 복귀는 실기기에서 확인해야 합니다.
 
 ## 공용 실행기의 독립 세션 경계
 

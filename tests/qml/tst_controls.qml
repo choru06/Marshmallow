@@ -16,6 +16,37 @@ Item {
     Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
     Component { id: networkCopyFixture; Shell.NetworkCopyButton {} }
     Component { id: recordingComponent; Shell.RecordingState { allowed: true } }
+    Component {
+        id: shortcutFixture
+        Standalone.LogoutShortcut {
+            display: "wayland-private"
+            endpoint: "/fixture/mm-session-test/control"
+            allowed: scene.standaloneMode && scene.sessionActions.includes("logout")
+        }
+    }
+    QtObject {
+        id: output
+        property string page: ""
+        property bool sheetOperationBusy: false
+        property var sheetItem: page === "controls" ? { sessionControls: controls } : null
+        function openPage(name) { page = name; return true; }
+        function closeSheet() { page = ""; return true; }
+    }
+    Component {
+        id: liveSheet
+        Loader {
+            width: 390
+            height: 720
+            active: page !== ""
+            focus: true
+            property string page: ""
+            property bool sheetOperationBusy: false
+            property var sheetItem: item
+            function openPage(name) { page = name; return true; }
+            function closeSheet() { page = ""; return true; }
+            sourceComponent: Shell.Surface { stateModel: scene }
+        }
+    }
     Component { id: extrasComponent; Shell.SessionExtras {} }
     Component { id: timedQuietCenterComponent; Shell.NotifyCenter {} }
     Component {
@@ -78,6 +109,10 @@ Item {
         property bool pairingRequested: false
         property bool notificationBusy: false
         property string page: "controls"
+        property string displayedPage: page
+        property color panelColor: config.paper
+        property bool blurAvailable: false
+        property string deviceMessage: ""
         property string actionMessage: ""
         property var actions: []
         signal wifiOpenJoinFinished(bool ok, string message)
@@ -2997,6 +3032,143 @@ Item {
             scene.standaloneMode=false;
             tryCompare(group,"visible",false);
             compare(controls.modules.length,1);
+        }
+        function logoutShortcut() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["logout", "suspend"];
+            output.page = "";
+            output.sheetOperationBusy = false;
+            return createTemporaryObject(shortcutFixture, root);
+        }
+        function test_logout_shortcut_only_offers_cancel_first() {
+            const gate = logoutShortcut();
+            let serial = 1;
+            for (const key of [Qt.Key_Escape, Qt.Key_Space, Qt.Key_Return]) {
+                verify(gate.request(output, "wayland-private", "mm-session-test", String(serial++)));
+                tryCompare(gate, "status", "cancel");
+                verify(findChild(controls, "sessionConfirmBar").Accessible.name.includes("저장"));
+                verify(button("cancelStandaloneLogout").Accessible.name.includes("취소"));
+                keyClick(key);
+                tryCompare(gate, "status", "closed");
+                tryCompare(output, "page", "");
+                compare(scene.actions, []);
+            }
+            verify(gate.request(output, "wayland-private", "mm-session-test", String(serial)));
+            tryCompare(gate, "status", "cancel");
+            keyClick(Qt.Key_Tab);
+            tryCompare(gate, "status", "confirm");
+            keyClick(Qt.Key_Return);
+            tryCompare(scene, "actions", [{action:"session", value:"logout"}]);
+            compare(gate.status, "closed");
+            verify(!gate.request(output, "wayland-private", "mm-session-test", String(serial)));
+            compare(scene.actions.length, 1);
+        }
+        function test_logout_shortcut_scope_and_revoke() {
+            const gate = logoutShortcut();
+            const offer = s => gate.request(output, "wayland-private", "mm-session-test", s);
+            for (const serial of ["", "-1", "0", "01", "2e1", "1.1", "9007199254740992"]) verify(!offer(serial));
+            verify(!gate.request(output, "other", "mm-session-test", "42"));
+            verify(!gate.request(output, "wayland-private", "mm-session-other", "42"));
+            output.sheetOperationBusy = true;
+            verify(!offer("1"));
+            output.sheetOperationBusy = false;
+            scene.sessionActions = [];
+            verify(!offer("2"));
+            scene.sessionActions = ["logout"];
+            compare(output.page, "");
+            verify(offer("3"));
+            tryCompare(gate, "status", "cancel");
+            verify(!offer("3"));
+            verify(!offer("4"));
+            verify(!gate.cancel("other", "mm-session-test", "3"));
+            verify(!gate.cancel("wayland-private", "mm-session-old", "3"));
+            verify(!gate.cancel("wayland-private", "mm-session-test", "2"));
+            verify(controls.logoutConfirmation);
+            verify(gate.cancel("wayland-private", "mm-session-test", "3"));
+            tryCompare(controls, "logoutConfirmation", false);
+            verify(!offer("4"));
+            verify(offer("5"));
+            tryCompare(gate, "status", "cancel");
+            gate.allowed = false;
+            compare(gate.status, "unavailable");
+            verify(!controls.logoutConfirmation);
+            gate.allowed = true;
+            verify(!offer("5"));
+            verify(offer("6"));
+            tryCompare(gate, "status", "cancel");
+            output.page = "settings";
+            compare(gate.status, "closed");
+            verify(!controls.logoutConfirmation);
+            compare(output.page, "settings");
+            compare(scene.actions, []);
+        }
+        function test_logout_shortcut_keeps_manual_and_ignores_late_messages() {
+            const gate = logoutShortcut();
+            output.page = "controls";
+            const offer = s => gate.request(output, "wayland-private", "mm-session-test", s);
+            const cancel = s => gate.cancel("wayland-private", "mm-session-test", s);
+            verify(!cancel("30"));
+            verify(!offer("30"));
+            verify(offer("31"));
+            tryCompare(gate, "status", "cancel");
+            keyClick(Qt.Key_Escape);
+            compare(gate.status, "closed");
+            compare(output.page, "controls");
+            activate("session_logout");
+            verify(!cancel("31"));
+            verify(!offer("32"));
+            verify(controls.logoutConfirmation);
+            keyClick(Qt.Key_Escape);
+            activate("session_suspend");
+            verify(!offer("33"));
+            verify(controls.suspendConfirmation);
+            keyClick(Qt.Key_Escape);
+            compare(scene.actions, []);
+        }
+        function test_logout_shortcut_newer_revocation_and_expiry() {
+            const gate = logoutShortcut();
+            const offer = s => gate.request(output, "wayland-private", "mm-session-test", s);
+            const cancel = s => gate.cancel("wayland-private", "mm-session-test", s);
+            verify(offer("1"));
+            tryCompare(gate, "status", "cancel");
+            verify(!offer("2"));
+            verify(cancel("2"));
+            verify(!controls.logoutConfirmation);
+            verify(offer("3"));
+            tryCompare(gate, "status", "cancel");
+            verify(!cancel("1"));
+            const deadline = findChild(controls, "logoutDeadline");
+            verify(deadline.running);
+            compare(deadline.interval, 15000);
+            deadline.triggered();
+            tryCompare(gate, "status", "closed");
+            keyClick(Qt.Key_Return);
+            compare(scene.actions, []);
+        }
+        function test_logout_shortcut_loaded_surface() {
+            const gate = logoutShortcut();
+            const sheet = createTemporaryObject(liveSheet, root);
+            verify(!!sheet);
+            verify(gate.request(sheet, "wayland-private", "mm-session-test", "1"));
+            tryCompare(gate, "status", "cancel");
+            const page = sheet.item.sessionControls;
+            verify(page.compact);
+            const cancel = findChild(page, "cancelStandaloneLogout");
+            tryVerify(() => cancel.width >= 48 && cancel.height >= 48);
+            const origin = cancel.mapToItem(sheet, 0, 0);
+            verify(origin.y >= 0 && origin.y + cancel.height <= sheet.height);
+            keyClick(Qt.Key_Tab);
+            tryCompare(gate, "status", "confirm");
+            keyClick(Qt.Key_Escape);
+            tryCompare(sheet, "page", "");
+            compare(scene.actions, []);
+            verify(gate.request(sheet, "wayland-private", "mm-session-test", "2"));
+            tryCompare(gate, "status", "cancel");
+            keyClick(Qt.Key_Tab);
+            tryCompare(gate, "status", "confirm");
+            keyClick(Qt.Key_Return);
+            tryCompare(scene, "actions", [{action:"session", value:"logout"}]);
+            tryCompare(sheet, "page", "");
         }
         function test_standalone_logout_requires_explicit_confirmation() {
             scene.standaloneMode = true;

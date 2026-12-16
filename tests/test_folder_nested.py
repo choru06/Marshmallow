@@ -166,6 +166,21 @@ class NestedFolderTests(unittest.TestCase):
                 changed["status"][key] = bad
                 validate(before, after, changed, FILES)
 
+    def test_session_input_revalidates_ownership_and_never_refocuses_a_lost_window(self):
+        display = _Display(Mock(poll=Mock(return_value=None)), 19, Path("/test/xauth"))
+        compositor = Mock(pid=81, poll=Mock(return_value=None))
+        answers = {"search": "23", "getwindowpid": "81", "windowfocus": "",
+                   "getwindowfocus": "23", "key": ""}
+        with patch.object(display, "_run", side_effect=lambda cmd, *args: answers[cmd]) as run:
+            display.session_key(compositor, "prompt")
+            for name, changed in (("getwindowfocus", "24"), ("getwindowpid", "82"),
+                                  ("search", "23\n24")):
+                with patch.dict(answers, {name: changed}), self.assertRaises(RuntimeError):
+                    display.session_key(compositor, "emergency")
+            self.assertEqual([c.args for c in run.call_args_list if c.args[0] == "key"],
+                             [("key", "Super_L+Shift_L+e")])
+            self.assertEqual(sum(c.args[0] == "windowfocus" for c in run.call_args_list), 1)
+
     @patch("folder_nested_input.subprocess.run", side_effect=AssertionError("unexpected process"))
     def test_one_chord_only_on_a_fresh_matching_display(self, unused):
         for windows, pid, focus, poll, valid in (

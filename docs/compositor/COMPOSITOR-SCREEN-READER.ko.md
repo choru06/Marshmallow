@@ -49,7 +49,7 @@ X11에서는 화면 낭독기가 X 서버에서 키를 직접 가져갔습니다
 
 ### 4. 비상 키는 못 가져감
 
-VT 전환(Ctrl+Alt+F1~F12), `quit`, `release-pointer`, `toggle-screen-reader` 단축키는 전체 잡기 중에도 컴포지터가 처리합니다. 낭독기가 오작동해도 키보드를 잃지 않고, 낭독기를 끌 수 있습니다. 낭독기에게 알림은 갑니다.
+VT 전환(Ctrl+Alt+F1~F12), `quit`(기본 Super+Ctrl+Alt+Escape, 확인 없이 비상 종료), `release-pointer`, `toggle-screen-reader` 단축키는 전체 잡기 중에도 컴포지터가 처리합니다. 낭독기가 오작동해도 키보드를 잃지 않고, 낭독기를 끌 수 있습니다. 낭독기에게 알림은 갑니다.
 
 ### 5. 자원 한도
 

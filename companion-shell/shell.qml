@@ -533,8 +533,24 @@ ShellRoot {
         running: true
         onTriggered: if (motionMirror.text() !== root.motionMirrorText) motionMirror.setText(root.motionMirrorText)
     }
+    StandaloneUi.LogoutShortcut {
+        id: logoutShortcut
+        display: Quickshell.env("WAYLAND_DISPLAY") || ""
+        endpoint: Quickshell.env("MARSHMALLOW_SESSION_CONTROL") || ""
+        allowed: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") === "marshmallow"
+            && sharedCapabilities.state.session.includes("logout")
+            && Standalone.idleSessionAllowed(root.taskMonitor?.sessionLifecycle, true, lockRouter.lockState, lockRouter.pending)
+    }
     IpcHandler {
         target: "marshmallow"
+        function requestLogout(display: string, tag: string, serial: string): bool {
+            return logoutShortcut.request(root.sceneFor("controls"), display, tag, serial);
+        }
+        function cancelLogout(display: string, tag: string, serial: string): bool {
+            return logoutShortcut.cancel(display, tag, serial);
+        }
+        // Focus diagnosis only, with no session or request identifiers.
+        function logoutPrompt(): string { return logoutShortcut.status; }
         function gesture(action: string, output: string): string { return root.gestureAction(action, output); }
         function toggleApps(): void { root.togglePage("apps"); }
         function toggleControls(): void { root.togglePage("controls"); }

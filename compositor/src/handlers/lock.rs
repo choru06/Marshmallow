@@ -218,6 +218,7 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for State {
 
 impl State {
     pub(super) fn cancel_session_input(&mut self) {
+        self.cancel_quit();
         self.cancel_switcher();
         self.osd = None;
         self.cancel_ssd_interaction();

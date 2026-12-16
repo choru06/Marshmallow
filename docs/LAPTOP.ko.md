@@ -106,7 +106,12 @@ python3 -B laptop.py nested
 | 파일 관리자, 잠금 요청 | Super+E, Super+L |
 | Overview, 창 전환 | Super+Tab, Alt+Tab |
 | 최대화, 전체 화면 | Super+위, Super+F |
-| 세션 종료 | Super+Shift+E |
+| 관리 세션 로그아웃 확인 | Super+Shift+E (Esc로 취소) |
+| 셸이 멈췄을 때만 비상 종료 | Super+Ctrl+Alt+Escape (즉시 종료) |
+
+로그아웃 확인은 **취소**에서 시작합니다. Tab으로 **로그아웃**을 선택한 뒤 Enter로 확정하세요.
+15초 동안 확정하지 않으면 취소됩니다. 비상 종료는 저장하지 않은 작업을 잃을 수 있습니다.
+사용자 설정에 직접 지정한 `quit`도 즉시 종료입니다. [확인 키와 비상 키 구분](COMPOSITOR.ko.md)을 참고하세요.
 
 ### 설치한 컴포지터의 성능 측정
 
