@@ -483,6 +483,17 @@ Rust 데몬의 `--helper`에 유선 NetworkManager 프로필용 동사 두 개�
 - 실패하면 저장한 다섯 값을 되쓰고 다시 연결한 뒤 `{"ok":false,"error":"wired-rolled-back","value":{"rolledBack":true,"failed":[…],"saved":…,"check":…}}`를 돌려줍니다. 되쓰기를 확인하지 못하면 `wired-rollback-failed`(`rolledBack:false`)입니다. 쓰기 자체가 거절되고 값이 그대로면 `wired-write`(`changed:false`)입니다. 성공은 `{"changed":true,"rolledBack":false,"previous":…,"saved":…,"before":…,"check":…}`입니다.
 - 한계: 원복은 helper 프로세스가 끝까지 살아 있어야 합니다. 이 유선 연결로 원격 접속(SSH, 원격 데스크톱) 중이면 변경 순간 접속이 끊기고, 세션 종료로 helper가 함께 끝나면 원복되지 않습니다(NetworkManager checkpoint 기반의 자동 원복은 아직 쓰지 않음). 원복 쓰기에도 polkit 인증이 다시 필요할 수 있어 취소하면 원복되지 않습니다. 재검사는 호스트 전체 상태라 같은 시각 다른 연결(Wi-Fi·VPN)의 변화도 실패로 볼 수 있으며, 게이트웨이가 ping에 답하지 않는 망에서는 그 항목을 요구하지 않습니다. 실제 NetworkManager·유선 장치에서는 아직 확인하지 않았습니다.
 
+### 제어 센터 유선 연결 IP·DNS (`wired-settings`)
+
+제어 센터의 **네트워크 정보**를 펼치면 그 아래에 `WiredSettingsCard`가 나타납니다. 데몬(`MARSHMALLOW_DAEMON`)이 없거나, system bus에 NetworkManager가 없거나, 유선(이더넷) 장치가 없으면 카드는 보이지 않습니다. 카드는 섹션을 펼칠 때 한 번 읽고, 닫으면 주소 정보를 버립니다.
+
+- `--helper wired-settings read`: NetworkManager D-Bus에서 활성 연결이 있는 첫 유선 장치(없으면 첫 유선 장치)의 이름·상태·케이블 연결, 활성 프로필의 이름·UUID, 프로필의 IPv4 방식·주소·게이트웨이·DNS·`ignore-auto-dns`, 장치에 지금 적용된 IPv4·IPv6 주소·게이트웨이·DNS를 `{"ok":true,"value":{…}}` 한 줄로 돌려줍니다. 비밀값(`GetSecrets`)은 읽지 않습니다. 802.1X 프로필은 비밀값을 되쓸 수 없어 `unsupported-profile`로 읽기만 합니다. IPv6는 읽기 전용입니다.
+- `--helper wired-settings apply REQUEST`: `REQUEST`는 `interface`·`uuid`·`mode`(`auto` 자동(DHCP), `auto-dns` 자동 주소 + 직접 DNS, `manual` 수동)·`address`·`prefix`·`gateway`·`dns`(최대 3개) 일곱 필드의 JSON입니다. 다른 필드나 형식이 어긋나면 아무것도 하지 않습니다. 주소·서브넷·게이트웨이·DNS 검사는 Rust(`wired_settings.rs`)와 셸(`WiredSettingsLogic.js`)이 같은 오류 코드로 합니다.
+- 순서: 현재 프로필 전체를 메모리에 보관 → `Settings.Connection.Update2`로 `ipv4`의 방식·주소·게이트웨이·DNS·`ignore-auto-dns`만 바꿔 **메모리에만** 씀(경로·DHCP 옵션 등 다른 키는 그대로) → 같은 장치에서 `ActivateConnection` → 최대 30초 안에 장치가 activated이고 IPv4 주소(수동이면 요청한 주소)를 갖는지 확인 → `confirm` 줄(`seconds: 20`)을 출력하고 stdin의 `keep`/`revert`를 기다림. `keep`만 `Save`로 디스크에 저장합니다. `revert`, 20초 무응답, stdin 종료(셸 종료)는 보관한 프로필을 되쓰고 다시 연결합니다. 연결 확인에 실패하면 확인 질문 없이 곧바로 되돌립니다. helper가 확인 중에 죽어도 디스크의 프로필은 바뀌지 않았으므로 NetworkManager를 다시 시작하면 이전 설정이 적용됩니다.
+- 각 단계는 `{"phase":"authorizing"|"verifying"|"confirm"|"done",…}` 한 줄입니다. 마지막 `done`의 `result`는 `kept`, `kept-unsaved`, `reverted`, `revert-failed`, `unchanged`이고 `error`에 `denied`·`cancelled`·`auth-timeout`·`activation-failed`·`no-address`·`timeout`·`closed`·`profile-changed` 등을 붙입니다.
+- 권한은 NetworkManager의 polkit 확인에 맡기며 모든 쓰기에 interactive authorization 플래그를 붙입니다. 거절·취소는 한 번 알리고 다시 시도하지 않습니다.
+- 한계: 이 유선 연결로 원격 접속 중이면 다시 연결하는 순간 끊길 수 있습니다. 되돌리기 쓰기에도 polkit 인증이 다시 필요할 수 있습니다. 수동 주소는 한 개, DNS는 3개까지만 다루며, 주소가 여러 개인 수동 프로필은 주소 목록이 요청한 한 개로 바뀝니다(경로·DHCP 옵션 등은 그대로). 위 `wired-status`/`wired-ipv4`(nmcli 기반)와는 별개이며 카드는 `wired-settings`만 씁니다. 실제 NetworkManager·유선 장치에서는 아직 확인하지 않았습니다(사설 dbus-daemon의 가짜 NetworkManager로만 검사).
+
 ### 계정 목록과 키 저장소 상태 helper
 
 Rust 데몬의 `--helper`에 계정·키 저장소 관측 동사를 추가했습니다. 모두 `{"ok":true,"value":{...}}` 또는 `{"ok":false,"error":코드,"message":...}` 한 줄을 출력합니다. 셸 연결은 남아 있습니다.

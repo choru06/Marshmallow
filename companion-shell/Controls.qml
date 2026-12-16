@@ -5120,6 +5120,18 @@ Item {
                     requested: controls.visible && controls.networkInfoExpanded
                 }
             }
+            // Wired IPv4/DNS under the network details. It reads once when the
+            // section opens and stays hidden without the standalone daemon,
+            // NetworkManager or a wired device.
+            LazyReveal {
+                expanded: controls.networkInfoExpanded
+                opener: () => { controls.networkInfoExpanded = true; }
+                WiredSettingsCard {
+                    objectName: "wiredSettingsCard"
+                    theme: controls.theme
+                    requested: controls.visible && controls.networkInfoExpanded
+                }
+            }
 
             // ── 기기 정보와 문제 해결 (closed by default) ──────────────────
             DisclosureRow {
