@@ -1,6 +1,6 @@
 # Marshmallow Native Apps — 제품·개발 기획
 
-상태: **main(`df8ca143`, 2026-12-06)에 1단계 구현 통합됨** (`.github/workflows/native-apps.yml`). MallowKit(`qmldir` 15종 등록 + `MallowKeys.js`), 계산기(기록·AI intent demo), 메모(리터럴 찾기/바꾸기·Markdown 미리보기·태그·초안 복구·백업), 작업 관리자(`processes`, OS-09/OS-35)가 [`apps/native/`](../apps/native/README.ko.md)에 구현되어 있습니다. 아래 본문의 `4c5c224`·열린 PR 표기와 16종 전체 기획은 장기 로드맵 문맥으로 유지합니다.
+상태: **main(`2026-12-13`, PR `#2166` 기준)에 카탈로그 18종(기본 메뉴 앱 16종 + 내장 유틸리티 2종) 및 `MallowKit` 통합됨** (`.github/workflows/native-apps.yml`). 공개 컨트롤 13종·내부 모듈을 포함한 `MallowKit`(`qmldir` 17개 항목 + `MallowKeys.js`)과 파일(`files`)·메모(`notes`)·캘린더(`calendar`)·할 일(`tasks`)·계산기(`calculator`)·동영상(`video`)·음악(`music`)·작업 관리자(`processes`)·레퍼런스(`reference`)·압축 관리자(`archive`)·리더(`reader`)·사진(`photos`)·PDF(`pdf`)·글꼴(`fonts`)·디스크 분석기(`disk`)·클립보드(`clipboard`)·앱 센터(`compat`)·갤러리(`gallery`)가 [`apps/native/`](../apps/native/README.ko.md)에 구현되어 있습니다. 아래 본문의 초기 `4c5c224`·열린 PR 표기와 단계별 기획은 설계 배경 문맥으로 유지합니다.
 전체 16종 앱이 모두 구현되었다는 의미는 아닙니다. 파일 관리자 첫 단계는 `python -m apps.native files`로 실행하는 탐색기(홈·경로·이동 기록·목록/격자·이름 필터·크기/수정 시각 정렬·경로 복사·UTF-8/PNG/JPEG/BLEND(비압축/GZIP/Zstandard) 빠른 미리보기 및 이미지 캐시·격자 자동 썸네일·기본 앱 열기·반응형 장소 사이드바·영구 즐겨찾기·독립 탐색 탭)이며, 새 폴더·이름 변경·단일 파일 복사/취소를 지원합니다. 동일 파일시스템의 일반 파일 이동과 복사 진행률을 지원합니다. 다른 파일시스템으로 이동·폴더 복사·영구 삭제·장치 관리·기본 연결 등록은 후속 단계입니다.
 
 파일 관리자의 앱 전용 휴지통은 소유한 단일 링크 일반 파일을 같은 파일시스템에서 옮기고 원래 경로에 덮어쓰기 없이 복원합니다. **파일 작업 → 휴지통으로 이동**에서 확인하고 **장소 → 휴지통**에서 복원합니다. 저장 위치와 제약은 [파일 관리자 사용 안내](../apps/native/README.ko.md#파일-관리자--탭-탐색-및-파일-작업)에 설명합니다. 시스템 공용 휴지통 연동과 영구 삭제는 별도 범위입니다.
@@ -85,7 +85,7 @@ AI #15는 모델이 아니라 신뢰된 host가 app action을 승인/검증/실�
 CI/offscreen은 물리 기기 인증이 아니다. 기존 KDE 앱·기본 연결·고정 앱은 자동 변경하지 않는다.
 
 ## 후속 구현 (Phase 1 일부 / AI Native Intent)
-[앱 AI 연동 계약](NATIVE-APP-AI.ko.md): #15 최신 CU0/승인 모델에 맞춘 계산기 native intent와 redacted semantic observation. 실제 provider/transport 미연결. 모델 승인·임의 조작 금지.
+[앱 AI 연동 계약](ai/NATIVE-APP-AI.ko.md): #15 최신 CU0/승인 모델에 맞춘 계산기 native intent와 redacted semantic observation. 실제 provider/transport 미연결. 모델 승인·임의 조작 금지.
 메모 MVP는 명시적 저장으로 시작하며 자동 저장과 기존 셸 메모 migration은 별도 검증 후 진행한다. SQLite CAS revision, 다중 문서, 제목 검색, 휴지통/복원, 720px 반응형 탐색. 메모 host에는 AI intent API를 등록하지 않는다. 제목/본문은 앱 안에서만 처리하며 외부 전송 없음. 
 
 
@@ -93,4 +93,29 @@ CI/offscreen은 물리 기기 인증이 아니다. 기존 KDE 앱·기본 연결
 
 닫은 탭은 새 목록을 조회하면서 원래 위치·탐색·검색·유형·보기 상태를 복원한다. 720×720 이상의 분할 창에서는 일반 파일을 확인 후 양방향 복사·이동하고 양쪽 목록을 갱신한다. 파일·폴더 속성은 취소 가능한 제한 집계와 부분 결과를 표시한다. 큰 PNG의 progressive/box 축소는 기존 Blender·RGBA·썸네일 취소와 공존한다.
 
-ZIP 생성·추출·탐색·CRC는 기존 archive 엔진과 Files 어댑터를 공유한다. 카탈로그의 선택 런타임은 현재 구현을 유지하며 구형 누적 스택의 중복 전송·런타임 엔진은 추가하지 않는다. 비교한 고정 커밋, 미검증 경계와 CI 후속 연결은 [Files 통합 기록](FILE-PR-SYNTHESIS.ko.md)을 참조한다.
+ZIP 생성·추출·탐색·CRC는 기존 archive 엔진과 Files 어댑터를 공유한다. 카탈로그의 선택 런타임은 현재 구현을 유지하며 구형 누적 스택의 중복 전송·런타임 엔진은 추가하지 않는다. 비교한 고정 커밋, 미검증 경계와 CI 후속 연결은 [Files 통합 기록](archive/FILE-PR-SYNTHESIS.ko.md)을 참조한다.
+
+### Files의 표준 홈 휴지통
+
+**장소 → 휴지통**에서 **표준 홈 휴지통**으로 바꾸면 현재 창에서 승인한 이후 이동에 사용합니다. **마시멜로 전용**을 다시 선택하면 기존 전용 기록을 열 수 있습니다. 저장소 선택은 현재 창에만 적용됩니다.
+
+표준 저장소는 사용자 홈 안의 `$XDG_DATA_HOME/Trash`이며 기본값은 `~/.local/share/Trash`입니다. [freedesktop.org 휴지통 규격](https://specifications.freedesktop.org/trash/latest/)에 따라 `files/`에는 파일, `info/`에는 원래 경로와 삭제 시각을 담은 `.trashinfo`를 저장합니다. Files가 복원에 필요한 원본과 부모 폴더 신원도 함께 기록합니다.
+
+#### 이동과 복원
+
+현재 사용자가 소유한 단일 링크 일반 파일을 같은 파일시스템 안에서 이동합니다. 확인은 현재 탭과 표시 목록, 선택된 저장소에만 적용됩니다. 파일 이름이 충돌하거나 원래 폴더의 신원이 바뀌면 휴지통 기록이 유지됩니다. 표준 저장소에서 Files가 만든 항목을 표시하고 복원합니다.
+
+파일을 옮기기 전에 복구 기록을 동기화하고, 덮어쓰기 없는 이름 이동 후 결과를 확인합니다. 이동 뒤 경로 확인이나 동기화에 실패하면 상태를 확인하라는 안내를 표시합니다. 다시 이동하기 전에 원래 경로와 휴지통을 확인합니다. 손상되거나 미완료된 항목의 기록도 보존합니다.
+
+#### 여러 파일 이동
+
+파일 목록에서 **선택**을 열고 최대 100개를 고릅니다. **휴지통 대상 선택**은 현재 목록과 저장소에서 이동할 수 있는 파일을 고릅니다. 대상이 100개를 넘으면 기존 선택을 유지하고 검색 또는 수동 선택을 안내합니다. **전체 파일**과 Ctrl+A는 복사에 사용할 수 있는 일반 파일을 고릅니다. 폴더나 하드 링크처럼 휴지통으로 옮길 수 없는 항목이 섞이면 **휴지통 이동**을 사용하기 전에 선택을 조정하세요.
+
+**휴지통 이동** 또는 목록에 초점을 둔 Delete를 누르면 파일 수, 원래 폴더, 보관 위치를 확인할 수 있습니다. 확인 후 파일마다 신원을 다시 검사하고 순서대로 옮깁니다. **휴지통 이동 중단**은 현재 파일의 처리를 마친 뒤 적용됩니다. 첫 오류나 저장 확인 경고에서도 다음 파일로 진행하지 않습니다. 결과에 이동한 개수와 시도하지 않은 개수를 표시하고, 확인이 필요하면 해당 경로를 표시합니다. 옮긴 파일은 해당 저장소에서 하나씩 복원할 수 있습니다.
+
+#### 변경 검증
+
+```sh
+python3 -B -m unittest discover -s apps/native/tests -p 'test_files*trash*.py' -v
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest discover -s apps/native/tests -p test_qml.py -k trash -v
+```

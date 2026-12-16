@@ -133,7 +133,7 @@ Plasma taskmanager 또는 plasmashell 대신 KWin의 org_kde_plasma_window_manag
 
 ## 전용 컴포지터 (`compositor/`, 차기 주력 예정)
 
-외부 컴포지터 5종 어댑터와 별도로, **차기적으로 마시멜로의 주력 컴포지터로 사용할 전용 Smithay 0.7 컴포지터 [`compositor/`](../compositor/) (`marshmallow-compositor`)를 개발하고 있습니다.** 현재 0단계는 중첩(`winit`)·`headless` 모드로 동작하며 9개 번호 작업 공간, 좌우·4분할 스냅, 드래그 미리보기, `ext-session-lock-v1`을 지원합니다. 셸은 `MARSHMALLOW_COMPOSITOR=ext-toplevel` 모드(`ext-foreign-toplevel-list-v1` + `ext-workspace-v1` + `marshmallow-window-workspace-v1`)로 그 위에서 연결됩니다. 컴포지터만 GPL-3.0-or-later이고 셸·데몬은 MIT입니다. 구조·프로토콜·실행 방법·1~6단계 계획은 [COMPOSITOR.ko.md](COMPOSITOR.ko.md)에 있습니다.
+외부 컴포지터 5종 어댑터와 별도로, **차기적으로 마시멜로의 주력 컴포지터로 사용할 전용 Smithay 0.7 컴포지터 [`compositor/`](../compositor) (`marshmallow-compositor`)를 개발하고 있습니다.** 현재 0단계는 중첩(`winit`)·`headless` 모드로 동작하며 9개 번호 작업 공간, 좌우·4분할 스냅, 드래그 미리보기, `ext-session-lock-v1`을 지원합니다. 셸은 `MARSHMALLOW_COMPOSITOR=ext-toplevel` 모드(`ext-foreign-toplevel-list-v1` + `ext-workspace-v1` + `marshmallow-window-workspace-v1`)로 그 위에서 연결됩니다. 컴포지터만 GPL-3.0-or-later이고 셸·데몬은 MIT입니다. 구조·프로토콜·실행 방법·1~6단계 계획은 [COMPOSITOR.ko.md](COMPOSITOR.ko.md)에 있습니다.
 
 ## 후보 선택 정책
 
@@ -424,6 +424,16 @@ Rust 데몬의 `--helper`에 디스크 확인용 동사 세 개를 추가했습�
 - `default-apps`: 웹(`x-scheme-handler/http`·`https`), 메일(`mailto`), 폴더(`inode/directory`), PDF, 이미지(JPEG·PNG), 음악(MP3), 동영상(MP4), 텍스트의 현재 기본 앱과 후보를 범주마다 돌려줍니다. 목록은 XDG MIME 연결 명세 순서(`$XDG_CONFIG_HOME`, `$XDG_CONFIG_DIRS`, `$XDG_DATA_HOME/applications`, `$XDG_DATA_DIRS/applications`, 각 폴더의 `데스크톱-mimeapps.list` 먼저)로 읽습니다. 가장 앞선 목록의 설치된 기본 앱을 쓰고, 없으면 추가 연결과 앱의 MimeType에서 제거된 연결을 뺀 첫 앱을 `fallback`으로 표시합니다. 주소 형식은 주소를 받을 수 있는 앱만 인정합니다. 형식별 현재 앱(`byType`)과 목록에 적힌 첫 기본 앱(`configured`)을 함께 주며, 범주 안의 형식끼리 기본 앱이 다르면(예: http와 https) `mismatch`가 참입니다. 후보는 범주의 모든 형식에 연결되고 메뉴에 보이는 앱입니다.
 - `set-default-app 범주 앱ID --confirm`: `--confirm`이 없으면 바꾸지 않습니다. 후보에 있는 앱만 받고, 사용자 `$XDG_CONFIG_HOME/mimeapps.list`의 `[Default Applications]`에서 범주의 모든 형식을 한 번에 바꿉니다. 다른 그룹·주석·줄은 그대로 둡니다. 링크이거나 다른 사용자 소유, 그룹·기타 쓰기 권한이 있는 파일은 거절합니다. 임시 파일에 쓰고 동기화한 뒤 이름을 바꾸며, 읽은 뒤 다른 프로그램이 파일을 바꿨으면 거절합니다. 같은 폴더의 데스크톱 전용 목록이 먼저 결정하면 쓰지 않고 `association-shadowed`로 그 파일을 알립니다. 쓴 뒤 다시 읽어 모든 형식이 새 앱으로 확인될 때만 성공입니다. 기존 단일 형식 `set-default-app 형식 앱 이전앱`(GIO)은 그대로입니다.
 - `open-folder 경로`: 절대 경로나 `~` 경로의 읽을 수 있는 폴더를 실제 경로로 바꾼 뒤 한 번만 요청합니다. 폴더 기본 앱이 있고 `gio`가 있으면 `gio launch`로 그 앱을 쓰고(`route: default`), 기본 앱이 없거나 설치·실행할 수 없으면 현재 데스크톱의 파일 관리자를 앞에 둔 nautilus·dolphin·nemo·thunar·caja·pcmanfm-qt·pcmanfm·io.elementary.files·cosmic-files 중 설치된 첫 프로그램(`file-manager`), 그것도 없으면 등록된 `org.marshmallow.files.desktop` 또는 데몬과 함께 있는 번들의 `python3 -m apps.native files`(`marshmallow`)를 씁니다. 결과의 `default.skipped`가 기본 앱을 건너뛴 이유입니다. 요청이 실패해도 다른 프로그램으로 다시 열지 않습니다. 요청 접수가 앱의 실제 창 표시를 보장하지는 않습니다.
+
+### 파일 보내기·공유 대상 (61번)
+
+[`python3 -m apps.native.share_targets`](../apps/native/share_targets.py)는 데스크톱 사용자로 실행하는 CLI입니다(root 거절). 기본은 읽기 전용이며 JSON 응답은 helper와 같은 `{"ok":true,"value":{...}}` / `{"ok":false,"error":코드,"message":안내}` 형식입니다. 셸 공유 메뉴 연결은 남아 있습니다.
+
+- `targets 파일... [--json]`: 링크를 실제 경로로 바꾼 일반 파일만 받습니다(폴더·장치 파일·제어 문자 이름 거절, 한글·공백 이름 허용). 파일마다 형식과 상위 형식(shared-mime-info `subclasses`, `image/*`, `application/octet-stream`)을 구하고, 모든 파일을 받는 설치된 앱을 돌려줍니다. 앱은 `.desktop`의 MimeType과 mimeapps.list 추가·제거 연결로 찾고 `NoDisplay`·`Hidden`·`OnlyShowIn`/`NotShowIn`·없는 실행 파일은 뺍니다. 모든 파일의 기본 앱이 같으면 맨 앞에 `default: true`로 두며, `%F`/`%U`가 없는 앱은 파일이 여럿이면 `ready: false`입니다. 기기는 `bluetoothctl`로 페어링·신뢰되고 차단되지 않았으며 OBEX 파일 전송(UUID 00001105)을 알리는 기기만 나열합니다. 도구 없음·서비스 응답 없음·어댑터 없음은 `state: unknown`과 `reason`, 꺼짐은 `state: off`로 빈 목록과 구분합니다.
+- `send --app 앱ID 파일...` / `send --device 주소 파일...`: `--confirm`이 없으면 대상·파일과 `planId`만 돌려주고 아무것도 실행하지 않습니다. `--confirm --expect planId`는 계획 이후 대상이나 파일이 바뀌면 거절합니다. 보내기 직전과 기기 전송의 각 파일 시작 전에 장치·inode·크기·수정 시각을 다시 확인하고 바뀌었으면 멈춥니다. 앱은 다른 helper처럼 `gio launch 데스크톱파일 실제경로...`로 엽니다. 기기는 bluez-obexd의 `org.bluez.obex` `Client1.CreateSession`(`Target=opp`)과 `ObjectPush1.SendFile`로 보내며, 진행 상황을 한 줄씩 JSON 이벤트(`session`, `transfer`, `progress`)로 출력한 뒤 마지막 줄에 결과를 냅니다. 상대가 120초 안에 받지 않거나 60초 동안 진행이 없으면 취소합니다. obexd는 세션을 만든 D-Bus 연결이 끊기면 세션을 닫고 그 연결만 전송을 취소할 수 있어, 한 번 실행하고 끝나는 `gdbus`/`busctl` 호출로는 보낼 수 없습니다. 그래서 보내는 프로세스가 PyGObject(Gio) 연결 하나를 전송이 끝날 때까지 유지하며, PyGObject나 세션 버스가 없으면 `unavailable`입니다.
+- `status 전송경로`: `busctl --user`로 `Transfer1`의 상태·보낸 양·크기를 읽습니다. `cancel 전송경로`: 이 도구가 `$XDG_RUNTIME_DIR/marshmallow-share`(0700)에 기록한 보내는 프로세스를 pidfd와 시작 시각으로 확인한 뒤 SIGTERM으로 취소를 요청합니다. 다른 프로그램이 시작한 전송은 취소하지 않습니다.
+
+검증 범위: [단위 테스트](../apps/native/tests/test_share_targets.py)는 경로 해석·변경 감지, 형식 계열과 앱 선택, `bluetoothctl` 출력 판정, 계획과 실행 분리, 가짜 버스의 전송·취소·시간 초과를 검사합니다. 실제 블루투스 기기로 보내기, obexd 신호·취소 동작, 실제 앱 실행은 확인하지 않았습니다.
 
 ### 인터넷 연결 문제 안내
 

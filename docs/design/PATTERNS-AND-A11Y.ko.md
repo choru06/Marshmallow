@@ -1,7 +1,7 @@
 # 4. 패턴, 접근성, 독립 세션 및 업계 벤치마크 (Patterns, Accessibility & Benchmarks)
 
 > **Marshmallow Human Interface Guidelines — Chapter 4**
-> 상위 문서: [마시멜로 HIG 포털](../DESIGN.ko.md) · 관련 규격: [기초](FOUNDATIONS.ko.md) · [모션과 물리](MOTION.ko.md) · [부품과 시스템 표면](COMPONENTS.ko.md) · [한국어 UX 문구](../한국어-문구.md)
+> 상위 문서: [마시멜로 HIG 포털](../DESIGN.ko.md) · 관련 규격: [기초](FOUNDATIONS.ko.md) · [모션과 물리](MOTION.ko.md) · [부품과 시스템 표면](COMPONENTS.ko.md) · [한국어 UX 문구](UX-WRITING.ko.md)
 
 이 장은 여러 부품을 조합해 완결된 사용자 흐름을 설계하는 **상호작용 패턴(Patterns)**, 모든 입력 수단과 보조 기술을 포괄하는 **접근성 계약(Accessibility)**, **독립 세션 네이티브 우선(Native-First) 원칙**, 그리고 글로벌 5대 디자인 시스템과의 **정식 벤치마크 비교표 및 PR 합격 게이트**를 정의합니다.
 

@@ -1,10 +1,10 @@
 # 마시멜로 전용 Wayland 컴포지터
 
-마시멜로는 지금까지 Hyprland·Niri·Wayfire·Labwc·KWin 위에서 컴포지터별 어댑터로 동작했습니다([독립 세션](STANDALONE.ko.md), [프로토콜](STANDALONE-PROTOCOLS.ko.md), [컴포지터 평가](COMPOSITOR-EVALUATION.ko.md)). 터치·태블릿 중심의 떠 있는 창 데스크톱, 독·상단 막대·시트·말랑한 움직임을 끝까지 제어하기 위해 **차기 주력 컴포지터로 사용할 전용 Wayland 컴포지터 `marshmallow-compositor`**를 자체 개발하고 있습니다. Rust와 [Smithay](https://github.com/Smithay/smithay) 0.7을 쓰고, 검증된 부분은 기존 컴포지터에서 이식합니다.
+마시멜로는 지금까지 Hyprland·Niri·Wayfire·Labwc·KWin 위에서 컴포지터별 어댑터로 동작했습니다([독립 세션](STANDALONE.ko.md), [프로토콜](STANDALONE-PROTOCOLS.ko.md), [컴포지터 평가](compositor/COMPOSITOR-EVALUATION.ko.md)). 터치·태블릿 중심의 떠 있는 창 데스크톱, 독·상단 막대·시트·말랑한 움직임을 끝까지 제어하기 위해 **차기 주력 컴포지터로 사용할 전용 Wayland 컴포지터 `marshmallow-compositor`**를 자체 개발하고 있습니다. Rust와 [Smithay](https://github.com/Smithay/smithay) 0.7을 쓰고, 검증된 부분은 기존 컴포지터에서 이식합니다.
 
 지금은 **0단계(winit·headless 검증)를 지나 1~5단계의 기능 대부분이 코드로 들어와 있으며, 실제 베어메탈 GPU·DRM에서의 검증은 아직 끝나지 않은 상태**입니다. 현재 Wayland 세션 안의 창(winit), 창 없는 headless(Pixman CPU 또는 GLES), 그리고 `native-session` 기능으로 빌드하는 DRM/KMS·libseat·libinput 경로로 실행할 수 있으며, 마시멜로 셸(`MARSHMALLOW_COMPOSITOR=ext-toplevel`)과 일반 앱을 띄울 수 있습니다. 아래 [현재 구현 현황](#현재-구현-현황)과 [검증 현황과 한계](#검증-현황과-한계)에서 구현된 것과 실기기에서 확인하지 못한 것을 나누어 적습니다. 아직 `touch_session.py`·`manage.py` 설치 번들에는 포함되지 않습니다.
 
-> **참고**: [컴포지터 평가](COMPOSITOR-EVALUATION.ko.md)의 외부 컴포지터 5종(Hyprland·Niri·Wayfire·Labwc·KWin)은 과도기 독립 세션을 위한 호환 어댑터이며, 1~6단계가 완성됨에 따라 `marshmallow-compositor`를 기본 전용 컴포지터로 전환하는 것이 제품 목표입니다.
+> **참고**: [컴포지터 평가](compositor/COMPOSITOR-EVALUATION.ko.md)의 외부 컴포지터 5종(Hyprland·Niri·Wayfire·Labwc·KWin)은 과도기 독립 세션을 위한 호환 어댑터이며, 1~6단계가 완성됨에 따라 `marshmallow-compositor`를 기본 전용 컴포지터로 전환하는 것이 제품 목표입니다.
 
 ## 라이선스와 이식 규칙
 
@@ -69,12 +69,12 @@ compositor/
 
 | 범주 | 전역 |
 | --- | --- |
-| 기본 | `wl_compositor` 5, `wl_subcompositor` 1, `wl_shm` 2, `wl_output` 4, `zxdg_output_manager_v1` 3, `wl_seat` 9(키보드·포인터·터치), `zwp_linux_dmabuf_v1` 5(winit와 GLES headless·네이티브 KMS, 렌더 노드를 찾으면 기본 피드백 포함, 네이티브 KMS 주 출력의 전체화면 창에는 스캔아웃 tranche 추가) |
+| 기본 | `wl_compositor` 5, `wl_subcompositor` 1, `wl_shm` 2, `wl_output` 4, `zxdg_output_manager_v1` 3, `wl_seat` 9(키보드·포인터·터치), `zwp_linux_dmabuf_v1` 5(winit와 GLES headless·네이티브 KMS, 렌더 노드를 찾으면 기본 피드백 포함, 모든 네이티브 KMS 출력(주 출력과 추가 출력)의 전체화면 창에는 그 출력의 스캔아웃 tranche 추가) |
 | 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(앱이 요청한 모드를 따름, 요청이 없으면 `decoration_mode` 기본값인 클라이언트 장식, [창 장식](#창-장식-모드-협상) 참고), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1(Overview·Alt+Tab 창 아이콘에 사용), `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1, `xdg_wm_dialog_v1` 1([모달 대화상자](#모달-대화상자-xdg-dialog-v1) 참고) |
 | 클립보드 | `wl_data_device_manager` 3, `zwp_primary_selection_device_manager_v1` 1, `zwlr_data_control_manager_v1` 2, `ext_data_control_manager_v1` 1 |
 | 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_fifo_manager_v1` 1·`wp_commit_timing_manager_v1` 1([프레임 장벽](#fifo와-commit-timing) 참고), `wp_cursor_shape_manager_v1` 2, `wp_linux_drm_syncobj_manager_v1` 1(GLES 렌더러의 DRM 렌더 노드가 timeline syncobj와 syncobj eventfd를 지원할 때만, [explicit sync](#explicit-sync-linux-drm-syncobj-v1) 참고) |
-| 포인터 | `zwp_relative_pointer_manager_v1` 1, `zwp_pointer_constraints_v1` 1(위치 잠금·영역 제한, [동작·검증 범위](COMPOSITOR-RUNTIME-QUALITY.ko.md)) |
-| 입력기 | `zwp_text_input_manager_v3` 1, `zwp_text_input_manager_v1` 1([Chrome·Electron용 연결](COMPOSITOR-TEXT-INPUT-V1.ko.md)), `zwp_input_method_manager_v2` 1, `zwp_virtual_keyboard_manager_v1` 1, `zwp_keyboard_shortcuts_inhibit_manager_v1` 1 |
+| 포인터 | `zwp_relative_pointer_manager_v1` 1, `zwp_pointer_constraints_v1` 1(위치 잠금·영역 제한, [동작·검증 범위](archive/COMPOSITOR-RUNTIME-QUALITY.ko.md)) |
+| 입력기 | `zwp_text_input_manager_v3` 1, `zwp_text_input_manager_v1` 1([Chrome·Electron용 연결](compositor/COMPOSITOR-TEXT-INPUT-V1.ko.md)), `zwp_input_method_manager_v2` 1, `zwp_virtual_keyboard_manager_v1` 1, `zwp_keyboard_shortcuts_inhibit_manager_v1` 1 |
 | 작업 공간 | `ext_workspace_manager_v1` 1, `marshmallow_window_workspace_manager_v1` 1, `marshmallow_group_control_v1` 5(`snap_group_session`·`snap_group_control`을 켜고 `--config` 없이 실행했을 때만) |
 | 세션 | `ext_session_lock_manager_v1` 1, `ext_idle_notifier_v1` 2, `zwp_idle_inhibit_manager_v1` 1, `ext_foreign_toplevel_list_v1` 1, `wp_security_context_manager_v1` 1 |
 | 입력 장치 | `zwp_pointer_gestures_v1` 3(스와이프·핀치·홀드, [`client_gestures.rs`](../compositor/src/client_gestures.rs)), `zwp_tablet_manager_v2` 1 |
@@ -91,7 +91,7 @@ compositor/
 입력 영역과 제약 영역을 합쳐 사각형 연산이 1,024개를 넘으면 제약을 활성화하지 않거나
 해제합니다.
 다른 컴포지터와의 기능 차이 및 기존 미병합 PR 계열은
-[실행 품질과 호환성 개선 기록](COMPOSITOR-RUNTIME-QUALITY.ko.md)을 확인하세요.
+[실행 품질과 호환성 개선 기록](archive/COMPOSITOR-RUNTIME-QUALITY.ko.md)을 확인하세요.
 
 ## 빌드와 실행
 
@@ -113,10 +113,10 @@ compositor/
 (0은 반복 없음), `repeat_delay`는 0~60000 ms이며 NUL이 포함된 XKB 문자열은 거절합니다.
 
 활성화 토큰, 패널 매핑과 리사이즈 응답의 개선·비교 근거·검증 범위는
-[입력·상태 품질 개선 기록](COMPOSITOR-INTERACTION-QUALITY.ko.md)을 확인하세요.
+[입력·상태 품질 개선 기록](archive/COMPOSITOR-INTERACTION-QUALITY.ko.md)을 확인하세요.
 
 부모/자식 창, reactive 팝업·입력 grab, 터치 창 조작, 유휴 이벤트 루프의 개선과
-Niri·Hyprland·Sway·KWin 비교는 [데스크톱 품질 개선 기록](COMPOSITOR-DESKTOP-QUALITY.ko.md)에 있습니다.
+Niri·Hyprland·Sway·KWin 비교는 [데스크톱 품질 개선 기록](archive/COMPOSITOR-DESKTOP-QUALITY.ko.md)에 있습니다.
 이벤트 루프는 입력·commit·백그라운드 완료 알림을 기다리며, 가려진 표면의 callback과
 만료 처리는 기존 250ms 유지보수 타이머로 진행합니다.
 
@@ -241,7 +241,7 @@ Smithay 0.7의 `xwayland` 기능(`XWayland` 실행, `X11Wm`)과 anvil `shell/x11
 - **Alt+Tab 창 전환 HUD**(앱이 지정한 아이콘 또는 설치된 앱 아이콘, 없으면 첫 글자 배지)와 **프로스트 OSD 알약**(작업 공간·배치·설정 다시 읽기·고정·떠 있음·확대 배율 표시). 화면이 여럿이면 나타날 때 포인터가 있는 화면 한 곳에만 표시합니다([여러 화면에서 창이 열리는 곳](#여러-화면에서-창이-열리는-곳) 참고).
 - **제스처:** 터치패드 3·4손가락 스와이프(오버뷰 열기·닫기, 다음·이전 작업 공간; 보기 전환 레이아웃의 3손가락 가로 스와이프는 뷰포트 이동), 클라이언트에는 `pointer-gestures`로 스와이프·핀치·홀드 전달, 터치·태블릿 입력.
 - **핫 코너·화면 확대:** 아래 절.
-- **화면 낭독기 키보드 연동:** Orca가 Wayland에서 쓰는 `org.freedesktop.a11y.KeyboardMonitor`를 네이티브 세션에서 제공하고, Super+Alt+S(`toggle-screen-reader`)로 낭독기를 켜고 끕니다. 기본으로 컴포지터가 실행한 낭독기만 키를 받고, 잠금 중에는 아무 키도 넘기지 않습니다. 보안 모델과 한계는 [COMPOSITOR-SCREEN-READER.ko.md](COMPOSITOR-SCREEN-READER.ko.md).
+- **화면 낭독기 키보드 연동:** Orca가 Wayland에서 쓰는 `org.freedesktop.a11y.KeyboardMonitor`를 네이티브 세션에서 제공하고, Super+Alt+S(`toggle-screen-reader`)로 낭독기를 켜고 끕니다. 기본으로 컴포지터가 실행한 낭독기만 키를 받고, 잠금 중에는 아무 키도 넘기지 않습니다. 보안 모델과 한계는 [COMPOSITOR-SCREEN-READER.ko.md](compositor/COMPOSITOR-SCREEN-READER.ko.md).
 - **고정 키·바운스 키:** 둘 다 기본으로 꺼져 있고 `[accessibility]`에서 켭니다. `sticky_keys = true`이면 Shift·Ctrl·Alt·Super·AltGr를 누른 채로 있지 않아도 됩니다. 한 번 눌렀다 떼면 다음 키 하나(또는 마우스 클릭 한 번)까지 눌린 것으로 유지되고, 두 번 누르면 잠기며, 세 번째에 풀립니다. 여러 조합 키를 차례로 눌러 함께 걸 수 있고, 조합 키를 누른 채 다른 키를 누르면 평소대로 동작합니다. Caps Lock·Num Lock은 그대로입니다. 켜져 있는 동안 Super만 눌렀다 떼면 `super_tap_command`를 실행하지 않고 Super가 걸립니다. `bounce_keys_ms`(0~2000, 0은 끔)는 같은 키를 뗀 뒤 그 시간 안에 다시 눌린 입력을 무시합니다(키 반복은 그대로). 걸리거나 잠긴 조합 키는 화면 잠금·잠금 해제·설정 다시 읽기 때 모두 풀립니다. 컴포지터 단축키와 VT 전환에도 그대로 적용되며, 가상 키보드 입력에는 적용하지 않습니다. 걸림·잠김 상태를 알려 주는 화면 표시는 아직 없습니다.
 - **Night Light:** `zwlr_gamma_control_manager_v1`로 출력별 감마 램프를 받아 적용하고 VT 전환·재개 뒤 다시 적용합니다.
 
@@ -254,13 +254,13 @@ Smithay 0.7의 `xwayland` 기능(`XWayland` 실행, `X11Wm`)과 anvil `shell/x11
 - **터치·펜 화면 매핑:** 터치스크린·펜·절대 좌표 포인터를 장치마다 알맞은 출력에 놓습니다. 자세한 순서는 아래 [터치·펜 입력의 출력 매핑](#터치펜-입력의-출력-매핑)을 참고하세요.
 - **VRR:** 출력별 `adaptive_sync`(`off`·`on`·`fullscreen`), `wlr-output-management`와 IPC에 반영.
 - **하드웨어 커서 plane:** 가능한 출력에서 커서를 plane에 올리고, 확대·포인터 제한·변환·`MARSHMALLOW_SOFTWARE_CURSOR`일 때는 소프트웨어 커서로 돌아갑니다.
-- **직접 스캔아웃:** 네이티브 KMS 출력(GBM 스캔아웃 버퍼를 쓸 때, 주 출력과 추가 출력 모두)에서 그 출력을 차지한 전체화면 창 하나가 화면을 정확히 덮는 불투명 DMA-BUF를 보내면, 그 버퍼를 합성하지 않고 primary plane에 바로 올립니다. 잠금·오버뷰·HUD·애니메이션·확대·Overlay 레이어·소프트웨어 커서가 있거나, 창에 하위 표면·팝업·대화상자·서버 측 장식·자르거나 늘리는 viewport가 있거나, 버퍼 크기·변환·배율·plane 형식이 맞지 않으면 평소처럼 합성합니다. Top 레이어(상단 바 등)는 전체화면 창 아래에 그려지므로 막지 않습니다. 클라이언트 버퍼를 KMS 프레임버퍼로 가져오고 TEST_ONLY 커밋으로 확인한 뒤에만 page flip을 걸며, 가져오기나 TEST_ONLY가 실패한 형식(fourcc·modifier)은 그 출력에서 다시 시도하지 않고 합성합니다. 화면에 올린 버퍼는 다른 프레임이 그 자리를 대신할 때까지 참조를 쥐고 있어서(`wl_buffer.release`도 그때 보냄) 앱이 화면이 읽는 중인 버퍼를 다시 쓰지 않습니다. 이 프레임의 presentation 피드백은 `zero_copy`로 알립니다. 판정은 출력마다 그 출력의 모드와 primary plane 형식으로 따로 하고, 한 출력에서 실패한 page flip은 그 출력만 렌더 오류처럼 복구합니다. IPC `outputs`의 `direct_scanout`은 출력마다 마지막 프레임이 이 경로로 표시됐는지를 알려 줍니다. dmabuf 피드백을요청한 앱 가운데 주 출력의 전체화면 창에는 기본 tranche 앞에 스캔아웃 tranche(KMS 장치, `scanout` 플래그, primary plane과 렌더러가 함께 받는 형식)를 보내서, 앱이 화면에 바로 올릴 수 있는 버퍼를 고르게 합니다. 전체화면에서 나오면 기본 피드백으로 되돌립니다. 추가 출력에서도 직접 스캔아웃은 가능하지만 스캔아웃 tranche는 주 출력에만 보냅니다.
+- **직접 스캔아웃:** 네이티브 KMS 출력(GBM 스캔아웃 버퍼를 쓸 때, 주 출력과 추가 출력 모두)에서 그 출력을 차지한 전체화면 창 하나가 화면을 정확히 덮는 불투명 DMA-BUF를 보내면, 그 버퍼를 합성하지 않고 primary plane에 바로 올립니다. 잠금·오버뷰·HUD·애니메이션·확대·Overlay 레이어·소프트웨어 커서가 있거나, 창에 하위 표면·팝업·대화상자·서버 측 장식·자르거나 늘리는 viewport가 있거나, 버퍼 크기·변환·배율·plane 형식이 맞지 않으면 평소처럼 합성합니다. Top 레이어(상단 바 등)는 전체화면 창 아래에 그려지므로 막지 않습니다. 클라이언트 버퍼를 KMS 프레임버퍼로 가져오고 TEST_ONLY 커밋으로 확인한 뒤에만 page flip을 걸며, 가져오기나 TEST_ONLY가 실패한 형식(fourcc·modifier)은 그 출력에서 다시 시도하지 않고 합성합니다. 화면에 올린 버퍼는 다른 프레임이 그 자리를 대신할 때까지 참조를 쥐고 있어서(`wl_buffer.release`도 그때 보냄) 앱이 화면이 읽는 중인 버퍼를 다시 쓰지 않습니다. 이 프레임의 presentation 피드백은 `zero_copy`로 알립니다. 판정은 출력마다 그 출력의 모드와 primary plane 형식으로 따로 하고, 한 출력에서 실패한 page flip은 그 출력만 렌더 오류처럼 복구합니다. IPC `outputs`의 `direct_scanout`은 출력마다 마지막 프레임이 이 경로로 표시됐는지를 알려 줍니다. dmabuf 피드백을 요청한 앱 가운데 네이티브 KMS 출력(주 출력과 추가 출력 모두)의 전체화면 창에는 기본 tranche 앞에 스캔아웃 tranche(그 출력의 KMS 장치, `scanout` 플래그, 그 출력의 primary plane과 렌더러가 함께 받는 형식)를 보내서, 앱이 화면에 바로 올릴 수 있는 버퍼를 고르게 합니다. 어느 출력의 피드백을 받는지는 표면의 주 스캔아웃 출력으로 정하므로, 창이 다른 출력으로 옮겨 가면 새 출력의 피드백을 받습니다. 전체화면에서 나오면 기본 피드백으로 되돌립니다. 추가 출력의 피드백은 출력마다 따로 만들어 두고, 그 출력의 KMS 장치·모드·primary plane 형식이 바뀌면(직접 스캔아웃에 실패해 형식을 포기한 경우 포함) 다시 만들며, 출력이 사라지면 함께 버립니다. 스캔아웃 tranche를 만들 수 없는 추가 출력(네이티브가 아니거나 plane과 렌더러가 함께 받는 형식이 없음)에서는 주 출력의 기본 피드백을 보내서, 주 출력에서 전체화면이던 창이 옮겨 와도 주 출력의 스캔아웃 tranche가 남지 않게 합니다.
 - **Explicit sync:** 아래 [explicit sync](#explicit-sync-linux-drm-syncobj-v1) 절 참고.
 - **IPC:** 사용자 런타임 디렉터리의 JSON 요청/응답 소켓(`status`·`outputs`·`windows`·`workspaces`·`reload`·`action`)과 줄 단위 JSON(NDJSON) `subscribe` 스트림.
 - **입력 상태 IPC:** `status` 응답 끝에 `tablet_mode`(태블릿 모드 스위치가 켜짐), `touch_present`(터치 화면이 하나 이상 연결됨), `pointing`(마지막으로 가리킨 장치: `"pointer"`·`"touch"`·`"pen"`), `text_input_active`(키보드 포커스를 가진 앱이 글자 입력을 켜 둠)가 있습니다. 넷 중 하나라도 바뀌면 `subscribe` 스트림에 네 값을 모두 담은 `{"event":"input",...}` 한 줄이 나옵니다. 셸이 화면 키보드를 띄울 때를 정하는 데 씁니다. 입력한 글자, 주변 글, 커서 위치는 내보내지 않으며, 화면이 잠겨 있으면 `text_input_active`는 항상 `false`입니다. 한계: `tablet_mode`는 스위치가 처음 바뀔 때까지 `false`이고, text-input v3 앱(GTK·Qt)은 fcitx5 같은 입력기가 연결되어 있을 때만 `text_input_active`에 잡힙니다(text-input v1 앱은 입력기 없이도 잡힘). 키보드 입력과 컴포지터가 스스로 옮긴 포인터는 `pointing`을 바꾸지 않습니다.
-- **프레임 시간 계측:** IPC `stats`가 출력별 렌더 시간, 표시 지연, 표시된 프레임 사이 간격의 p50·p95·p99·최댓값과 놓친 vblank 수를 돌려주고 `stats reset`이 새 측정 구간을 시작합니다. 출력마다 최근 8192개 표본만 고정 크기로 보관합니다. 사용법과 한계는 [COMPOSITOR-EVALUATION.ko.md](COMPOSITOR-EVALUATION.ko.md#전용-컴포지터-프레임-시간)에 있습니다.
+- **프레임 시간 계측:** IPC `stats`가 출력별 렌더 시간, 표시 지연, 표시된 프레임 사이 간격의 p50·p95·p99·최댓값과 놓친 vblank 수를 돌려주고 `stats reset`이 새 측정 구간을 시작합니다. 출력마다 최근 8192개 표본만 고정 크기로 보관합니다. 사용법과 한계는 [COMPOSITOR-EVALUATION.ko.md](compositor/COMPOSITOR-EVALUATION.ko.md#전용-컴포지터-프레임-시간)에 있습니다.
 - **현재 단축키 조회:** IPC `binds`(`marshmallow-compositor msg binds`)가 지금 적용된 키 바인딩을 JSON 한 줄로 돌려줍니다. 기본 바인딩과 `[[binding]]`을 합친 실제 목록이라 `reload` 뒤에는 새 설정을 따르고, `status`처럼 잠금 중에도 응답합니다. 형식은 `{"ok":true,"binds":[{"keys":"Super+Q","action":"close","default":true}, …],"super_tap":null}`이며 순서는 설정이 합쳐진 순서(기본 바인딩, 그다음 사용자 바인딩)입니다. `keys`와 `action`은 설정 파일에 그대로 다시 쓸 수 있는 표기로 `--list-bindings`와 같습니다(키 이름은 xkbcommon 표기라 Page Up은 `Prior`, Page Down은 `Next`). `default`는 기본 바인딩과 같은지를 뜻합니다. 명령을 실행하는 바인딩은 `"action":"spawn"`만 알려 주고 명령줄은 내보내지 않습니다. 명령이 정확히 마시멜로 셸 호출(`qs ipc [--path 파일] call marshmallow 함수 [인자]`)일 때만 함수 이름과 짧은 인자 하나를 `shell`(예: `"toggleApps"`, `"capture region"`)로 덧붙입니다. `super_tap`은 `super_tap_command`가 없으면 `null`, 있으면 `{"action":"spawn"}`이고 셸 호출이면 `shell`이 붙습니다. 셸의 [단축키 안내](../companion-shell/ShortcutGuide.qml)가 이 응답으로 실제 키를 보여 줍니다.
-- **입력기:** `text-input-v3`·`input-method-v2`·가상 키보드와 세션 검증. Chrome·Electron이 쓰는 `text-input-v1`은 `input-method-v2`(fcitx5)에 연결합니다([동작과 확인 방법](COMPOSITOR-TEXT-INPUT-V1.ko.md)).
+- **입력기:** `text-input-v3`·`input-method-v2`·가상 키보드와 세션 검증. Chrome·Electron이 쓰는 `text-input-v1`은 `input-method-v2`(fcitx5)에 연결합니다([동작과 확인 방법](compositor/COMPOSITOR-TEXT-INPUT-V1.ko.md)).
 
 ### 핫 코너와 화면 확대
 
@@ -352,7 +352,7 @@ AGENTS.md의 원칙대로 실행한 검사와 확인하지 못한 범위를 구�
 ## 검증 기록 (0단계)
 
 아래 수치는 최초 0단계 구현 당시의 기록입니다. 이후 실행 품질 변경의 검증 항목과
-제약은 [실행 품질과 호환성 개선 기록](COMPOSITOR-RUNTIME-QUALITY.ko.md) 및 해당 PR을 따릅니다.
+제약은 [실행 품질과 호환성 개선 기록](archive/COMPOSITOR-RUNTIME-QUALITY.ko.md) 및 해당 PR을 따릅니다.
 
 **실행한 것**
 
@@ -393,7 +393,7 @@ KWin은 파일별로 GPL-2.0-or-later인 것만, labwc(GPL-2.0-only)는 클린�
 
 **Super+Ctrl+C**는 현재 포커스된 일반 창을 독·상단바의 exclusive zone을 제외한 사용 가능 영역의 중앙으로 옮깁니다. 크기를 바꾸는 기존 스냅과 달리 클라이언트에 크기 configure를 보내지 않습니다. 양쪽 축 중 창이 영역보다 큰 축은 왼쪽/위쪽에 맞춰 제목줄에 접근할 수 있도록 합니다. 중앙의 홀수 여백은 오른쪽/아래쪽에 1px 더 남깁니다.
 
-추가 단축키는 `place-floating-top-left`, `place-floating-top`, `place-floating-top-right`, `place-floating-left`, `place-floating-center`, `place-floating-right`, `place-floating-bottom-left`, `place-floating-bottom`, `place-floating-bottom-right` 중 하나를 `[[binding]]`에 지정하면 됩니다. 중앙 이외의 기본 키는 기존 사용자 및 타일링 단축키와의 충돌을 피하기 위해 지정하지 않습니다. 잠금, 단축키 억제, 입력 grab, 레이어 포커스, 숨김, 스냅·최대화·전체화면 상태에서는 적용하지 않습니다. 스냅 창은 먼저 기존 일반 창 복원 동작으로 복원합니다. 화면이 여럿이면 창이 속한 화면의 사용 가능 영역을 기준으로 합니다. 키보드 중심 배치와 터치 중심 사용을 함께 발전시킬 기준은 [OS 경험 통합 계획](DESKTOP-EXPERIENCE.ko.md)을 참고하세요.
+추가 단축키는 `place-floating-top-left`, `place-floating-top`, `place-floating-top-right`, `place-floating-left`, `place-floating-center`, `place-floating-right`, `place-floating-bottom-left`, `place-floating-bottom`, `place-floating-bottom-right` 중 하나를 `[[binding]]`에 지정하면 됩니다. 중앙 이외의 기본 키는 기존 사용자 및 타일링 단축키와의 충돌을 피하기 위해 지정하지 않습니다. 잠금, 단축키 억제, 입력 grab, 레이어 포커스, 숨김, 스냅·최대화·전체화면 상태에서는 적용하지 않습니다. 스냅 창은 먼저 기존 일반 창 복원 동작으로 복원합니다. 화면이 여럿이면 창이 속한 화면의 사용 가능 영역을 기준으로 합니다. 키보드 중심 배치와 터치 중심 사용을 함께 발전시킬 기준은 [OS 경험 통합 계획](archive/DESKTOP-EXPERIENCE.ko.md)을 참고하세요.
 
 ## 사용자 정의 스냅 영역
 

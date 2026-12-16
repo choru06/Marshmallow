@@ -55,22 +55,15 @@ cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml
 
 ## 셸 개인화 검사 / Shell personalization checks
 
-커스터마이징·위젯·아일랜드를 바꿨다면 아래 검사도 실행하세요. Node는 순수 설정 스키마를, Qt Quick Test는 실제 QML과 포인터·키보드·합성 터치를 검사합니다. 서비스와 저장 경합은 테스트 대역을 사용합니다.
+커스터마이징·위젯·아일랜드를 바꿨다면 위에서 안내한 `node --test tests/test_*.js`(순수 설정 스키마)와 `python3 -B tests/shell_components.py --require-runtime`(실제 QML·포인터·키보드·합성 터치, 모의 서비스 대역)을 모두 통과하는지 확인하세요. Qt 6 `qmltestrunner`가 없으면 별도 Python 가상 환경에 `PySide6-Essentials==6.12.1`을 설치할 수 있으며, 기본 설치·제거 검사는 계속 Python 표준 라이브러리만 필요합니다.
 
-```sh
-node --test tests/test_*.js
-python3 -B tests/shell_components.py --require-runtime
-```
+새 화면의 사용법과 실제로 확인한 범위는 [개인화 안내](docs/PERSONALIZATION.ko.md)(전체 구조는 [문서 목차](docs/README.ko.md))에 기록합니다. Quickshell·KWin이 있는 환경에서는 `python3 -B tests/shell_smoke.py --require-runtime`도 실행하고, 네이티브 세션 검사를 하지 못했다면 PR에 명시하세요. GitHub 호스트 실행기에는 두 도구가 없어 CI는 이 검사를 실행하지 않습니다. 새 `tests/test_*` 파일은 워크플로에 추가해야 `tests/test_ci_coverage.py`를 통과합니다.
 
-Qt 6 qmltestrunner가 없으면 별도 Python 가상 환경에 `PySide6-Essentials==6.12.1`을 설치할 수 있습니다. `--require-runtime`은 실행 환경이 없을 때 실패하게 하며 CI에서도 사용합니다. 기본 설치·제거 검사는 계속 Python 표준 라이브러리만 필요합니다.
-
-새 화면의 사용법과 실제로 확인한 범위는 [개인화 안내](docs/PERSONALIZATION.ko.md)에 기록합니다. Quickshell·KWin이 있는 환경에서는 `python3 -B tests/shell_smoke.py --require-runtime`도 실행하고, 네이티브 세션 검사를 하지 못했다면 PR에 명시하세요. GitHub 호스트 실행기에는 두 도구가 없어 CI는 이 검사를 실행하지 않습니다. 새 `tests/test_*` 파일은 워크플로에 추가해야 `tests/test_ci_coverage.py`를 통과합니다.
-
-기존 검증 기록의 실행 환경과 범위를 확인하세요([검증 기록](VERIFICATION.md) · [인수인계](HANDOFF.ko.md) · [초기 통합 기록](docs/INTEGRATION-REVIEW.ko.md)). 모의 서비스가 있는 Qt 검사, 가상 Wayland 세션, 물리 기기 검사를 구분하고 실행하지 않은 검사를 통과 수에 포함하지 않습니다.
+기존 검증 기록의 실행 환경과 범위를 확인하세요([검증 기록](VERIFICATION.md) · [2026-12-06 인수인계 기록](docs/archive/HANDOFF-2026-12-06.ko.md) · [초기 통합 기록](docs/archive/INTEGRATION-REVIEW.ko.md)). 모의 서비스가 있는 Qt 검사, 가상 Wayland 세션, 물리 기기 검사를 구분하고 실행하지 않은 검사를 통과 수에 포함하지 않습니다.
 
 ## 전용 컴포지터 및 CI 워크플로우 / Dedicated compositor & CI workflows
 
-차기 주력 컴포지터를 목표로 개발 중인 [`compositor/`](compositor/)를 변경했다면 아래 명령으로 0단계 빌드와 단위·headless 프로토콜 검사를 실행하세요. 지원 Rust 버전은 `compositor/Cargo.toml`의 `rust-version`(`1.80.1`)을 따르며, CI(`.github/workflows/compositor.yml`)에서는 `RUSTFLAGS="-D warnings"`와 `cargo +1.80.1 build`를 함께 확인합니다. 시스템 의존 패키지(`pkg-config`, `libwayland-dev`, `libxkbcommon-dev`, `libpixman-1-dev`, `libegl-dev`, `xkb-data`)가 필요합니다.
+차기 주력 컴포지터를 목표로 개발 중인 [`compositor/`](compositor)를 변경했다면 아래 명령으로 0단계 빌드와 단위·headless 프로토콜 검사를 실행하세요. 지원 Rust 버전은 `compositor/Cargo.toml`의 `rust-version`(`1.80.1`)을 따르며, CI(`.github/workflows/compositor.yml`)에서는 `RUSTFLAGS="-D warnings"`와 `cargo +1.80.1 build`를 함께 확인합니다. 시스템 의존 패키지(`pkg-config`, `libwayland-dev`, `libxkbcommon-dev`, `libpixman-1-dev`, `libegl-dev`, `xkb-data`)가 필요합니다.
 
 ```sh
 cargo test --locked --manifest-path compositor/Cargo.toml
@@ -88,15 +81,15 @@ python3 -B tests/shell_smoke.py --marshmallow-headless --require-runtime
 
 공통 `CARGO_TARGET_DIR`을 사용한다면 두 실행 파일 경로를 그 디렉터리에 맞게 바꾸세요. 두 실행 파일이 `PATH`에 있으면 경로 지정은 생략할 수 있습니다.
 
-저장소의 GitHub Actions 워크플로우는 다음 **8개**입니다.
+저장소의 GitHub Actions 워크플로우(`.github/workflows/*.yml`)는 아래 **핵심 도메인 워크플로우 8개**와 시작 성능·GUI·디저트 UI 증거 검증 워크플로우 33개(`mallow-compat-gui.yml`, `files-*-startup.yml`, `native-startup-*.yml`, `atelier-evidence.yml`, `foam-rail-evidence.yml`, `state-marks-cadence.yml`, `sugar-*-evidence.yml`)를 합쳐 총 **41개**입니다.
 
-| 워크플로우 | 주요 검사 대상 |
+| 핵심 워크플로우 | 주요 검사 대상 |
 | --- | --- |
 | `.github/workflows/check.yml` | 포털 D-Bus/픽커/캡처, 디자인 토큰 생성물, 보안·표면·시작 도구, 즐겨찾는 폴더 |
 | `.github/workflows/compositor.yml` | 전용 컴포지터(`compositor/`) 0단계 단위·headless 테스트, Rust MSRV 1.80.1 빌드, QEMU 게스트(virtio-gpu)의 네이티브 세션 KMS·VT·핫플러그 시험 |
 | `.github/workflows/everyday-tools.yml` | 독립 설치, 도구·날짜 계산(JS), 캡처·업데이트·doctor, 도구·날짜·캡처 Qt/QML UI |
 | `.github/workflows/mallow-ai-foundation.yml` | `mallow_agent` 프로토콜·OpenAI 어댑터·CU0·미리보기 패널 UI |
 | `.github/workflows/mallow-compat.yml` | `apps/compat` 앱 호환성 플래너·CLI(`doctor`, `budget`, `catalog list`)·단위 테스트 |
-| `.github/workflows/native-apps.yml` | `apps/native` MallowKit·계산기·메모·작업 관리자(`processes`)·독립 번들 설치 스모크 |
+| `.github/workflows/native-apps.yml` | `apps/native` MallowKit·카탈로그 18종 앱(파일·메모·계산기·작업 관리자 등)·독립 번들 설치 스모크 |
 | `.github/workflows/runtime-recovery.yml` | 독립 세션 Rust 데몬(`private_bus_` 포함), 시작 가드·복구 UI, 잠금·절전·Wi-Fi·최근 파일 |
 | `.github/workflows/standalone-rust.yml` | `companion-shell/standalone/rust/` 프로토콜 테스트, `StandaloneLogic.js`, `start.sh` 구문 |

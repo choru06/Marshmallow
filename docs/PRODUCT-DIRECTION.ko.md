@@ -1,6 +1,6 @@
 # 마시멜로 제품 방향
 
-> **2026-12-06 기준 최신화 ([`df8ca143`](../README.md))**: 현재 개발·검증 기준은 Quickshell 터치 셸과 Rust 데몬(`companion-shell/standalone/`)을 사용하는 **독립 Wayland 세션**이며([AGENTS.md](../AGENTS.md)), **차기적으로는 저장소 내 전용 Smithay 컴포지터 [`compositor/`](../compositor/) (`marshmallow-compositor`)를 완성해 주력 컴포지터로 전환할 예정입니다([컴포지터 문서](COMPOSITOR.ko.md)).** 아래 본문의 KDE Plasma 6 언급은 초기 기준판에서 출발한 제품 원칙·초보자 과제·화면 책임 맥락으로 유지되며, Plasma 6 호환 경로는 제거 전까지만 동작합니다.
+> **2026-12-06 기준 최신화 ([`df8ca143`](../README.md))**: 현재 개발·검증 기준은 Quickshell 터치 셸과 Rust 데몬(`companion-shell/standalone/`)을 사용하는 **독립 Wayland 세션**이며([AGENTS.md](../AGENTS.md)), **차기적으로는 저장소 내 전용 Smithay 컴포지터 [`compositor/`](../compositor) (`marshmallow-compositor`)를 완성해 주력 컴포지터로 전환할 예정입니다([컴포지터 문서](COMPOSITOR.ko.md)).** 아래 본문의 KDE Plasma 6 언급은 초기 기준판에서 출발한 제품 원칙·초보자 과제·화면 책임 맥락으로 유지되며, Plasma 6 호환 경로는 제거 전까지만 동작합니다.
 
 **목표는 컴퓨터에 익숙하지 않은 사람이 예쁜 화면을 고르고, 앱을 열고, 잘못 바꾼 설정을 되돌릴 수 있는 디저트 데스크톱입니다.**
 

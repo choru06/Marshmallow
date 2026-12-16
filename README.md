@@ -2,20 +2,21 @@
 
 우유빛 종이, 코코아색 글자, 말랑한 버튼으로 만드는 **디저트 데스크톱**입니다. Quickshell QML 터치 셸과 Rust 데몬(`companion-shell/standalone/`)을 현재 개발·검증 기준으로 삼아 앱 바·제어 센터·바탕 화면 위젯·다이나믹 아일랜드·창 배치·네이티브 앱(`apps/native/`)을 제공합니다. 가로에서는 두 창이나 사분면을 나란히 배치하고, 세로에서는 위아래로 펼쳐 쓸 수 있습니다.
 
-**장기적으로는 전용 Wayland 컴포지터 [`compositor/`](compositor/) (`marshmallow-compositor`, Smithay 0.7 · GPL-3.0-or-later)까지 자체 개발해 주력 컴포지터로 전환할 예정입니다.** 현재 0단계(중첩 `winit` · `headless`, 4방향/사용자 정의 스냅·스냅 그룹·Overview·연속 스트립·번호 작업 공간 9개)에 더해, Stage 1~6 프로토타입(`wlr-screencopy-unstable-v1` 화면 캡처, `xwayland-satellite` 연동, `wlr-foreign-toplevel-management` 창 제어 및 `MARSHMALLOW_COMPOSITOR=marshmallow` 데몬 백엔드, 터치패드 제스처·`tablet-v2`, DRM 커넥터 자동 선택·`--allow-active-takeover`·출력 회전·libinput 설정, 로그인 세션 프로토타입)까지 구현돼 있으며, 과도기 기준으로는 기존 컴포지터(Hyprland·Niri·Wayfire·Labwc·KWin) 위 독립 세션을 함께 유지합니다. KDE Plasma 6 전역 테마·패널·알림 호환 경로는 아직 동작하지만 곧 제거할 예정입니다.
+**장기적으로는 전용 Wayland 컴포지터 [`compositor/`](compositor) (`marshmallow-compositor`, Smithay 0.7 · GPL-3.0-or-later)까지 자체 개발해 주력 컴포지터로 전환할 예정입니다.** 현재 0단계(중첩 `winit` · `headless`, 4방향/사용자 정의 스냅·스냅 그룹·Overview·연속 스트립·번호 작업 공간 9개)에 더해, Stage 1~6 프로토타입(`wlr-screencopy-unstable-v1` 화면 캡처, `xwayland-satellite` 연동, `wlr-foreign-toplevel-management` 창 제어 및 `MARSHMALLOW_COMPOSITOR=marshmallow` 데몬 백엔드, 터치패드 제스처·`tablet-v2`, DRM 커넥터 자동 선택·`--allow-active-takeover`·출력 회전·libinput 설정, 로그인 세션 프로토타입)까지 구현돼 있으며, 과도기 기준으로는 기존 컴포지터(Hyprland·Niri·Wayfire·Labwc·KWin) 위 독립 세션을 함께 유지합니다. KDE Plasma 6 전역 테마·패널·알림 호환 경로는 아직 동작하지만 곧 제거할 예정입니다.
 
 | 문서 | 다루는 내용 |
 | --- | --- |
+| **[전체 문서 목차](docs/README.ko.md)** | 설계 규격(HIG), 독립 세션·전용 컴포지터, 앱·호환성·AI, 기술 연구·아카이브 전체 색인 |
 | [독립 세션 안내](docs/STANDALONE.ko.md) · [세션 프로필](docs/SESSION-PROFILES.ko.md) | 현재 개발 기준인 Rust 데몬 + Quickshell 독립 Wayland 세션과 실험 로그인 프로필 |
-| [전용 컴포지터](docs/COMPOSITOR.ko.md) · [컴포지터 평가](docs/COMPOSITOR-EVALUATION.ko.md) · [데스크톱 품질 개선](docs/COMPOSITOR-DESKTOP-QUALITY.ko.md) | 자체 개발 중인 `marshmallow-compositor`(0단계~6단계), 창·팝업·터치·유휴 처리와 외부 컴포지터 비교 |
+| [전용 컴포지터](docs/COMPOSITOR.ko.md) · [컴포지터 세부 문서](docs/compositor/README.ko.md) | 자체 개발 중인 `marshmallow-compositor`(0단계~6단계), 보조 기술·입력 브리지와 외부 컴포지터 비교 |
 | [제품 방향](docs/PRODUCT-DIRECTION.ko.md) · [개발 로드맵](docs/ROADMAP.ko.md) · [기술 전략](docs/OS-TECHNOLOGY-STRATEGY.ko.md) | 제품 원칙, v0.1~v1.0 및 OS-01~60 백로그, 전용 컴포지터·앱·AI 확장 방향 |
-| [인수인계](HANDOFF.ko.md) · [검증 기록](VERIFICATION.md) · [현대 OS 확장](docs/MODERN-OS-FOUNDATION.ko.md) | PR #1~#297 반영 현황, 8개 CI 워크플로우, OS-08 복구·OS-09 작업 관리자 상세 |
+| [검증 기록](VERIFICATION.md) · [독립 데스크톱 필수 기능](docs/NATIVE-SESSION-ESSENTIALS.ko.md) · [현대 OS 확장](docs/MODERN-OS-FOUNDATION.ko.md) | 41개 CI 워크플로우, QML 121개 스위트 등 검증 자산 현황 및 필수 기능 점검표 ([초기 인수인계 기록](docs/archive/HANDOFF-2026-12-06.ko.md)) |
 
 ![딸기우유 테마의 기존 Plasma 기준판 바탕 화면과 Dolphin 창](art/Workspace.png)
 
 위 이미지는 기존 기준판의 가상 Plasma 세션 캡처입니다. 아래의 새 안내 화면은 실제 QML 부품에 예시 기기 상태를 연결해 렌더했습니다.
 
-[세로 화면](art/Native-Portrait.png) · [앱 서랍](art/Touch-Apps.png) · [스타일 가이드](docs/DESIGN.ko.md) · [눌러보는 견본](docs/스타일-가이드.html) · [검증 환경](VERIFICATION.md) · [과거 통합 기록](docs/INTEGRATION-REVIEW.ko.md)
+[세로 화면](art/Native-Portrait.png) · [앱 서랍](art/Touch-Apps.png) · [스타일 가이드](docs/DESIGN.ko.md) · [눌러보는 견본](docs/스타일-가이드.html) · [검증 환경](VERIFICATION.md) · [과거 통합 기록](docs/archive/INTEGRATION-REVIEW.ko.md)
 
 ## 시작하기
 
@@ -41,7 +42,7 @@ sh companion-shell/standalone/start.sh --recovery-ui
 노트북에서는 [독립 세션 설치와 복구 안내](docs/LAPTOP.ko.md)를 참고하세요.
 `laptop.py`는 기존 로그인 세션을 유지하면서 컴포지터·데몬·셸을 함께 설치합니다.
 
-저장소 루트의 [`compositor/`](compositor/)는 차기 주력 컴포지터를 목표로 개발 중인 Smithay 0.7 기반 Wayland 컴포지터입니다. 중첩 `winit` · `headless` 백엔드와 함께 `ext-workspace-v1` · `marshmallow-window-workspace-v1` · `zwlr_foreign_toplevel_manager_v1` · `zwlr_screencopy_manager_v1` · `xwayland-satellite` 감독 · 출력 회전(`--transform`) · libinput 설정 · 실험적 `native-session`(libseat/DRM/GBM/커넥터 자동 탐색·`--allow-active-takeover`) 및 로그인 세션 래퍼([`marshmallow-session.sh`](companion-shell/standalone/marshmallow-session.sh), [`marshmallow.desktop`](companion-shell/standalone/marshmallow.desktop)) 프로토타입을 포함합니다. ([빌드·규격·6단계 로드맵](docs/COMPOSITOR.ko.md))
+저장소 루트의 [`compositor/`](compositor)는 차기 주력 컴포지터를 목표로 개발 중인 Smithay 0.7 기반 Wayland 컴포지터입니다. 중첩 `winit` · `headless` 백엔드와 함께 `ext-workspace-v1` · `marshmallow-window-workspace-v1` · `zwlr_foreign_toplevel_manager_v1` · `zwlr_screencopy_manager_v1` · `xwayland-satellite` 감독 · 출력 회전(`--transform`) · libinput 설정 · 실험적 `native-session`(libseat/DRM/GBM/커넥터 자동 탐색·`--allow-active-takeover`) 및 로그인 세션 래퍼([`marshmallow-session.sh`](companion-shell/standalone/marshmallow-session.sh), [`marshmallow.desktop`](companion-shell/standalone/marshmallow.desktop)) 프로토타입을 포함합니다. ([빌드·규격·6단계 로드맵](docs/COMPOSITOR.ko.md))
 
 ```sh
 cargo build --locked --manifest-path compositor/Cargo.toml
@@ -77,7 +78,7 @@ python3 manage.py install
 python3 manage.py install --apply
 ```
 
-**시스템 설정 → 색상 및 테마 → 전역 테마**에서 **마시멜로 · 딸기우유**를 선택합니다. 크림·라벤더·민트와 각 색상의 밤 테마도 같은 위치에 있습니다. 어두운 창 장식과 색상 스킴을 함께 쓰려면 밤 전역 테마를 고르세요. [다크 모드](docs/DARK.ko.md) 이전 벽지가 고정된 화면은 바탕화면 설정에서 해당 색상의 마시멜로 배경을 선택하세요. 아이콘은 **Marshmallow Paper**, 창 장식은 **Marshmallow Touch**입니다.
+**시스템 설정 → 색상 및 테마 → 전역 테마**에서 **마시멜로 · 딸기우유**를 선택합니다. 크림·라벤더·민트와 각 색상의 밤 테마도 같은 위치에 있습니다. 어두운 창 장식과 색상 스킴을 함께 쓰려면 밤 전역 테마를 고르세요. [다크 모드](docs/legacy-plasma/DARK.ko.md) 이전 벽지가 고정된 화면은 바탕화면 설정에서 해당 색상의 마시멜로 배경을 선택하세요. 아이콘은 **Marshmallow Paper**, 창 장식은 **Marshmallow Touch**입니다.
 
 독은 두 방식 중 하나를 고를 수 있습니다.
 
@@ -115,7 +116,7 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 
 ### 계산·도구와 캡처를 빠르게
 
-제어 센터의 **빠른 도구** 8종 탭에서 단위 변환(**결과로 역변환** 포함), 비율을 유지한 이미지 크기·영역 맞춤·백분율, 색상 코드·대비, 날짜·평일 계산, 글자 수(선택 구간·되돌리기), **세계 시계 17도시**(지정 날짜·시각 변환 포함), 더치페이 정산, 무작위 뽑기를 계산하고 결과를 복사할 수 있습니다. 평일 계산은 토·일을 제외하며 공휴일은 포함합니다. 색상은 HEX·RGB·HSL 입력과 글자 불투명도를 지원하며 RGBA·합성색 복사도 제공합니다. 앱 검색창에서 `단위`, `비율`, `색상 코드`, `날짜`, `평일`, `세계 시계`, `정산`, `뽑기`로도 엽니다. 계산은 기기 안에서 처리합니다.
+제어 센터의 **빠른 도구** 패널(총 **14종 탭**: 일상 계산 도구 8종 + 데스크톱 창·탐색 도구 6종)에서 단위 변환(**결과로 역변환** 포함), 비율을 유지한 이미지 크기·영역 맞춤·백분율, 색상 코드·대비, 날짜·평일 계산, 글자 수(선택 구간·되돌리기), **세계 시계 17도시**(지정 날짜·시각 변환 포함), 더치페이 정산, 무작위 뽑기를 계산해 복사하고, 창 배치·작업 환경 프로필·작업 공간 Overview·창 검색·통합 탐색·통합 검색으로도 바로 이동할 수 있습니다. 평일 계산은 토·일을 제외하며 공휴일은 포함합니다. 색상은 HEX·RGB·HSL 입력과 글자 불투명도를 지원하며 RGBA·합성색 복사도 제공합니다. 앱 검색창에서 `단위`, `비율`, `색상 코드`, `날짜`, `평일`, `세계 시계`, `정산`, `뽑기`로도 엽니다. 계산은 기기 안에서 처리합니다.
 
 **화면 캡처**에는 전체 화면·현재 화면·영역·(KWin) 활성 창, 즉시·3초·5초 또는 0~60초 직접 입력 지연, 마우스 포인터 포함, 취소와 기록 개별 제외를 지원합니다. 독립 세션에서는 `grim`·`slurp` 또는 `MARSHMALLOW_CAPTURE_BACKEND=portal`(XDG Screenshot Portal)을 사용합니다. 최근 결과의 이미지·폴더를 열거나 경로를 복사할 수 있습니다.
 [기능별 사용법·미리보기·검증 범위](docs/EVERYDAY-TOOLS.ko.md)
@@ -137,7 +138,7 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 
 ## 테마 공방: 색과 촉감 섞기
 
-**오른쪽 위 시계 → 모양과 움직임 → 모양**에서 **테마 고르기 / 직접 조합**을 엽니다. 푸딩·유리·젤리부터 꿀토스트·복숭아셔벗·바닐라뜨개·체리스티커·달빛진주까지 **24종의 테마**를 제공합니다. 디저트 가게·꿈꾸는 빛·포근한 방·작은 공방으로 골라 보고, 좋아하는 테마는 하트로 모아 보세요.
+**오른쪽 위 시계 → 모양과 움직임 → 모양**에서 **테마 고르기 / 직접 조합**을 엽니다. 푸딩·유리·젤리부터 꿀토스트·복숭아셔벗·바닐라뜨개·체리스티커·달빛진주까지 **28종의 테마**를 제공합니다. 5개 테마 묶음으로 골라 보고, 좋아하는 테마는 하트로 모아 보세요.
 
 **14가지 재질과 10가지 토핑 선택**, 기존 네 팔레트와 직접 입력한 강조색·바탕색을 자유롭게 조합합니다. **프리즘·오로라·설탕가루·비눗방울·바느질·금박** 효과를 두 겹까지 더하고, 패널·독·위젯·버튼마다 다른 재질을 고를 수 있습니다. 랜덤 뽑기·색상 유지 뽑기·되돌리기와 말랑·둥실·갸웃 버튼 반응도 제공합니다. 둥근 정도·광택·질감·그림자·효과 농도까지 내 프리셋과 JSON에 보관하며, 테마를 골라도 움직임·접근성·위젯·아일랜드 설정은 유지합니다.
 
@@ -145,7 +146,7 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 | --- | --- |
 | ![테마 공방 직접 조합 최신 Qt 6.12.1 offscreen 렌더](art/Theme-Mixer.png) | ![빠른 도구 색상·대비 최신 Qt 6.12.1 offscreen 렌더](art/Everyday-Color.png) |
 
-[테마 24종과 자세한 사용법](docs/THEMES.ko.md) · [밝은 테마](art/Material-Themes-Light.png) · [밤 테마](art/Material-Themes-Dark.png) · [효과와 부분별 조합](art/Theme-Effects-Light.png) · [직접 조합 화면](art/Theme-Mixer.png)
+[테마 28종과 자세한 사용법](docs/THEMES.ko.md) · [밝은 테마](art/Material-Themes-Light.png) · [밤 테마](art/Material-Themes-Dark.png) · [효과와 부분별 조합](art/Theme-Effects-Light.png) · [직접 조합 화면](art/Theme-Mixer.png)
 
 위 테마 이미지는 Qt 6.12.1 offscreen·software로 렌더한 실제 QML 부품과 예시 내용입니다. 새 질감과 사용자 색상은 터치 셸에 적용하며, 지원 앱은 기존 네 바탕 팔레트를 사용합니다.
 
@@ -163,15 +164,15 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 
 셸 외곽을 넘어 전용 앱과 호환성·AI 기반도 같은 저장소에서 함께 개발하고 있습니다.
 
-- **네이티브 앱과 MallowKit ([`apps/native/`](apps/native/README.ko.md))**: 공통 QML UI 키트(`MallowKit` 15종 등록 컴포넌트), 계산기(계산 기록 포함), 메모(Markdown 서식·읽기 전용 미리보기·태그·초안 복구·리터럴 찾기/바꾸기·JSON 백업), **작업 관리자 `processes`**(OS-09: `pid:` 정확 검색·정렬·프로세스 트리·`pidfd` 종료·DRM/NVIDIA/Intel GPU 상세, `--standalone --task-manager` 번들 런처 설치 지원). [기획 문서](docs/NATIVE-APPS.ko.md)
+- **네이티브 앱과 MallowKit ([`apps/native/`](apps/native/README.ko.md))**: 공통 QML UI 키트(`MallowKit` 공개 컨트롤 13종·내부 모듈 포함 총 17개 `qmldir` 항목)와 **기본 메뉴 앱 16종**(파일·메모·캘린더·할 일·계산기·동영상·음악·작업 관리자 `processes`·레퍼런스·압축 관리자·리더·사진·PDF·글꼴·디스크 분석기·클립보드) 및 내장 유틸리티 2종(앱 센터 `compat`, 컨트롤 `gallery` — 총 **18종 카탈로그**)을 제공합니다. [기획 문서](docs/NATIVE-APPS.ko.md)
 
 | MallowKit 컨트롤 갤러리 (`Native-Apps-Gallery.png`) | 네이티브 메모 앱 (`Native-Notes.png`) |
 | --- | --- |
 | ![MallowKit 공통 컨트롤 갤러리 Qt 6.12.1 offscreen 렌더](art/Native-Apps-Gallery.png) | ![네이티브 메모 앱 Qt 6.12.1 offscreen 렌더](art/Native-Notes.png) |
 
 위 네이티브 앱 화면은 Qt 6.12.1 offscreen·software로 렌더한 실제 QML 앱 화면(샘플 데이터)입니다. 물리 기기 촬영 화면이 아닙니다.
-- **Mallow Compat ([`apps/compat/`](apps/compat/))**: Wine·Waydroid(Android)·Flatpak·Snap·Steam·AppImage와 Java·.NET·Mono·Python·Node.js·DOSBox·ScummVM·Box64·FEX·QEMU user-mode·Bottles·Distrobox 런타임을 명시적으로 계획·실행하고 파일별 호환 경로 후보를 조회하는 앱 호환성 CLI/플래너 계층(실제 앱 호환성은 별도 검증 필요). [호환 계층 문서](docs/MALLOW-COMPAT.ko.md)
-- **Mallow AI / Agent Desktop ([`mallow_agent/`](mallow_agent/))**: 승인 기반 프로토콜·OpenAI opt-in 어댑터·QML 미리보기 패널·CU0 의미 기반 컴퓨터 사용 fixture. [AI 기획](docs/AI-ASSISTANT.ko.md) · [CU0 설계](docs/AI-COMPUTER-USE.ko.md)
+- **Mallow Compat ([`apps/compat/`](apps/compat))**: Wine·Waydroid(Android)·Flatpak·Snap·Steam·AppImage와 Java·.NET·Mono·Python·Node.js·DOSBox·ScummVM·Box64·FEX·QEMU user-mode·Bottles·Distrobox 런타임을 명시적으로 계획·실행하고 파일별 호환 경로 후보를 조회하는 앱 호환성 CLI/플래너 계층(실제 앱 호환성은 별도 검증 필요). [호환 계층 문서](docs/MALLOW-COMPAT.ko.md) · [세부 계약](docs/compat/README.ko.md)
+- **Mallow AI / Agent Desktop ([`mallow_agent/`](mallow_agent))**: 승인 기반 프로토콜·OpenAI opt-in 어댑터·QML 미리보기 패널·CU0 의미 기반 컴퓨터 사용 fixture. [AI 문서 목차](docs/ai/README.ko.md) · [공급자 연결](docs/AI-PROVIDERS.ko.md)
 
 ## 그래픽 품질
 
@@ -225,7 +226,7 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 
 - **잠금 화면**의 배경 플러그인에서 마시멜로를 선택합니다. 암호 입력과 지문 인증 등은 기기의 KDE 잠금 화면이 담당합니다.
 - **시스템 설정 → 창 관리 → 작업 전환기**에서 마시멜로를 선택하면 Alt+Tab에서 여러 창의 실시간 미리보기가 한꺼번에 표시됩니다.
-- **제어 센터 → 알림 센터**에서 Plasma의 실제 이력을 엽니다. 네이티브 알림 배너와 이력 팝업에는 Plasma의 공통 표면을 사용합니다. [알림 동작](docs/NOTIFICATION-CENTER.ko.md) · [잠금 배경과 작업 전환기](docs/SYSTEM-SURFACES.ko.md)
+- **제어 센터 → 알림 센터**에서 Plasma의 실제 이력을 엽니다. 네이티브 알림 배너와 이력 팝업에는 Plasma의 공통 표면을 사용합니다. [알림 동작](docs/NOTIFICATION-CENTER.ko.md) · [잠금 배경과 작업 전환기](docs/legacy-plasma/SYSTEM-SURFACES.ko.md)
 - 독립 세션에서는 Plasma 알림 대신 셸이 알림 서버를 직접 맡습니다. KWin 이외 컴포지터에서는 KDE 잠금 화면 대신 swaylock 또는 선택형 마시멜로 잠금 화면을 사용합니다. [독립 세션 잠금](docs/STANDALONE.ko.md#독립-세션-잠금) · [알림 센터의 독립 세션 동작](docs/NOTIFICATION-CENTER.ko.md)
 
 ## 직접 바꾸기
@@ -258,4 +259,4 @@ python3 touch_session.py remove --apply
 
 ## 호환성과 검증 현황
 
-저장소는 Qt 6.12.1 offscreen · Node.js · Python · Rust(standalone/compositor) 단위 및 프로토콜 검사를 8개 CI 워크플로우(`.github/workflows/`)로 검증합니다. [전체 검증 기록](VERIFICATION.md)과 [인수인계](HANDOFF.ko.md)에는 offscreen/모의 서비스 검사, 중첩 Wayland(`ext-toplevel` / Hyprland 0.57.2 `--probe`) 결과, 그리고 실기기(물리 태블릿 터치·회전·GPU 프레임·하드웨어 DRM/PAM/Polkit)에서 아직 남아 있는 검증 항목을 구분해 기록했습니다. Aurorae v2, Qt Multimedia 코덱, PySide6 등 시스템 패키지의 제공 여부는 배포판마다 다릅니다. [KDE 테마 규격](https://develop.kde.org/docs/plasma/theme/theme-details/) · [Plasma 패널 스크립팅](https://develop.kde.org/docs/plasma/scripting/api/)
+저장소는 Qt 6.12.1 offscreen(`tests/qml/tst_*.qml` 121개 스위트) · Node.js(`tests/test_*.js` 303개 파일) · Python · Rust(standalone/compositor) 단위 및 프로토콜 검사를 핵심 8개 도메인 워크플로우와 시작 성능·UI 증거 워크플로우를 포함한 총 **41개 GitHub Actions CI 워크플로우**(`.github/workflows/`)로 검증합니다. [전체 검증 기록](VERIFICATION.md)과 [과거 인수인계 기록](docs/archive/HANDOFF-2026-12-06.ko.md)에는 offscreen/모의 서비스 검사, 중첩 Wayland(`ext-toplevel` / Hyprland 0.57.2 `--probe`) 결과, 그리고 실기기(물리 태블릿 터치·회전·GPU 프레임·하드웨어 DRM/PAM/Polkit)에서 아직 남아 있는 검증 항목을 구분해 기록했습니다. Aurorae v2, Qt Multimedia 코덱, PySide6 등 시스템 패키지의 제공 여부는 배포판마다 다릅니다. [KDE 테마 규격](https://develop.kde.org/docs/plasma/theme/theme-details/) · [Plasma 패널 스크립팅](https://develop.kde.org/docs/plasma/scripting/api/)
