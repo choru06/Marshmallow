@@ -4,6 +4,20 @@ on:
   pull_request:
     paths:
       - '.github/workflows/folder-nested.yml'
+      - 'tests/candidate_*'
+      - 'tests/test_installed_candidate.py'
+      - 'tests/test_candidate_install.py'
+      - 'touch_session.py'
+      - 'touch_rollback.py'
+      - 'apps/native/native_package.py'
+      - 'apps/native/files_host.py'
+      - 'apps/native/files_open*.py'
+      - 'apps/native/qml/Files*.qml'
+      - 'companion-shell/standalone/rust/src/open_with.rs'
+      - 'companion-shell/standalone/rust/src/desktop_apps.rs'
+      - 'companion-shell/standalone/session_supervisor.py'
+      - 'companion-shell/standalone/start.sh'
+      - 'companion-shell/start.sh'
       - 'compositor/src/ipc.rs'
       - 'compositor/src/handlers/foreign_toplevel.rs'
       - 'companion-shell/DockEntries.js'
@@ -80,6 +94,7 @@ jobs:
             libxcursor1 libxi6 libxrandr2 libx11-xcb1 libxcb-cursor0 \
             xvfb xauth xdotool x11-utils x11-xkb-utils xkb-data \
             dbus-daemon dbus-bin systemd libglib2.0-bin fonts-noto-cjk \
+            xdg-utils shared-mime-info file desktop-file-utils \
             python3 python3-venv python3-pyside6.qtcore python3-pyside6.qtgui \
             python3-pyside6.qtqml python3-pyside6.qtquick python3-pyside6.qtquickcontrols2 \
             python3-gi gir1.2-glib-2.0 python3-pyside6.qtwidgets python3-pyside6.qttest \
@@ -166,6 +181,14 @@ jobs:
           cd "$HOME/src"
           python3 -B tests/test_folder_nested.py -v
           TEST
+      - name: Check the disposable install and rollback fixture
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_candidate_install.py -v
+          TEST
       - name: Build the shared compositor and daemon for live checks
         id: native_build
         # A focused test failure must not leave the other routes without binaries.
@@ -176,6 +199,16 @@ jobs:
           cd "$HOME/src"
           cargo build --locked --manifest-path compositor/Cargo.toml --bin marshmallow-compositor
           cargo build --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --bin marshmallow-daemon
+          TEST
+      # This is the project's headless Wayland backend, not the Xvfb route below.
+      - name: Exercise installed Wayland candidate before and after rollback
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
+        timeout-minutes: 6
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_installed_candidate.py -v
           TEST
       - name: Verify both routes with live nested Super+E input
         if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
