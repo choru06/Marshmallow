@@ -480,7 +480,8 @@ class InstallTest(InstallBase):
         self.assertIn("required: marshmallow-daemon: " + str(expected), checked.stdout)
 
     def test_starter_config_created(self):
-        self.install()
+        code, output, _ = self.install()
+        self.assertEqual(code, 0)
         text = self.config.read_text(encoding="utf-8")
         self.assertIn("default_bindings = true", text)
         self.assertIn("[input]", text)
@@ -489,7 +490,9 @@ class InstallTest(InstallBase):
         self.assertIn("#F4B6C2", text)
         self.assertIn("super_tap_command", text)
         self.assertIn("natural_scroll = true", text)
-        self.assertIn("Super+Shift+E", text)
+        for notice in (text, output):
+            self.assertRegex(notice, r"Super\+Shift\+E[^\n]*로그아웃 확인")
+            self.assertRegex(notice, r"Super\+Ctrl\+Alt\+Escape[^\n]*비상 종료")
         self.assertIn("Super+Shift+R", text)
 
     def test_existing_config_never_overwritten(self):

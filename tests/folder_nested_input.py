@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""One XTEST chord on a fresh Xvfb display. Never use a caller's X server."""
+"""Allowlisted XTEST input on a fresh Xvfb display. Never use a caller's X server."""
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -49,15 +49,29 @@ class _Display:
         """Require the sole visible nested compositor, and never replay a lost reply."""
         if self._used or self._server.poll() is not None or compositor.poll() is not None:
             raise RuntimeError("expected a fresh live nested display and compositor")
-        self._used = True
+        self._send(compositor, "Super_L+e")
+
+    def session_key(self, compositor, step):
+        # Fixed steps, not a general input interface. Each requires fresh
+        # ownership and focus checks; never refocus after a lost key.
+        keys = {"prompt": "Super_L+Shift_L+e", "escape": "Escape", "next": "Tab",
+                "activate": "Return", "workspace": "Super_L+2",
+                "emergency": "Super_L+Control_L+Alt_L+Escape"}
+        if self._server.poll() is not None or compositor.poll() is not None:
+            raise RuntimeError("nested session is not running")
+        self._send(compositor, keys[step])
+
+    def _send(self, compositor, chord):
         window = self._run("search", "--onlyvisible", "--name", r"^Marshmallow compositor \(nested\)$")
         if not re.fullmatch(r"[1-9][0-9]*", window) or self._run("getwindowpid", window) != str(compositor.pid):
             raise RuntimeError("expected exactly one visible window owned by the nested compositor")
-        self._run("windowfocus", "--sync", window)
+        if not self._used:
+            self._used = True
+            self._run("windowfocus", "--sync", window)
         if self._run("getwindowfocus") != window or compositor.poll() is not None:
             raise RuntimeError("nested compositor did not keep focus")
         # No --window: XTEST targets the focused window of this private display.
-        self._run("key", "Super_L+e")
+        self._run("key", chord)
 
 
 @contextmanager

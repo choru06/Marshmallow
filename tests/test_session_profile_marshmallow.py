@@ -619,6 +619,18 @@ store.write_text(json.dumps(data))
     def test_launcher_script_is_valid_posix_sh(self):
         subprocess.run([shutil.which("sh"), "-n", str(STANDALONE / "marshmallow-session.sh")], check=True)
 
+    def test_managed_launch_scopes_session_prompt_to_selected_shell(self):
+        # Stop before the startup guard; no Wayland, system bus or device access.
+        for tool in ("marshmallow-compositor", "marshmallow-daemon", "qs", "busctl"):
+            self.tool(tool)
+        self.tool("python3", 'printf "%s\\n" "$MARSHMALLOW_SHELL_DIR" "$4"\n')
+        self.env["MARSHMALLOW_SHELL_DIR"] = str(self.root / "not installed")
+        result = self.launch("--native", "--no-xwayland")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        directory, mode = result.stdout.splitlines()
+        self.assertEqual(Path(directory).resolve(), STANDALONE.parent)
+        self.assertEqual(mode, "--managed")
+
     def test_installed_launcher_uses_latest_bundle_then_override(self):
         installed = self.root / "local/bin/marshmallow-session"
         installed.parent.mkdir(parents=True)

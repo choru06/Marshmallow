@@ -109,7 +109,8 @@ class CoverageTests(unittest.TestCase):
         workflow = (WORKFLOWS / "folder-nested.yml").read_text(encoding="utf-8")
         steps = workflow.split("      - name: ")
         for suite, prerequisite in (("test_candidate_install.py", "prepare"),
-                                    ("test_installed_candidate.py", "native_build")):
+                                    ("test_installed_candidate.py", "native_build"),
+                                    ("test_quit_nested.py", "native_build")):
             with self.subTest(suite=suite):
                 command = "          /usr/bin/python3 -B tests/" + suite + " -v"
                 matches = [step for step in steps if command in step.splitlines()]

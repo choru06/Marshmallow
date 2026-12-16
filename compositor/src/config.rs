@@ -61,6 +61,9 @@ pub enum Action {
     CloseWindow,
     Screenshot,
     ConfirmRecording,
+    /// Ask for confirmation; missing or unresponsive UI must leave the session running.
+    ConfirmQuit,
+    /// Immediate emergency exit, independent of the shell.
     Quit,
     ReleasePointer,
     SwitchVt(u8),
@@ -210,6 +213,7 @@ impl Action {
             Action::SetViewportWidth(ViewportWidth::Normal) => "viewport-width-normal",
             Action::SetViewportWidth(ViewportWidth::Wide) => "viewport-width-wide",
             Action::CloseWindow => "close",
+            Action::ConfirmQuit => "confirm-quit",
             Action::Quit => "quit",
             Action::Minimize => "minimize",
             Action::RestoreMinimized => "restore-minimized",
@@ -1035,6 +1039,7 @@ pub fn parse_action_name(name: &str, zones: &BTreeMap<String, SnapZone>) -> Resu
         "close" => Action::CloseWindow,
         "screenshot" => Action::Screenshot,
         "confirm-recording" => Action::ConfirmRecording,
+        "confirm-quit" => Action::ConfirmQuit,
         "quit" => Action::Quit,
         "release-pointer" => Action::ReleasePointer,
         "switch-keyboard-layout" => Action::SwitchKeyboardLayout,
@@ -1311,7 +1316,8 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Q", Action::CloseWindow),
         ("Print", Action::Screenshot),
         ("Super+Ctrl+Alt+R", Action::ConfirmRecording),
-        ("Super+Shift+E", Action::Quit),
+        ("Super+Shift+E", Action::ConfirmQuit),
+        ("Super+Ctrl+Alt+Escape", Action::Quit),
         ("Super+Escape", Action::ReleasePointer),
         ("Super+space", Action::SwitchKeyboardLayout),
         ("Super+Shift+R", Action::ReloadConfig),
@@ -1823,11 +1829,31 @@ action = "snap-group-move-to-workspace-3""#,
     }
 
     #[test]
-    fn defaults_include_close_quit_and_spawn() {
+    fn defaults_separate_exit_confirmation_from_emergency_quit_and_pointer_release() {
         let config = Config::default();
         assert_eq!(action_for(&config, "Super+Q"), Some(Action::CloseWindow));
-        assert_eq!(action_for(&config, "Super+Shift+E"), Some(Action::Quit));
+        assert_eq!(action_for(&config, "Super+Shift+E"), Some(Action::ConfirmQuit));
+        assert_eq!(action_for(&config, "Super+Ctrl+Alt+Escape"), Some(Action::Quit));
+        assert_eq!(action_for(&config, "Super+Escape"), Some(Action::ReleasePointer));
+        assert_eq!(config.bindings.iter().filter(|b| b.action == Action::Quit).count(), 1);
         assert!(matches!(action_for(&config, "Super+Return"), Some(Action::Spawn(_))));
+    }
+
+    #[test]
+    fn explicit_exit_bindings_override_defaults_without_changing_quit_semantics() {
+        let custom = parse(r#"
+            [[binding]]
+            keys = "Win+Shift+e"
+            action = "quit"
+            [[binding]]
+            keys = "Alt+Ctrl+Super+Escape"
+            action = "confirm-quit"
+        "#).unwrap();
+        assert_eq!(action_for(&custom, "Super+Shift+E"), Some(Action::Quit));
+        assert_eq!(action_for(&custom, "Super+Ctrl+Alt+Escape"), Some(Action::ConfirmQuit));
+        let report = binding_report(&custom);
+        assert!(report.contains("Super+Shift+E\tquit\n"));
+        assert!(report.contains("Super+Ctrl+Alt+Escape\tconfirm-quit\n"));
     }
 
     #[test]
@@ -2553,7 +2579,7 @@ action = "snap-group-move-to-workspace-3""#,
         let upper_e = xkb::keysym_from_name("E", 0);
         assert_eq!(
             find_binding(&config.bindings, modifiers, &[upper_e]).map(|b| &b.action),
-            Some(&Action::Quit)
+            Some(&Action::ConfirmQuit)
         );
     }
 
@@ -2734,11 +2760,10 @@ action = "snap-group-move-to-workspace-3""#,
 
     #[test]
     fn shipped_example_config_parses() {
-        let config = parse(include_str!("../compositor.example.toml"));
-        assert_eq!(
-            config.ok().and_then(|c| action_for(&c, "Ctrl+Alt+BackSpace")),
-            Some(Action::Quit)
-        );
+        let config = parse(include_str!("../compositor.example.toml")).unwrap();
+        assert_eq!(action_for(&config, "Super+Shift+E"), Some(Action::ConfirmQuit));
+        assert_eq!(action_for(&config, "Super+Ctrl+Alt+Escape"), Some(Action::Quit));
+        assert_eq!(action_for(&config, "Ctrl+Alt+BackSpace"), None);
     }
 
     #[test]

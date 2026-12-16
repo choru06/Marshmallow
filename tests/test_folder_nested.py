@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Negative controls for the nested Super+E check; no live display or key input."""
+"""Negative controls for nested shortcuts; no live display or key input."""
 from contextlib import ExitStack, nullcontext
 from copy import deepcopy
 import json
@@ -16,6 +16,88 @@ from folder_nested_profile import check_receipt, configure_manager
 from folder_nested_window import validate
 
 FILES = "org.marshmallow.files"
+
+
+class LogoutWitnessTests(unittest.TestCase):
+    def test_prompt_trace_retains_only_recent_sanitized_transitions(self):
+        from test_quit_nested import _PromptTrace
+
+        trace = _PromptTrace("escape", "closed")
+        self.assertIn("observed=none", str(trace))
+        for code, raw in ((0, "open"), (1, "closed"), (0, ""), (0, "closed\nprivate"),
+                          (0, "confirm"), (0, "cancel"), (0, "cancel"), (0, "unavailable")):
+            self.assertFalse(trace.observe(subprocess.CompletedProcess([], code, raw)))
+        self.assertTrue(trace.observe(subprocess.CompletedProcess([], 0, "closed\n")))
+        self.assertEqual(str(trace), "phase=escape expected=closed observed="
+                         "no-reply>invalid>confirm>cancel>unavailable>closed")
+
+    def test_failed_dismissal_identifies_the_key_and_never_replays_it(self):
+        for phase, keys in (("escape", ["prompt", "escape"]),
+                            ("default-return", ["prompt", "escape", "prompt", "activate"])):
+            for fault in ("stuck", "timeout", "expired"):
+                with self.subTest(phase=phase, fault=fault):
+                    message = self.failed_dismissal(keys, fault)
+                    self.assertIn(phase, message)
+                    if fault == "expired":
+                        self.assertIn("expiry must not pass", message)
+                    else:
+                        state = "cancel" if fault == "stuck" else "timed-out"
+                        self.assertIn(f"expected=closed observed={state}", message)
+                    self.assertNotIn("private", message)
+
+    def test_untouched_prompt_cannot_close_immediately_as_a_successful_expiry(self):
+        keys = ["prompt", "escape", "prompt", "activate", "prompt"]
+        self.assertIn("untouched confirmation closed early", self.failed_dismissal(keys, "early"))
+
+    def failed_dismissal(self, expected, fault):
+        import test_quit_nested as nested
+
+        # Drive the actual test up to a missing dismissal, replacing only the
+        # external processes, transport and clock. No X server or host bus.
+        sent = []
+        clock = Mock(return_value=0)
+        untouched = iter(("cancel", "closed"))
+
+        def advance(seconds):
+            clock.return_value += seconds
+
+        def observe(argv, **kwargs):
+            self.assertEqual(argv[-1], "logoutPrompt")
+            # A slow presentation plus a slow close can span the natural
+            # expiry even when neither of the two individual waits times out.
+            if fault == "expired" and sent == expected[:-1] and clock() < 7.5:
+                return subprocess.CompletedProcess(argv, 0, "open")
+            if sent == expected:
+                if fault == "timeout":
+                    raise subprocess.TimeoutExpired(["private"], 4, output="private")
+                if fault == "early":
+                    return subprocess.CompletedProcess(argv, 0, next(untouched))
+                if fault != "expired" or clock() < 15:
+                    return subprocess.CompletedProcess(argv, 0, "cancel")
+            return subprocess.CompletedProcess(argv, 0, "cancel" if sent[-1:] == ["prompt"] else "closed")
+
+        with ExitStack() as stack:
+            display = Mock(environment={})
+            display.session_key.side_effect = lambda _, key: sent.append(key)
+            env = {"DBUS_SESSION_BUS_ADDRESS": "disabled:", "MARSHMALLOW_COMPOSITOR_BIN": "compositor"}
+            procs = [nullcontext(Mock(poll=Mock(return_value=None))) for _ in range(3)]
+            status = dict(ok=True, socket="mm-quit", backend="winit", workspace=1)
+            stack.enter_context(patch.object(nested.os, "geteuid", return_value=1000))
+            stack.enter_context(patch.object(nested.shutil, "which", return_value="/fixture"))
+            stack.enter_context(patch.object(nested, "prepare", return_value=(env, "cfg", "shell")))
+            stack.enter_context(patch.object(nested, "recording_session", return_value=nullcontext(("control", []))))
+            stack.enter_context(patch.object(nested, "running", side_effect=procs))
+            stack.enter_context(patch.object(nested, "start_display", return_value=nullcontext(display)))
+            stack.enter_context(patch.object(Path, "is_socket", return_value=True))
+            stack.enter_context(patch.object(nested.time, "monotonic", clock))
+            stack.enter_context(patch.object(nested.time, "sleep", side_effect=advance))
+            stack.enter_context(patch.object(subprocess, "check_output", return_value=json.dumps(status)))
+            stack.enter_context(patch.object(subprocess, "run", side_effect=observe))
+            stack.enter_context(patch("builtins.print"))
+            with self.assertRaises(AssertionError) as caught:
+                nested.NestedQuitTests().test_confirm_cancel_timeout_and_shellless_emergency_exit()
+        self.assertEqual(sent, expected)
+        return str(caught.exception)
 
 
 def snapshot(opened):
@@ -165,6 +247,21 @@ class NestedFolderTests(unittest.TestCase):
                 changed = deepcopy(after)
                 changed["status"][key] = bad
                 validate(before, after, changed, FILES)
+
+    def test_session_input_revalidates_ownership_and_never_refocuses_a_lost_window(self):
+        display = _Display(Mock(poll=Mock(return_value=None)), 19, Path("/test/xauth"))
+        compositor = Mock(pid=81, poll=Mock(return_value=None))
+        answers = {"search": "23", "getwindowpid": "81", "windowfocus": "",
+                   "getwindowfocus": "23", "key": ""}
+        with patch.object(display, "_run", side_effect=lambda cmd, *args: answers[cmd]) as run:
+            display.session_key(compositor, "prompt")
+            for name, changed in (("getwindowfocus", "24"), ("getwindowpid", "82"),
+                                  ("search", "23\n24")):
+                with patch.dict(answers, {name: changed}), self.assertRaises(RuntimeError):
+                    display.session_key(compositor, "emergency")
+            self.assertEqual([c.args for c in run.call_args_list if c.args[0] == "key"],
+                             [("key", "Super_L+Shift_L+e")])
+            self.assertEqual(sum(c.args[0] == "windowfocus" for c in run.call_args_list), 1)
 
     @patch("folder_nested_input.subprocess.run", side_effect=AssertionError("unexpected process"))
     def test_one_chord_only_on_a_fresh_matching_display(self, unused):
