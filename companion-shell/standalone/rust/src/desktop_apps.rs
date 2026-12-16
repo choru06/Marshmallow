@@ -352,6 +352,8 @@ fn gio_mime(args: &[&str]) -> Option<String> {
 
 fn associations(catalog: &Catalog, mime: &str) -> Reply<Associations> {
     let text = gio_mime(&[mime]).ok_or(UNREAD)?;
+    // Empty or malformed output is not evidence that no default exists.
+    if !text.starts_with("Default ") && !text.starts_with("No default ") { return Err(UNREAD); }
     let (mut current, listed) = parse_mime(&text);
     let scheme = mime.starts_with("x-scheme-handler/");
     // GLib skips a default that cannot open an address.
@@ -371,6 +373,12 @@ fn associations(catalog: &Catalog, mime: &str) -> Reply<Associations> {
     rows.truncate(100);
     let apps: Vec<Value> = rows.iter().map(|(id, label)| json!({"id": id, "label": label})).collect();
     Ok(Associations { current: current.map(str::to_owned), ids, value: json!({"mime": mime, "current": current_row, "apps": apps}) })
+}
+
+/// Same effective handler and untruncated recommendations as the per-type editor.
+pub(super) fn effective_apps(catalog: &Catalog, mime: &str) -> Reply<(Option<String>, Vec<String>)> {
+    let found = associations(catalog, mime)?;
+    Ok((found.current, found.ids))
 }
 
 fn default_app(mime: &str) -> Reply<Value> {

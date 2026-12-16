@@ -153,3 +153,14 @@ test("the standalone daemon replaces only ported Python helpers", () => {
     for (const daemon of ["", null])
         assert.deepEqual(native([...script("bridge.py"), "storage"], daemon), [...script("bridge.py"), "storage"]);
 });
+
+test("native default groups preserve the format order and an unset association in either slot", () => {
+    for (const [category, first, second] of [["web", "", "browser.desktop"], ["image", "photo.desktop", ""]]) {
+        for (const args of [["default-apps", category],
+                ["set-default-app", category, "new.desktop", "--confirm", first, second]]) {
+            const command = ["python3", "-B", "/opt/shell/bridge.py", ...args];
+            const native = logic.copyLaunch(command, {}, "/opt/daemon", "niri");
+            assert.deepEqual([...native.command], ["/opt/daemon", "--helper", ...args]);
+        }
+    }
+});

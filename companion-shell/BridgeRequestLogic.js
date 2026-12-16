@@ -54,7 +54,7 @@ const nativeHelpers = {
         "network-addresses", "network-routing", "network-connectivity-check", "time-settings",
         "sinks", "set-sink", "sound", "volume", "mic", "mic-volume", "desktop-shortcut",
         "capabilities", "session", "wifi-nearby",
-        "default-app", "set-default-app", "startup-apps", "startup-apps-run", "printers"],
+        "default-app", "default-apps", "set-default-app", "startup-apps", "startup-apps-run", "printers"],
     "snap_zone_profile.py": ["read", "save", "slots", "slot-read", "slot-save"],
     "session_extras.py": ["paste-key", "palette-pick", "palette-file"],
     "recent_files.py": ["list", "list-properties", "preview", "reveal", "properties", "resolve", "search", "resolve-search"],
