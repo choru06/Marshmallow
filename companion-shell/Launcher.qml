@@ -1112,6 +1112,13 @@ ColumnLayout {
     function launch(entry, newWindow) {
         if (!entry) return;
         const running = newWindow === true ? "" : runningId(entry);
+        // A quick second tap may come from another surface. Do not restart
+        // feedback or reserve a history entry for a suppressed request.
+        if (newWindow !== true && !running && typeof appLauncher.hasRecentDispatch === "function"
+                && appLauncher.hasRecentDispatch(entry.id)) {
+            stateModel.page = "";
+            return;
+        }
         const receipt = Logic.recentAppReceipt(theme, entry.id);
         const shown = running === "" ? "gone" : activateRunning(entry, running, receipt);
         if (shown === "refused") {
@@ -1377,6 +1384,13 @@ ColumnLayout {
         radius: height / 2
         color: library.theme.berry
         Accessible.ignored: true
+    }
+    component TilePointerActions: AppPointerActions {
+        enabled: parent.visible && parent.enabled && library.stateModel.page === "apps" && !appMenu.visible
+        onTriggered: (selected, button) => {
+            if (button === Qt.MiddleButton) library.launch(selected, true);
+            else if (button === Qt.RightButton) library.openAppMenu(selected, parent, false);
+        }
     }
     // These faces are always clear at rest. Their material is the serving
     // plate, so they never need a canvas, shadow or opaque control rims.
@@ -2384,20 +2398,21 @@ ColumnLayout {
                             Accessible.description: (running ? qsTr("실행 중. ") : "") + qsTr("길게 누르면 앱 메뉴를 엽니다.")
                             onClicked: library.launch(modelData)
                             onPressAndHold: library.openAppMenu(modelData, recent, false)
+                            TilePointerActions { entry: recent.modelData }
                             Keys.onUpPressed: search.forceActiveFocus(Qt.TabFocusReason)
                             Keys.onDownPressed: library.focusEntry(0)
                             Keys.onMenuPressed: event => {
                                 if (!event.isAutoRepeat) library.openAppMenu(modelData, recent, true);
                             }
                             Keys.onPressed: event => {
-                                if (SemanticKeys.press(event, recent.enabled, () => recent.click())) return;
+                                if (SemanticKeys.buttonPress(event, recent.enabled, () => recent.click())) return;
                                 if (recentScroll.navigate(event, index)) return;
                                 if (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier) {
                                     if (!event.isAutoRepeat) library.openAppMenu(modelData, recent, true);
                                     event.accepted = true;
                                 }
                             }
-                            Keys.onReleased: event => SemanticKeys.release(event)
+                            Keys.onReleased: event => SemanticKeys.buttonRelease(event)
                             onActiveFocusChanged: if (activeFocus) {
                                 recentScroll.lastFocused = index;
                                 recentScroll.reveal(recent);
@@ -2663,7 +2678,7 @@ ColumnLayout {
                         if (!event.isAutoRepeat) library.openAppMenu(cell.modelData, tile, true);
                     }
                     Keys.onPressed: event => {
-                        if (SemanticKeys.press(event, tile.enabled, () => tile.click())) return;
+                        if (SemanticKeys.buttonPress(event, tile.enabled, () => tile.click())) return;
                         if (event.modifiers === Qt.NoModifier && (event.key === Qt.Key_Home || event.key === Qt.Key_End)) {
                             library.focusEntry(event.key === Qt.Key_Home ? 0 : grid.count - 1);
                             event.accepted = true;
@@ -2675,14 +2690,11 @@ ColumnLayout {
                             event.accepted = true;
                         }
                     }
-                    Keys.onReleased: event => SemanticKeys.release(event)
+                    Keys.onReleased: event => SemanticKeys.buttonRelease(event)
                     Accessible.description: (library.enterTarget === "app" && cell.index === 0 ? "검색창에서 Enter로 엽니다. " : "")
                         + (tile.running ? "실행 중. " : "")
                         + (tile.pinned ? "앱 바에 고정됨. " : "") + "길게 누르거나 메뉴 버튼을 눌러 앱 메뉴를 엽니다."
-                    TapHandler {
-                        acceptedButtons: Qt.RightButton
-                        onTapped: library.openAppMenu(cell.modelData, tile, false)
-                    }
+                    TilePointerActions { entry: cell.modelData }
                     background: TileFace {
                         id: tileSurface
                         control: tile

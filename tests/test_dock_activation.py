@@ -20,12 +20,11 @@ from test_startup_activation import DAEMON, ROOT, generate
 APP_ID = "org.example.MallowDock"
 DISPLAY = "wayland-dock"
 RECENTS = ["org.example.Before"]
-EVENTS = ("Activate", "Window", "Decoy", "InvalidActivation", "InvalidWindow", "InvalidClient")
-STAGES = ("COLD", "SECOND", "REFOCUSED")
-MARKER = re.compile(r"(?:^|\s)qml: MM_DOCK_(COLD|SECOND|REFOCUSED)$")
 
 
-class DockActivationTests(unittest.TestCase):
+class DockLoginFixture(unittest.TestCase):
+    """Shared private Wayland login; each test supplies its own pin and driver."""
+
     @contextmanager
     def private_step(self, failure):
         # Native diagnostics and exceptions can include paths or ambient
@@ -41,7 +40,7 @@ class DockActivationTests(unittest.TestCase):
         with self.private_step("temporary fixture cleanup failed"):
             temp.cleanup()
 
-    def test_cold_then_refocus(self):
+    def run_login(self, case=None):
         self.assertNotEqual(os.geteuid(), 0, "run as an unprivileged user")
         with self.private_step("could not locate native test binaries"):
             compositor = Path(os.environ.get("MARSHMALLOW_COMPOSITOR_BIN")
@@ -55,12 +54,14 @@ class DockActivationTests(unittest.TestCase):
             self.addCleanup(self.clean_fixture, temp)
             home = Path(temp.name).resolve()
             profile, env, settings = self.prepare_login(home, compositor)
+            if case is not None:
+                env["MM_DOCK_CASE"] = case
 
         with self.private_step("could not start the isolated dock login"):
             result = subprocess.run([profile / "login.sh"], env=env, cwd=home,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, timeout=40)
-        self.check_evidence(home, settings, result)
+        return self.check_evidence(home, settings, result)
 
     def prepare_login(self, home, compositor):
         tools = home / "bin"
@@ -85,22 +86,10 @@ exec """ + shlex.quote(str(compositor)) + """ --backend headless --no-autostart 
 """)
         wrapper.chmod(0o700)
 
-        # Exec must resolve for desktop discovery, but neither click may use it.
-        fallback = tools / "dock-fallback"
-        fallback.write_text('#!/bin/sh\necho Exec >> "$HOME/fallback-used"\n')
-        fallback.chmod(0o700)
         desktop = home / f"data/applications/{APP_ID}.desktop"
         desktop.parent.mkdir(parents=True)
-        desktop.write_text("[Desktop Entry]\nType=Application\nName=Mallow Dock Target\n"
-                           "DBusActivatable=true\nExec=dock-fallback\n")
-        client = home / "dock_activation_client.py"
-        shutil.copy(ROOT / "tests" / client.name, client)
-        entry = home / f"data/dbus-1/services/{APP_ID}.service"
-        entry.parent.mkdir(parents=True)
-        command = shlex.join(["/usr/bin/python3", "-B", str(client), "--service"])
-        entry.write_text(f"[D-BUS Service]\nName={APP_ID}\nExec={command}\n")
-
-        dock = prepare(home)
+        self.install_target(home, tools, desktop)
+        dock = prepare(home, self.driver)
         standalone = home / "companion-shell/standalone"
         standalone.mkdir(parents=True)
         for script in ("session_supervisor.py", "gesture.sh", "start.sh", "session_start_guard.py"):
@@ -132,8 +121,8 @@ exec qs --no-color --path """ + shlex.quote(str(dock)) + """ > "$HOME/dock.log" 
             log = home / "dock.log"
             output = log.read_text(errors="replace") if log.exists() else ""
             stages = [match[1] for line in output.splitlines()
-                      if (match := MARKER.search(line.strip()))]
-            failed = "MM_DOCK_FAIL" in output
+                      if (match := self.marker.search(line.strip()))]
+            failed = self.failure_marker in output
             fallback = (home / "fallback-used").exists()
             events = home / "events"
             raw = events.read_text() if events.exists() else ""
@@ -147,24 +136,50 @@ exec qs --no-color --path """ + shlex.quote(str(dock)) + """ > "$HOME/dock.log" 
             except (ValueError, RecursionError):
                 invalid += 1
                 continue
-            if isinstance(event, str) and event in EVENTS:
+            if isinstance(event, str) and event in self.events:
                 rows.append(event)
             else:
                 invalid += 1
         counts = Counter(rows)
         details = ("stages=" + "/".join(stages) + "; "
-                   + ", ".join(f"{event}={counts[event]}" for event in EVENTS)
+                   + ", ".join(f"{event}={counts[event]}" for event in self.events)
                    + f"; malformed={invalid}; fail={int(failed)}; fallback={int(fallback)}")
         self.assertEqual(result.returncode, 0, details)
         self.assertFalse(fallback, details)
         self.assertFalse(failed, details)
-        self.assertEqual(stages, list(STAGES), details)
+        self.assertEqual(stages, list(self.stages), details)
         self.assertEqual(invalid, 0, details)
+        self.assertTrue(isinstance(saved, dict) and saved.get("recentApps") == RECENTS,
+                        "dock launch changed the isolated Recents sentinel")
+        return rows, details
+
+
+class DockActivationTests(DockLoginFixture):
+    driver = "dock_activation.qml"
+    failure_marker = "MM_DOCK_FAIL"
+    events = ("Activate", "Window", "Decoy", "InvalidActivation", "InvalidWindow", "InvalidClient")
+    stages = ("COLD", "SECOND", "REFOCUSED")
+    marker = re.compile(r"(?:^|\s)qml: MM_DOCK_(COLD|SECOND|REFOCUSED)$")
+
+    def install_target(self, home, tools, desktop):
+        # Exec must resolve for desktop discovery, but neither click may use it.
+        fallback = tools / "dock-fallback"
+        fallback.write_text('#!/bin/sh\necho Exec >> "$HOME/fallback-used"\n')
+        fallback.chmod(0o700)
+        desktop.write_text("[Desktop Entry]\nType=Application\nName=Mallow Dock Target\n"
+                           "DBusActivatable=true\nExec=dock-fallback\n")
+        client = home / "dock_activation_client.py"
+        shutil.copy(ROOT / "tests" / client.name, client)
+        entry = home / f"data/dbus-1/services/{APP_ID}.service"
+        entry.parent.mkdir(parents=True)
+        command = shlex.join(["/usr/bin/python3", "-B", str(client), "--service"])
+        entry.write_text(f"[D-BUS Service]\nName={APP_ID}\nExec={command}\n")
+
+    def test_cold_then_refocus(self):
+        rows, details = self.run_login()
         # Window exposure callbacks can race; Activate must precede both.
         self.assertTrue(rows[:1] == ["Activate"]
                         and Counter(rows[1:]) == {"Window": 1, "Decoy": 1}, details)
-        self.assertTrue(isinstance(saved, dict) and saved.get("recentApps") == RECENTS,
-                        "dock launch changed the isolated Recents sentinel")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,8 @@ on:
       - 'compositor/src/handlers/foreign_toplevel.rs'
       - 'companion-shell/DockEntries.js'
       - 'companion-shell/DockScene.qml'
+      - 'companion-shell/AppPointerActions.qml'
+      - 'companion-shell/SemanticKeys.js'
       - 'companion-shell/DockState.qml'
       - 'companion-shell/DockWindow.qml'
       - 'companion-shell/app-icons/AppIcons.qml'
@@ -27,11 +29,15 @@ on:
       - 'tests/folder_nested*.py'
       - 'tests/launch_wayland_qs.py'
       - 'companion-shell/Launcher.qml'
+      - 'companion-shell/shell.qml'
       - 'companion-shell/standalone/session_profile.py'
       - 'tests/test_dock_activation.py'
       - 'tests/dock_activation.qml'
       - 'tests/dock_activation_client.py'
       - 'tests/dock_activation_stage.py'
+      - 'tests/test_dock_repeat.py'
+      - 'tests/dock_repeat.qml'
+      - 'tests/dock_repeat_client.py'
       - 'tests/test_manual_activation.py'
       - 'tests/manual_activation_drawer.py'
       - 'tests/manual_activation.qml'
@@ -204,4 +210,13 @@ jobs:
             PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
           cd "$HOME/src"
           /usr/bin/python3 -B tests/test_dock_activation.py -v
+          TEST
+
+      - name: Check rapid dock clicks, new windows and retries on headless Marshmallow Wayland
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_dock_repeat.py -v
           TEST

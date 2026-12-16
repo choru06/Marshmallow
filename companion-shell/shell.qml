@@ -43,6 +43,8 @@ ShellRoot {
     AppLaunch.AppLauncher {
         id: rootAppLauncher
         dark: palette.isDark === true
+        exactAppIds: !!root.taskMonitor && root.taskMonitor.standalone === true
+            && root.taskMonitor.exactAppIds === true
         visibleAppIds: {
             // Both native and Plasma monitors expose session-wide identities.
             // The legacy per-output fallback remains usable without a monitor.

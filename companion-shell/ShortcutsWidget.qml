@@ -27,6 +27,7 @@ ColumnLayout {
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     objectName: "widgetShortcuts"
     signal launchRequested(var entry, Item source)
+    signal newWindowRequested(var entry)
     signal appsRequested()
 
     readonly property var allEntries: {
@@ -66,10 +67,11 @@ ColumnLayout {
         const record = rowRecords.find(value => value.key === key);
         return record ? record.entry : null;
     }
-    function launchEntry(entry, source) {
+    function launchEntry(entry, source, newWindow) {
         if (!inputActive || !entry || !entries.includes(entry) || !allEntries.includes(entry)) return false;
         if (source && (!source.visible || !source.enabled || source.modelData !== entry)) return false;
-        launchRequested(entry, source);
+        if (newWindow === true) newWindowRequested(entry);
+        else launchRequested(entry, source);
         return true;
     }
     function focusedPin() {
@@ -222,6 +224,13 @@ ColumnLayout {
                     const accepted = !pressInvalidated && expected === modelData;
                     clearPress();
                     if (accepted) widget.launchEntry(expected, app);
+                }
+                AppPointerActions {
+                    entry: app.modelData
+                    pageToken: widget.pageSnapshot
+                    enabled: widget.inputActive && app.visible && app.enabled
+                    acceptedButtons: Qt.MiddleButton
+                    onTriggered: selected => widget.launchEntry(selected, app, true)
                 }
                 function settleGlyph() { if (glyph) glyph.settle(); }
                 Keys.onPressed: event => widget.handleNavigationKey(event, app.modelData)

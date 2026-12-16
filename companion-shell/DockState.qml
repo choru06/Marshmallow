@@ -101,7 +101,7 @@ Scope {
         }
         theme.setOption("pinnedApps", pins);
     }
-    function launchPinned(row, source) {
+    function launchPinned(row, source, retry) {
         // Publish the actual visible delegate BEFORE hiding the dock.
         // KWin owns the minimize/restore animation and can ignore the hint.
         if (row.running && source && dockShown && dockPanel.windowAnchorEnabled
@@ -122,10 +122,15 @@ Scope {
             if (shown) return;
         }
         const entry = row.entry;
-        if (!pinnedLauncher.hasPendingProfile(entry.id)) scene.trackFirstLaunch(row,source);
         const menuRetry = row.menuRetry === true;
+        // A second ordinary press can arrive before a detached app maps its
+        // first window. Preserve the original feedback, anchor and retry.
+        if (!row.running && !menuRetry && retry !== true
+                && typeof pinnedLauncher.hasRecentDispatch === "function"
+                && pinnedLauncher.hasRecentDispatch(entry.id)) return;
+        if (!pinnedLauncher.hasPendingProfile(entry.id)) scene.trackFirstLaunch(row,source);
         scene.trackLaunch(entry.id, entry.name, () => scene.launchPinned(
-            {entry: entry, pinned: row.pinned, running: "", menuRetry: menuRetry}, null));
+            {entry: entry, pinned: row.pinned, running: "", menuRetry: menuRetry}, null, true));
         // A deliberate retry is a fresh request from its original surface.
         // Ordinary dock launches never participate in the drawer's history.
         if (menuRetry && typeof pinnedLauncher.launchWithResult === "function")

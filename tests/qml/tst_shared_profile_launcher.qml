@@ -33,6 +33,20 @@ Item {
             process.running = false;
             process.exited(payload.ok ? 0 : 1, 0);
         }
+        function test_direct_pin_survives_output_removal_but_not_window_close() {
+            const shared = launcher(null), left = launcher(shared), right = launcher(shared);
+            const id = "org.example.Cold";
+            let executions = 0;
+            left.launch({id: id, execute: () => { ++executions; }}, false, "");
+            compare(executions, 1);
+            left.destroy();
+            wait(0);
+            verify(right.hasRecentDispatch(id));
+            verify(!right.hasPendingProfile(id));
+            shared.visibleAppIds = [id];
+            shared.visibleAppIds = [];
+            verify(!right.hasRecentDispatch(id), "closing a visible window permits immediate relaunch");
+        }
         function test_menu_receipt_is_not_shared_with_a_duplicate_or_another_output() {
             const shared = launcher(null), left = launcher(shared), right = launcher(shared);
             tryVerify(() => findChild(shared, "appLabProcess") !== null);
