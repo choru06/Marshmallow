@@ -104,6 +104,33 @@ class CoverageTests(unittest.TestCase):
         self.assertIn("if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')", check)
         self.assertIn("format('main-{0}', github.run_id)", check)
 
+    def test_installed_candidate_is_a_required_live_step(self):
+        # A trigger mentioning the test alone is not evidence that it runs.
+        workflow = (WORKFLOWS / "folder-nested.yml").read_text(encoding="utf-8")
+        steps = workflow.split("      - name: ")
+        for suite, prerequisite in (("test_candidate_install.py", "prepare"),
+                                    ("test_installed_candidate.py", "native_build")):
+            with self.subTest(suite=suite):
+                command = "          /usr/bin/python3 -B tests/" + suite + " -v"
+                matches = [step for step in steps if command in step.splitlines()]
+                self.assertEqual(len(matches), 1)
+                step = matches[0]
+                self.assertIn("!cancelled() && steps." + prerequisite + ".outcome == 'success'", step)
+                self.assertIn("runuser -u nested -- env -i ", step)
+                self.assertIn("/bin/bash -euo pipefail", step)
+                self.assertNotIn("continue-on-error", step)
+
+    def test_candidate_changes_recheck_the_compositor_and_apps(self):
+        for name in ("folder-nested.yml", "compositor.yml", "native-apps.yml"):
+            source = (WORKFLOWS / name).read_text(encoding="utf-8")
+            pr = re.search(r"^  pull_request:\n((?:    .*\n)+)", source, re.MULTILINE).group(1)
+            patterns = re.findall(r"^      - '([^']+)'$", pr, re.MULTILINE)
+            for path in ("candidate_install.py", "candidate_session.py", "candidate_launch.py",
+                         "candidate_launch.qml", "candidate_files.py", "test_candidate_install.py",
+                         "test_installed_candidate.py"):
+                with self.subTest(workflow=name, helper=path):
+                    self.assertTrue(any(fnmatch.fnmatchcase("tests/" + path, p) for p in patterns))
+
     def test_helpers_parse_with_the_python_39_grammar(self):
         sources = sorted({path for pattern in HELPERS for path in ROOT.glob(pattern)
                           if "__pycache__" not in path.parts})
