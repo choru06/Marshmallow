@@ -128,6 +128,12 @@ test("the standalone daemon replaces only ported Python helpers", () => {
     assert.deepEqual(native([...script("bridge.py"), "time-settings", "zone", "UTC", "Asia/Seoul"]),
         ["/opt/daemon", "--helper", "time-settings", "zone", "UTC", "Asia/Seoul"]);
     assert.deepEqual(native(["python3", "bridge.py", "storage"]), ["/opt/daemon", "--helper", "storage"]);
+    for (const verb of ["lock-external-storage", "power-off-external-storage"])
+        assert.deepEqual(native([...script("bridge.py"), verb, "sdc1", "a".repeat(64)]),
+            ["/opt/daemon", "--helper", verb, "sdc1", "a".repeat(64)]);
+    // A passphrase request is never routed through argv-only helpers.
+    assert.deepEqual(native([...script("bridge.py"), "unlock-external-storage", "sdc1", "a".repeat(64)]),
+        [...script("bridge.py"), "unlock-external-storage", "sdc1", "a".repeat(64)]);
     assert.deepEqual(native([...script("recording_result.py"), "play", "/x.webm"]),
         ["/opt/daemon", "--helper", "recording", "play", "/x.webm"]);
     assert.deepEqual(native([...script("snap_zone_profile.py"), "slot-read", "everyday"]),

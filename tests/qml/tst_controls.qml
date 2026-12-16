@@ -3291,6 +3291,44 @@ Item {
             verify(controls.externalStorageMessage.includes("확인하지 못했습니다"));
             controls.infoExpanded = false;
         }
+        function test_encrypted_storage_unlocks_in_its_own_form_and_power_off_needs_confirmation() {
+            scene.standaloneMode = true;
+            controls.width = 240;
+            controls.height = 320;
+            activate("deviceInfoToggle");
+            const request = findChild(controls,"externalStorageRequest");
+            const worker = findChild(request,"bridgeWorker");
+            const power = "4".repeat(64);
+            const locked = {device:"sdc1",label:"sdc1",mounted:false,url:"",encrypted:true,encryption:"luks",locked:true,
+                driveKey:"e".repeat(64),canPowerOff:true,readyToRemove:true,unlockToken:"1".repeat(64),powerOffToken:power};
+            activate("externalStorageRefresh");
+            finishRequest(request,{rows:[locked],truncated:false});
+            compare(findChild(controls,"externalStorageState-0").text,"암호화됨 · 잠김");
+            verify(!findChild(controls,"externalStorageMount-0").visible);
+            activate("externalStorageUnlock-0");
+            const form = findChild(controls,"externalStorageUnlockForm");
+            verify(form.visible);
+            tryVerify(() => findChild(form,"externalUnlockPassphrase").activeFocus);
+            // The passphrase goes only to the form's own helper, never this panel's request.
+            verify(!request.running);
+            keyClick(Qt.Key_Escape);
+            verify(!form.visible);
+            verify(controls.infoExpanded, "Escape closes the form, not the panel");
+            // Power off is offered once nothing of the drive is in use, and only a
+            // confirmed reply says that it may be unplugged.
+            activate("externalStoragePowerOff-0");
+            compare(worker.command.slice(-3),["power-off-external-storage","sdc1",power]);
+            verify(controls.externalStorageMessage.indexOf("뽑아도") < 0);
+            finishRequest(request,{rows:[],truncated:false});
+            verify(controls.externalStorageMessage.indexOf("뽑아도") < 0, "an unconfirmed reply promises nothing");
+            compare(controls.externalStorage,null);
+            activate("externalStorageRefresh");
+            finishRequest(request,{rows:[locked],truncated:false});
+            activate("externalStoragePowerOff-0");
+            finishRequest(request,{rows:[],truncated:false,poweredOff:true});
+            compare(controls.externalStorageMessage,"이제 뽑아도 됩니다.");
+            controls.infoExpanded = false;
+        }
         function test_storage_breakdown_is_explicit_bounded_and_discards_late_results() {
             controls.width = 260;
             controls.height = 380;

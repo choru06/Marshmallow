@@ -50,6 +50,7 @@ function copyLaunch(command, environment, daemon, compositor) {
 const nativeHelpers = {
     "bridge.py": ["storage", "storage-breakdown", "open-storage-group",
         "external-storage", "open-external-storage", "mount-external-storage", "unmount-external-storage",
+        "lock-external-storage", "power-off-external-storage",
         "open-trash", "open-file-manager", "file-place", "file-folder",
         "network-addresses", "network-routing", "network-connectivity-check", "time-settings",
         "sinks", "set-sink", "sound", "volume", "mic", "mic-volume", "desktop-shortcut",
