@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MIT
 //! Session verbs of `--helper`: lock, lock and suspend, log out, restart and
 //! power off, and what the control center may offer. KWin keeps bridge.py.
-//! Nothing suspends unless the lock is confirmed, immediately before the request.
+//! Suspend requires a fresh lock confirmation and a bounded final eligibility check.
 //! Inhibitors, the confirmed unmanaged logout and `--check` are in session_end.rs.
 use super::{add_session_blocked, capability, shell_helpers::{on_bus, refusal, which, Refusal, Reply}, LOGIN_MANAGER, LOGIN_PATH};
 use crate::{auto_lock::{boottime, configured_locker_plan, local_session, managed_endpoint, managed_ready, managed_request, swaylock, timed, Context, Plan}, capture};
+use crate::session_lifecycle::boolean;
+use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::{env, ffi::CString, fs::{File, OpenOptions}, io, os::{fd::{AsRawFd, FromRawFd}, unix::{fs::{FileExt, MetadataExt, OpenOptionsExt},
+use std::{collections::HashMap, env, ffi::CString, fs::{File, OpenOptions}, io, os::{fd::{AsRawFd, FromRawFd}, unix::{fs::{FileExt, MetadataExt, OpenOptionsExt},
           process::CommandExt}}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, thread, time::{Duration, Instant}};
-use zbus::{Connection, Proxy};
+use zbus::{Connection, MatchRule, Message, MessageStream, Proxy, message::Type,
+           zvariant::{OwnedObjectPath, OwnedValue}};
 
 #[path = "session_end.rs"]
 mod session_end;
@@ -17,7 +20,7 @@ use session_end::Action;
 const NO_LOCKER: Refusal = refusal("lock-unavailable", "이 세션에서 사용할 수 있는 잠금 도구를 찾지 못했습니다.");
 const NO_LOCK: Refusal = refusal("lock-unconfirmed", "잠금 요청을 확인하지 못했습니다. 컴포지터 및 잠금 도구를 확인하세요.");
 const NO_SUSPEND: Refusal = refusal("suspend-unavailable", "현재 세션에서 절전 권한을 확인하지 못했습니다.");
-const SUSPEND_CHANGED: Refusal = refusal("suspend-unavailable", "잠금 이후 세션 또는 절전 권한이 변경되었습니다.");
+const SUSPEND_CHANGED: Refusal = refusal("suspend-unavailable", "잠금 확인 중 세션 또는 전원 상태가 바뀌어 절전하지 않았습니다. 잠금은 유지될 수 있습니다.");
 const SUSPEND_FAILED: Refusal = refusal("suspend-unconfirmed", "절전 요청을 확인하지 못했습니다. 잠금은 유지될 수 있습니다.");
 const NO_POWER: Refusal = refusal("power-unavailable", "현재 로컬 세션에서 전원 제어 권한을 확인하지 못했습니다.");
 const POWER_UNCONFIRMED: Refusal = refusal("power-unconfirmed", "전원 요청을 확인하지 못했습니다. 잠시 후 다시 시도하세요.");
@@ -164,16 +167,101 @@ fn shell_locked(shell: &Path) -> bool {
         Some((0, raw)) if String::from_utf8_lossy(&raw).trim() == "secure")
 }
 
-/// Suspend only after `secure` confirmed a lock; it is asked once more at the end.
+// Short-lived observation for one explicit gesture. A false snapshot after a
+// prepare/resume cycle is not evidence that the previous gesture is current.
+struct SuspendScope {
+    context: Context,
+    owners: MessageStream,
+    signals: MessageStream,
+}
+
+impl SuspendScope {
+    async fn new(conn: &Connection) -> zbus::Result<Option<Self>> {
+        let owners = crate::idle::watch_owner(conn).await?;
+        let Some(context) = local_session(conn).await? else { return Ok(None); };
+        let rule = MatchRule::builder().msg_type(Type::Signal).sender(context.owner.as_str())?
+            .path_namespace(LOGIN_PATH)?.build();
+        let signals = MessageStream::for_match_rule(rule, conn, Some(32)).await?;
+        let mut scope = Self { context, owners, signals };
+        Ok(if scope.current(conn).await? { Some(scope) } else { None })
+    }
+
+    async fn current(&mut self, conn: &Connection) -> zbus::Result<bool> {
+        let context = &self.context;
+        let read = async {
+            let (eligible, sleeping, shutdown) = tokio::join!(
+                allowed(conn, "Suspend"),
+                boolean(conn, &context.owner, LOGIN_PATH, LOGIN_MANAGER, "PreparingForSleep"),
+                boolean(conn, &context.owner, LOGIN_PATH, LOGIN_MANAGER, "PreparingForShutdown"),
+            );
+            Ok(eligible.as_ref() == Some(context) && !sleeping? && !shutdown?)
+        };
+        tokio::pin!(read);
+        loop {
+            tokio::select! {
+                biased;
+                // The owner stream matches only the well-known logind name.
+                _ = self.owners.next() => return Ok(false),
+                event = self.signals.next() => match event {
+                    Some(Ok(message)) if !suspend_scope_changed(&message, &context.session) => (),
+                    _ => return Ok(false),
+                },
+                observed = &mut read => return observed,
+            }
+        }
+    }
+}
+
+fn suspend_scope_changed(message: &Message, session: &str) -> bool {
+    let header = message.header();
+    let path = header.path().map(|value| value.as_str()).unwrap_or("");
+    let interface = header.interface().map(|value| value.as_str()).unwrap_or("");
+    let member = header.member().map(|value| value.as_str()).unwrap_or("");
+    if path == LOGIN_PATH && interface == LOGIN_MANAGER {
+        return match member {
+            "PrepareForSleep" | "PrepareForShutdown" => true,
+            "SessionRemoved" => message.body().deserialize::<(String, OwnedObjectPath)>()
+                .map_or(true, |(_, removed)| removed.as_str() == session),
+            _ => false,
+        };
+    }
+    if path != session || interface != "org.freedesktop.DBus.Properties" || member != "PropertiesChanged" {
+        return false;
+    }
+    let Ok((interface, changed, invalidated)) =
+        message.body().deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>() else { return true; };
+    // Locking may legitimately change LockedHint. It isn't lock authority and
+    // must not retire this gesture. Only eligibility changes do so here.
+    interface == "org.freedesktop.login1.Session" && ["Active", "Remote"].iter()
+        .any(|key| changed.contains_key(*key) || invalidated.iter().any(|value| value == key))
+}
+
+/// Recheck both the lock and the authority for this one explicit suspend request.
 fn suspend(mut secure: impl FnMut() -> Reply<()>, mut still_secure: impl FnMut() -> Reply<()>) -> Reply<Value> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| SUSPEND_FAILED)?;
     let conn = runtime.block_on(timed(Connection::system())).map_err(|_| NO_SUSPEND)?;
-    let context = runtime.block_on(allowed(&conn, "Suspend")).ok_or(NO_SUSPEND)?;
+    let mut scope = runtime.block_on(timed(SuspendScope::new(&conn))).ok().flatten().ok_or(NO_SUSPEND)?;
     let _guard = suspend_guard().ok_or(SUSPEND_FAILED)?;
     secure()?;
-    if !managed() || runtime.block_on(allowed(&conn, "Suspend")).as_ref() != Some(&context) { return Err(SUSPEND_CHANGED); }
     still_secure()?;
-    runtime.block_on(request(&conn, &context, "Suspend")).map(|()| Value::Null).map_err(|_| SUSPEND_FAILED)
+    // The last lock observation can itself wait on IPC. Bound both checks
+    // of eligibility after it so an old lock receipt cannot linger through a
+    // slow supervisor or logind. These observations are not one atomic call.
+    const LIMIT: Duration = Duration::from_secs(2);
+    let deadline = boottime() + LIMIT;
+    if !managed() { return Err(SUSPEND_CHANGED); }
+    runtime.block_on(async {
+        let remaining = deadline.saturating_sub(boottime());
+        if remaining.is_zero()
+            || !matches!(tokio::time::timeout(remaining, scope.current(&conn)).await, Ok(Ok(true)))
+            || boottime() >= deadline {
+            return Err(SUSPEND_CHANGED);
+        }
+        // Any prepare signal resulting from this one submitted request is not
+        // a cancellation or permission to retry it.
+        request(&conn, &scope.context, "Suspend").await
+            .map(|()| Value::Null).map_err(|_| SUSPEND_FAILED)
+    })
 }
 
 fn lock_and_suspend(background: &str, ring: &str) -> Reply<Value> {
@@ -254,6 +342,37 @@ pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {
 mod tests {
     use super::*;
     use std::fs;
+
+
+    #[test]
+    fn suspend_scope_retires_on_prepare_or_eligibility_not_lock_hint() {
+        const MINE: &str = "/org/freedesktop/login1/session/_1";
+        const OTHER: &str = "/org/freedesktop/login1/session/_2";
+        let belongs = |message: &Message| suspend_scope_changed(message, MINE);
+        for member in ["PrepareForSleep", "PrepareForShutdown"] {
+            for value in [true, false] {
+                let prepare = |path| Message::signal(path, LOGIN_MANAGER, member).unwrap().build(&(value,)).unwrap();
+                assert!(belongs(&prepare(LOGIN_PATH)));
+                assert!(!belongs(&prepare(OTHER)));
+            }
+        }
+        for (path, expected) in [(MINE, true), (OTHER, false)] {
+            let removed = Message::signal(LOGIN_PATH, LOGIN_MANAGER, "SessionRemoved").unwrap()
+                .build(&("1", OwnedObjectPath::try_from(path).unwrap())).unwrap();
+            assert_eq!(belongs(&removed), expected);
+        }
+        for (path, key, expected) in [
+            (MINE, "Active", true), (MINE, "Remote", true), (MINE, "LockedHint", false), (OTHER, "Active", false),
+        ] {
+            for invalidate in [true, false] {
+                let changed = if invalidate { HashMap::new() } else { HashMap::from([(key, OwnedValue::from(false))]) };
+                let invalidated = if invalidate { vec![key] } else { vec![] };
+                let message = Message::signal(path, "org.freedesktop.DBus.Properties", "PropertiesChanged").unwrap()
+                    .build(&("org.freedesktop.login1.Session", changed, invalidated)).unwrap();
+                assert_eq!(belongs(&message), expected, "{path} {key} invalidate={invalidate}");
+            }
+        }
+    }
 
     #[test]
     fn only_possible_actions_are_offered() {

@@ -1233,6 +1233,8 @@ pub fn schedule_virtual_frames(state: &mut State) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{accepts_kms_event, rgba_to_xrgb, FramePacer};
+    use crate::test_support::{TestClient, TestServer};
+    use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::ExtSessionLockV1;
     use std::time::{Duration, Instant};
 
     #[cfg(feature = "native-session")]
@@ -1277,6 +1279,138 @@ mod tests {
         super::schedule_virtual_frames(state).unwrap();
         server.event_loop.dispatch(Duration::ZERO, state).unwrap();
         assert!(!state.extra_outputs[1].dirty, "the replacement needs its own first frame");
+    }
+
+
+    fn lock_pending_with_outputs(extra: usize) -> (TestServer, TestClient, ExtSessionLockV1) {
+        let mut server = TestServer::new();
+        let modes = vec![((320, 240), 60_000); extra];
+        let outputs = super::virtual_outputs(&server.state.output, &modes).unwrap();
+        server.state.add_extra_outputs(outputs);
+        let mut locker = server.connect();
+        let lock = locker.data.lock_manager.as_ref().unwrap().lock(&locker.queue.handle(), ());
+        server.roundtrip(&mut locker);
+        (server, locker, lock)
+    }
+
+    fn schedule_output_frames(server: &mut TestServer) {
+        server.state.fanout_redraw();
+        super::schedule_virtual_frames(&mut server.state).unwrap();
+    }
+
+    fn primary_stats(server: &TestServer) -> String {
+        let output = [(server.state.output.name(), 60_000)];
+        server.state.frame_stats.to_json(&output, Duration::ZERO)
+    }
+
+    #[test]
+    fn retirement_repaints_primary_once_and_completes_pending_lock() {
+        let (mut server, mut locker, _lock) = lock_pending_with_outputs(1);
+        server.state.render_frame();
+        server.roundtrip(&mut locker);
+        assert!(!locker.data.locked);
+        assert_eq!(server.state.primary_lock_epoch, Some(server.state.lock_epoch));
+        assert!(primary_stats(&server).contains("\"frames\":1,\"render_errors\":0"));
+
+        server.state.retire_extra_output(0);
+        schedule_output_frames(&mut server);
+        assert!(matches!(server.state.lock, crate::state::LockState::Pending(_)));
+        server.event_loop.dispatch(Duration::ZERO, &mut server.state).unwrap();
+        server.roundtrip(&mut locker);
+        assert!(locker.data.locked);
+        assert!(primary_stats(&server).contains("\"frames\":2,\"render_errors\":0"));
+
+        // Finishing the pending request must not arm another clean frame.
+        schedule_output_frames(&mut server);
+        server.roundtrip(&mut locker);
+        assert!(primary_stats(&server).contains("\"frames\":2,\"render_errors\":0"));
+    }
+
+    #[test]
+    fn retirement_without_a_primary_receipt_still_waits_for_its_frame() {
+        let (mut server, mut locker, _lock) = lock_pending_with_outputs(1);
+        let super::Backend::Headless(primary) = &mut server.state.backend else { unreachable!() };
+        primary.recovery_pending = true;
+        server.state.retire_extra_output(0);
+        schedule_output_frames(&mut server);
+        server.roundtrip(&mut locker);
+        assert!(!locker.data.locked);
+
+        let super::Backend::Headless(primary) = &mut server.state.backend else { unreachable!() };
+        primary.recovery_pending = false;
+        schedule_output_frames(&mut server);
+        server.event_loop.dispatch(Duration::ZERO, &mut server.state).unwrap();
+        server.roundtrip(&mut locker);
+        assert!(locker.data.locked);
+        assert!(primary_stats(&server).contains("\"frames\":1,\"render_errors\":0"));
+    }
+
+    #[test]
+    fn retirement_then_replacement_waits_for_the_new_outputs_own_frame() {
+        let (mut server, mut locker, _lock) = lock_pending_with_outputs(1);
+        server.state.render_frame();
+        server.roundtrip(&mut locker);
+        let retired = server.state.extra_outputs[0].output.clone();
+        server.state.retire_extra_output(0);
+        let mut replacement = super::virtual_outputs(&server.state.output, &[((320, 240), 60_000)]).unwrap();
+        assert_eq!(replacement[0].output.name(), retired.name());
+        assert_ne!(replacement[0].output, retired);
+        replacement[0].backend.recovery_pending = true;
+        server.state.add_extra_outputs(replacement);
+        schedule_output_frames(&mut server);
+        server.event_loop.dispatch(Duration::ZERO, &mut server.state).unwrap();
+        server.roundtrip(&mut locker);
+        assert_eq!(server.state.primary_lock_epoch, Some(server.state.lock_epoch));
+        assert!(!locker.data.locked);
+        assert_eq!(server.state.extra_outputs[0].lock_epoch, None);
+
+        server.state.extra_outputs[0].backend.recovery_pending = false;
+        schedule_output_frames(&mut server);
+        server.event_loop.dispatch(Duration::ZERO, &mut server.state).unwrap();
+        server.roundtrip(&mut locker);
+        assert!(locker.data.locked);
+    }
+
+    #[test]
+    fn retirement_with_an_active_confirmed_secondary_does_not_force_both_to_repaint() {
+        let (mut server, mut locker, _lock) = lock_pending_with_outputs(2);
+        server.state.render_frame();
+        server.state.render_virtual(0);
+        server.roundtrip(&mut locker);
+        assert!(!locker.data.locked);
+        assert_eq!(server.state.extra_outputs[0].lock_epoch, Some(server.state.lock_epoch));
+        assert_eq!(server.state.extra_outputs[1].lock_epoch, None);
+
+        server.state.retire_extra_output(1);
+        schedule_output_frames(&mut server);
+        server.event_loop.dispatch(Duration::ZERO, &mut server.state).unwrap();
+        server.roundtrip(&mut locker);
+        assert!(locker.data.locked);
+        assert!(primary_stats(&server).contains("\"frames\":1,\"render_errors\":0"));
+    }
+
+    #[test]
+    fn retirement_keeps_the_receipt_pending_until_primary_recovery_draws() {
+        let (mut server, mut locker, _lock) = lock_pending_with_outputs(1);
+        server.state.render_frame();
+        server.roundtrip(&mut locker);
+        assert_eq!(server.state.primary_lock_epoch, Some(server.state.lock_epoch));
+        let super::Backend::Headless(primary) = &mut server.state.backend else { unreachable!() };
+        primary.recovery_pending = true;
+        server.state.retire_extra_output(0);
+        schedule_output_frames(&mut server);
+        server.roundtrip(&mut locker);
+        assert!(!locker.data.locked);
+        assert!(primary_stats(&server).contains("\"frames\":1,\"render_errors\":0"));
+
+        let super::Backend::Headless(primary) = &mut server.state.backend else { unreachable!() };
+        primary.recovery_pending = false;
+        schedule_output_frames(&mut server);
+        assert!(matches!(server.state.lock, crate::state::LockState::Pending(_)));
+        server.event_loop.dispatch(Duration::ZERO, &mut server.state).unwrap();
+        server.roundtrip(&mut locker);
+        assert!(locker.data.locked);
+        assert!(primary_stats(&server).contains("\"frames\":2,\"render_errors\":0"));
     }
 
     #[test]

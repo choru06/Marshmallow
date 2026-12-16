@@ -158,7 +158,7 @@ jobs:
           | select(.target.name == "multi_output" or .target.name == "native_two_screens")
           | "\(.target.name) \(.executable)"'
           > "$RUNNER_TEMP/native-test-binaries"
-      - name: Verify start-up over an active CRTC, VT round trips, lock across VT switches and unplug/replug
+      - name: Verify native startup, VT switches, lock across simulated wake and unplug/replug
         timeout-minutes: 15
         run: >-
           bash compositor/tests/native-session-vm.sh host
