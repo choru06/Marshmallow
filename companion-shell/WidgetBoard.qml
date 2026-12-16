@@ -569,6 +569,7 @@ FocusScope {
                 presentationActive: board.presentationActive
                 compact: board.compact
                 onAppsRequested: board.open("apps")
+                onNewWindowRequested: entry => board.shell.launchNewWindow(entry)
                 onLaunchRequested: (entry, source) => {
                     const row = board.shell.pinnedEntries?.find(app => app.entry.id === entry.id);
                     board.shell.launchPinned(row || {entry: entry, pinned: true, running: ""}, source);

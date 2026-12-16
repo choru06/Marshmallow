@@ -123,6 +123,8 @@ Item {
     QtObject {
         id: delayed
         property var receipts: []
+        property string dispatchedId: ""
+        function hasRecentDispatch(id) { return id === dispatchedId; }
         function launch(entry, enabled, flavour) { Quickshell.testLastLaunch = entry.id; }
         function launchWithResult(entry, enabled, flavour, callback) {
             launch(entry, enabled, flavour);
@@ -227,6 +229,7 @@ Item {
             model.standaloneMonitor = false;
             model.appLauncher = null;
             delayed.receipts = [];
+            delayed.dispatchedId = "";
             standalone.receipt = null;
             model.trackLaunch = null;
             model.launchPinned = null;
@@ -1302,6 +1305,155 @@ Item {
             verify(launcher.actions.some(action => action.label === "날씨와 배경"));
             search.text = "날씨 정보";
             verify(launcher.actions.some(action => action.label === "날씨와 배경"), "longer keywords still match as a prefix");
+        }
+        function appButton(recent) {
+            model.appLauncher = delayed;
+            model.standaloneMonitor = true;
+            model.taskMonitor = standalone;
+            colors.recentApps = ["org.kde.kate", "firefox"];
+            const name = recent ? "recentApp-1"
+                                : "appTile-" + launcher.entries.findIndex(row => row.id === "firefox");
+            tryVerify(() => !!findChild(launcher, name));
+            const button = findChild(launcher, name);
+            waitForRendering(launcher);
+            verify(button.visible && button.enabled);
+            compare(button.Accessible.name, "Firefox");
+            return button;
+        }
+        function tileAndRecent() {
+            return [{tag: "tile", recent: false}, {tag: "recent", recent: true}];
+        }
+        function test_touch_tap_only_launches_data() { return tileAndRecent(); }
+        function test_touch_tap_only_launches(data) {
+            const button = appButton(data.recent);
+            const menu = findChild(launcher, "appContextMenu");
+            const finger = touchEvent(button);
+            const x = button.width / 2, y = button.height / 2;
+            finger.press(0, button, x, y).commit();
+            wait(Math.max(1, Math.round(Qt.styleHints.mousePressAndHoldInterval / 16)));
+            finger.release(0, button, x, y).commit();
+            tryCompare(model, "page", "");
+            compare(Quickshell.testLastLaunch, "firefox");
+            compare(delayed.receipts.length, 1);
+            const opened = menu.visible;
+            if (opened) {
+                menu.close();
+                tryCompare(menu, "visible", false);
+            }
+            verify(!opened, "touch must not also synthesize a context action");
+        }
+        function test_touch_hold_only_opens_menu_data() { return tileAndRecent(); }
+        function test_touch_hold_only_opens_menu(data) {
+            const button = appButton(data.recent);
+            const menu = findChild(launcher, "appContextMenu");
+            const finger = touchEvent(button);
+            const x = button.width / 2, y = button.height / 2;
+            finger.press(0, button, x, y).commit();
+            try {
+                tryCompare(menu, "opened", true);
+            } finally {
+                finger.release(0, button, x, y).commit();
+            }
+            compare(launcher.menuSource, button);
+            compare(delayed.receipts.length, 0);
+            compare(model.page, "apps");
+            menu.close();
+            tryCompare(menu, "visible", false);
+        }
+        function test_middle_click_new_window_data() { return tileAndRecent(); }
+        function test_middle_click_new_window(data) {
+            model.runningIds = ["firefox"];
+            delayed.dispatchedId = "firefox";
+            const button = appButton(data.recent);
+            mouseClick(button, button.width / 2, button.height / 2, Qt.MiddleButton);
+            compare(standalone.requests, []);
+            compare(Quickshell.testLastLaunch, "firefox");
+            compare(delayed.receipts.length, 1);
+            compare(model.page, "");
+            compare(colors.recentApps, ["org.kde.kate", "firefox"]);
+            delayed.receipts[0]("dispatched");
+            compare(colors.recentApps, ["firefox", "org.kde.kate"]);
+        }
+        function test_middle_drag_cancels_even_after_return_data() { return tileAndRecent(); }
+        function test_middle_drag_cancels_even_after_return(data) {
+            const button = appButton(data.recent);
+            const x = button.width / 2, y = button.height / 2;
+            mousePress(button, x, y, Qt.MiddleButton);
+            mouseMove(button, button.width + Qt.styleHints.startDragDistance, y, -1, Qt.MiddleButton);
+            mouseMove(button, x, y, -1, Qt.MiddleButton);
+            mouseRelease(button, x, y, Qt.MiddleButton);
+            compare(delayed.receipts.length, 0);
+            compare(model.page, "apps");
+            verify(!findChild(launcher, "appContextMenu").visible);
+        }
+        function test_stale_pointer_release_data() { return tileAndRecent(); }
+        function test_stale_pointer_release(data) {
+            const button = appButton(data.recent);
+            const point = button.mapToItem(fixture, button.width / 2, button.height / 2);
+            mousePress(fixture, point.x, point.y, Qt.MiddleButton);
+            if (data.recent)
+                colors.recentApps = ["firefox", "org.kde.kate"];
+            else {
+                model.page = "";
+                model.page = "apps";
+            }
+            mouseRelease(fixture, point.x, point.y, Qt.MiddleButton);
+            compare(Quickshell.testLastLaunch, "");
+            compare(delayed.receipts.length, 0);
+            compare(model.page, "apps");
+        }
+        function test_right_click_context_does_not_launch_data() { return tileAndRecent(); }
+        function test_right_click_context_does_not_launch(data) {
+            const button = appButton(data.recent);
+            const menu = findChild(launcher, "appContextMenu");
+            const forget = findChild(launcher, "forgetRecentAppAction");
+            mouseClick(button, button.width / 2, button.height / 2, Qt.RightButton);
+            tryCompare(menu, "opened", true);
+            compare(launcher.menuSource, button);
+            compare(launcher.menuEntry.id, "firefox");
+            verify(forget.visible && forget.enabled);
+            mouseClick(forget);
+            tryCompare(menu, "opened", false);
+            tryCompare(colors, "recentApps", ["org.kde.kate"]);
+            compare(delayed.receipts.length, 0);
+            compare(Quickshell.testLastLaunch, "");
+            compare(model.page, "apps");
+        }
+        function test_recent_dispatch_skips_only_cold_ordinary_click_data() { return tileAndRecent(); }
+        function test_recent_dispatch_skips_only_cold_ordinary_click(data) {
+            const button = appButton(data.recent);
+            let tracked = 0;
+            model.trackLaunch = () => { ++tracked; };
+            delayed.dispatchedId = "firefox";
+            mouseClick(button);
+            compare(delayed.receipts.length, 0);
+            compare(tracked, 0);
+            compare(colors.recentApps, ["org.kde.kate", "firefox"]);
+            compare(model.page, "");
+
+            model.page = "apps";
+            model.runningIds = ["firefox"];
+            mouseClick(button);
+            compare(standalone.requests, [["activate", "0x2"]]);
+            standalone.receipt(true);
+            compare(colors.recentApps, ["firefox", "org.kde.kate"]);
+            compare(delayed.receipts.length, 0);
+        }
+        function test_modified_app_activation_data() { return tileAndRecent(); }
+        function test_modified_app_activation(data) {
+            const button = appButton(data.recent);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            for (const key of [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Select]) {
+                for (const modifier of [Qt.ControlModifier, Qt.ShiftModifier, Qt.AltModifier, Qt.MetaModifier]) {
+                    verify(button.activeFocus);
+                    keyClick(key, modifier);
+                    compare(delayed.receipts.length, 0, "modified key: " + key + "/" + modifier);
+                }
+            }
+            compare(model.page, "apps");
+            keyClick(Qt.Key_Select);
+            compare(delayed.receipts.length, 1);
+            compare(Quickshell.testLastLaunch, "firefox");
         }
         function test_delayed_history_data() {
             return [{tag:"refused", outcome:"failed"}, {tag:"unknown", outcome:"unknown"},

@@ -130,6 +130,8 @@ Item {
         property var batteryState: null
         property var pinnedEntries: []
         property var launched: null
+        property var newWindows: []
+        function launchNewWindow(entry) { newWindows = newWindows.concat([entry.id]); }
         function openPage(page) { if (refuse) return false; openedPage = page; return true; }
         function launchPinned(row, source) { launched = row; }
     }
@@ -337,6 +339,7 @@ Item {
             scene.batteryState = null;
             scene.pinnedEntries = [];
             scene.launched = null;
+            scene.newWindows = [];
             clock.date = new Date(2026, 11, 2, 18, 30);
             viewport.contentItem.contentY = 0;
         }
@@ -487,6 +490,94 @@ Item {
             scene.pinnedEntries = [{entry: button.modelData, pinned: true, running: "firefox"}];
             mouseClick(button);
             compare(scene.launched.running, "firefox");
+        }
+        function test_shortcuts_short_touch_only_uses_the_ordinary_route() {
+            theme.pinnedApps = ["firefox"];
+            showCards(["shortcuts"]);
+            const pin = findChild(board, "widgetApp-firefox");
+            const p = pin.mapToItem(root, pin.width / 2, pin.height / 2);
+            const tap = touchEvent(root);
+            tap.press(0, root, p.x, p.y).commit();
+            tap.release(0, root, p.x, p.y).commit();
+            compare(scene.launched.entry.id, "firefox");
+            compare(scene.newWindows, []);
+        }
+        function test_shortcuts_middle_click_requests_only_a_new_window() {
+            theme.pinnedApps = ["firefox", "org.kde.kate"];
+            showCards(["shortcuts"]);
+            const pin = findChild(board, "widgetApp-firefox");
+            scene.pinnedEntries = [{entry: pin.modelData, pinned: true, running: "firefox"}];
+            mouseClick(pin, pin.width / 2, pin.height / 2, Qt.MiddleButton);
+            compare(scene.launched, null);
+            compare(scene.newWindows, ["firefox"]);
+            mouseClick(pin);
+            compare(scene.launched.running, "firefox");
+            compare(scene.newWindows, ["firefox"]);
+            scene.launched = null;
+            const other = findChild(board, "widgetApp-org.kde.kate");
+            mouseClick(other, other.width / 2, other.height / 2, Qt.MiddleButton);
+            compare(scene.newWindows, ["firefox", "org.kde.kate"]);
+            compare(scene.launched, null);
+        }
+        function test_shortcuts_middle_click_cancels_if_context_changes() {
+            theme.pinnedApps = ["firefox", "org.kde.kate"];
+            showCards(["shortcuts"]);
+            const widget = findChild(board, "widgetShortcuts");
+            const pin = findChild(widget, "widgetApp-firefox");
+            const x = pin.width / 2, y = pin.height / 2;
+            mousePress(pin, x, y, Qt.MiddleButton);
+            widget.presentationActive = false;
+            widget.presentationActive = true;
+            mouseRelease(pin, x, y, Qt.MiddleButton);
+            compare(scene.launched, null, "covered");
+            compare(scene.newWindows, [], "a covered and restored surface cancels");
+            mousePress(pin, x, y, Qt.MiddleButton);
+            mouseMove(pin, -pin.width, y, 20, Qt.MiddleButton);
+            mouseMove(pin, x, y, 20, Qt.MiddleButton);
+            mouseRelease(pin, x, y, Qt.MiddleButton);
+            compare(scene.launched, null, "drag");
+            compare(scene.newWindows, [], "dragging away then returning cancels");
+            pin.forceActiveFocus(Qt.TabFocusReason);
+            mousePress(pin, x, y, Qt.MiddleButton);
+            keyClick(Qt.Key_Right);
+            tryVerify(() => findChild(widget, "widgetApp-org.kde.kate").activeFocus);
+            mouseRelease(pin, x, y, Qt.MiddleButton);
+            compare(scene.launched, null, "keyboard");
+            compare(scene.newWindows, [], "keyboard navigation cancels");
+            pin.forceActiveFocus(Qt.TabFocusReason);
+            mousePress(pin, x, y, Qt.MiddleButton);
+            keyClick(Qt.Key_Tab);
+            tryVerify(() => !pin.activeFocus);
+            mouseRelease(pin, x, y, Qt.MiddleButton);
+            compare(scene.newWindows, [], "a focus handoff cancels");
+            mousePress(pin, x, y, Qt.MiddleButton);
+            theme.pinnedApps = ["firefox", "org.kde.dolphin"];
+            tryVerify(() => !!findChild(widget, "widgetApp-org.kde.dolphin"));
+            mouseRelease(pin, x, y, Qt.MiddleButton);
+            compare(scene.launched, null, "replacement");
+            compare(scene.newWindows, [], "a replacement page cancels even a retained pin");
+            tryVerify(() => findChild(widget, "widgetApp-org.kde.dolphin").x >= pin.x + pin.width);
+            mouseClick(pin, x, y, Qt.MiddleButton);
+            compare(scene.newWindows, ["firefox"], "a fresh press still works");
+        }
+        function test_shortcuts_middle_click_rejects_replaced_entry_with_same_id() {
+            const original = DesktopEntries.applications;
+            theme.pinnedApps = ["firefox"];
+            showCards(["shortcuts"]);
+            const widget = findChild(board, "widgetShortcuts");
+            const pin = findChild(widget, "widgetApp-firefox");
+            const pos = pin.mapToItem(root, pin.width / 2, pin.height / 2);
+            try {
+                mousePress(root, pos.x, pos.y, Qt.MiddleButton);
+                DesktopEntries.applications = {values: original.values.map(entry => entry.id === "firefox"
+                    ? Object.assign({}, entry, {name: "Replacement"}) : entry)};
+                tryVerify(() => findChild(widget, "widgetApp-firefox")?.label === "Replacement");
+                mouseRelease(root, pos.x, pos.y, Qt.MiddleButton);
+                compare(scene.newWindows, []);
+                compare(scene.launched, null);
+            } finally {
+                DesktopEntries.applications = original;
+            }
         }
         function test_shortcuts_pages_show_every_pin_without_growing_card() {
             failOnWarning(/Model size of .* is less than 0/);

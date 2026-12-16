@@ -16,14 +16,15 @@ function fixture() {
     const state = {
         queuedProfiles: [], launchToken: 0, profileBusy: false, activeProfile: null, drainingProfile: null,
         dark: false, sharedLauncher: null, originId: 0, nextOriginId: 0,
-        profileQueueTimeout: 8000, profileWindowTimeout: 10000, visibleAppIds: [], awaitingWindows: [], Date: {now: () => now},
+        profileQueueTimeout: 8000, profileWindowTimeout: 10000, visibleAppIds: [], awaitingWindows: [],
+        recentDispatches: [], exactAppIds: false, Date: {now: () => now},
         Artwork: {AppIcons: {entries: {}, profiles: {a: "p-a", b: "p-b", c: "p-c", A: "p-A"},
             desktopSources: null, refreshes: 0, requestDesktopSources() { ++this.refreshes; }}},
         profileTransport: {item: {available: true, run(token, payload) {
             state.started.push(payload.appId);
             return state.accept;
         }}},
-        Qt: {callLater() {}, md5: text => require("node:crypto").createHash("md5").update(text).digest("hex")},
+        Qt: {styleHints: {mouseDoubleClickInterval: 375}, callLater() {}, md5: text => require("node:crypto").createHash("md5").update(text).digest("hex")},
         DesktopEntry,
         desktopFiles: {},
         readFile: url => state.desktopFiles[url] || "",
@@ -44,7 +45,7 @@ function fixture() {
     };
     const names = ["launch", "launchWithResult", "launchFor", "settleLaunch", "desktopEntryKeys", "desktopSelection", "registerOrigin", "receiveProfileResult", "notifyProfileResult", "reportProfileResult",
         "flushProfiles", "hasPendingProfile", "expireQueuedProfiles", "completeProfile", "transportAvailable",
-        "hasVisibleProfileWindow", "profileWindowWaitRemaining", "pruneWindowWaits"];
+        "hasVisibleProfileWindow", "profileWindowWaitRemaining", "pruneWindowWaits", "hasRecentDispatch"];
     const functions = names.map(name => {
         const start = source.indexOf("    function " + name + "(");
         assert.ok(start >= 0, name);
@@ -765,6 +766,70 @@ test("a terminal app without gio forwards the helper error without a direct laun
     assert.equal(app.executions, 0);
 });
 
+test("a direct dispatch is shared by exact ID until the platform boundary, without extending it", () => {
+    for (const interval of [250, 825]) {
+        const root = fixture(), dock = endpoint(root), menu = endpoint(root);
+        root.state.Qt.styleHints.mouseDoubleClickInterval = interval;
+        const start = root.state.Date.now();
+        const app = {id: "org.Editor", execute() {}};
+        dock.launch(app, false, ""); // No receipt on a pin.
+        assert.equal(menu.hasRecentDispatch(app.id), true);
+        assert.equal(menu.hasRecentDispatch("org.editor"), false);
+        assert.equal(root.hasPendingProfile(app.id), false);
+        root.state.setNow(start + interval - 1);
+        menu.launch({id: "org.Other", execute() {}}, false, "");
+        assert.equal(dock.hasRecentDispatch(app.id), true);
+        root.state.setNow(start + interval);
+        assert.equal(menu.hasRecentDispatch(app.id), false);
+        assert.equal(dock.hasRecentDispatch("org.Other"), true);
+        root.state.setNow(start - 1);
+        assert.equal(dock.hasRecentDispatch("org.Other"), false);
+        root.state.setNow(start + interval);
+        assert.equal(dock.hasRecentDispatch("org.Other"), false);
+    }
+});
+
+test("direct dispatch is visible to a reentrant receipt and retired by the first mapped window", () => {
+    const root = fixture(), dock = endpoint(root), menu = endpoint(root);
+    const app = {id: "org.Editor", execute() {}};
+    const outcomes = [];
+    menu.launchWithResult(app, false, "", kind => outcomes.push([kind, dock.hasRecentDispatch(app.id)]));
+    assert.deepEqual(outcomes, [["dispatched", true]]);
+    root.state.Artwork.AppIcons.entries.editor = app;
+    root.seeWindows(["Editor"]);
+    assert.equal(dock.hasRecentDispatch(app.id), false);
+    dock.launch(app, false, ""); // deliberate new window while visible
+    root.seeWindows([]);
+    assert.equal(menu.hasRecentDispatch(app.id), false);
+});
+
+test("only a standalone exact observation retires one of two case-distinct direct launches", () => {
+    for (const exact of [false, true]) {
+        const root = fixture(), dock = endpoint(root), menu = endpoint(root);
+        root.state.exactAppIds = exact;
+        root.state.Artwork.AppIcons.entries = {"org.editor": null, a: null};
+        dock.launch({id:"org.Editor", execute() {}}, false, "");
+        menu.launch({id:"org.editor", execute() {}}, false, "");
+        dock.click("a");
+        root.complete();
+        root.seeWindows(["org.Editor", "a"]);
+        root.seeWindows([]);
+        assert.equal(dock.hasRecentDispatch("org.Editor"), !exact);
+        assert.equal(menu.hasRecentDispatch("org.editor"), true);
+        assert.equal(dock.hasPendingProfile("a"), true, "ambiguous helper reservations stay protected");
+    }
+});
+
+test("helper completion never creates a direct dispatch interval", () => {
+    for (const result of [{ok:true}, {ok:false}, {ok:false, outcomeUnknown:true}]) {
+        const root = fixture(), dock = endpoint(root);
+        dock.click("a");
+        root.completeProfile(root.state.launchToken, result);
+        assert.equal(dock.hasRecentDispatch("a"), false);
+        assert.equal(dock.hasPendingProfile("a"), !!(result.ok || result.outcomeUnknown));
+    }
+});
+
 test("a drawer receipt distinguishes synchronous rejection from unconfirmed detached dispatch", () => {
     const root = fixture(), drawer = endpoint(root);
     const outcomes = [];
@@ -774,6 +839,7 @@ test("a drawer receipt distinguishes synchronous rejection from unconfirmed deta
     root.state.StandardPaths.findExecutable = () => "";
     drawer.launchWithResult(app, false, "", kind => outcomes.push(kind));
     assert.deepEqual(outcomes, ["failed"]);
+    assert.equal(drawer.hasRecentDispatch(app.id), false);
     root.state.StandardPaths.findExecutable = () => "file:///bin/editor";
     drawer.launchWithResult(app, false, "", kind => outcomes.push(kind));
     assert.deepEqual(outcomes, ["failed", "execute", "dispatched"]);

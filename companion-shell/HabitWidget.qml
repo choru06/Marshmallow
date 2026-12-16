@@ -245,12 +245,13 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             Layout.columnSpan: widget.countColumns === 3 ? 1 : widget.countColumns
-            implicitHeight: countLabel.implicitHeight*1.12
+            // Reserve the full pop and retain half-pixel centers for odd gaps.
+            implicitHeight: Math.ceil(countLabel.implicitHeight * 1.12)
             Text {
                 id: countLabel
                 width: parent.width/1.12
                 x: widget.LayoutMirroring.enabled ? parent.width-width : 0
-                anchors.verticalCenter: parent.verticalCenter
+                y: (parent.height - height) / 2
                 property real paintedScale: 1
                 scale: Progress.popScale(paintedScale)
                 objectName: "widgetHabitCount"

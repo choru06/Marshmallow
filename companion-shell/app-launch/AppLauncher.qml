@@ -26,8 +26,13 @@ Scope {
     // A successful helper reply is not a visible window. Keep only the exact
     // desktop ID reserved while its first window is still being observed.
     property var visibleAppIds: []
+    property bool exactAppIds: false
     property var awaitingWindows: []
+    // Detached Exec has no acknowledgement. A double click is one ordinary
+    // launch gesture, not a profile reservation or evidence of a new window.
+    property var recentDispatches: []
     onVisibleAppIdsChanged: pruneWindowWaits(Date.now())
+    onExactAppIdsChanged: pruneWindowWaits(Date.now())
     signal profileLaunchAccepted(string appId)
     signal launchFailed(string appId, string appName, string message)
     Loader {
@@ -62,6 +67,12 @@ Scope {
     // The caller owns one receipt, not all outcomes for an app or output.
     // Retire it before a callback can re-enter, including during helper drain.
     function settleLaunch(request, kind) {
+        // The shared queue owns the gesture across outputs and drawer teardown.
+        // Record even a callback-less pin, before a receipt can re-enter.
+        if (kind === "dispatched" && request.appId && !hasVisibleProfileWindow(request.appId, exactAppIds)) {
+            recentDispatches = recentDispatches.filter(item => item.appId !== request.appId)
+                .concat([{appId: request.appId, dispatchedAt: Date.now()}]);
+        }
         const callback = request.callback;
         if (typeof callback !== "function") return;
         request.callback = null;
@@ -104,7 +115,7 @@ Scope {
         }
         flushProfiles();
     }
-    function hasVisibleProfileWindow(appId) {
+    function hasVisibleProfileWindow(appId, allowExact) {
         // The monitor may report a normalized ID or startup-class alias.
         // Reuse the existing catalog's identity map, which marks collisions
         // with null, rather than releasing two case-distinct profile IDs.
@@ -112,6 +123,9 @@ Scope {
         const entries = Artwork.AppIcons.entries || {};
         return visibleAppIds.some(open => {
             const raw = String(open);
+            // An exact native snapshot can end a detached gesture even for
+            // case-colliding desktop IDs. Profile waits stay conservative.
+            if (allowExact === true && raw === id) return true;
             const key = raw.toLowerCase();
             if (Object.prototype.hasOwnProperty.call(entries, key)) {
                 const entry = entries[key];
@@ -128,7 +142,16 @@ Scope {
         const elapsed = Date.now() - wait.acceptedAt;
         return elapsed < 0 ? 0 : Math.max(0, profileWindowTimeout - elapsed);
     }
+    function hasRecentDispatch(appId) {
+        if (sharedLauncher) return sharedLauncher.hasRecentDispatch(appId);
+        pruneWindowWaits(Date.now());
+        return recentDispatches.some(item => item.appId === appId);
+    }
     function pruneWindowWaits(now) {
+        const gestures = recentDispatches.filter(item => now >= item.dispatchedAt
+            && now - item.dispatchedAt < Qt.styleHints.mouseDoubleClickInterval
+            && !hasVisibleProfileWindow(item.appId, exactAppIds));
+        if (gestures.length !== recentDispatches.length) recentDispatches = gestures;
         const pending = awaitingWindows.filter(request => now >= request.acceptedAt
             && now - request.acceptedAt < profileWindowTimeout
             && !hasVisibleProfileWindow(request.appId));
@@ -137,7 +160,7 @@ Scope {
     Timer {
         interval: 1000
         repeat: true
-        running: launcher.awaitingWindows.length > 0
+        running: launcher.awaitingWindows.length > 0 || launcher.recentDispatches.length > 0
         onTriggered: launcher.pruneWindowWaits(Date.now())
     }
     function hasPendingProfile(appId) {
