@@ -1,0 +1,216 @@
+# SPDX-License-Identifier: MIT
+"""One unsaved Qt document inside recovery_login's private Wayland session."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+EDITOR_ID = "org.example.MallowRecoveryEditor"
+_KEYS = "1234567890"
+_SWITCH = "Super_L+Alt_L+Tab"
+
+
+def _title(pid, edits, ready):
+    # A bounded receipt, never document contents. Qt may append a display name.
+    return f"Draft/{pid}/{edits}/{'ready' if ready else 'idle'};"
+
+
+def _receipt_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate keyboard receipt fields")
+    return fields
+
+
+def _widget(app):
+    from PySide6.QtCore import QEvent, QTimer
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    class Editor(QPlainTextEdit):
+        edits = 0
+
+        def eventFilter(self, watched, event):
+            # Installed after show(): any subsequent surface lifecycle event
+            # means even a reused native ID cannot stand for the same surface.
+            if watched is window and event.type() == QEvent.Type.PlatformSurface:
+                app.exit(2)
+            return super().eventFilter(watched, event)
+
+        def ready(self):
+            return window.isExposed() and self.isActiveWindow() and self.hasFocus()
+
+        def retained(self):
+            # msg windows IDs are mutable stack positions. Check the actual
+            # original document, QWindow and platform window ID here instead.
+            return (self.windowHandle() is window and int(window.winId()) == native
+                    and self.document() is document and document.isModified() == bool(self.edits)
+                    and self.toPlainText() == _KEYS[:self.edits])
+
+        def report(self):
+            if not self.retained():
+                app.exit(2)
+                return
+            self.setWindowTitle(_title(os.getpid(), self.edits, self.ready()))
+
+        def keyPressEvent(self, event):
+            if event.text() and event.text().isprintable():
+                if (not self.ready() or not self.retained() or event.isAutoRepeat()
+                        or event.text() != _KEYS[self.edits:self.edits + 1]):
+                    app.exit(2)
+                    return
+                self.edits += 1
+            super().keyPressEvent(event)
+            self.report()
+
+    editor = Editor()
+    document = editor.document()
+    editor.show()
+    window = editor.windowHandle()
+    native = int(window.winId())
+    window.installEventFilter(editor)
+    timer = QTimer(editor)
+    timer.timeout.connect(editor.report)
+    timer.start(50)
+    return editor
+
+
+class _Draft:
+    def __init__(self, session, proc):
+        self.session = session
+        self.proc = proc
+        self.edits = 0
+        self.pending = False
+
+    def _alive(self):
+        self.session.check()
+        if self.proc.poll() is not None:
+            raise RuntimeError("original unsaved editor exited")
+
+    def _focus(self, recovery):
+        self._alive()
+        status = self.session.msg("status")
+        listing = self.session.msg("windows")
+        rows = listing["windows"]
+        if (status["ok"] is not True or listing["ok"] is not True or status["locked"] is not False
+                or status["window_count"] != len(rows) or len(rows) != 1 + int(recovery)
+                or any(row["workspace"] != status["workspace"] or row["minimized"] is not False
+                       or row["scratchpad"] is not False or min(row["width"], row["height"]) <= 0
+                       for row in rows)):
+            return None
+        editors = [row for row in rows if row["app_id"] == EDITOR_ID]
+        if len(editors) != 1:
+            return None
+        draft = editors[0]
+        if recovery:
+            other = next(row for row in rows if row is not draft)
+            if not other["title"].startswith("마시멜로 복구"):
+                return None
+        focused = [row for row in rows if row["focused"] is True]
+        if (len(focused) != 1 or status["focused_app_id"] != focused[0]["app_id"]
+                or status["focused_title"] != focused[0]["title"]):
+            return None
+        ready = focused[0] is draft
+        if draft["title"].startswith(_title(self.proc.pid, self.edits, ready)):
+            return "editor" if ready else "recovery"
+        return None
+
+    def _headless_key(self):
+        """Use only the installed fixture's virtual keyboard, never host input."""
+        session = self.session
+        self._alive()
+        env, work = session.env, session.work
+        daemon = session.shell.parent / "bin/marshmallow-daemon"
+        if (session.display is not None or env.get("WAYLAND_DISPLAY") != "mm-recovery"
+                or env.get("XDG_RUNTIME_DIR") != str(work / "runtime")
+                or env.get("DBUS_SESSION_BUS_ADDRESS") != f"unix:path={work}/bus"
+                or any(name in env for name in ("DISPLAY", "XAUTHORITY", "WAYLAND_SOCKET"))
+                or env.get("MARSHMALLOW_DAEMON") != str(daemon) or not daemon.is_relative_to(work)
+                or daemon.resolve() != daemon or not daemon.is_file()):
+            raise RuntimeError("virtual keyboard requires the disposable headless login")
+
+        status = session.msg("status")
+        reply = session.msg("outputs")
+        rows = reply["outputs"]
+        if (status["ok"] is not True or status["socket"] != "mm-recovery"
+                or status["backend"] != "headless" or status["output_count"] != 1
+                or reply["ok"] is not True or len(rows) != 1
+                or any(rows[0].get(key) != value for key, value in (
+                    ("name", "HEADLESS-1"), ("make", "Marshmallow"), ("model", "Headless")))
+                or rows[0]["primary"] is not True or min(rows[0]["width"], rows[0]["height"]) <= 0):
+            raise RuntimeError("virtual keyboard requires exactly the private HEADLESS-1 output")
+        # Check the original process, socket and actual client keyboard focus
+        # again at dispatch, after the output observation. No focus repair.
+        if self._focus(False) != "editor":
+            raise RuntimeError("private headless editor lost focus before input")
+
+        serial = self.edits + 1
+        body = {"kind": "key", "name": _KEYS[self.edits], "id": serial}
+        expected = {"version": 1, "kind": "virtual-keyboard", "ok": True}
+        try:
+            result = subprocess.run([daemon, "--virtual-keyboard"], cwd=work, env=env,
+                                    input=json.dumps(body) + "\n", stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, text=True, errors="replace", timeout=5)
+            if result.returncode or len(result.stdout) > 1024:
+                raise ValueError("virtual keyboard helper failed")
+            records = [json.loads(line, object_pairs_hook=_receipt_fields) for line in result.stdout.splitlines()]
+            wanted = [dict(expected, ready=True), dict(expected, id=serial)]
+            if json.dumps(records, sort_keys=True) != json.dumps(wanted, sort_keys=True):
+                raise ValueError("unexpected keyboard receipt")
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise RuntimeError("one-shot virtual key not acknowledged") from None
+
+    def verify(self, *, recovery=False):
+        """Send each key once, only with compositor *and* Qt focus."""
+        if self.pending or self.edits >= len(_KEYS):
+            raise RuntimeError("no further edit authorized after a lost receipt or exhausted keys")
+        display = self.session.display
+        if recovery and display is None:
+            raise RuntimeError("headless trial does not send the fallback switch shortcut")
+        wait = self.session.wait
+        if recovery and wait("editor and recovery window", lambda: self._focus(True)) == "recovery":
+            # The new fallback window may legitimately take focus. Never
+            # repair lost focus after an ordinary daemon or shell restart.
+            self._alive()
+            self.pending = True
+            display._send(self.session.compositor, _SWITCH)
+        wait("retained editor focus", lambda: self._focus(recovery) == "editor")
+        self.pending = True
+        if display is None:
+            self._headless_key()
+        else:
+            self._alive()
+            display._send(self.session.compositor, _KEYS[self.edits])
+        self.edits += 1
+        wait("fresh unsaved edit", lambda: self._focus(recovery) == "editor")
+        self._alive()
+        self.pending = False
+
+
+@contextmanager
+def editor(session):
+    from folder_nested import running
+
+    session.check()
+    with running(session.work, session.env, sys.executable, "-I", "-B",
+                 Path(__file__).resolve(), "--private-editor") as proc:
+        draft = _Draft(session, proc)
+        draft.verify()
+        yield draft
+
+
+if __name__ == "__main__":
+    if (sys.argv[1:] != ["--private-editor"] or os.environ.get("WAYLAND_SOCKET")
+            or Path.cwd() / "runtime" != Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+            or os.environ.get("WAYLAND_DISPLAY") != "mm-recovery"
+            or os.environ.get("DBUS_SESSION_BUS_ADDRESS") != f"unix:path={Path.cwd()}/bus"):
+        sys.exit(2)
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication(["editor", "-platform", "wayland"])
+    app.setDesktopFileName(EDITOR_ID)
+    if app.platformName() != "wayland":
+        sys.exit(2)
+    widget = _widget(app)
+    sys.exit(app.exec())
