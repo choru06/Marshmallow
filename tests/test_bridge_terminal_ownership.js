@@ -116,3 +116,27 @@ test("failed environment reset does not suppress the reply or start another comm
     assert.equal(s.startWithEnvironment(["next"],{}),true);
     assert.deepEqual(s.worker.environment,{});
 });
+
+test("checked power refusal survives a normal error exit, never a crash or retry",()=>{
+    const request=["python3","-B","/opt/shell/bridge.py","session","reboot","--check"];
+    const refusal={ok:false,error:"power-inhibited",value:{action:"reboot",blocked:true}};
+    for (const crashed of [false,true]) {
+        const {s,results}=fixture();
+        s.daemon="/opt/daemon";
+        s.compositor="marshmallow";
+        s.standaloneSession=true;
+        assert.equal(s.startWithEnvironment(request,{}),true);
+        assert.deepEqual(s.worker.command,["/opt/daemon","--helper","session","reboot","--check"]);
+        s.worker.running=false;
+        s.worker.reply=JSON.stringify(refusal);
+        s.complete(s.worker.ticket,1,crashed ? 1 : 0);
+        assert.deepEqual(results,[crashed ? {ok:false,error:"process-exit"} : refusal]);
+        assert.equal(s.serial,1);
+        assert.equal(s.running,false);
+    }
+    const {s}=fixture();
+    s.standaloneSession=true;
+    assert.equal(s.startWithEnvironment(request,{}),false);
+    assert.equal(s.serial,0);
+    assert.equal(s.worker.running,false);
+});

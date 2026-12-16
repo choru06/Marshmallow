@@ -4271,18 +4271,196 @@ Item {
             compare(controls.powerActions, []);
             verify(!findChild(controls, "standaloneSessionRequest").running);
         }
+        // The runner imports Quickshell's in-memory Process double. Exercise
+        // the actual Controls footer, including native argv and async results;
+        // neither a login manager nor a power command is ever invoked.
+        function nativePowerSheet(inspectOnly = false, width = 300) {
+            Quickshell.testDaemon = "fixture-daemon";
+            const sheet = controlPage(false, width);
+            scene.device = {powerCapabilities:{sessionVerified:true, available:true, suspend:false,
+                reboot:!inspectOnly, powerOff:!inspectOnly, sessionBlocked:inspectOnly ? ["reboot","poweroff"] : []}};
+            const get = name => findChild(sheet, name);
+            const read = get("standalonePowerPreview");
+            const write = get("standaloneSessionRequest");
+            verify(!!read && !!write, "separate preview and checked submission");
+            const open = kind => {
+                const item = get("session_" + kind);
+                tryVerify(() => item.visible && item.enabled, 1000, "power action remains inspectable");
+                item.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Space);
+                tryVerify(() => sheet.confirming && sheet.confirmKind === kind);
+            };
+            return {sheet,get,open,read,write};
+        }
+        function powerReport(action, mode = "") {
+            const blocked = mode === "block" || mode === "block-weak";
+            return {action, enforced:true, allowed:!blocked, blocked, delayed:mode === "delay", truncated:false,
+                    inhibitors:mode ? [{who:"문서 편집기",why:"저장 중",holder:"self",mode,origin:"app",
+                                        uid:124531,pid:875421}] : []};
+        }
         function test_standalone_power_confirms_selected_operation() {
-            scene.standaloneMode = true;
-            scene.device = {powerCapabilities:{sessionVerified:true,available:true,suspend:true,reboot:true,powerOff:true}};
-            const request = findChild(controls, "standaloneSessionRequest");
+            const {sheet,get,open,read,write} = nativePowerSheet();
             for (const [kind, suffix] of [["reboot","Reboot"],["poweroff","Poweroff"]]) {
-                activate("session_" + kind);
-                verify(!request.running);
-                verify(findChild(controls,"cancelStandalone" + suffix).activeFocus);
-                activate("confirmStandalone" + suffix);
-                compare(findChild(request,"bridgeWorker").command.slice(-2), ["session",kind]);
-                finishRequest(request, null);
+                const before = write.serial;
+                open(kind);
+                tryCompare(read, "running", true);
+                compare(findChild(read,"bridgeWorker").command, ["fixture-daemon","--helper","session-inhibitors",kind]);
+                verify(get("cancelStandalone" + suffix).activeFocus);
+                const submit = get("confirmStandalone" + suffix);
+                verify(!submit.enabled);
+                compare(write.serial,before);
+                finishRequest(read, powerReport(kind));
+                verify(submit.enabled && get("sessionPowerStatus").text.includes("저장"));
+                submit.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Space);
+                tryCompare(write, "running", true);
+                compare(findChild(write,"bridgeWorker").command, ["fixture-daemon","--helper","session",kind,"--check"]);
+                verify(!submit.enabled);
+                mouseClick(submit);
+                compare(write.serial,before + 1, "one checked request only");
+                finishRequest(write,powerReport(kind));
+                tryCompare(sheet,"confirming",false);
+                compare(scene.actions.length,0, "no fallback session action");
             }
+        }
+        function test_standalone_power_already_blocked_can_explain_but_never_request() {
+            config.textScale = 1.3;
+            const {sheet,get,open,read,write} = nativePowerSheet(true,240);
+            function completeLabel(item, text) {
+                if (!item.visible) return false;
+                if ("truncated" in item && item.text === text && item.width > 0) return !item.truncated;
+                for (const child of item.children)
+                    if (completeLabel(child,text)) return true;
+                return false;
+            }
+            for (const [kind,suffix] of [["reboot","Reboot"],["poweroff","Poweroff"]]) {
+                open(kind);
+                const value = powerReport(kind,"block-weak");
+                value.inhibitors.push({holder:"other-user",origin:"app",mode:"block",who:"비공개 이름",why:"비공개 사유"});
+                finishRequest(read,value);
+                const status = get("sessionPowerStatus");
+                const details = get("sessionPowerDetails");
+                const submit = get("confirmStandalone" + suffix);
+                const cancel = get("cancelStandalone" + suffix);
+                const refresh = get("refreshStandalonePower");
+                verify(status.visible && status.text.includes("막고"));
+                verify(details.visible && details.text.includes("문서 편집기") && details.text.includes("저장 중"));
+                compare(details.textFormat,Text.PlainText);
+                const announcement = get("sessionConfirmBar").Accessible.name;
+                verify(announcement.includes(status.text) && announcement.includes(details.text));
+                verify(!/비공개|124531|875421/.test(announcement));
+                compare(refresh.Accessible.name,"다시 확인");
+                compare(refresh.text,"다시 확인");
+                compare(submit.Accessible.description,status.text);
+                tryVerify(() => [submit,cancel,refresh].every(item => {
+                    const pt = item.mapToItem(sheet,0,0);
+                    return completeLabel(item,item.text) && item.width >= 48 && item.height >= 48 && pt.x >= -1 && pt.y >= -1
+                        && pt.x + item.width <= sheet.width + 1 && pt.y + item.height <= sheet.height + 1;
+                }), 1000, "all confirmation controls fit at large type");
+                verify(!submit.enabled);
+                mouseClick(submit);
+                // An empty inhibitor list without authorization is not consent.
+                mouseClick(refresh);
+                tryCompare(read,"running",true);
+                finishRequest(read,Object.assign(powerReport(kind),{allowed:false}));
+                verify(!submit.enabled);
+                mouseClick(cancel);
+                tryCompare(sheet,"confirming",false);
+                compare(write.serial,0);
+                compare(scene.actions.length,0);
+            }
+        }
+        function test_standalone_power_clear_refresh_can_supersede_old_inhibition_not_newer_revocation() {
+            const {sheet,get,open,read,write} = nativePowerSheet(true);
+            open("reboot");
+            finishRequest(read,powerReport("reboot","block"));
+            const submit = get("confirmStandaloneReboot");
+            const refresh = get("refreshStandalonePower");
+            verify(!submit.enabled);
+            // The periodic capability snapshot can outlive the dialog. A
+            // current reply from a manual check can clear that old blocker.
+            mouseClick(refresh);
+            finishRequest(read,powerReport("reboot"));
+            verify(submit.enabled);
+            scene.device = {powerCapabilities:{sessionVerified:true,available:true,suspend:false,
+                reboot:false,powerOff:false,sessionBlocked:["reboot"],revision:2}};
+            tryVerify(() => !submit.enabled);
+            compare(write.serial,0);
+            mouseClick(refresh);
+            finishRequest(read,powerReport("reboot"));
+            verify(submit.enabled);
+            mouseClick(submit);
+            tryCompare(write,"running",true);
+            const worker = findChild(write,"bridgeWorker");
+            compare(worker.command,["fixture-daemon","--helper","session","reboot","--check"]);
+            write.expire(worker.ticket);
+            finishRequest(write,powerReport("reboot"));
+            verify(sheet.confirming && !submit.enabled);
+            verify(get("sessionPowerStatus").text.includes("결과"),"unknown outcome must not invite an automatic retry");
+            scene.device = {powerCapabilities:{sessionVerified:false,available:false,suspend:false,reboot:false,powerOff:false}};
+            tryCompare(sheet,"confirming",false);
+            compare(write.serial,1);
+            compare(scene.actions.length,0);
+        }
+        function test_standalone_power_unknown_timeout_delay_and_late_refusal() {
+            const {sheet,get,open,read,write} = nativePowerSheet();
+            open("poweroff");
+            const status = get("sessionPowerStatus");
+            const submit = get("confirmStandalonePoweroff");
+            const refresh = get("refreshStandalonePower");
+            const worker = findChild(read,"bridgeWorker");
+            read.expire(worker.ticket);
+            finishRequest(read,powerReport("poweroff"));
+            verify(!submit.enabled && status.text.includes("확인하지 못"),"late success after timeout is unknown");
+            for (const bad of [powerReport("reboot"),null,
+                    Object.assign(powerReport("poweroff"),{allowed:"yes"}),
+                    Object.assign(powerReport("poweroff"),{enforced:false})]) {
+                mouseClick(refresh);
+                tryCompare(read,"running",true);
+                finishRequest(read,bad);
+                verify(!submit.enabled,"missing or invalid observation cannot authorize power");
+            }
+            compare(write.serial,0);
+            mouseClick(refresh);
+            finishRequest(read,powerReport("poweroff","delay"));
+            verify(submit.enabled && status.text.includes("마무리"),"temporary delay is not a hard block");
+            mouseClick(submit);
+            tryCompare(write,"running",true);
+            const checking = findChild(write,"bridgeWorker");
+            checking.stdout.text = JSON.stringify({ok:false,error:"power-inhibited",value:powerReport("poweroff","block")});
+            checking.stdout.streamFinished();
+            checking.running = false;
+            checking.exited(1,0);
+            tryVerify(() => !write.running && status.text.includes("막고"));
+            verify(sheet.confirming && !submit.enabled && refresh.enabled);
+            verify(get("sessionPowerDetails").text.includes("저장 중"));
+            mouseClick(submit);
+            keyClick(Qt.Key_Escape);
+            tryCompare(sheet,"confirming",false);
+            compare(write.serial,1,"no retry or unchecked fallback after a new inhibitor");
+            compare(scene.actions.length,0);
+        }
+        function test_standalone_power_canceled_inspection_cannot_enable_another_action() {
+            const {sheet,get,open,read,write} = nativePowerSheet();
+            open("reboot");
+            tryCompare(read,"running",true);
+            keyClick(Qt.Key_Escape);
+            tryCompare(sheet,"confirming",false);
+            tryCompare(get("session_reboot"),"activeFocus",true);
+            open("poweroff");
+            const worker = findChild(read,"bridgeWorker");
+            worker.stdout.text = JSON.stringify({ok:true,value:powerReport("reboot")});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => read.running && read.serial === 2);
+            compare(worker.command,["fixture-daemon","--helper","session-inhibitors","poweroff"]);
+            verify(!get("confirmStandalonePoweroff").enabled);
+            mouseClick(get("cancelStandalonePoweroff"));
+            finishRequest(read,powerReport("poweroff"));
+            verify(!sheet.confirming && !write.running);
+            compare(write.serial,0);
+            compare(scene.actions.length,0);
         }
         function test_display_draft_is_explicit_and_combined() {
             scene.standaloneMode = true;

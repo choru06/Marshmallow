@@ -569,17 +569,134 @@ Item {
     }
     function displayGeometry(name) { return displayLayout.find(row=>row.name===name) || null; }
     readonly property bool standaloneVisible: visible && stateModel.standaloneMode === true
-    readonly property var powerActions: standaloneVisible ? Standalone.powerActions(device && device.powerCapabilities) : []
+    readonly property bool nativePower: stateModel.standaloneMode === true && sessionRequest.compositor !== "kwin"
+    // Publish both lists together: a transition between available and blocked
+    // must not momentarily remove the opener and dismiss its explanation.
+    readonly property var sessionPowerOptions: {
+        const snapshot = standaloneVisible ? device?.powerCapabilities : null;
+        const actions = Standalone.powerActions(snapshot);
+        const blocked = nativePower && standaloneVisible
+            ? Standalone.blockedPowerActions(snapshot, stateModel.sessionBlocked) : [];
+        return { snapshot, actions, blocked };
+    }
+    readonly property var powerActions: sessionPowerOptions.actions
     readonly property var sessionActions: (stateModel.sessionActions || []).concat(powerActions)
+    readonly property var sessionMenu: Array.from(new Set((stateModel.sessionActions || [])
+        .concat(sessionPowerOptions.actions, sessionPowerOptions.blocked)))
+    // A preview can be superseded while its process drains. Only queue a
+    // replacement read, never a session action. All dispatch is user-driven.
+    property int powerEpoch: 0
+    property int readingPower: 0
+    property int sendingPower: 0
+    property bool checkingPower: false
+    property var reviewedPower: null
+    property string powerFailure: ""
+    readonly property bool inspectingPower: nativePower && powerConfirmation
+    // Can* may still say inhibited on the daemon's last periodic snapshot.
+    // Only a *new* verified read for that same live observation can lift it.
+    // A startup hint alone, a revoked session or a newer block never qualifies.
+    property var previewSnapshot: null
+    readonly property bool powerPermission: !!reviewedPower && reviewedPower.allowed && !reviewedPower.blocked
+        && !!previewSnapshot && previewSnapshot === sessionPowerOptions.snapshot
+        && (sessionPowerOptions.actions.includes(confirmKind) || sessionPowerOptions.blocked.includes(confirmKind))
+    readonly property bool mayRequestPower: inspectingPower && standaloneVisible && !checkingPower
+        && !sessionRequest.running && sendingPower === 0 && powerFailure === "" && powerPermission
+    readonly property string powerStatus: {
+        if (!inspectingPower) return "";
+        if (sendingPower) return qsTr("요청 중…");
+        if (checkingPower) return qsTr("작업 중인 앱을 확인 중…");
+        if (powerFailure) return powerFailure;
+        if (!reviewedPower) return qsTr("앱 상태를 확인하지 못했습니다. 다시 확인하세요.");
+        if (reviewedPower.blocked || (!powerPermission && sessionPowerOptions.blocked.includes(confirmKind)))
+            return qsTr("작업 중인 앱이 막고 있습니다. 작업을 마친 뒤 다시 확인하세요.");
+        if (!powerPermission)
+            return qsTr("현재 세션에서 권한을 확인하지 못했습니다. 다시 확인하세요.");
+        if (reviewedPower.delayed) return qsTr("앱이 작업을 마무리하는 동안 잠시 지연될 수 있습니다. 먼저 저장하세요.");
+        return qsTr("저장하지 않은 작업을 먼저 저장하세요.");
+    }
+    readonly property string powerDetails: {
+        if (!inspectingPower || !reviewedPower || sendingPower) return "";
+        const lines = reviewedPower.rows.map(row => {
+            const name = row.other ? qsTr("다른 사용자의 앱") : row.name || qsTr("앱");
+            const mode = row.delayed ? qsTr("지연") : qsTr("차단");
+            return mode + " · " + name + (row.reason ? " — " + row.reason : "");
+        });
+        if (reviewedPower.truncated) lines.push(qsTr("일부 앱만 표시됩니다."));
+        return lines.join("\n");
+    }
+    function readPower() {
+        if (!inspectingPower || !standaloneVisible || !checkingPower || powerPreview.running) return;
+        readingPower = powerEpoch;
+        previewSnapshot = sessionPowerOptions.snapshot || null;
+        if (!powerPreview.start(["python3","-B",Quickshell.shellPath("bridge.py"),"session-inhibitors",confirmKind])) {
+            readingPower = 0;
+            checkingPower = false;
+        }
+    }
+    function refreshPower() {
+        if (!inspectingPower || !standaloneVisible || checkingPower || sendingPower || sessionRequest.running) return;
+        powerEpoch++;
+        reviewedPower = null;
+        powerFailure = "";
+        checkingPower = true;
+        suspendDeadline.restart();
+        if (typeof stateModel.refreshCapabilities === "function") stateModel.refreshCapabilities();
+        readPower();
+    }
+    BridgeProcess {
+        id: powerPreview
+        objectName: "standalonePowerPreview"
+        timeoutMs: 10000
+        onFinished: result => {
+            const ticket = controls.readingPower;
+            controls.readingPower = 0;
+            if (!ticket || !controls.inspectingPower || !controls.checkingPower || !controls.standaloneVisible) return;
+            if (ticket !== controls.powerEpoch) {
+                controls.readPower();
+                return;
+            }
+            controls.reviewedPower = result.ok ? Standalone.powerReview(result.value, controls.confirmKind) : null;
+            controls.checkingPower = false;
+            suspendDeadline.restart();
+        }
+    }
+    function finishPower(result) {
+        const ticket = sendingPower;
+        if (ticket !== powerEpoch || !inspectingPower || !standaloneVisible) {
+            sendingPower = 0;
+            return;
+        }
+        const review = Standalone.powerReview(result.value, confirmKind);
+        if (result.ok && review?.allowed && !review.blocked) {
+            if (idleInhibit) idleInhibit.revoke();
+            closeSessionConfirmation(true);
+        } else {
+            reviewedPower = result.error === "power-inhibited" && review?.blocked ? review : null;
+            if (!reviewedPower) {
+                if (result.error === "power-unavailable")
+                    powerFailure = qsTr("전원 제어 권한을 확인하지 못해 요청하지 않았습니다.");
+                else if (result.error === "power-unchecked")
+                    powerFailure = qsTr("앱 상태를 확인하지 못해 요청하지 않았습니다.");
+                else if (result.error === "power-inhibited")
+                    powerFailure = qsTr("작업 중인 앱이 막고 있습니다. 다시 확인하세요.");
+                else powerFailure = qsTr("요청 결과를 확인하지 못했습니다. 다시 시도하기 전 상태를 확인하세요.");
+            }
+            suspendDeadline.restart();
+        }
+        sendingPower = 0;
+    }
     BridgeProcess {
         id: sessionRequest
         objectName: "standaloneSessionRequest"
         onFinished: result => {
-            if (!result.ok) controls.stateModel.actionMessage = result.message || qsTr("세션 작업에 실패했습니다.");
+            if (controls.sendingPower) controls.finishPower(result);
+            else if (!result.ok) controls.stateModel.actionMessage = result.message || qsTr("세션 작업에 실패했습니다.");
         }
     }
     function runSession(kind) {
         if (!sessionActions.includes(kind) || sessionRequest.running) return;
+        // These operations have only the checked confirmation path below.
+        if (nativePower && ["reboot","poweroff"].includes(kind)) return;
         if (standaloneVisible && idleInhibit && ["lock","suspend","logout","reboot","poweroff"].includes(kind))
             idleInhibit.revoke();
         // The Marshmallow lock (standalone/LockRouter.qml) when it is the
@@ -1262,9 +1379,10 @@ Item {
     }
     Timer { id: logoutDeadline; interval: 15000; onTriggered: controls.closeSessionConfirmation(false) }
     Timer { id: suspendDeadline; interval: 15000; onTriggered: controls.closeSessionConfirmation(false) }
-    onSessionActionsChanged: {
-        if (confirming && !sessionActions.includes(confirmKind)) closeSessionConfirmation(false);
+    onSessionMenuChanged: {
+        if (confirming && !sessionMenu.includes(confirmKind) && !sendingPower) closeSessionConfirmation(false);
     }
+    onNativePowerChanged: if (powerConfirmation) closeSessionConfirmation(false)
     // System Settings modules offered by name, when installed.
     readonly property var systemPages: [["kcm_kscreen", "화면", "display"], ["kcm_networkmanagement", "인터넷", "wifi"],
                                         ["kcm_pulseaudio", "소리", "audio-volume-high"], ["kcm_bluetooth", "블루투스", "bluetooth"],
@@ -1349,6 +1467,8 @@ Item {
         return kind === "suspend" || (["logout","reboot","poweroff"].includes(kind) && stateModel.standaloneMode === true);
     }
     function openSessionConfirmation(kind, fromKeyboard, opener) {
+        if (!sessionMenu.includes(kind) || sessionRequest.running || sendingPower) return;
+        if (confirming) closeSessionConfirmation(false);
         confirmKind = kind;
         sessionOpener = opener || null;
         powerConfirmation = ["reboot","poweroff"].includes(kind);
@@ -1356,12 +1476,18 @@ Item {
         suspendConfirmation = kind === "suspend";
         if (logoutConfirmation) { suspendDeadline.stop(); logoutDeadline.restart(); }
         else { logoutDeadline.stop(); suspendDeadline.restart(); }
+        if (inspectingPower) refreshPower();
         const cancel = confirmActions.item?.cancelButton;
         if (cancel?.visible) cancel.forceActiveFocus(fromKeyboard ? Qt.TabFocusReason : Qt.OtherFocusReason);
     }
     // Closing returns keyboard focus to the session button that asked.
     function closeSessionConfirmation(restoreFocus) {
         const hadFocus = confirmActions.activeFocus;
+        powerEpoch++;
+        checkingPower = false;
+        previewSnapshot = null;
+        reviewedPower = null;
+        powerFailure = "";
         powerConfirmation = false;
         logoutConfirmation = false;
         suspendConfirmation = false;
@@ -1373,6 +1499,17 @@ Item {
     }
     function confirmSessionAction() {
         const kind = confirmKind;
+        if (!confirming) return;
+        if (inspectingPower) {
+            if (!mayRequestPower) return;
+            sendingPower = powerEpoch;
+            suspendDeadline.stop();
+            confirmActions.item?.cancelButton.forceActiveFocus(Qt.TabFocusReason);
+            if (!sessionRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),"session",kind,"--check"])) {
+                finishPower({ok:false,error:"power-unchecked"});
+            }
+            return;
+        }
         if (!sessionActions.includes(kind)) return;
         closeSessionConfirmation(true);
         runSession(kind);
@@ -6573,7 +6710,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        visible: !controls.settings && controls.sessionActions.length > 0
+        visible: !controls.settings && (controls.sessionMenu.length > 0 || controls.powerConfirmation)
         radius: Math.min(controls.cardRadius, width / 2, height / 2)
         color: Qt.rgba(controls.theme.card.r, controls.theme.card.g, controls.theme.card.b,
             controls.theme.reduceTransparency === true || controls.theme.highContrast === true ? 1 : 0.84)
@@ -6630,7 +6767,7 @@ Item {
                 uniformCellWidths: true
                 // Fit the widest Korean caption as well as the actual button.
                 readonly property real cellWidth: Math.max(Design.touchTarget, Math.ceil(4.5 * controls.theme.typeScale.caption))
-                readonly property int count: controls.sessionActions.length
+                readonly property int count: controls.sessionMenu.length
                 readonly property bool wrapActions: count > 3 && width < count * cellWidth + (count - 1) * columnSpacing
                 columns: wrapActions ? Math.ceil(count / 2) : Math.max(1, count)
                 Repeater {
@@ -6639,7 +6776,7 @@ Item {
                     Item {
                         id: leave
                         required property var modelData
-                        visible: controls.sessionActions.includes(modelData[0])
+                        visible: controls.sessionMenu.includes(modelData[0])
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
                         Layout.minimumWidth: Design.touchTarget
@@ -6685,7 +6822,7 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            implicitHeight: confirmColumn.implicitHeight + 24
+            implicitHeight: confirmColumn.implicitHeight + 2 * Design.spacing[2]
             height: implicitHeight
             visible: sessionExchange.confirmationVisible
             enabled: controls.confirming
@@ -6694,7 +6831,12 @@ Item {
             color: controls.theme.card
             opacity: motion.fade ? Math.max(0, Math.min(1, sessionFooter.confirmEffect)) : 1
             Accessible.role: Accessible.AlertMessage
-            Accessible.name: confirmText.text
+            Accessible.name: [confirmText.text, controls.powerStatus, controls.powerDetails].filter(Boolean).join(" ")
+            Keys.onEscapePressed: event => {
+                if (!controls.confirming) return;
+                event.accepted = true;
+                controls.closeSessionConfirmation(true);
+            }
             transform: [
                 Scale {
                     origin.x: confirmBar.width / 2
@@ -6709,8 +6851,8 @@ Item {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.margins: 12
-                spacing: 8
+                anchors.margins: Design.spacing[2]
+                spacing: Design.spacing[1]
                 Text {
                     id: confirmText
                     objectName: "sessionConfirmMessage"
@@ -6726,36 +6868,109 @@ Item {
                     font.variableAxes: controls.theme.fontAxes(Font.Normal)
                     font.pixelSize: controls.theme.typeScale.control
                 }
+                Text {
+                    id: reviewStatus
+                    objectName: "sessionPowerStatus"
+                    Layout.fillWidth: true
+                    visible: controls.inspectingPower
+                    text: controls.powerStatus
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: controls.theme.secondary
+                    font.family: controls.theme.fontFamily
+                    font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                    font.pixelSize: controls.theme.typeScale.caption
+                }
+                Flickable {
+                    id: reviewViewport
+                    visible: controls.powerDetails !== ""
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(contentHeight, Math.max(Design.touchTarget,
+                        Math.min(controls.height / 3, controls.height - confirmText.implicitHeight
+                            - reviewStatus.implicitHeight - confirmActions.implicitHeight
+                            - 2 * Design.spacing[2] - 3 * confirmColumn.spacing)))
+                    contentWidth: width
+                    contentHeight: reviewDetails.implicitHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickableDirection: Flickable.VerticalFlick
+                    activeFocusOnTab: visible && contentHeight > height
+                    Keys.onDownPressed: contentY = Math.min(contentHeight - height, contentY + Design.touchTarget)
+                    Keys.onUpPressed: contentY = Math.max(0, contentY - Design.touchTarget)
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    Text {
+                        id: reviewDetails
+                        objectName: "sessionPowerDetails"
+                        width: reviewViewport.width - Design.spacing[1]
+                        text: controls.powerDetails
+                        onTextChanged: reviewViewport.contentY = 0
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: controls.theme.ink
+                        font.family: controls.theme.fontFamily
+                        font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                        font.pixelSize: controls.theme.typeScale.caption
+                    }
+                }
                 FirstUseLoader {
                     id: confirmActions
                     requested: controls.confirming
                     visible: active
-                    sourceComponent: RowLayout {
+                    sourceComponent: GridLayout {
+                        id: confirmationGrid
                         readonly property alias cancelButton: sessionCancel
-                        spacing: 8
+                        readonly property bool stacked: controls.inspectingPower
+                            && width < sessionCancel.implicitWidth + sessionRefresh.implicitWidth
+                                + sessionSubmit.implicitWidth + 2 * columnSpacing
+                        columns: controls.inspectingPower && !stacked ? 3 : 2
+                        columnSpacing: Design.spacing[1]
+                        rowSpacing: columnSpacing
                         enabled: controls.confirming
                         TouchButton {
                             id: sessionCancel
                             objectName: "cancelStandalone" + controls.confirmSuffix
                             theme: controls.theme
                             Layout.fillWidth: true
-                            Layout.preferredWidth: 1
-                            baseHeight: 48
+                            Layout.preferredWidth: controls.inspectingPower && !confirmationGrid.stacked ? implicitWidth : 1
+                            baseHeight: Design.touchTarget
                             plain: true
-                            text: "취소"
-                            label: controls.confirmLabel + " 취소"
+                            text: controls.sendingPower ? qsTr("닫기") : qsTr("취소")
+                            label: controls.confirmLabel + " " + text
                             onClicked: controls.closeSessionConfirmation(true)
                         }
                         TouchButton {
+                            id: sessionRefresh
+                            objectName: "refreshStandalonePower"
+                            theme: controls.theme
+                            visible: controls.inspectingPower
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: confirmationGrid.stacked ? 1 : implicitWidth
+                            baseHeight: Design.touchTarget
+                            leftPadding: Design.spacing[0]
+                            rightPadding: leftPadding
+                            text: qsTr("다시 확인")
+                            enabled: !controls.checkingPower && !controls.sendingPower && !sessionRequest.running
+                            onClicked: {
+                                sessionCancel.forceActiveFocus(Qt.TabFocusReason);
+                                controls.refreshPower();
+                            }
+                        }
+                        TouchButton {
+                            id: sessionSubmit
                             objectName: "confirmStandalone" + controls.confirmSuffix
                             theme: controls.theme
                             Layout.fillWidth: true
-                            Layout.preferredWidth: 1
-                            baseHeight: 48
-                            strong: true
+                            Layout.columnSpan: confirmationGrid.stacked ? 2 : 1
+                            Layout.preferredWidth: controls.inspectingPower ? implicitWidth : 1
+                            baseHeight: Design.touchTarget
+                            leftPadding: controls.inspectingPower ? Design.spacing[0] : Design.spacing[1]
+                            rightPadding: leftPadding
+                            strong: enabled
                             text: controls.confirmLabel
                             label: controls.confirmLabel + " 확인"
-                            enabled: controls.sessionActions.includes(controls.confirmKind)
+                            disabledReason: controls.powerStatus
+                            enabled: controls.inspectingPower ? controls.mayRequestPower
+                                : controls.sessionActions.includes(controls.confirmKind)
                             onClicked: controls.confirmSessionAction()
                         }
                     }

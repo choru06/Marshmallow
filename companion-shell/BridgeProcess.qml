@@ -13,6 +13,7 @@ Scope {
     // Set only in the standalone session, whose daemon replaces Python helpers.
     property string daemon: Quickshell.env("MARSHMALLOW_DAEMON") || ""
     property string compositor: Quickshell.env("MARSHMALLOW_COMPOSITOR") || ""
+    readonly property bool standaloneSession: Quickshell.env("MARSHMALLOW_STANDALONE") === "1"
     property bool active: false
     property bool timedOut: false
     property int serial: 0
@@ -51,7 +52,7 @@ Scope {
         // Reserve both validation and process setup: caller accessors and
         // property change handlers can reenter before active is published.
         try {
-            const launch = Logic.copyLaunch(command, environment, request.daemon, request.compositor);
+            const launch = Logic.copyLaunch(command, environment, request.daemon, request.compositor, request.standaloneSession);
             if (!launch) return false;
             setEnvironment(launch.environment);
             worker.command = launch.command;

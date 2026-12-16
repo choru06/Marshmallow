@@ -72,6 +72,7 @@ DockState {
     // The bridge's verified session actions, plus "lock" (and "suspend" with
     // the bridge's permission) when the Marshmallow lock is the provider.
     readonly property var bridgeSessionActions: capabilityMonitor.state.session
+    readonly property var sessionBlocked: capabilityMonitor.state.sessionBlocked || []
     readonly property bool nativeSuspendReady: capabilityMonitor.state.nativeSuspend
     // standalone/LockRouter.qml, shared by every output (standalone only).
     property var lockRouter: null
