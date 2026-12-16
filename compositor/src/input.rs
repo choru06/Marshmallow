@@ -784,6 +784,8 @@ impl State {
         self.close_overview_on_host_focus_loss();
         self.cancel_overview_exit();
         self.clear_drag_snap();
+        // The last synthetic button release must not commit a strip drop.
+        self.cancel_strip_reorder();
 
         if self.touch_input.has_contacts() {
             // Host focus loss terminates the stream: future Ups may never

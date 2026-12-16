@@ -198,6 +198,26 @@ impl<T: Clone + PartialEq> Stack<T> {
         root
     }
 
+    /// A pin always returns to the top after a raise, so rotating z-order
+    /// can get stuck. Cycle the stable family layout slots instead. In a
+    /// tie the topmost eligible member wins; hidden windows never enter.
+    pub(crate) fn pinned_cycle_target(
+        &self, focused: &T, reverse: bool, matches: impl Fn(&T) -> bool,
+    ) -> Option<&T> {
+        let order = |index| self.entries[self.family_root(index)].layout_order;
+        let current = order(self.position(focused)?);
+        self.entries.iter().enumerate().rev()
+            .filter(|(_, entry)| self.on_active(entry) && !entry.minimized && matches(&entry.item))
+            .filter_map(|(index, entry)| {
+                let next = order(index);
+                // Modular distance wraps at either end of the slot order.
+                let distance = if reverse { next.wrapping_sub(current) } else { current.wrapping_sub(next) };
+                (distance != 0).then_some((distance, &entry.item))
+            })
+            .min_by_key(|(distance, _)| *distance)
+            .map(|(_, item)| item)
+    }
+
     /// Rotate eligible families, not a parent below its own dialog. Other
     /// entries retain their slots, followed by the mandatory parent constraint.
     pub(super) fn cycle_transient_families(

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """App-lab operations; previews and saved profiles never launch an app."""
 from pathlib import Path
+import hashlib
 import json
 import os
 import re
@@ -22,6 +23,7 @@ REQUEST_FIELDS = {
     "apply-icon": {"op", "appId", "token"}, "reset-icon": {"op", "appId"},
     "save-profile": {"op", "appId", "profile", "dark"}, "reset-profile": {"op", "appId"},
     "launch": {"op", "appId", "profile", "dark"},
+    "launch-desktop": {"op", "appId", "terminal", "execFingerprint"},
 }
 CUSTOM_UI = {"blender", "firefox", "chromium", "google-chrome", "code", "codium", "discord",
              "slack", "obsidian", "spotify", "org.gnome.nautilus", "org.gnome.calculator",
@@ -150,6 +152,8 @@ class Manager:
             apps = [self.public_app(entry, state) for entry in self.entries.values()]
             return {"ok": True, "apps": sorted(apps, key=lambda app: (app["name"].casefold(), app["id"]))}
         entry = self.entry(request.get("appId"))
+        if op == "launch-desktop":
+            return self.launch_desktop(entry, request)
         if op == "detail":
             return self.detail(entry)
         if op == "preview-icons":
@@ -276,6 +280,38 @@ class Manager:
             self.store.write(state)
             self.store.collect_icons(state)
         return self.detail(entry, state, "마시멜로 앱 서랍·독·창 목록에 아이콘을 적용했습니다.")
+
+    def launch_desktop(self, entry, request):
+        """Use the installed XDG entry, never an executable or arguments from QML."""
+        raw = entry["rawExec"]
+        terminal = entry.get("Terminal", "").lower() in ("true", "1")
+        # Qt.md5 is only a stale-selection check, not a trust decision. The
+        # catalog has already selected and validated the highest-priority ID.
+        if (not raw or request.get("terminal") is not terminal
+                or not (terminal or re.search(r"%[ic%]", raw))
+                or request.get("execFingerprint") != hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()):
+            raise LabError("changed-app", "앱 실행 항목이 바뀌었습니다. 목록을 새로 고쳐 주세요.")
+        gio = shutil.which("gio", path=self.env.get("PATH", os.defpath))
+        if not gio:
+            raise LabError("missing-launcher", "이 앱을 열려면 기본 실행 도구(gio)가 필요합니다.")
+        try:
+            child = self.spawn([gio, "launch", entry["desktopFile"]], env=self.env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as exc:
+            raise LabError("launch-failed", "앱 실행 도구를 시작하지 못했습니다.") from exc
+        # Wait only for the launcher, not the app. A lost acknowledgement
+        # cannot safely trigger a second, direct launch.
+        try:
+            code = child.wait(timeout=8)
+        except (subprocess.TimeoutExpired, OSError):
+            return {"ok": False, "outcomeUnknown": True}
+        if code < 0:
+            return {"ok": False, "outcomeUnknown": True}
+        if code:
+            message = ("터미널이나 앱을 열지 못했습니다. 터미널과 앱이 설치되어 있는지 확인해 주세요."
+                       if terminal else "앱을 열지 못했습니다. 설치 상태와 실행 폴더를 확인해 주세요.")
+            raise LabError("launch-failed", message)
+        return {"ok": True}
 
     def launch(self, entry, profile, dark):
         if profile["engine"] == "original":

@@ -1388,6 +1388,135 @@ Item {
             verify(wifiSettings.visible && bluetoothSettings.visible);
             verify(!settings.visible);
         }
+        function controlPage(settings, width) {
+            config.tipsSeen = true;
+            scene.standaloneMode = true;
+            scene.notify = {count: 2, temporaryQuietRemaining: 0};
+            scene.device = {wifi: {enabled: true, name: "작업실"}, bluetooth: {enabled: false}, brightness: 61,
+                sound: {value: 34, muted: false}, mic: {available: true, value: 47}};
+            scene.sessionActions = ["lock", "suspend", "logout"];
+            scene.idleInhibit = idleLease;
+            scene.recordingTool = createTemporaryObject(recordingComponent, root, {nativeMode: true});
+            controls.visible = false;
+            const sheet = createTemporaryObject(freshControlsFactory, root, {width: width});
+            verify(sheet && "compactMode" in sheet && "settingsMode" in sheet, "standalone pages support quick and detailed modes");
+            sheet.compactMode = !settings;
+            sheet.settingsMode = settings;
+            wait(40);
+            return sheet;
+        }
+        function test_standalone_compact_daily_controls_and_navigation() {
+            const sheet = controlPage(false, 360);
+            const get = name => findChild(sheet, name);
+            const scroll = get("controlsScroller");
+            const settings = get("openSettings");
+            let requests = 0;
+            sheet.settingsRequested.connect(() => requests++);
+            compare(settings.text, "모든 설정");
+            for (const name of ["openSettings", "wifiToggle", "wifiSettings", "bluetoothToggle", "bluetoothSettings",
+                     "brightnessSlider", "volumeSlider", "muteToggle", "micToggle", "dndToggle",
+                     "notificationCenter", "compactShortcutsToggle", "session_lock"]) {
+                const item = get(name);
+                verify(item.visible && item.width >= 48 && item.height >= 48, name);
+                verify(item.mapToItem(sheet, item.width, 0).x <= sheet.width + 1, name);
+            }
+            for (const name of ["audioDevicesToggle", "micVolumeSlider", "screenRecordingCard", "timerCard",
+                     "powerAndAwake", "systemTimeToggle", "systemUpdatesToggle", "defaultAppsToggle",
+                     "networkInfoToggle", "deviceInfoToggle", "recentFilesToggle", "quickAccessibilityToggle"]) {
+                verify(!get(name).visible, name + " waits for settings or activity");
+            }
+            verify(get("deviceInfoSection").item === null, "no device form or probe on entry");
+            verify(get("notificationCenter").mapToItem(sheet, 0, 48).y <= scroll.height, "first shortcut fits above session actions");
+            verify(!get("shellPageShortcuts").visible && !get("openTips"));
+            verify(sheet.focusControl("compactShortcutsToggle"));
+            keyClick(Qt.Key_Return);
+            tryVerify(() => get("openTips")?.visible && get("openTips").height >= 48);
+            compare(visibleTiles(get("secondaryShortcuts"))[0].objectName, "openMemo");
+            keyClick(Qt.Key_Return);
+            verify(!sheet.moreExpanded);
+            verify(sheet.focusControl("openSettings"));
+            keyClick(Qt.Key_Return);
+            compare(requests, 1);
+            keyClick(Qt.Key_Tab);
+            verify(get("notificationCenter").activeFocus);
+            keyClick(Qt.Key_Tab);
+            verify(get("wifiToggle").activeFocus);
+            keyClick(Qt.Key_Tab);
+            verify(get("wifiSettings").activeFocus);
+            const tap = touchEvent(settings);
+            tap.press(0, settings, 30, 25).commit();
+            tap.release(0, settings, 30, 25).commit();
+            tryVerify(() => requests === 2);
+            compare(scene.actions, []);
+            scene.standaloneMode = false;
+            verify(!settings.visible && get("networkInfoToggle").visible, "embedded host retains its existing page");
+        }
+        function test_compact_keeps_saved_shortcuts_and_active_jobs() {
+            config.controlCenterShortcuts = ["tools", "memo", "appearance", "tasks", "tips", "capture", "notifications"];
+            config.controlCenterHidden = ["memo"];
+            const sheet = controlPage(false, 300);
+            const get = name => findChild(sheet, name);
+            compare(visibleTiles(get("shellPageShortcuts")).map(tile => tile.objectName),
+                ["openTools", "appearanceTab", "openTasks", "openTips", "captureScreen", "notificationCenter"]);
+            verify(sheet.focusControl("openWeather"));
+            verify(sheet.moreExpanded && get("openWeather").activeFocus);
+            verify(!get("timerCard").visible);
+            countdown.start(5);
+            verify(get("timerCard").visible && sheet.focusControl("timerPause"));
+            countdown.cancel();
+            verify(!get("timerCard").visible);
+            verify(!get("screenRecordingCard").visible);
+            verify(scene.recordingTool.start());
+            tryVerify(() => get("screenRecordingCard").visible && get("screenRecordingToggle").enabled);
+            verify(sheet.focusControl("screenRecordingToggle"));
+            keyClick(Qt.Key_Return);
+            tryCompare(scene.recordingTool, "phase", "stopping");
+            closeRecording(scene.recordingTool);
+        }
+        function test_settings_categories_and_focused_navigation() {
+            const sheet = controlPage(true, 240);
+            sheet.pointerBackend = "marshmallow";
+            sheet.height = 380;
+            config.textScale = 1.3;
+            scene.batteryState = {reading:{present:true, plugged:false, percent:75, state:"discharging"}};
+            const get = name => findChild(sheet, name);
+            const tabs = get("settingsCategories");
+            const scroll = get("controlsScroller");
+            tryVerify(() => tabs.visible && tabs.height >= 48 && tabs.width <= sheet.width);
+            verify(get("settingsAppearance").visible && get("systemUpdatesToggle").visible);
+            verify(!get("openSettings").visible && !get("sessionFooter").visible);
+            verify(get("deviceInfoSection").item === null && !get("displayPreview").running);
+            const first = findChild(tabs, "segmentOption_0");
+            verify(first.width >= 48 && first.height >= 48);
+            first.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            tryCompare(tabs, "current", "network");
+            keyClick(Qt.Key_Tab);
+            verify(get("wifiToggle").activeFocus);
+            verify(!get("systemTimeToggle").visible && get("networkInfoToggle").visible);
+            for (const [target, category] of [["batteryInfoStatus", "device"], ["volumeSlider", "device"],
+                    ["timerCurrent", "tools"], ["favoriteFoldersToggle", "tools"], ["dndToggle", "general"],
+                    ["networkInfoToggle", "network"], ["pointerSettingsToggle", "device"], ["displaySettingsHeading", "device"]]) {
+                verify(sheet.focusControl(target), target);
+                compare(tabs.current, category);
+                const item = get(target === "timerCurrent" ? "timerStartToggle" : target);
+                tryVerify(() => {
+                    const y = item.mapToItem(scroll, 0, 0).y;
+                    return item.activeFocus && y >= -1 && y + item.height <= scroll.height + 1;
+                }, 1000, target + " receives focus below the category row");
+            }
+            verify(sheet.infoExpanded);
+            verify(!sheet.pointerSettingsExpanded && !sheet.networkInfoExpanded && !sheet.diagnosticsExpanded);
+            verify(!countdown.running && !scene.recordingTool.busy);
+            compare(scene.actions, []);
+            mouseClick(findChild(tabs, "segmentOption_0"));
+            tryCompare(tabs, "current", "general");
+            verify(!sheet.infoExpanded && !sheet.displayOpen && !get("displaySettingsHeading").visible);
+            compare(scroll.contentY, 0);
+            verify(sheet.focusControl("settingsAppearance"));
+            keyClick(Qt.Key_Return);
+            compare(scene.page, "appearance");
+        }
         function test_daily_actions_precede_network_details() {
             config.tipsSeen = true;
             scene.standaloneMode = true;

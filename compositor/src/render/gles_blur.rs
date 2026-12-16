@@ -180,7 +180,10 @@ uniform vec4 u_map; // src origin (buffer px), dst/src scale
 void main() {
     vec4 color = fetch(v_coords) * alpha;
     vec2 p = (vec2(v_coords.x, abs(v_coords.y)) * u_tex_size - u_map.xy) * u_map.zw;
-    color *= rounded_cover(p);
+    // Only round the window itself. CSD root pixels beyond its geometry
+    // (e.g. shadows) are still drawn by draw_hard and may be marked opaque.
+    if (all(greaterThanEqual(p, u_rect.xy)) && all(lessThan(p, u_rect.xy + u_rect.zw)))
+        color *= rounded_cover(p);
 #if defined(DEBUG_FLAGS)
     if (tint == 1.0)
         color = vec4(0.0, 0.2, 0.0, 0.2) + color * 0.8;

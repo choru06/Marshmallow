@@ -338,6 +338,60 @@ exit 2
                 else:
                     self.assertFalse(activation.exists(), "nested launch must not replace the host activation environment")
 
+    def test_native_wayland_only_spawn_retires_stale_x11_activation(self):
+        (self.tools / "sh").symlink_to(shutil.which("sh"))
+        shell = self.root / "shell"
+        shell.mkdir()
+        (shell / "start.sh").write_text(
+            'printf "%s\\n" "$WAYLAND_DISPLAY" "${DISPLAY-unset}" "${XAUTHORITY-unset}" > "$HOME/child"\n')
+        self.env.update(MARSHMALLOW_SHELL_DIR=str(shell), XAUTHORITY="/old/Xauthority")
+        self.tool("marshmallow-compositor", '''while [ "$#" -gt 0 ]; do
+    if [ "$1" = --spawn ]; then
+        shift
+        export WAYLAND_DISPLAY=mallow-test
+        unset DISPLAY
+        exec /bin/sh -c "$1"
+    fi
+    shift
+done
+exit 2
+''')
+        # Stand in for per-user activation stores surviving a previous login.
+        # Bare names only import existing variables; they never clear old ones.
+        (self.root / "activation.py").write_text('''import json, os, pathlib, sys
+store = pathlib.Path(os.environ["HOME"]) / pathlib.Path(sys.argv[1]).name
+data = json.loads(store.read_text()) if store.exists() else {
+    "DISPLAY": ":42", "XAUTHORITY": "/old/Xauthority"}
+for arg in sys.argv[2:]:
+    key, sep, value = arg.partition("=")
+    if key not in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY"):
+        continue
+    if "unset-environment" in sys.argv[2:]:
+        data.pop(key, None)
+    elif sep or key in os.environ:
+        data[key] = value if sep else os.environ[key]
+store.write_text(json.dumps(data))
+''')
+        tools = ("dbus-update-activation-environment", "systemctl")
+        for name in tools:
+            self.tool(name, 'exec ' + shlex.quote(sys.executable) + ' -B "$HOME/activation.py" "$0" "$@"\n')
+        result = self.launch("--nested", "--no-xwayland")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any((self.root / name).exists() for name in tools))
+        result = self.launch("--native", "--no-xwayland")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in tools:
+            with self.subTest(provider=name):
+                env = json.loads((self.root / name).read_text())
+                self.assertEqual(env["WAYLAND_DISPLAY"], "mallow-test")
+                if name == "systemctl":
+                    self.assertNotIn("DISPLAY", env)
+                    self.assertNotIn("XAUTHORITY", env)
+                else:
+                    self.assertEqual(env["DISPLAY"], "")
+                    self.assertEqual(env["XAUTHORITY"], "")
+        self.assertEqual((self.root / "child").read_text().splitlines(), ["mallow-test", "unset", "unset"])
+
     def test_launcher_script_is_valid_posix_sh(self):
         subprocess.run([shutil.which("sh"), "-n", str(STANDALONE / "marshmallow-session.sh")], check=True)
 
@@ -479,6 +533,9 @@ exit 2
                 self.assertEqual(launched.stdout.splitlines(), [str(selected), str(selected), str(daemon), *command[1:]])
 
     def test_native_logs_rotate_but_nested_stderr_stays_on_terminal(self):
+        # Exercise direct log rotation for a custom, unmanaged shell without Python.
+        (self.root / "start.sh").write_text("exit 0\n")
+        self.env["MARSHMALLOW_SHELL_DIR"] = str(self.root)
         self.tool("marshmallow-compositor", "echo compositor-output\necho compositor-error >&2\n")
         log = self.root / "state/marshmallow/compositor.log"
         log.parent.mkdir(parents=True)

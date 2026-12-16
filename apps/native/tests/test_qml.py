@@ -9363,6 +9363,46 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(bg.property("gpuActive"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_native_finish_covers_the_window_during_and_after_resize(self):
+        from PySide6.QtQuick import QQuickItem
+
+        self.load("calculator", appearance_settings={
+            "material": "pudding", "textureStrength": 100, "graphicsOnBattery": False})
+        # Stay under the physical-pixel material budget through 2x scaling.
+        self.window.resize(480, 460)
+        QTest.qWait(200)
+        bg = self.window.property("background")
+        self.assertTrue(bg.property("finishActive"))
+        finish = next(item for item in bg.findChildren(QQuickItem)
+                      if item.property("rasterSize") is not None)
+
+        def check_coverage():
+            # The caramel band covers the entire top edge, above the controls.
+            frame = self.window.grabWindow()
+            self.assertFalse(frame.isNull())
+            row = round(3 * frame.devicePixelRatio())
+            base = bg.property("color")
+            painted = sum(frame.pixelColor(x, row) != base for x in range(frame.width()))
+            self.assertEqual(painted, frame.width())
+            bounds = finish.mapRectToScene(finish.boundingRect())
+            self.assertAlmostEqual(bounds.width(), bg.width(), delta=0.01)
+            self.assertAlmostEqual(bounds.height(), bg.height(), delta=0.01)
+
+        # Hold the previous raster, just as the resize throttle does, without
+        # depending on the machine's paint time or racing its 90 ms timer.
+        check_coverage()
+        self.assertTrue(finish.setProperty("holdRaster", True))
+        for width, height in ((320, 380), (540, 400)):
+            self.window.resize(width, height)
+            QTest.qWait(50)
+            self.assertEqual(finish.property("rasterSize").width(), 480)
+            check_coverage()
+        self.assertTrue(finish.setProperty("holdRaster", False))
+        QTest.qWait(50)
+        self.assertEqual(finish.property("rasterSize").width(), 540)
+        check_coverage()
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_native_material_only_allocates_contributing_channels(self):
         self.load("gallery", appearance_settings={"material": "glass", "graphicsQuality": "detail",
                   "graphicsOnBattery": False, "decoration": "none", "effectLayers": [],

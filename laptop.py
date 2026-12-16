@@ -4,7 +4,6 @@
 import argparse
 import configparser
 import hashlib
-from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -148,7 +147,7 @@ def check_hangul():
 def check_app_modules():
     from apps.native.menu_report import missing_dependencies
 
-    for (_, package), names in missing_dependencies(ROOT, find_spec).items():
+    for (_, package), names in missing_dependencies(ROOT).items():
         print(f"[선택 누락] {package} · {', '.join(names)} 실행에 필요합니다.")
 
 

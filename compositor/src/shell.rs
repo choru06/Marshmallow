@@ -979,7 +979,8 @@ impl State {
             with_extra(&window, |extra| extra.minimized_at = Some(location));
         } else {
             self.stack.raise(&window);
-            self.requested_window_focus = None;
+            // A newly mapped pin (or its dialog) still enters with focus.
+            self.requested_window_focus = self.in_pin_layer(&window).then(|| window.clone());
             self.space.map_element(window.clone(), location, false);
         }
         self.publish_toplevel(&window);
@@ -1017,6 +1018,7 @@ impl State {
         let alpha = self.take_window_fade_alpha(window);
         self.start_closed_animation(window, alpha);
         let was_visible = self.stack.is_visible(window);
+        self.restore_pin_parent_focus(window);
         self.detach_transient_parent(window);
         if let Some(surface) = window.wl_surface() {
             self.dismiss_root_popups(&surface);
@@ -1053,6 +1055,7 @@ impl State {
         let alpha = self.take_window_fade_alpha(window);
         self.start_closed_animation(window, alpha);
         let was_visible = self.stack.is_visible(window);
+        self.restore_pin_parent_focus(window);
         self.detach_transient_parent(window);
         if let Some(surface) = window.wl_surface() {
             self.dismiss_root_popups(&surface);
@@ -1220,7 +1223,7 @@ impl State {
         }
         // Pinned windows are sticky: they travel with the user.
         self.stack.carry_pinned_on(screen, from);
-        self.finish_workspace_switch(screen, from, workspace, old);
+        self.finish_workspace_switch(screen, from, workspace, old, None);
         let kind = self.workspace_osd_kind_on(screen);
         self.show_osd(kind);
         true
@@ -1229,9 +1232,13 @@ impl State {
     /// Commit one visible-set change after the stack transaction is complete.
     /// Move-and-follow passes the pre-move snapshot so no intermediate source
     /// focus or membership notification is emitted.
-    fn finish_workspace_switch(&mut self, screen: Screen, from: u8, workspace: u8, old: Vec<Window>) {
+    fn finish_workspace_switch(
+        &mut self, screen: Screen, from: u8, workspace: u8, old: Vec<Window>, followed: Option<Window>,
+    ) {
         self.auto_restore = None;
-        self.requested_window_focus = None;
+        // A pin carried by a normal switch is not a focus request. A window
+        // the user explicitly moved and followed keeps the keyboard, even if pinned.
+        self.requested_window_focus = followed;
         self.clear_window_fades();
         self.clear_drag_snap();
         self.cancel_switcher();
@@ -1309,7 +1316,7 @@ impl State {
         let from = self.stack.active_on(screen);
         self.stack.switch_workspace_on(screen, workspace);
         self.stack.carry_pinned_on(screen, from);
-        self.finish_workspace_switch(screen, from, workspace, old);
+        self.finish_workspace_switch(screen, from, workspace, old, Some(window));
         self.refresh_membership_subscribers();
     }
 
@@ -1387,10 +1394,20 @@ impl State {
 
     pub(crate) fn switcher_entries(&self) -> Vec<crate::switcher::SwitcherEntry> {
         let workspace = self.stack.active_workspace();
-        self.switcher_windows().map(|(window, minimized)| {
+        let mut entries: Vec<_> = self.switcher_windows().map(|(window, minimized)| {
             let (title, app_id) = title_and_app_id(window);
             crate::switcher::SwitcherEntry { window: window.clone(), title, app_id, minimized, workspace }
-        }).collect()
+        }).collect();
+        // Alt+Tab skips the first card. Put the focused family there, not
+        // an unrelated pin that happens to be painted above it.
+        if let Some(focused) = self.focused_window() {
+            if let Some(index) = entries.iter().position(|entry| !entry.minimized
+                && self.stack.same_transient_family(&focused, &entry.window))
+            {
+                entries[..=index].rotate_right(1);
+            }
+        }
+        entries
     }
 
     /// Only the live switcher can recover focus from an empty desktop.
@@ -1471,14 +1488,35 @@ impl State {
         }
     }
 
+    fn cycle_window_focus(&mut self, focused: &Window, reverse: bool, scope: Option<&[Window]>) -> bool {
+        let eligible = |window: &Window| scope.map_or(true, |windows| windows.contains(window));
+        // A dialog inherits its parent's stacking layer, but its own app
+        // ID can put it in the cycle without the pinned parent.
+        if self.stack.visible_bottom_to_top().any(is_window_pinned)
+            && scope.map_or(true, |windows| windows.iter().any(|window| self.in_pin_layer(window)))
+        {
+            let Some(target) = self.stack.pinned_cycle_target(focused, reverse, eligible).cloned() else {
+                return false;
+            };
+            self.stack.raise(&target);
+            self.requested_window_focus = Some(target);
+            return true;
+        }
+        let changed = if scope.is_some() {
+            self.stack.cycle_visible_matching(reverse, eligible)
+        } else {
+            self.stack.cycle_visible(reverse)
+        };
+        if changed { self.requested_window_focus = None; }
+        changed
+    }
+
     /// Switch immediately among visible windows. Never take focus away from
     /// a lock or layer surface, and do not implicitly restore minimized apps.
     pub fn cycle_windows(&mut self, reverse: bool) {
-        if self.lock.is_locked() || self.focused_window().is_none() {
-            return;
-        }
-        if self.stack.cycle_visible(reverse) {
-            self.requested_window_focus = None;
+        if self.lock.is_locked() { return; }
+        let Some(focused) = self.focused_window() else { return; };
+        if self.cycle_window_focus(&focused, reverse, None) {
             self.viewport_slide_requested = self.stack.strip_enabled();
             self.sync_space();
             self.update_focus();
@@ -2139,8 +2177,7 @@ impl State {
         self.clear_snap_assist();
         match action {
             AppWindowAction::Cycle { reverse } => {
-                if self.stack.cycle_visible_matching(reverse, |window| targets.contains(window)) {
-                    self.requested_window_focus = None;
+                if self.cycle_window_focus(&anchor, reverse, Some(&targets)) {
                     self.sync_space();
                     self.update_focus();
                 }
@@ -2169,6 +2206,23 @@ impl State {
         self.refresh_workspace_pointer();
     }
 
+    /// A pin also lifts its visible transient descendants above ordinary windows.
+    fn in_pin_layer(&self, window: &Window) -> bool {
+        is_window_pinned(window) || self.stack.ancestors(window)
+            .take_while(|parent| self.stack.is_visible(parent))
+            .any(is_window_pinned)
+    }
+
+    /// Keep focus in the pin's family when its active dialog goes away.
+    /// Closing a background dialog must not override a later activation.
+    fn restore_pin_parent_focus(&mut self, window: &Window) {
+        if self.requested_window_focus.as_ref() == Some(window) {
+            self.requested_window_focus = self.stack.ancestors(window).next()
+                .filter(|parent| self.stack.is_visible(parent) && self.in_pin_layer(parent))
+                .cloned();
+        }
+    }
+
     /// Re-evaluates the focus policy and applies the result if it changed.
     pub fn update_focus(&mut self) {
         self.refresh_popup_grab();
@@ -2180,7 +2234,12 @@ impl State {
                 interactivity: interactivity(layer.cached_state().keyboard_interactivity),
             }));
         }
-        let top = self.stack.top_visible();
+        // Always-on-top controls stacking, not keyboard ownership. A pin
+        // takes focus when explicitly selected or when only pins remain.
+        let top = self.stack.visible_bottom_to_top().rev()
+            .find(|window| self.requested_window_focus.as_ref() == Some(*window)
+                || !self.in_pin_layer(window))
+            .or_else(|| self.stack.top_visible());
         let preferred = self.requested_window_focus.as_ref()
             .filter(|window| self.stack.is_visible(window)
                 && top.is_some_and(|top| self.stack.same_transient_family(window, top)))
@@ -3683,6 +3742,7 @@ impl State {
             });
             self.float_out_of_layout(&window);
             self.stack.set_pinned(&window, true);
+            self.requested_window_focus = Some(window.clone());
         }
         self.auto_layout_dirty = true;
         self.sync_space();
@@ -3995,6 +4055,7 @@ impl State {
         if !self.stack.minimize(window) {
             return false;
         }
+        self.restore_pin_parent_focus(window);
         // Tiled reflow may move other clients into the outgoing cell.
         // Keep that path immediate, rather than display stale tile content.
         let leaving = if was_visible && !self.stack.auto_layout_enabled() {
