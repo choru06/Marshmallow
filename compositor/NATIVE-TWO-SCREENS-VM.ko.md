@@ -72,7 +72,7 @@ bash compositor/tests/native-two-screens-vm.sh host compositor/target/debug/deps
 - **implicit sync가 없는 드라이버:** NVIDIA 독점 드라이버처럼 dmabuf에 implicit fence를 달지 않는 드라이버에서 acquire 점만으로 찢어짐 없이 표시되는지는 확인하지 않습니다.
 - **release 점과 GPU 읽기의 경합:** 컴포지터(Smithay)는 렌더러가 버퍼의 마지막 참조를 놓을 때 release 점을 신호합니다. 실제 GPU에서 렌더러가 아직 그 버퍼를 읽는 중일 때 신호되어 클라이언트가 덮어쓰는 경합이 없는지는 이 게스트에서 드러나지 않습니다.
 - **Vulkan·Mesa 실제 클라이언트:** 시험 클라이언트는 직접 만든 것입니다. Mesa(AMD·Intel)의 Vulkan WSI, NVIDIA의 EGL/Vulkan 같은 실제 클라이언트와의 동작은 실기기 체크리스트에 남습니다.
-- **직접 스캔아웃:** 클라이언트 버퍼는 합성되어 표시됩니다. 클라이언트 dmabuf가 plane에 직접 올라가는 경로의 acquire·release는 다루지 않습니다.
+- **직접 스캔아웃:** 클라이언트 버퍼는 합성되어 표시됩니다. 이 게스트의 virtio-gpu primary plane은 형식 modifier 목록(`IN_FORMATS`)을 내지 않아 컴포지터가 직접 스캔아웃을 제안하지 않으므로, 클라이언트 dmabuf가 plane에 직접 올라가는 경로의 acquire·release는 다루지 않습니다. KMS에 버퍼를 넘기는 코드 자체는 러너의 VKMS에서 따로 시험합니다([VKMS-TEST.ko.md](VKMS-TEST.ko.md)).
 
 ## 이 시험이 확인하지 못하는 것
 
