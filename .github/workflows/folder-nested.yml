@@ -5,6 +5,16 @@ on:
     paths:
       - '.github/workflows/folder-nested.yml'
       - 'compositor/src/ipc.rs'
+      - 'compositor/src/handlers/foreign_toplevel.rs'
+      - 'companion-shell/DockEntries.js'
+      - 'companion-shell/DockScene.qml'
+      - 'companion-shell/DockState.qml'
+      - 'companion-shell/DockWindow.qml'
+      - 'companion-shell/app-icons/AppIcons.qml'
+      - 'companion-shell/standalone/StandaloneLogic.js'
+      - 'companion-shell/standalone/StandaloneWindowMonitor.qml'
+      - 'companion-shell/standalone/rust/src/marshmallow.rs'
+      - 'companion-shell/standalone/rust/src/window_actions.rs'
       - 'companion-shell/app-launch/AppLauncher.qml'
       - 'companion-shell/BridgeProcess.qml'
       - 'companion-shell/BridgeRequestLogic.js'
@@ -18,6 +28,10 @@ on:
       - 'tests/launch_wayland_qs.py'
       - 'companion-shell/Launcher.qml'
       - 'companion-shell/standalone/session_profile.py'
+      - 'tests/test_dock_activation.py'
+      - 'tests/dock_activation.qml'
+      - 'tests/dock_activation_client.py'
+      - 'tests/dock_activation_stage.py'
       - 'tests/test_manual_activation.py'
       - 'tests/manual_activation_drawer.py'
       - 'tests/manual_activation.qml'
@@ -138,20 +152,35 @@ jobs:
             END { exit failed || passes != 1 }
           '
           TEST
-      - name: Build and verify both routes with live nested Super+E input
-        # Keep exercising the two routes even if the focused bridge check fails.
+      - name: Check the nested Super+E harness
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
             PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
           cd "$HOME/src"
           python3 -B tests/test_folder_nested.py -v
+          TEST
+      - name: Build the shared compositor and daemon for live checks
+        id: native_build
+        # A focused test failure must not leave the other routes without binaries.
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
           cargo build --locked --manifest-path compositor/Cargo.toml --bin marshmallow-compositor
           cargo build --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --bin marshmallow-daemon
+          TEST
+      - name: Verify both routes with live nested Super+E input
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
           python3 -B tests/folder_nested.py
           TEST
       - name: Check direct launch and repair on headless Marshmallow Wayland
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
         run: |
           runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
             PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
@@ -160,10 +189,19 @@ jobs:
           TEST
 
       - name: Open a cold D-Bus app from the Wayland menu with login autostart off
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
         run: |
           runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
             PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
           cd "$HOME/src"
           /usr/bin/python3 -B tests/test_manual_activation.py -v
+          TEST
+
+      - name: Open a cold D-Bus app and refocus its window from a Wayland dock pin
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_dock_activation.py -v
           TEST
