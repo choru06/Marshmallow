@@ -3912,6 +3912,57 @@ Item {
             verify(get("LastSuccess").text.includes("2024"));
             compare(scene.actions, []);
         }
+        function test_file_backup_expiry_refreshes_once_data() {
+            return [{tag:"next appointment", future:true}, {tag:"still overdue", future:false}];
+        }
+        function test_file_backup_expiry_refreshes_once(data) {
+            const {get, request, worker} = openFileBackup(320);
+            const serial = request.serial;
+            const due = backupStatus("scheduled", "failure");
+            due.timer.nextTrigger = new Date(Date.now() + 2000).toISOString().replace(/\.\d{3}Z$/, "Z");
+            finishRequest(request, due);
+            verify(get("NextTrigger").visible && get("LastResult").text.includes("실패"));
+            tryVerify(() => request.running && request.serial === serial + 1, 5000,
+                      "leaving the page open through the trigger must read the status once");
+            verify(Date.now() >= Date.parse(due.timer.nextTrigger));
+            compare(worker.command, ["fixture-daemon", "--helper", "file-backup-status"]);
+            verify(!get("NextTrigger").visible && !get("Refresh").enabled);
+            finishRequest(request, data.future ? backupStatus("scheduled", "failure") : due);
+            compare(get("NextTrigger").visible, data.future);
+            verify(get("State").text.includes(data.future ? "예약됨" : "확인 불가"));
+            if (data.future) verify(get("NextTrigger").text.includes("2098"));
+            verify(get("LastSuccess").text.includes("2024") && get("LastResult").text.includes("실패"),
+                   "a trigger is not proof of a successful backup");
+            compare(get("Expiry").running, data.future);
+            verify(!request.running && get("Refresh").enabled);
+            compare(request.serial, serial + 1, "a stale response must not spin up more queries");
+            compare(scene.actions, []);
+        }
+        function test_file_backup_early_timer_and_hide_do_not_read() {
+            const {sheet, get, request} = openFileBackup(320);
+            const serial = request.serial;
+            finishRequest(request, backupStatus("scheduled", "failure"));
+            const expiry = get("Expiry");
+            compare(expiry.interval, 2147483647);
+            expiry.interval = 1; // Simulate the end of one clamped wait, still before the appointment.
+            tryVerify(() => expiry.running && expiry.interval === 2147483647);
+            verify(get("NextTrigger").visible);
+            compare(request.serial, serial);
+            sheet.visible = false;
+            verify(!expiry.running && !request.running);
+            compare(request.serial, serial);
+            sheet.visible = true;
+            verify(!sheet.fileBackupExpanded && sheet.focusControl("fileBackupToggle"));
+            keyClick(Qt.Key_Return);
+            tryVerify(() => get("Request")?.running);
+            const reopened = get("Request");
+            const openingSerial = reopened.serial;
+            verify(!get("NextTrigger").visible, "do not briefly restore an old appointment on re-open");
+            finishRequest(reopened, backupStatus("unknown", "missing"));
+            verify(!get("Expiry").running && get("Refresh").enabled && !get("NextTrigger").visible);
+            compare(reopened.serial, openingSerial);
+            compare(scene.actions, []);
+        }
         function test_file_backup_history_and_timer_are_independent_data() {
             return [
                 {tag:"manual", state:"manual", expected:"수동 백업", last:null},
