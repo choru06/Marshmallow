@@ -57,6 +57,15 @@ MallowConfirmDialog {
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
         ScrollBar.vertical: ScrollBar { id: bar }
+        // A shorter viewport can hide the focused app's identifier even if
+        // the row did not resize. Resolve focus after layout, not from an
+        // earlier snapshot: it may already be on Cancel or another app.
+        function revealFocused() {
+            const window = viewport.Window.window
+            const item = window ? window.activeFocusItem : null
+            if (item && item.parent === body) reveal(item)
+        }
+        onHeightChanged: if (dialog.presentationRequested) Qt.callLater(revealFocused)
         function reveal(item) {
             if (!item || !item.activeFocus || !dialog.presentationRequested) return
             const top = item.mapToItem(body, 0, 0).y
@@ -110,7 +119,8 @@ MallowConfirmDialog {
                     Accessible.checked: checked
                     onClicked: dialog.selectedId = modelData.id
                     onActiveFocusChanged: if (activeFocus) viewport.reveal(appButton)
-                    onHeightChanged: if (activeFocus) Qt.callLater(viewport.reveal, appButton)
+                    onHeightChanged: if (activeFocus) Qt.callLater(viewport.revealFocused)
+                    onYChanged: if (activeFocus) Qt.callLater(viewport.revealFocused)
                     contentItem: RowLayout {
                         spacing: dialog.theme.spacing[1]
                         transform: Translate { y: appButton.paintedY }

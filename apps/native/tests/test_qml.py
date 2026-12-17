@@ -5025,6 +5025,111 @@ class QmlTests(unittest.TestCase):
                 self.assertTrue(clip.contains(box), (item.objectName(), box, clip))
             parent = parent.parentItem()
 
+    def test_files_open_with_mouse_in_regular_footer(self):
+        self.check_files_open_with((840, 760))
+
+    def test_files_open_with_mouse_in_compact_footer(self):
+        self.check_files_open_with((320, 480))
+
+    def test_files_open_with_focused_choice_survives_short_resize(self):
+        self.check_files_open_with((840, 760), resize_choice=(720, 360))
+
+    def test_files_open_with_focused_choice_survives_narrow_resize(self):
+        self.check_files_open_with((320, 720), resize_choice=(320, 360))
+
+    def check_files_open_with(self, size, *, resize_choice=None):
+        import base64
+        from unittest.mock import Mock, patch
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QSignalSpy
+        from apps.native.files_open_with import OpenWithCall
+
+        # Keep the real host, snapshot validation and dialog. Replace only the
+        # helper boundary so no installed application or user default is used.
+        apps = [{"name": "같은 이름", "id": f"org.example.{name}.desktop", "token": token * 16}
+                for name, token in (("First", "a"), ("Other", "b"))]
+        requests = []
+
+        def answer(call, helper, *args):
+            requests.append(args)
+            reply = {"apps": apps} if args[0] == "open-with-list" else {"code": "requested"}
+            QTimer.singleShot(0, lambda: call.replied.emit(call, reply, ""))
+
+        def rendered():
+            # Selection and application data can change before their controls
+            # have moved out of the previous layout's hit targets.
+            frame = QSignalSpy(self.window.frameSwapped)
+            self.window.update()
+            self.files_until(lambda: frame.count() > 0)
+
+        def resize(width, height):
+            self.window.resize(width, height)
+            rendered()
+            self.assertEqual((self.window.width(), self.window.height()), (width, height))
+
+        def click_exposed(name):
+            item = self.item(name)
+            self.assert_files_exposed(item)
+            clicks = QSignalSpy(item.clicked)
+            self.click(name)
+            self.assertEqual(clicks.count(), 1, name)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("apps.native.files_host.daemon_path", return_value="fixture"), \
+                patch.object(OpenWithCall, "run", answer):
+            folder = Path(tmp)
+            source = folder / "한 장.gif"
+            gif = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkQBADs=")
+            source.write_bytes(gif)
+            (folder / "두 장.gif").write_bytes(gif)
+            self.load("files", files_home=folder, appearance_settings={"textScale": 1.3})
+            self.host._open_url = Mock(return_value=True)
+            self.files_until(lambda: not self.host.busy and len(self.host.rows) == 2)
+            dialog = self.window.findChild(QObject, "filesOpenWithDialog")
+            self.assertIsNotNone(dialog)
+            index = self.host.visibleRowIndex(str(source))
+            self.assertIn(index, (0, 1))
+            query = ("open-with-list", str(source))
+            chosen = apps[1]
+            dispatch = ("open-with", str(source), chosen["id"], chosen["token"], "--confirm")
+            resize(*size)
+            click_exposed("fileEntry" + str(index))
+            self.assertEqual(self.window.property("selectedPath"), str(source))
+            rendered()
+            click_exposed("filesOpenWith")
+            self.assertTrue(dialog.property("visible"))
+            self.files_until(lambda: self.host.openWithInfo.get("state") in ("ready", "error"))
+            self.assertEqual(self.host.openWithInfo["state"], "ready")
+            rendered()
+            self.assertFalse(self.item("confirmButton").isEnabled())
+            self.assertEqual(self.item("filesOpenWithFile").property("text"), source.name)
+            self.assertEqual(self.item("filesOpenWithId1").property("text"), chosen["id"])
+            if resize_choice:
+                self.assertTrue(self.item("cancelButton").hasActiveFocus())
+                for i in range(2):
+                    QTest.keyClick(self.window, Qt.Key.Key_Tab)
+                    choice = self.item("filesOpenWithApp" + str(i))
+                    self.assertTrue(choice.hasActiveFocus())
+                QTest.keyClick(self.window, Qt.Key.Key_Space)
+                resize(*resize_choice)
+                # A resize frame may precede the deferred viewport reveal.
+                # Wait for geometry, never refocus, scroll or retry the click.
+                viewport = self.item("filesOpenWithViewport")
+                self.files_until(lambda: viewport.clipRect().contains(
+                    choice.mapRectToItem(viewport, choice.boundingRect())))
+                self.assertTrue(choice.hasActiveFocus())
+                self.assertTrue(choice.property("checked"))
+                self.assert_files_exposed(choice)
+            else:
+                click_exposed("filesOpenWithApp1")
+            self.assertEqual(dialog.property("selectedId"), chosen["id"])
+            self.assertEqual(requests, [query])
+            click_exposed("confirmButton")
+            self.files_until(lambda: not dialog.property("visible") and not self.host.openWithPending)
+            self.assertEqual(requests, [query, dispatch])
+            self.host._open_url.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_short_window_keeps_fields_preedit_and_selected_row_visible(self):
         from PySide6.QtGui import QInputMethodEvent
         with tempfile.TemporaryDirectory() as tmp:
@@ -5147,6 +5252,72 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), b"original")
             self.assertEqual(list(dest.iterdir()), [keep])
             self.assertEqual(keep.read_bytes(), b"keep")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_footer_drag_cannot_activate_a_hidden_command(self):
+        from PySide6.QtTest import QSignalSpy
+        with tempfile.TemporaryDirectory() as tmp:
+            document = Path(tmp) / "문서.txt"
+            document.write_text("keep")
+            self.load("files", files_home=Path(tmp), appearance_settings={"textScale": 1.3})
+            opened = []
+            self.host._open_url = lambda url: opened.append(url.toLocalFile()) or True
+            self.files_until(lambda: not self.host.busy and len(self.host.rows) == 1)
+            frames = QSignalSpy(self.window.frameSwapped)
+            self.window.resize(320, 480)
+            self.files_until(lambda: frames.count() > 0 and self.window.property("compactHeader"))
+            self.click("fileEntry0")
+            default = self.item("filesOpen")
+            other = self.item("filesOpenWith")
+            last = self.item("filesCopyPath")
+            footer = default.parentItem()
+            while not footer.clip():
+                footer = footer.parentItem()
+            self.files_until(lambda: footer.property("contentWidth") > footer.width())
+            clip = footer.mapRectToScene(footer.clipRect())
+
+            # A pointer press on the exposed half is not keyboard navigation.
+            footer.setProperty("contentX", footer.property("contentWidth") - footer.width() - last.width() / 2)
+            offset = footer.property("contentX")
+            tail = last.mapRectToScene(last.boundingRect())
+            self.assertLess(tail.left(), clip.right())
+            self.assertGreater(tail.right(), clip.right())
+            point = tail.intersected(clip).center().toPoint()
+            QTest.mousePress(self.window, Qt.LeftButton, Qt.NoModifier, point)
+            try:
+                self.assertTrue(last.property("pressed"))
+                with self.subTest(press="stationary"):
+                    self.assertEqual(footer.property("contentX"), offset)
+            finally:
+                QTest.mouseRelease(self.window, Qt.LeftButton, Qt.NoModifier, point - QPoint(0, round(last.height())))
+
+            # Drag left entirely within the strip. A canceled press must not
+            # leave Return bound to the command that scrolled out of view.
+            self.item("filesListing").forceActiveFocus()
+            footer.setProperty("contentX", 0)
+            self.assert_files_exposed(default)
+            start = default.mapToScene(default.boundingRect().center()).toPoint()
+            delta = start.x() - round(clip.left())
+            QTest.mousePress(self.window, Qt.LeftButton, Qt.NoModifier, start)
+            for step in range(1, 6):
+                QTest.mouseMove(self.window, start - QPoint(round(delta * step / 5), 0), 4)
+            QTest.mouseRelease(self.window, Qt.LeftButton, Qt.NoModifier, start - QPoint(delta, 0))
+            self.files_until(lambda: not footer.property("moving"))
+            self.assertLess(default.mapRectToScene(default.boundingRect()).left(), clip.left())
+            QTest.keyClick(self.window, Qt.Key_Return)
+            self.files_until(lambda: not self.host.busy)
+            self.assertFalse(opened or self.host.openWithInfo or self.host.preview or self.host.previewBusy)
+            self.assertEqual(document.read_text(), "keep")
+            self.assertEqual(self.window.property("selectedPath"), str(document))
+            for key, modifier, button in ((Qt.Key_Tab, Qt.NoModifier, default),
+                                           (Qt.Key_Tab, Qt.NoModifier, other),
+                                           (Qt.Key_Backtab, Qt.ShiftModifier, default)):
+                QTest.keyClick(self.window, key, modifier)
+                self.assertTrue(button.hasActiveFocus(), button.objectName())
+                self.assert_files_exposed(button)
+            QTest.keyClick(self.window, Qt.Key_Return)
+            self.files_until(lambda: not self.host.busy and bool(opened))
+            self.assertEqual(opened, [str(document)])
             self.assertFalse(self.warnings, self.warnings)
 
     def test_files_clear_transfer_by_tab_or_click_returns_to_list_without_pasting(self):

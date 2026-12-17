@@ -2009,23 +2009,41 @@ MallowWindow {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.HorizontalFlick
-            ScrollBar.horizontal: ScrollBar {}
-            function revealFocused() {
+            ScrollBar.horizontal: ScrollBar { id: footerScroll }
+            function syncFocus(scrolling) {
                 if (!visible) return
                 const item = root.activeFocusItem
+                if (item === footer) return
                 for (let ancestor = item; ancestor; ancestor = ancestor.parent) {
                     if (ancestor !== footerRows) continue
-                    cancelFlick()
                     const left = item.mapToItem(footerRows, 0, 0).x
+                    if (scrolling) {
+                        // A canceled press must not arm an obscured action for
+                        // Return. Tab can re-enter the strip without opening a file.
+                        if (left < contentX || left + item.width > contentX + width)
+                            footer.forceActiveFocus(Qt.OtherFocusReason)
+                        return
+                    }
+                    cancelFlick()
                     contentX = Math.max(0, Math.min(left, Math.max(contentX, left + item.width - width)))
                     return
                 }
             }
-            onWidthChanged: Qt.callLater(revealFocused)
-            onContentWidthChanged: Qt.callLater(revealFocused)
+            onContentXChanged: if (moving || (footerScroll && footerScroll.pressed)) syncFocus(true)
+            Keys.onTabPressed: event => {
+                // Native traversal may skip the strip while its first action is clipped.
+                event.accepted = root.activeFocusItem === footer && event.modifiers === Qt.NoModifier
+                if (event.accepted) footer.nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+            }
+            onWidthChanged: Qt.callLater(syncFocus, false)
+            onContentWidthChanged: Qt.callLater(syncFocus, false)
             Connections {
                 target: root
-                function onActiveFocusItemChanged() { footer.revealFocused() }
+                function onActiveFocusItemChanged() {
+                    // Do not move the pressed button underneath the pointer.
+                    const item = root.activeFocusItem as MallowButton
+                    if (item && item.focusReason !== Qt.MouseFocusReason) footer.syncFocus(false)
+                }
             }
             GridLayout {
                 id: footerRows
