@@ -52,6 +52,8 @@ mod cam16;
 mod file_preview;
 #[path = "file_search.rs"]
 mod file_search;
+#[path = "file_backup.rs"]
+mod file_backup;
 #[path = "recent_files.rs"]
 mod recent_files;
 #[path = "favorite_folders.rs"]

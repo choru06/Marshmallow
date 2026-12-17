@@ -311,9 +311,9 @@ class DoctorTests(unittest.TestCase):
     def test_start_check_lists_every_runtime_file_in_the_shell(self):
         listed = set(doctor.required_files(ROOT / "companion-shell"))
         shell = ROOT / "companion-shell"
-        # The update panel is optional. The compositor installer and the
-        # personal file backup tool are CLIs the shell never loads, so a
-        # missing copy must not stop a session from starting.
+        # The update panel is optional. The installer and backup CLI are
+        # not needed at login: the Settings card uses the native daemon,
+        # which can report an unavailable backup command separately.
         # Neither category may silently grow when new runtime files arrive.
         optional = {"standalone/RecoveryUpdateStatus.qml", "standalone/update_recovery_model.py",
                     "standalone/update_recovery_ui.py", "standalone/install_compositor.py",

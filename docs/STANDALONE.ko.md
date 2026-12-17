@@ -607,7 +607,7 @@ python3 -B $F remove-timer
 - `restore`: 항상 새 폴더 또는 비어 있는 자기 소유 폴더(`--to`)로만 복원하고 O_EXCL로 만들어 기존 파일을 덮어쓰지 않습니다. 복원 폴더가 스냅샷/현재 설정의 원본 폴더 안이거나 백업 폴더 안이면 거절합니다. PATH는 원래 절대 경로(예: `$HOME/Documents/a.txt`) 또는 스냅샷 안 경로(`폴더이름-해시8/sub`)이며 생략하면 전체를 복원합니다. 결과 JSON의 `items[].diff`는 원본 현재 상태 기준 `added`(백업 뒤 생긴 항목), `removed`(백업에는 있으나 지금 없는 항목), `changed`(SHA-256 내용 또는 종류가 다름) 목록(각 최대 500개, `*Count`, `truncated`), `unchangedFiles`, `originalMissing`을 담습니다. 폴더는 `/`로 끝나고 `.`은 복원한 항목 자체입니다.
 - 예약: `install-timer`는 daily/weekly일 때만 `$XDG_CONFIG_HOME/systemd/user/marshmallow-file-backup.{service,timer}`를 씁니다(OnCalendar, Persistent=true, RandomizedDelaySec=15min, oneshot·Nice·idle I/O, `run --scheduled`). 이 도구가 쓴 표시가 없는 같은 이름의 파일은 바꾸지 않습니다. systemctl은 실행하지 않으며 출력의 `nextSteps`(`systemctl --user daemon-reload`, `systemctl --user enable --now marshmallow-file-backup.timer`)를 직접 실행하세요. `remove-timer`는 타이머가 아직 enable 상태면 먼저 `systemctl --user disable --now marshmallow-file-backup.timer`를 안내하고 거절합니다. 유닛에는 실행한 파이썬과 이 파일의 절대 경로가 들어가므로 배포 폴더를 옮기거나 업데이트한 뒤 다시 실행하세요.
 
-**백업에는 개인 파일 전체가 들어가며 암호화하지 않습니다.** 외장 디스크를 분실하면 내용이 노출될 수 있습니다. 셸 연결(설정 화면, 누락·실패 알림 표시)은 남음이며 현재는 CLI와 `status` JSON만 제공합니다. 실제 외장 디스크 분리·재연결과 systemd 타이머 동작은 실기기에서 확인하지 않았습니다.
+**백업에는 개인 파일 전체가 들어가며 암호화하지 않습니다.** 외장 디스크를 분실하면 내용이 노출될 수 있습니다. 독립 세션에서는 **설정 → 일반 → 파일 백업**을 펼쳐 예약 상태, 확인된 다음 실행 시각과 마지막 성공 시각을 따로 볼 수 있습니다. ‘확인 불가’는 예약이 꺼졌다는 뜻이 아닙니다. ‘다시 확인’은 정보만 읽으며, 저장 장치가 없었거나 최근 백업이 실패한 경우의 안내를 확인할 수 있습니다. 백업 설정·실행·복원은 여전히 CLI를 사용하며 자동 알림은 제공하지 않습니다. 실제 외장 디스크 분리·재연결과 systemd 타이머 동작은 실기기에서 확인하지 않았습니다.
 
 ### 주변 Wi-Fi 이름·대역 필터
 

@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+import Quickshell
+import "design.js" as Design
+
+// Personal file backups, not the separate theme and settings rescue copy.
+// Only the native status helper is queried. No backup or timer is started.
+Group {
+    id: card
+    required property bool requested
+    readonly property bool presented: requested && visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    property bool ready: false
+    property int generation: 0
+    property var snapshot: null
+    property bool expired: false
+    readonly property bool scheduled: !!snapshot && snapshot.configured && snapshot.timer.state === "scheduled"
+        && snapshot.schedule !== "manual" && !expired && timestamp(snapshot.timer.nextTrigger) > Date.now()
+
+    function timestamp(value) {
+        if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value)) return NaN;
+        const time = Date.parse(value);
+        return Number.isFinite(time) && new Date(time).toISOString() === value.slice(0, -1) + ".000Z" ? time : NaN;
+    }
+    function localTime(value) {
+        return Qt.formatDateTime(new Date(timestamp(value)), "yyyy-MM-dd HH:mm");
+    }
+    function observed(value) {
+        if (!value || typeof value.configured !== "boolean" || !value.timer
+                || !["daily","weekly","manual"].includes(value.schedule)
+                || typeof value.timer.state !== "string"
+                || ![null,"success","failure","missing","unknown"].includes(value.lastResult)
+                || (value.lastSuccess !== null && !Number.isFinite(timestamp(value.lastSuccess)))) return null;
+        return value;
+    }
+    function stateText() {
+        if (request.running) return qsTr("백업 상태 확인 중…");
+        const unknown = qsTr("백업 예약 확인 불가");
+        if (!snapshot) return unknown;
+        if (!snapshot.configured) return qsTr("파일 백업 설정 안 됨");
+        if (scheduled) return snapshot.schedule === "daily" ? qsTr("매일 예약됨") : qsTr("매주 예약됨");
+        switch (snapshot.timer.state) {
+        case "manual": return snapshot.schedule === "manual" ? qsTr("수동 백업") : unknown;
+        case "disabled": case "inactive": return qsTr("백업 예약 꺼짐");
+        case "timer-missing": case "service-missing": case "service-mismatch": case "timer-mismatch":
+        case "command-unavailable": return qsTr("백업 예약 재설치 필요");
+        case "reload-needed": return qsTr("백업 예약 다시 불러오기 필요");
+        default: return unknown;
+        }
+    }
+    function refresh() {
+        if (!presented || request.running) return;
+        snapshot = null;
+        request.generation = generation;
+        request.start([Quickshell.env("MARSHMALLOW_DAEMON") || "marshmallow-daemon",
+                       "--helper", "file-backup-status"]);
+    }
+    function resetPresentation() {
+        generation++;
+        snapshot = null;
+        if (presented) refresh();
+    }
+    Component.onCompleted: { ready = true; resetPresentation(); }
+    onPresentedChanged: if (ready) resetPresentation()
+    BridgeProcess {
+        id: request
+        objectName: "fileBackupRequest"
+        timeoutMs: 10000
+        property int generation: -1
+        onFinished: result => {
+            if (!card.presented) return;
+            if (generation !== card.generation) {
+                Qt.callLater(card.refresh);
+                return;
+            }
+            card.expired = false;
+            card.snapshot = result.ok === true ? card.observed(result.value) : null;
+        }
+    }
+    // A previously observed trigger must not become a fictitious next run.
+    Timer {
+        running: card.presented && card.scheduled
+        interval: card.scheduled ? Math.max(1, Math.min(2147483647,
+            card.timestamp(card.snapshot.timer.nextTrigger) - Date.now())) : 0
+        onTriggered: card.expired = true
+    }
+    ColumnLayout {
+        Layout.fillWidth: true
+        Layout.margins: Design.spacing[2]
+        spacing: Design.spacing[1]
+        ToolLabel {
+            theme: card.theme
+            objectName: "fileBackupState"
+            heading: true
+            text: card.stateText()
+        }
+        ToolLabel {
+            theme: card.theme
+            objectName: "fileBackupNextTrigger"
+            text: card.scheduled ? qsTr("다음 실행: %1").arg(card.localTime(card.snapshot.timer.nextTrigger)) : ""
+            visible: text !== ""
+        }
+        ToolLabel {
+            theme: card.theme
+            objectName: "fileBackupLastSuccess"
+            visible: !request.running
+            text: qsTr("마지막 성공: %1").arg(!card.snapshot || card.snapshot.lastResult === "unknown"
+                ? qsTr("확인 불가") : card.snapshot.lastSuccess
+                ? card.localTime(card.snapshot.lastSuccess) : qsTr("기록 없음"))
+        }
+        ToolLabel {
+            theme: card.theme
+            objectName: "fileBackupLastResult"
+            color: card.theme.ink
+            visible: text !== ""
+            text: card.snapshot?.lastResult === "failure" ? qsTr("최근 백업에 실패했습니다.")
+                : card.snapshot?.lastResult === "missing" ? qsTr("최근 백업 때 저장 장치를 찾지 못했습니다.") : ""
+        }
+        TouchButton {
+            theme: card.theme
+            objectName: "fileBackupRefresh"
+            Layout.fillWidth: true
+            text: qsTr("다시 확인")
+            label: qsTr("파일 백업 상태 다시 확인")
+            enabled: card.presented && !request.running
+            onClicked: card.refresh()
+        }
+    }
+}

@@ -256,6 +256,17 @@ test('native pointer and update settings are routes, not commands or fallback mo
     assert.equal(logic.settingMatches('시스템 업데이트', {}).length, 0);
 });
 
+test('file backup status opens a standalone setting, never an action', () => {
+    for (const query of ['파일 백업', '백업 예약', 'backup schedule']) {
+        const entry = logic.settingMatches(query, {standalone:true})[0];
+        assert.equal(entry?.id, 'file-backup', query);
+        assert.equal(entry.page, 'settings');
+        assert.equal(entry.module, undefined);
+        assert.equal(logic.settingFocusTarget(entry), 'fileBackupToggle');
+        assert.ok(!logic.settingMatches(query, {}).some(item => item.id === entry.id));
+    }
+});
+
 test('settings only name allowlisted focus targets', () => {
     const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget && !entry.module)
         .map(entry => [entry.id, logic.settingFocusTarget(entry)]));
@@ -267,7 +278,7 @@ test('settings only name allowlisted focus targets', () => {
         'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle',
         'screen-recording':'screenRecordingToggle', 'clipboard-history':'clipboardCurrent', 'timer-settings':'timerCurrent',
         'audio-output':'audioOutputPicker', 'audio-input':'audioInputPicker', 'app-audio':'audioDevicesToggle',
-        pointer:'pointerSettingsToggle', 'system-updates':'systemUpdatesToggle',
+        pointer:'pointerSettingsToggle', 'system-updates':'systemUpdatesToggle', 'file-backup':'fileBackupToggle',
         'input-test':'inputCheckToggle', 'keep-awake':'keepAwakeCurrent', 'do-not-disturb':'dndToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');

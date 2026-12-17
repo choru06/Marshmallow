@@ -1086,6 +1086,7 @@ Item {
     property bool autoLockExpanded: false
     property bool systemTimeExpanded: false
     property bool systemUpdatesExpanded: false
+    property bool fileBackupExpanded: false
     property bool favoriteFoldersExpanded: false
     property bool audioDevicesExpanded: false
     property bool defaultAppsExpanded: false
@@ -1421,6 +1422,7 @@ Item {
         autoLockExpanded = false;
         systemTimeExpanded = false;
         systemUpdatesExpanded = false;
+        fileBackupExpanded = false;
         accessibilityExpanded = false;
         favoriteFoldersExpanded = false;
         defaultAppsExpanded = false;
@@ -1557,7 +1559,7 @@ Item {
                 || name.startsWith("timerCustom"))
             settingsCategory = "tools";
         else if (["settingsAppearance", "settingsBrowseSearch", "quickAccessibilityToggle", "autoLockToggle",
-                  "systemTimeToggle", "systemUpdatesToggle", "defaultAppsToggle", "magnifierToggle",
+                  "systemTimeToggle", "systemUpdatesToggle", "fileBackupToggle", "defaultAppsToggle", "magnifierToggle",
                   "dndToggle", "nightLightToggle"].includes(name))
             settingsCategory = "general";
         else if (["brightnessSlider", "volumeSlider", "audioOutputPicker", "audioInputPicker", "audioDevicesToggle",
@@ -5176,6 +5178,26 @@ Item {
                     theme: controls.theme
                     launcher: controls.stateModel.appLauncher || null
                     requested: controls.visible && controls.systemUpdatesExpanded && systemUpdatesToggle.visible
+                }
+            }
+
+            DisclosureRow {
+                id: fileBackupToggle
+                objectName: "fileBackupToggle"
+                visible: controls.settings && controls.general
+                text: qsTr("파일 백업")
+                label: expanded ? qsTr("파일 백업 접기") : qsTr("파일 백업 예약과 마지막 성공 확인")
+                symbol: "restore"
+                expanded: controls.fileBackupExpanded
+                onClicked: controls.fileBackupExpanded = !controls.fileBackupExpanded
+            }
+            LazyReveal {
+                expanded: controls.fileBackupExpanded && fileBackupToggle.visible
+                opener: () => { controls.fileBackupExpanded = true; }
+                FileBackupCard {
+                    objectName: "fileBackupCard"
+                    theme: controls.theme
+                    requested: controls.visible && controls.fileBackupExpanded && fileBackupToggle.visible
                 }
             }
 
