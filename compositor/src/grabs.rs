@@ -251,6 +251,7 @@ pub struct MoveGrab {
     start: PointerGrabStartData<State>,
     window: Window,
     initial_location: Point<i32, Logical>,
+    last_drag_location: Point<i32, Logical>,
     // Retain the pre-drag floating size even before a restore configure is acked.
     original: Rectangle<i32, Logical>,
     canceled: bool,
@@ -280,29 +281,37 @@ impl MoveGrab {
         }
         self.has_motion |= location != self.start.location;
         if location != self.start.location { state.last_titlebar_click = None; }
-        let location = self.move_origin(state, location);
-        state.space.map_element(self.window.clone(), location, true);
+        self.place_at_pointer(state, location);
+    }
+
+    fn place_at_pointer(&mut self, state: &mut State, location: Point<f64, Logical>) {
+        self.last_drag_location = self.move_origin(state, location);
+        state.space.map_element(self.window.clone(), self.last_drag_location, true);
         state.sync_space();
     }
 
-    /// The snap to apply on release and the output it lands on.
+    /// Commit a real move on release and return the snap to apply, if any.
     fn finish(&mut self, state: &mut State, location: Point<f64, Logical>)
         -> Option<(crate::wm::geometry::SnapSide, smithay::output::Output)>
     {
-        let target = if self.canceled {
-            None
-        } else {
+        let active = !self.canceled && state.can_move_floating(&self.window)
+            && state.drag_snap.as_ref().is_some_and(|drag| drag.window == self.window);
+        let target = if active {
             state.drag_snap_candidate(&self.window).map(|(side, _)| (side, state.drag_snap_output()))
+        } else {
+            None
         };
         // A modifier-only change may leave a custom zone without pointer motion.
-        if target.is_none() && !self.canceled && self.has_motion
-            && state.config.window_magnet_distance != 0
-            && state.can_move_floating(&self.window)
-            && state.drag_snap.as_ref().is_some_and(|drag| drag.window == self.window)
+        if target.is_none() && active && self.has_motion && state.config.window_magnet_distance != 0 {
+            self.place_at_pointer(state, location);
+        }
+        // Only a released move to a genuinely new position supersedes the
+        // automatic trip back to a reconnected display. A cancelled grab, a
+        // click, or a refit that superseded our placement must not do this.
+        if active && self.has_motion && self.last_drag_location != self.initial_location
+            && state.space.element_location(&self.window) == Some(self.last_drag_location)
         {
-            let location = self.move_origin(state, location);
-            state.space.map_element(self.window.clone(), location, true);
-            state.sync_space();
+            State::forget_evacuated_window_home(&self.window);
         }
         state.clear_drag_snap();
         target
@@ -792,6 +801,7 @@ impl State {
             start: PointerGrabStartData { focus: None, ..start },
             window,
             initial_location,
+            last_drag_location: initial_location,
             original,
             canceled: false,
             has_motion: false,

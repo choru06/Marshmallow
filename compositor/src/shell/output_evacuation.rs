@@ -6,7 +6,8 @@
 //! hidden on other workspaces or minimized), the layer surfaces that named no
 //! output, the pointer, and, for the primary output, the primary role. Each
 //! window remembers where it was, and goes back when that output returns
-//! while the window is still on the output it was moved to.
+//! while it has not been deliberately repositioned and is still on the
+//! output it was moved to.
 use smithay::{
     output::Output,
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
@@ -265,6 +266,11 @@ impl State {
         });
         self.place_window(window, rect, origin, resize);
         true
+    }
+
+    /// Discard the automatic return only when a user move has committed.
+    pub(crate) fn forget_evacuated_window_home(window: &Window) {
+        with_extra(window, |extra| extra.output_home = None);
     }
 
     /// `output` joined the layout again: windows that were moved off it and

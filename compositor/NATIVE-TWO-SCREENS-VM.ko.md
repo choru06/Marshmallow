@@ -22,6 +22,8 @@
 5. **두 화면에서 VT 왕복:** VT를 떠났다 돌아온 뒤 두 커넥터 모두 컴포지터가 다시 내보내고, 창이 각 화면에서 표시되며, 주 화면은 4단계에서 고른 mode를 유지합니다.
 6. **자동 시작은 한 번만:** 시험 설정의 `autostart`가 표시 파일에 한 줄을 쓰고 `--spawn`도 다른 파일에 한 줄을 씁니다. VT 왕복, 주 화면 분리·재연결, IPC `reload`(로그 `config reloaded; autostart remains startup-only`) 뒤에도 두 파일은 한 줄씩이고, 로그의 `spawned pid=…` 순서로 자동 시작이 `--spawn`보다 먼저 실행됐는지 봅니다. 헤드리스 쪽은 `spawn.rs`의 단위 테스트가 실행 순서와 건너뛰기 조건을 이미 검사하므로, 이 시험은 네이티브 세션에서 한 번만 실행되는지만 봅니다.
 
+7. **둘째 화면을 빼도 같은 창에서 입력:** 마지막에 둘째 화면에 둔 원래 앱 창으로 Wayland 가상 키를 한 번씩 보내고 분리 전·분리 후·다시 연결한 뒤의 수신 기록을 이어서 검사합니다. 분리 때 전역이 하나만 남고 해당 커넥터의 출력이 꺼져야 하며, 다시 연결하면 같은 이름이라도 이전과 다른 `wl_output` 객체에 유효한 모드가 있어야 합니다. 세 단계 모두 키보드 포커스와 창이 속한 출력, 키 누름·뗌 원본 기록과 대상 surface, 새 프레임의 `sync_output`을 검사합니다. 포커스를 강제로 돌리거나 실패한 키를 재전송하지 않습니다. 이 시험 앱은 키 기록을 메모리에 두는 작은 Wayland 클라이언트입니다. 실제 Quickshell 패널과 Qt 편집기를 쓰는 [단일 화면 검사](../docs/FOLDER-NESTED.ko.md)와 구별합니다.
+
 로컬에서는 KVM, virtme-ng, QEMU OpenGL 표시 모듈, 호스트 render node가 있으면 같은 스크립트를 씁니다.
 
 ```sh
@@ -84,11 +86,11 @@ bash compositor/tests/native-two-screens-vm.sh host compositor/target/debug/deps
 - **표시 내용:** debugfs로 컴포지터의 framebuffer가 CRTC에 올라갔는지와 presentation 완료만 봅니다. 화면에 실제로 보이는 색, 방향, 찢어짐은 보지 않습니다. virgl은 호스트 Mesa가 그리므로 GPU 드라이버별 modifier, 대역폭·클럭 같은 공유 자원 제약, 두 화면의 서로 다른 주사율도 확인하지 않습니다.
 - **GBM 경로:** 두 화면 시험은 기본 dumb buffer 직접 합성(`--native-output … auto`)만 씁니다. explicit sync 시험은 `--native-gbm`으로 화면 하나만 씁니다. 두 화면의 `--native-multi-output … --native-gbm`은 실기기 체크리스트에 남습니다.
 - **VT 복귀 때 콘솔이 둘째 화면을 어떻게 두는지:** fbcon이 둘째 CRTC를 끄는지 복제하는지는 드라이버마다 다릅니다. 이 시험은 복귀 뒤 컴포지터가 두 화면을 다시 내보내는지만 봅니다.
-- **입력:** 키보드·포인터는 없어 창 이동을 IPC로 부릅니다. 포인터로 창을 끌어 화면 경계를 넘기는 이동과 단축키 자체는 확인하지 않습니다.
+- **입력:** 물리 키보드·포인터는 없어 창 이동을 IPC로 부릅니다. 가상 키 입력은 게스트 내부 시험 컴포지터에만 보냅니다. 포인터로 창을 끌어 화면 경계를 넘기는 이동과 단축키 자체는 확인하지 않습니다.
 - **실제 터치·펜:** 터치·펜 시험의 장치는 QEMU 게스트 안의 uinput 가짜입니다. 실제 패널의 보정(calibration) 오차와 장치별 quirk, 손바닥 무시(palm rejection), 실제 압력 곡선과 도구 id·일련번호·지우개 같은 도구 종류, 펌웨어·버스가 알려 주는 내장·외장 정보(`ID_INTEGRATION`), 입력 지연, 무선·USB 장치의 끊김과 재연결, 실제 펜과 손가락 사이의 arbitration 시간은 실기기에서 확인해야 합니다.
 - **노트북 덮개:** 내장 패널(`eDP`) 이름을 쓰지 않으므로 덮개 정책은 다루지 않습니다.
 
 ## 다음 단계
 
-- 둘째 화면 분리·재연결(`connector disconnected; removing output`, `display connected; output added`)과 `wl_output` 전역 제거·추가.
+- 두 화면을 쓰는 같은 게스트에서 실제 Quickshell 패널을 눌러 분리 전의 편집기를 다시 활성화하고 입력하는지 확인.
 - GBM 경로(`--native-multi-output … --native-gbm`)를 같은 게스트에서 돌릴 수 있는지 확인.

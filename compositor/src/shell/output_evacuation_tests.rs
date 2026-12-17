@@ -300,6 +300,109 @@ mod window_grabs {
             state.states.contains(xdg_toplevel::State::Resizing))
     }
 
+    fn secondary_returns(server: &mut TestServer, previous: &Output) -> Output {
+        let extra = headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)])
+            .expect("replacement output");
+        let output = extra[0].output.clone();
+        assert_eq!(output.name(), previous.name());
+        assert_ne!(&output, previous);
+        server.state.add_extra_outputs(extra);
+        server.state.return_to_output(&output);
+        server.state.output_layout_changed();
+        output
+    }
+
+    fn begin_move(server: &mut TestServer, client: &mut TestClient, window: &TestWindow) -> Point<f64, Logical> {
+        let grip = (location(server, window) + Point::from((50, 50))).to_f64();
+        let serial = press(server, client, grip.x, grip.y);
+        window.toplevel._move(client.data.seat.as_ref().unwrap(), serial);
+        server.roundtrip(client);
+        assert!(server.state.drag_snap.as_ref().is_some_and(|drag| drag.window == window.window));
+        grip
+    }
+
+    #[test]
+    fn released_drag_on_the_survivor_stays_put_while_an_untouched_window_goes_home() {
+        let mut server = two_outputs();
+        let mut client = server.connect();
+        let home = extra_output(&server);
+        let moved = server.window(&mut client, 200, 150);
+        let untouched = server.window(&mut client, 200, 150);
+        place(&mut server, &moved, 1100, 215);
+        place(&mut server, &untouched, 875, 45);
+
+        server.state.retire_extra_output(0);
+        assert_eq!(server.state.space.outputs().count(), 1);
+        let evacuated = location(&server, &moved);
+        let grip = begin_move(&mut server, &mut client, &moved);
+        let delta = Point::from((-60, -65));
+        server.state.on_pointer_motion(grip + delta.to_f64(), 3);
+        server.state.on_pointer_button(LEFT, Released, 4);
+        let new_location = location(&server, &moved);
+        assert_eq!(new_location, evacuated + delta);
+        assert_eq!(server.state.window_output(&moved.window), server.state.output);
+
+        let reopened = secondary_returns(&mut server, &home);
+        assert_eq!(location(&server, &untouched), (875, 45).into());
+        assert_eq!(server.state.window_output(&untouched.window), reopened);
+        assert_eq!(location(&server, &moved), new_location, "replug must not undo a completed drag");
+        assert_eq!(server.state.window_output(&moved.window), server.state.output);
+    }
+
+    #[test]
+    fn stationary_returned_or_cancelled_move_keeps_the_evacuated_window_home() {
+        for ending in ["stationary", "returned", "cancelled"] {
+            let mut server = two_outputs();
+            let mut client = server.connect();
+            let home = extra_output(&server);
+            let window = server.window(&mut client, 200, 150);
+            place(&mut server, &window, 1100, 215);
+            server.state.retire_extra_output(0);
+            let original_survivor_location = location(&server, &window);
+            let grip = begin_move(&mut server, &mut client, &window);
+            if ending != "stationary" {
+                server.state.on_pointer_motion(grip + Point::from((-60.0, -65.0)), 3);
+                assert_ne!(location(&server, &window), original_survivor_location);
+            }
+            if ending == "returned" {
+                server.state.on_pointer_motion(grip, 4);
+                assert_eq!(location(&server, &window), original_survivor_location);
+            }
+            if ending == "cancelled" {
+                server.state.recover_host_input(&[], &[LEFT], 5);
+            } else {
+                server.state.on_pointer_button(LEFT, Released, 5);
+            }
+            assert!(server.state.drag_snap.is_none());
+            secondary_returns(&mut server, &home);
+            assert_eq!(location(&server, &window), (1100, 215).into(), "{ending}");
+        }
+    }
+
+    #[test]
+    fn automatic_refit_on_the_survivor_does_not_replace_the_evacuated_window_home() {
+        use crate::output_config::{apply_output_configs, OutputConfig};
+
+        let mut server = two_outputs();
+        let mut client = server.connect();
+        let home = extra_output(&server);
+        let window = server.window(&mut client, 200, 150);
+        place(&mut server, &window, 1200, 300);
+        server.state.retire_extra_output(0);
+        let evacuated = location(&server, &window);
+
+        server.state.config.outputs = vec![OutputConfig {
+            name: server.state.output.name(), scale: Some(2.0), transform: None,
+            position: None, mode: None, adaptive_sync: None,
+        }];
+        assert!(apply_output_configs(&mut server.state));
+        assert_eq!(server.state.output.current_scale().fractional_scale(), 2.0);
+        assert_ne!(location(&server, &window), evacuated);
+
+        secondary_returns(&mut server, &home);
+        assert_eq!(location(&server, &window), (1200, 300).into());
+    }
+
     #[test]
     fn losing_the_snap_edge_drains_the_drag_until_the_last_button_and_allows_a_fresh_move() {
         let mut server = two_outputs();
@@ -572,6 +675,78 @@ mod layer_surfaces {
 
         primary_returns(&mut server);
         assert_eq!(outputs_showing(&server, &surface), vec![primary]);
+    }
+
+    #[test]
+    fn secondary_retirement_preserves_surviving_panel_clicks_and_document_input() {
+        use smithay::backend::input::{ButtonState, KeyState};
+        use wayland_client::{protocol::{wl_keyboard, wl_pointer}, WEnum};
+        use crate::backend::headless;
+
+        let mut server = two_outputs();
+        let mut app = server.connect();
+        let window = server.window(&mut app, 200, 120);
+        super::place(&mut server, &window, 900, 60);
+        server.state.reconcile_window_screens();
+        let primary = server.state.output.clone();
+        let secondary = extra_output(&server);
+        assert_eq!(server.state.window_output(&window.window), secondary);
+
+        // Like ScreenShell's per-screen panels, name the output explicitly.
+        // Use separate clients so a click on the wrong panel cannot pass.
+        let panel = |server: &mut TestServer, output: &Output| {
+            let mut shell = server.connect();
+            let proxy = shell.data.outputs.iter().find(|p| {
+                let resource = shell.server_client.object_from_protocol_id(
+                    &server.state.display_handle, p.id().protocol_id(),
+                ).expect("output");
+                Output::from_resource(&resource).as_ref() == Some(output)
+            }).expect("named output").clone();
+            map_layer(server, &mut shell, Some(&proxy), KeyboardInteractivity::None);
+            shell
+        };
+        let mut survivor = panel(&mut server, &primary);
+        let mut departing = panel(&mut server, &secondary);
+        let centre = |output: &Output| {
+            let mode = output.current_mode().expect("mode");
+            (output.current_location() + mode.size.to_logical(1) / 2).to_f64()
+        };
+        // No pointer motion or focus repairs after the connector changes.
+        server.state.on_pointer_motion(centre(&secondary), 1);
+        let mut click_and_type = |server: &mut TestServer, output: &Output, step: u32| {
+            let t = 2 + step * 4;
+            let key = 30 + step; // distinct evdev code per phase
+            assert_eq!(server.state.window_output(&window.window), *output);
+            assert_eq!(server.state.seat.get_pointer().unwrap().current_location(),
+                centre(if step == 0 { &secondary } else { &primary }));
+            server.state.on_pointer_button(0x110, ButtonState::Pressed, t);
+            server.state.on_pointer_button(0x110, ButtonState::Released, t + 1);
+            server.roundtrip(&mut survivor);
+            server.roundtrip(&mut departing);
+            server.roundtrip(&mut app);
+            let (expected, other) = if step == 0 { (&mut departing, &survivor) } else { (&mut survivor, &departing) };
+            assert_eq!(expected.data.pointer_buttons.drain(..).map(|(_, code, state)| (code, state)).collect::<Vec<_>>(),
+                [(0x110, WEnum::Value(wl_pointer::ButtonState::Pressed)), (0x110, WEnum::Value(wl_pointer::ButtonState::Released))]);
+            assert!(other.data.pointer_buttons.is_empty() && app.data.pointer_buttons.is_empty());
+            assert_eq!(app.data.keyboard_focus.as_ref(), Some(&window.surface));
+            server.state.on_key((key + 8).into(), KeyState::Pressed, t + 2);
+            server.state.on_key((key + 8).into(), KeyState::Released, t + 3);
+            server.roundtrip(&mut app);
+            assert_eq!(app.data.keyboard_keys.len(), (step as usize + 1) * 2);
+            assert_eq!(app.data.keyboard_keys.iter().rev().take(2).map(|(_, code, state)| (*code, *state)).collect::<Vec<_>>(),
+                [(key, WEnum::Value(wl_keyboard::KeyState::Released)), (key, WEnum::Value(wl_keyboard::KeyState::Pressed))]);
+        };
+        click_and_type(&mut server, &secondary, 0);
+        server.state.retire_extra_output(0);
+        click_and_type(&mut server, &primary, 1);
+        let extras = headless::virtual_outputs(&primary, &[((640, 480), 60_000)]).unwrap();
+        let replacement = extras[0].output.clone();
+        assert_ne!(replacement, secondary);
+        assert_eq!(replacement.name(), secondary.name());
+        server.state.add_extra_outputs(extras);
+        server.state.return_to_output(&replacement);
+        server.state.output_layout_changed();
+        click_and_type(&mut server, &replacement, 2);
     }
 
     #[test]

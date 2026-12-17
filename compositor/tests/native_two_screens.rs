@@ -68,6 +68,9 @@ use wayland_protocols_wlr::output_management::v1::client::{
     zwlr_output_mode_v1::{self, ZwlrOutputModeV1},
 };
 
+#[path = "native_two_screens/secondary_edits.rs"]
+mod secondary_edits;
+
 #[path = "native_two_screens/touch_pen.rs"]
 mod touch_pen;
 
@@ -177,6 +180,9 @@ struct Client {
     presentation: Option<WpPresentation>,
     /// wl_output proxies by protocol id, with their names and current modes.
     outputs: BTreeMap<u32, WlOutput>,
+    /// Advertised registry name -> protocol id. A removed proxy may live on.
+    output_globals: BTreeMap<u32, u32>,
+    draft: secondary_edits::Draft,
     output_names: BTreeMap<u32, String>,
     output_modes: BTreeMap<u32, (i32, i32, i32)>,
     /// Outputs each surface (by protocol id) has entered and not left.
@@ -312,6 +318,13 @@ impl Dispatch<WlRegistry, ()> for Client {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
+        if let wl_registry::Event::GlobalRemove { name } = event {
+            if let Some(id) = state.output_globals.remove(&name) {
+                state.output_names.remove(&id);
+                state.output_modes.remove(&id);
+            }
+            return;
+        }
         let wl_registry::Event::Global {
             name,
             interface,
@@ -327,8 +340,13 @@ impl Dispatch<WlRegistry, ()> for Client {
             "zwlr_layer_shell_v1" => {
                 state.layer_shell = Some(registry.bind(name, version.min(4), qh, ()))
             }
+            "wl_seat" => state.draft.seat = Some(registry.bind(name, version.min(7), qh, ())),
+            "zwp_virtual_keyboard_manager_v1" => {
+                state.draft.manager = Some(registry.bind(name, 1, qh, ()));
+            }
             "wl_output" => {
                 let output: WlOutput = registry.bind(name, version.min(4), qh, ());
+                state.output_globals.insert(name, output.id().protocol_id());
                 state.outputs.insert(output.id().protocol_id(), output);
             }
             "wp_presentation" => state.presentation = Some(registry.bind(name, 1, qh, ())),
@@ -1353,6 +1371,17 @@ fn native_two_screens_share_one_session() {
         "autostart was started more than once"
     );
 
+    // 7. The very same mapped window is still on the secondary display.
+    // Unlike primary handover, losing that connector destroys the global.
+    secondary_edits::verify(
+        &mut queue,
+        &mut client,
+        &surface,
+        size,
+        &primary_connector,
+        &other_connector,
+        primary,
+    );
     settle_feedback(&mut queue, &mut client);
     drop(compositor);
     let _ = fs::remove_dir_all(&dir);
