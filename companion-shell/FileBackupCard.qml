@@ -10,13 +10,16 @@ import "design.js" as Design
 Group {
     id: card
     required property bool requested
+    property QtObject clock: null
+    property bool sessionActive: true
     readonly property bool presented: requested && visible && enabled
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     property bool ready: false
     property int generation: 0
     property var snapshot: null
-    readonly property bool scheduled: !!snapshot && snapshot.configured && snapshot.timer.state === "scheduled"
-        && snapshot.schedule !== "manual" && timestamp(snapshot.timer.nextTrigger) > Date.now()
+    readonly property double deadline: snapshot && snapshot.configured && snapshot.timer.state === "scheduled"
+        && snapshot.schedule !== "manual" ? timestamp(snapshot.timer.nextTrigger) : NaN
+    readonly property bool scheduled: deadline > Date.now()
 
     function timestamp(value) {
         if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value)) return NaN;
@@ -35,6 +38,7 @@ Group {
         return value;
     }
     function stateText() {
+        if (!sessionActive) return qsTr("백업 상태 확인 일시 중지");
         if (request.running) return qsTr("백업 상태 확인 중…");
         const unknown = qsTr("백업 예약 확인 불가");
         if (!snapshot) return unknown;
@@ -50,11 +54,15 @@ Group {
         }
     }
     function refresh() {
-        if (!presented || request.running) return;
+        if (!presented || !sessionActive || request.running) return;
         snapshot = null;
         request.generation = generation;
         request.start([Quickshell.env("MARSHMALLOW_DAEMON") || "marshmallow-daemon",
                        "--helper", "file-backup-status"]);
+    }
+    function refreshIfPending() {
+        // A second resume can finish its own read before this queued retry.
+        if (request.generation !== generation) refresh();
     }
     function resetPresentation() {
         generation++;
@@ -63,18 +71,18 @@ Group {
     }
     Component.onCompleted: { ready = true; resetPresentation(); }
     onPresentedChanged: if (ready) resetPresentation()
-    BridgeProcess {
-        id: request
-        objectName: "fileBackupRequest"
-        timeoutMs: 10000
-        property int generation: -1
-        onFinished: result => {
-            if (!card.presented) return;
-            if (generation !== card.generation) {
-                Qt.callLater(card.refresh);
-                return;
-            }
-            card.snapshot = result.ok === true ? card.observed(result.value) : null;
+    onSessionActiveChanged: {
+        if (!ready || !presented) return;
+        if (!sessionActive) {
+            expiry.stop();
+            // A reply already in flight may describe the pre-sleep session.
+            if (request.running) generation++;
+        } else if (request.generation !== generation) {
+            // Deferred opening or retired request. The in-flight case is
+            // completed by onFinished, never by a second concurrent read.
+            refresh();
+        } else {
+            expiry.reconcile();
         }
     }
     // Only a new, future appointment can arm another read. A late or
@@ -83,19 +91,42 @@ Group {
         if (scheduled) expiry.arm();
         else expiry.stop();
     }
+    Window.onActiveChanged: if (Window.active) expiry.reconcile()
+    BridgeProcess {
+        id: request
+        objectName: "fileBackupRequest"
+        timeoutMs: 10000
+        property int generation: -1
+        onFinished: result => {
+            if (!card.presented || !card.sessionActive) return;
+            if (generation !== card.generation) {
+                Qt.callLater(card.refreshIfPending);
+                return;
+            }
+            card.snapshot = result.ok === true ? card.observed(result.value) : null;
+        }
+    }
+    // An elapsed Qt timer can outlive its wall-clock deadline across
+    // suspend or clock corrections. Use the shell minute tick and focus
+    // return only as notifications; the rounded clock may be early.
+    Connections {
+        target: card.scheduled && card.sessionActive ? card.clock : null
+        function onDateChanged() { expiry.reconcile(); }
+    }
     Timer {
         id: expiry
         objectName: "fileBackupExpiry"
         function arm() {
-            const remaining = card.timestamp(card.snapshot.timer.nextTrigger) - Date.now();
+            const remaining = card.deadline - Date.now();
             interval = Math.max(1, Math.min(2147483647, remaining));
             restart();
         }
-        onTriggered: {
-            if (!card.presented || !card.snapshot) return;
+        onTriggered: reconcile()
+        function reconcile() {
+            if (!card.presented || !card.sessionActive || !card.scheduled) return;
             // Qt timer intervals are signed ints. A long wait may be
             // split, and the wall clock may have moved backwards.
-            if (card.timestamp(card.snapshot.timer.nextTrigger) > Date.now()) arm();
+            if (card.deadline > Date.now()) arm();
             else card.refresh();
         }
     }
@@ -112,23 +143,25 @@ Group {
         ToolLabel {
             theme: card.theme
             objectName: "fileBackupNextTrigger"
-            text: card.scheduled ? qsTr("다음 실행: %1").arg(card.localTime(card.snapshot.timer.nextTrigger)) : ""
+            text: card.sessionActive && card.scheduled
+                ? qsTr("다음 실행: %1").arg(card.localTime(card.snapshot.timer.nextTrigger)) : ""
             visible: text !== ""
         }
         ToolLabel {
             theme: card.theme
             objectName: "fileBackupLastSuccess"
-            visible: !request.running
-            text: qsTr("마지막 성공: %1").arg(!card.snapshot || card.snapshot.lastResult === "unknown"
-                ? qsTr("확인 불가") : card.snapshot.lastSuccess
-                ? card.localTime(card.snapshot.lastSuccess) : qsTr("기록 없음"))
+            visible: text !== ""
+            text: !card.sessionActive || request.running ? "" : qsTr("마지막 성공: %1").arg(
+                !card.snapshot || card.snapshot.lastResult === "unknown" ? qsTr("확인 불가")
+                : card.snapshot.lastSuccess ? card.localTime(card.snapshot.lastSuccess) : qsTr("기록 없음"))
         }
         ToolLabel {
             theme: card.theme
             objectName: "fileBackupLastResult"
             color: card.theme.ink
             visible: text !== ""
-            text: card.snapshot?.lastResult === "failure" ? qsTr("최근 백업에 실패했습니다.")
+            text: !card.sessionActive ? ""
+                : card.snapshot?.lastResult === "failure" ? qsTr("최근 백업에 실패했습니다.")
                 : card.snapshot?.lastResult === "missing" ? qsTr("최근 백업 때 저장 장치를 찾지 못했습니다.") : ""
         }
         TouchButton {
@@ -137,7 +170,7 @@ Group {
             Layout.fillWidth: true
             text: qsTr("다시 확인")
             label: qsTr("파일 백업 상태 다시 확인")
-            enabled: card.presented && !request.running
+            enabled: card.presented && card.sessionActive && !request.running
             onClicked: card.refresh()
         }
     }

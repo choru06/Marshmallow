@@ -76,6 +76,8 @@ Item {
         property var shellTimer: countdown
         property var shellMedia: sharedMedia
         property var clock: clock
+        property var taskMonitor: null
+        property var lockRouter: null
         property var device: null
         property bool powerProfileBusy: false
         property QtObject deviceState: QtObject {
@@ -3858,14 +3860,19 @@ Item {
             compare(card.snapshot,null,"duplicate ids are not accepted");
             controls.defaultAppsExpanded = false;
         }
-        function openFileBackup(width) {
+        function fileBackupPage(width) {
             Quickshell.testDaemon = "fixture-daemon";
             const sheet = controlPage(true, width);
             const get = name => findChild(sheet, "fileBackup" + name);
             verify(sheet.focusControl("fileBackupToggle"));
             verify(!sheet.fileBackupExpanded && !get("Request")?.running);
             keyClick(Qt.Key_Return);
-            tryVerify(() => get("Request")?.running);
+            tryVerify(() => !!get("Request"));
+            return {sheet, get};
+        }
+        function openFileBackup(width) {
+            const {sheet, get} = fileBackupPage(width);
+            tryVerify(() => get("Request").running);
             const request = get("Request");
             const worker = findChild(request, "bridgeWorker");
             compare(worker.command, ["fixture-daemon", "--helper", "file-backup-status"]);
@@ -3961,6 +3968,182 @@ Item {
             finishRequest(reopened, backupStatus("unknown", "missing"));
             verify(!get("Expiry").running && get("Refresh").enabled && !get("NextTrigger").visible);
             compare(reopened.serial, openingSerial);
+            compare(scene.actions, []);
+        }
+        function test_file_backup_wall_deadline_data() {
+            return [{tag:"minute"}, {tag:"reactivate"}, {tag:"wake"}];
+        }
+        function test_file_backup_wall_deadline(data) {
+            const {get, request, worker} = openFileBackup(320);
+            const serial = request.serial;
+            const original = clock.date;
+            const expiry = get("Expiry");
+            const other = data.tag === "reactivate" ? createTemporaryObject(sheetWindow, null,
+                {width:root.width, height:root.height, transientParent:null}) : null;
+            try {
+                if (data.tag === "reactivate") {
+                    verify(!!other);
+                    other.visible = true;
+                    other.requestActivate();
+                    tryVerify(() => other.active && !root.Window.active);
+                }
+                const due = backupStatus("scheduled", "failure");
+                due.timer.nextTrigger = new Date(Date.now() + 2000).toISOString().replace(/\.\d{3}Z$/, "Z");
+                finishRequest(request, due);
+                verify(expiry.running && get("NextTrigger").visible);
+                // Simulate elapsed wall time without touching system time or
+                // waiting for a real suspend. No expiry callback can rescue us.
+                expiry.interval = 2147483647;
+                if (data.tag === "wake") {
+                    scene.taskMonitor = {sessionLifecycle:{active:true, preparingForSleep:true, lockedHint:false}};
+                    verify(!expiry.running);
+                }
+                tryVerify(() => Date.now() >= Date.parse(due.timer.nextTrigger), 5000);
+                if (data.tag === "wake") {
+                    clock.date = new Date();
+                    scene.lockRouter = {lockState:"secure", pending:""};
+                    scene.taskMonitor = {sessionLifecycle:{active:true, preparingForSleep:false, lockedHint:false}};
+                    verify(!expiry.running && !get("Refresh").enabled);
+                }
+                verify(!request.running && request.serial === serial);
+                if (other) root.Window.window.requestActivate();
+                else if (data.tag === "wake") scene.lockRouter = null;
+                else clock.date = new Date(2000, 0, 1); // A stale minute is a cue, not time authority.
+                tryVerify(() => request.running && request.serial === serial + 1, 1000,
+                          "overdue appointments need a new observation before the old timer fires");
+                compare(worker.command, ["fixture-daemon", "--helper", "file-backup-status"]);
+                verify(!get("NextTrigger").visible && !expiry.running && !get("Refresh").enabled);
+                clock.date = new Date(2100, 0, 1);
+                finishRequest(request, due);
+                clock.date = original;
+                wait(0);
+                compare(request.serial, serial + 1, "neither a duplicate cue nor an overdue reply may cause a read loop");
+                verify(get("State").text.includes("확인 불가") && !get("NextTrigger").visible && !expiry.running);
+                verify(get("LastResult").text.includes("실패") && get("LastSuccess").text.includes("2024"));
+                compare(scene.actions, []);
+            } finally {
+                scene.taskMonitor = null;
+                scene.lockRouter = null;
+                clock.date = original;
+                if (other) {
+                    other.visible = false;
+                    root.Window.window.requestActivate();
+                    tryVerify(() => root.Window.active);
+                }
+            }
+        }
+        function test_file_backup_recheck_guards() {
+            const {sheet, get, request} = openFileBackup(320);
+            const serial = request.serial;
+            const original = clock.date;
+            try {
+                const future = backupStatus("scheduled", "missing");
+                future.timer.nextTrigger = new Date(Date.now() + 60000).toISOString().replace(/\.\d{3}Z$/, "Z");
+                finishRequest(request, future);
+                const expiry = get("Expiry");
+                expiry.interval = 2147483647;
+                clock.date = new Date(2100, 0, 1);
+                verify(expiry.running && expiry.interval <= 60000 && expiry.interval > 0,
+                       "an early cue corrects the wait against current wall time, not a stale clock sample");
+                scene.lockRouter = {lockState:"pending", pending:"lock"};
+                verify(!expiry.running && !get("Refresh").enabled);
+                for (const name of ["NextTrigger", "LastSuccess", "LastResult"]) {
+                    verify(!get(name).visible);
+                    compare(get(name).Accessible.name, "", name + " is not exposed while locked");
+                }
+                scene.lockRouter = null;
+                verify(expiry.running && get("Refresh").enabled && get("NextTrigger").visible);
+                compare(request.serial, serial, "do not poll the helper on wake before the deadline");
+                sheet.enabled = false;
+                clock.date = original;
+                scene.taskMonitor = {sessionLifecycle:{active:false, preparingForSleep:false, lockedHint:false}};
+                scene.taskMonitor = null;
+                wait(0);
+                verify(!request.running && !expiry.running);
+                compare(request.serial, serial, "disabled controls must not query or rearm");
+                compare(scene.actions, []);
+            } finally {
+                scene.taskMonitor = null;
+                scene.lockRouter = null;
+                clock.date = original;
+            }
+        }
+        function test_file_backup_read_straddles_lock_data() {
+            return [{tag:"reply while locked", late:false}, {tag:"reply after unlock", late:true}];
+        }
+        function test_file_backup_read_straddles_lock(data) {
+            const {get, request, worker} = openFileBackup(320);
+            const serial = request.serial;
+            try {
+                scene.taskMonitor = {sessionLifecycle:{active:true, preparingForSleep:false, lockedHint:true}};
+                verify(!get("Refresh").enabled && !get("Expiry").running);
+                if (data.late) scene.taskMonitor = null;
+                worker.stdout.text = JSON.stringify({ok:true, value:backupStatus("scheduled", "success")});
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(0, 0);
+                if (!data.late) {
+                    wait(0);
+                    compare(request.serial, serial, "do not replace the obsolete request while locked");
+                    verify(!request.running && !get("NextTrigger").visible && !get("Expiry").running);
+                    scene.taskMonitor = null;
+                }
+                tryVerify(() => request.running && request.serial === serial + 1);
+                verify(!get("NextTrigger").visible && !get("Expiry").running);
+                compare(worker.command, ["fixture-daemon", "--helper", "file-backup-status"]);
+                finishRequest(request, backupStatus("disabled", "missing"));
+                verify(get("State").text.includes("예약 꺼짐") && get("LastResult").text.includes("찾지 못했습니다"));
+                compare(request.serial, serial + 1);
+                compare(scene.actions, []);
+            } finally {
+                scene.taskMonitor = null;
+            }
+        }
+        function test_file_backup_open_while_asleep() {
+            scene.taskMonitor = {sessionLifecycle:{active:false, preparingForSleep:true, lockedHint:false}};
+            try {
+                const {get} = fileBackupPage(320);
+                const request = get("Request");
+                wait(0);
+                compare(request.serial, 0);
+                verify(!get("Refresh").enabled && get("State").text.includes("일시 중지"));
+                scene.taskMonitor = {sessionLifecycle:{active:false, preparingForSleep:false, lockedHint:false}};
+                compare(request.serial, 0, "still inactive after waking");
+                scene.taskMonitor = {sessionLifecycle:{active:true, preparingForSleep:false, lockedHint:false}};
+                tryVerify(() => request.running && request.serial === 1);
+                compare(findChild(request, "bridgeWorker").command, ["fixture-daemon", "--helper", "file-backup-status"]);
+                finishRequest(request, backupStatus("scheduled", "missing"));
+                verify(get("Expiry").running && get("NextTrigger").visible);
+                compare(scene.actions, []);
+            } finally {
+                scene.taskMonitor = null;
+            }
+        }
+        function test_file_backup_two_resumes() {
+            const {get, request, worker} = openFileBackup(320);
+            const serial = request.serial;
+            function resume() {
+                scene.lockRouter = {lockState:"secure", pending:""};
+                scene.lockRouter = null;
+            }
+            function completeNow(state) {
+                verify(worker.running);
+                worker.stdout.text = JSON.stringify({ok:true, value:backupStatus(state, "failure")});
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(0, 0);
+                // Deliver both completions before the first deferred retry.
+                request.complete(worker.ticket, 0, 0);
+            }
+            resume();
+            completeNow("scheduled");
+            resume();
+            compare(request.serial, serial + 1);
+            completeNow("disabled");
+            wait(0);
+            compare(request.serial, serial + 1, "an obsolete retry must not launch a third read");
+            verify(!request.running && !get("Expiry").running && !get("NextTrigger").visible);
+            verify(get("State").text.includes("예약 꺼짐"));
             compare(scene.actions, []);
         }
         function test_file_backup_history_and_timer_are_independent_data() {
