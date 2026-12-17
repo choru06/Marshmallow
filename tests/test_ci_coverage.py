@@ -117,7 +117,7 @@ class CoverageTests(unittest.TestCase):
             "tests/test_recovery_editor.py -v": ("prepare",),
             "-m unittest -v test_recovery_preview.PreviewUnitTests": ("prepare",),
             "tests/test_recovery_nested.py -v": ("native_build", "recovery_fixture"),
-            "tests/test_recovery_preview.py -v": ("native_build", "recovery_fixture"),
+            'tests/test_recovery_preview.py -v | tee "$receipts"': ("native_build", "recovery_fixture"),
         }
         for suite, prerequisites in suites.items():
             with self.subTest(suite=suite):
@@ -132,6 +132,17 @@ class CoverageTests(unittest.TestCase):
                 self.assertIn("runuser -u nested -- env -i ", step)
                 self.assertIn("/bin/bash -euo pipefail", step)
                 self.assertNotIn("continue-on-error", step)
+
+    def test_live_preview_requires_both_controls_and_all_three_decisions(self):
+        steps = (WORKFLOWS / "folder-nested.yml").read_text().split("      - name: ")
+        step, = (s for s in steps if "tests/test_recovery_preview.py -v" in s)
+        loop = step.split('tests/test_recovery_preview.py -v | tee "$receipts"')[1]
+        names = loop.split("for case_name in ")[1].split("; do")[0]
+        self.assertCountEqual(shlex.split(names.replace("\\\n", " ")), [
+            "test_untouched_first_keys", "test_settings_close_without_apply", "test_lost_owner_reverts",
+            "test_unanswered_preview_expires", "test_explicit_keep_persists",
+        ])
+        self.assertIn('test "$(grep -Fxc "PASS headless: $case_name" "$receipts")" -eq 1', loop)
 
     def test_recovery_changes_trigger_the_private_wayland_checks(self):
         source = (WORKFLOWS / "folder-nested.yml").read_text(encoding="utf-8")
@@ -152,7 +163,9 @@ class CoverageTests(unittest.TestCase):
                      "companion-shell/standalone/rust/src/virtual_keyboard.rs",
                      "companion-shell/standalone/rust/src/virtual_keymap.rs",
                      "protocols/virtual-keyboard-unstable-v1.xml",
-                     "compositor/src/handlers/output_management.rs", "compositor/src/spawn.rs"):
+                     "compositor/src/main.rs", "compositor/src/shell.rs", "compositor/src/wm/focus.rs",
+                     "compositor/src/handlers/layer.rs", "compositor/src/handlers/output_management.rs",
+                     "compositor/src/spawn.rs"):
             with self.subTest(path=path):
                 self.assertTrue(any(PurePosixPath("/" + path).match("/" + p) for p in patterns))
 

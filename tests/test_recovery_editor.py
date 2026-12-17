@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Negative controls for the disposable editor witness; never inject input."""
+from contextlib import redirect_stdout
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -13,6 +15,10 @@ from recovery_editor import EDITOR_ID, _Draft, _title
 
 class EditorTests(unittest.TestCase):
     def setUp(self):
+        self.trace = io.StringIO()
+        capture = redirect_stdout(self.trace)
+        capture.__enter__()
+        self.addCleanup(capture.__exit__, None, None, None)
         self.proc = Mock(pid=42, poll=Mock(return_value=None))
         self.session = Mock()
         self.draft = _Draft(self.session, self.proc)
@@ -32,13 +38,13 @@ class EditorTests(unittest.TestCase):
             if name == "outputs":
                 return dict(ok=True, outputs=self.outputs)
             self.assertEqual(name, "status")
-            active = next(row for row in self.windows if row["focused"])
+            active = next((row for row in self.windows if row["focused"]), {})
             return dict(ok=True, locked=False, workspace=1, window_count=len(self.windows),
-                        focused_app_id=active["app_id"], focused_title=active["title"],
+                        focused_app_id=active.get("app_id"), focused_title=active.get("title"),
                         backend=self.backend, socket="mm-recovery", output_count=len(self.outputs))
 
         def wait(label, test, timeout=25):
-            for _ in range(3):
+            for _ in range(5):
                 if value := test():
                     return value
             raise TimeoutError(label)
@@ -86,6 +92,70 @@ class EditorTests(unittest.TestCase):
         self.draft.verify()
         run.assert_called_once()
         self.assertEqual(self.sent, [])
+
+    @patch("recovery_editor.subprocess.run")
+    def test_headless_waits_for_consecutive_observations_before_single_send(self, run):
+        self.private_headless()
+        original = self.session.msg.side_effect
+        observations = 0
+
+        def observe(name):
+            nonlocal observations
+            if name == "windows":
+                observations += 1
+                if observations == 2:
+                    # Compositor reported another version between status and
+                    # windows. This must reset a previously good sample.
+                    return dict(ok=True, windows=[dict(self.window, title="different")])
+            if name == "outputs":
+                self.assertEqual(observations, 4)
+            return original(name)
+
+        def send(*args, **kwargs):
+            self.assertEqual(observations, 5)  # includes final guard
+            self.window.update(title=_title(42, 1, True))
+            return self.keyboard_reply(id=1)
+
+        self.session.msg.side_effect = observe
+        run.side_effect = send
+        self.draft.verify()
+        run.assert_called_once()
+        self.assertEqual(self.draft.samples["before:title-changed"], 1)
+        self.assertEqual(self.draft.samples["after:editor"], 1)
+        self.assertNotIn("different", self.trace.getvalue())
+
+    @patch("recovery_editor.subprocess.run")
+    def test_headless_final_read_lost_after_outputs_never_dispatches_or_retries(self, run):
+        self.private_headless()
+        original = self.session.msg.side_effect
+
+        def observe(name):
+            if name == "outputs":
+                self.window.update(focused=False)
+            return original(name)
+
+        self.session.msg.side_effect = observe
+        with self.assertRaisesRegex(RuntimeError, "dispatch"):
+            self.draft.verify()
+        self.assertEqual(self.draft.samples["dispatch:no-app-focus"], 1)
+        self.window.update(focused=True)
+        with self.assertRaisesRegex(RuntimeError, "no further edit"):
+            self.draft.verify()
+        run.assert_not_called()
+
+    @patch("recovery_editor.subprocess.run")
+    def test_headless_never_sends_on_stale_or_inactive_qt_receipt(self, run):
+        self.private_headless()
+        for title, reason in ((_title(42, 0, False) + "101", "qt-idle-101"),
+                              (_title(42, 0, False) + "private", "qt-idle"),
+                              (_title(42, 1, True), "wrong-receipt")):
+            with self.subTest(reason=reason):
+                self.window.update(title=title)
+                with self.assertRaises(TimeoutError):
+                    self.draft.verify()
+                self.assertEqual(self.draft.samples["before:" + reason], 5)
+        self.assertNotIn("private", self.trace.getvalue())
+        run.assert_not_called()
 
     @patch("recovery_editor.subprocess.run")
     def test_headless_denies_changed_backend_output_or_connection_before_fork(self, run):

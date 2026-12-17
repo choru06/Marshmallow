@@ -40,6 +40,10 @@ on:
       - 'compositor/src/ipc.rs'
       - 'compositor/src/spawn.rs'
       - 'compositor/src/state.rs'
+      - 'compositor/src/main.rs'
+      - 'compositor/src/shell.rs'
+      - 'compositor/src/wm/focus.rs'
+      - 'compositor/src/handlers/layer.rs'
       - 'compositor/src/handlers/mod.rs'
       - 'compositor/src/backend/winit.rs'
       - 'compositor/src/backend/headless.rs'
@@ -276,14 +280,20 @@ jobs:
           cd "$HOME/src"
           /usr/bin/python3 -B tests/test_recovery_nested.py -v
           TEST
-      - name: Check preview rollback and explicit Keep on a private headless Wayland output
+      - name: Verify both focus controls, preview rollback and Keep on private Wayland
         if: ${{ !cancelled() && steps.native_build.outcome == 'success' && steps.recovery_fixture.outcome == 'success' }}
         timeout-minutes: 3
         run: |
           runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
             PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
           cd "$HOME/src"
-          /usr/bin/python3 -B tests/test_recovery_preview.py -v
+          receipts=$(mktemp)
+          trap 'rm -f "$receipts"' EXIT
+          /usr/bin/python3 -B tests/test_recovery_preview.py -v | tee "$receipts"
+          for case_name in test_untouched_first_keys test_settings_close_without_apply \
+            test_lost_owner_reverts test_unanswered_preview_expires test_explicit_keep_persists; do
+            test "$(grep -Fxc "PASS headless: $case_name" "$receipts")" -eq 1
+          done
           TEST
       - name: Verify both routes with live nested Super+E input
         if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}

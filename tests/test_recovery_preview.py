@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Run directly for all three managed Wayland trials, import for local controls."""
+"""Run directly for all five managed Wayland trials, import for local controls."""
+from contextlib import redirect_stdout
 import fcntl
+import io
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,6 +14,10 @@ import recovery_preview as preview
 
 class PreviewUnitTests(unittest.TestCase):
     def setUp(self):
+        # Simulated receipts must not resemble a live trial in the CI log.
+        capture = redirect_stdout(io.StringIO())
+        capture.__enter__()
+        self.addCleanup(capture.__exit__, None, None, None)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.work = Path(tmp.name)
@@ -22,6 +28,17 @@ class PreviewUnitTests(unittest.TestCase):
                         transform="Normal", width=1200, height=800, x=0, y=0,
                         refresh_mhz=60000, scale=1, primary=True)
         self.session.msg.return_value = dict(ok=True, outputs=[self.row])
+
+        def once(label, probe, **kwargs):
+            result = probe()
+            if not result:
+                raise TimeoutError(label)
+            return result
+
+        self.session.wait.side_effect = once
+        self.window = ("window",)
+        self.layer = self.window + ("layer",)
+        self.returned = self.layer + ("window",)
 
     def test_only_one_hook_in_a_staged_copy(self):
         source = Path(__file__).resolve().parents[1] / "companion-shell/shell.qml"
@@ -61,13 +78,72 @@ class PreviewUnitTests(unittest.TestCase):
     @patch("recovery_preview.check_pair")
     @patch("recovery_preview.ipc")
     def test_pending_without_real_change_never_triggers_shell_loss(self, ipc, check, restart):
-        self.session.wait.side_effect = lambda label, probe, **kwargs: self.assertTrue(probe())
-        ipc.side_effect = ["opened", "original", "started", "pending"]
+        self.session.focus_trace.side_effect = [self.window, self.layer]
+        ipc.side_effect = ["opened", "original", "owned", "started", "pending"]
         with self.assertRaisesRegex(AssertionError, "not applied"):
             preview.exercise(self.session, (), decision="loss")
         restart.assert_not_called()
         self.assertEqual([call.args[-1] for call in ipc.call_args_list],
-                         ["open", "state", "apply", "state"])
+                         ["open", "state", "focus", "apply", "state"])
+
+    @patch("recovery_preview.ipc")
+    def test_untouched_has_no_sheet_or_output_request(self, ipc):
+        self.session.focus_trace.return_value = self.window
+        pair = object()
+        self.assertIs(preview.exercise(self.session, pair, decision="untouched"), pair)
+        ipc.assert_not_called()
+
+    @patch("recovery_preview.check_pair")
+    @patch("recovery_preview.ipc")
+    def test_unchanged_close_needs_new_layer_then_new_window_without_apply(self, ipc, check):
+        for end, ok in ((self.returned, True), (self.layer, False), (self.window, False),
+                        (self.layer + ("none",), False)):
+            with self.subTest(end=end):
+                ipc.reset_mock()
+                ipc.side_effect = ["opened", "original", "owned", "owned", "closed"]
+                self.session.focus_trace.side_effect = [self.window, self.layer, self.layer, end]
+                if ok:
+                    self.assertEqual(preview.exercise(self.session, (), decision="baseline"), ())
+                else:
+                    with self.assertRaises((TimeoutError, AssertionError)):
+                        preview.exercise(self.session, (), decision="baseline")
+                self.assertEqual([call.args[-1] for call in ipc.call_args_list],
+                                 ["open", "state", "focus", "focus", "closeBaseline"])
+
+    @patch("recovery_preview.check_pair")
+    @patch("recovery_preview.ipc")
+    def test_unowned_or_inactive_sheet_never_authorizes_apply(self, ipc, check):
+        for trace in (self.window, self.window + ("none",), self.layer):
+            with self.subTest(trace=trace):
+                ipc.reset_mock()
+                ipc.side_effect = ["opened", "original", "waiting"]
+                self.session.focus_trace.side_effect = [self.window, trace]
+                with self.assertRaises(TimeoutError):
+                    preview.exercise(self.session, (), decision="loss")
+                self.assertNotIn("apply", [call.args[-1] for call in ipc.call_args_list])
+
+    @patch("recovery_preview.check_pair")
+    @patch("recovery_preview.ipc")
+    def test_unacknowledged_close_cannot_retry_or_pass(self, ipc, check):
+        ipc.side_effect = ["opened", "original", "owned", "owned", None]
+        self.session.focus_trace.side_effect = [self.window, self.layer, self.layer]
+        with self.assertRaisesRegex(AssertionError, "no acknowledgement"):
+            preview.exercise(self.session, (), decision="baseline")
+        self.assertEqual([call.args[-1] for call in ipc.call_args_list].count("closeBaseline"), 1)
+
+    @patch("recovery_preview.check_pair")
+    @patch("recovery_preview.ipc")
+    def test_close_ack_alone_cannot_pass_on_scale_change_or_lost_focus(self, ipc, check):
+        for focus in ("owned", "waiting"):
+            with self.subTest(focus=focus):
+                ipc.reset_mock()
+                ipc.side_effect = ["opened", "original", "owned", focus, "closed"]
+                self.session.focus_trace.side_effect = [self.window, self.layer, self.layer, self.returned]
+                self.session.msg.side_effect = [dict(ok=True, outputs=[r]) for r in
+                                                (self.row, dict(self.row, scale=1.25))]
+                with self.assertRaisesRegex(AssertionError, "display changed|lost focus"):
+                    preview.exercise(self.session, (), decision="baseline")
+                self.assertEqual(ipc.call_args.args[-1], "closeBaseline" if focus == "owned" else "focus")
 
     def test_natural_timeout_or_different_mode_is_not_recovery(self):
         self.session.wait.side_effect = lambda label, probe, **kwargs: self.assertTrue(probe())
@@ -107,12 +183,25 @@ if __name__ == "__main__":
 
     class PreviewTests(unittest.TestCase):
         def trial(self, decision):
-            with login(headless=True, prepare_preview=preview.instrument) as session:
+            hook = None if decision == "untouched" else preview.instrument
+            with login(headless=True, prepare_preview=hook) as session:
                 pair = ready(session)
-                with editor(session) as draft:  # first unsaved edit before Apply
+                print(f"preview {decision}: awaiting first edit", flush=True)
+                with editor(session) as draft:
+                    print(f"preview {decision}: first edit verified", flush=True)
                     current = preview.exercise(session, pair, decision=decision)
                     draft.verify()  # same document accepts fresh input, no focus repair
                     check_pair(session, current)
+                    expected = 1.25 if decision == "keep" else 1
+                    if preview.output(session)["scale"] != expected:
+                        self.fail("unexpected display scale after fresh editor input")
+            print(f"\nPASS headless: {self._testMethodName}", flush=True)
+
+        def test_untouched_first_keys(self):
+            self.trial("untouched")
+
+        def test_settings_close_without_apply(self):
+            self.trial("baseline")
 
         def test_lost_owner_reverts(self):
             self.trial("loss")

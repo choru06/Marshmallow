@@ -9,6 +9,7 @@ from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shlex
 import shutil
@@ -25,6 +26,16 @@ from folder_nested_input import start_display
 
 
 SOCKET = "mm-recovery"
+
+# Compositor update_focus logs the chosen target (not a delivery receipt).
+# Non-terminal tracing_subscriber appends a Debug surface representation.
+# Never print that representation, other child logs, or untrusted payloads.
+_FOCUS = re.compile(
+    rb"^\d{4}-\d\d-\d\dT[0-9:.]+Z DEBUG marshmallow_compositor::shell: "
+    rb"keyboard focus target=(?:None|Some\((Window|Layer|Lock)\([^\n]*\)\))\n",
+    re.MULTILINE,
+)
+_MAX_LOG_BYTES = 4 * 1024 * 1024
 
 
 def _tools(work):
@@ -151,6 +162,16 @@ class _Login:
             return daemon
         raise ValueError("unsupported child role")
 
+    def focus_trace(self):
+        """Chronological, complete records only, from this headless login."""
+        if self.display is not None:
+            raise RuntimeError("focus trace requires a private headless login")
+        with (self.work / "login.log").open("rb") as stream:
+            data = stream.read(_MAX_LOG_BYTES + 1)
+        if len(data) > _MAX_LOG_BYTES:
+            raise RuntimeError("private focus log exceeds limit")
+        return tuple((m[1] or b"none").decode("ascii").lower() for m in _FOCUS.finditer(data))
+
     def msg(self, verb):
         if verb not in ("status", "windows", "outputs"):
             raise ValueError("expected a read-only observation")
@@ -232,6 +253,7 @@ def login(*, headless=False, prepare_preview=None):
         env, config, shell = prepare(work, paths, False)
         _tools(work)
         if headless:
+            env["RUST_LOG"] = "warn,marshmallow_compositor=info,marshmallow_compositor::shell=debug"
             (work / "bin/wlr-randr").symlink_to(shutil.which("wlr-randr"))
         if prepare_preview is not None:
             if (not headless or shell.resolve() != shell or not shell.is_relative_to(work)
@@ -250,7 +272,16 @@ def login(*, headless=False, prepare_preview=None):
         session.wait("isolated bus", (work / "bus").is_socket)
         try:
             session.attach(_command(work, env, config, shell, display))
-            yield session
+            try:
+                yield session
+            finally:
+                if headless:
+                    try:
+                        trace = session.focus_trace()
+                    except (OSError, RuntimeError):
+                        print("focus trace unavailable", flush=True)
+                    else:
+                        print("last compositor focus targets:", trace[-16:], flush=True)
         except Exception:
             # Never print raw paths, environment, child output or IPC payloads.
             log = work / "login.log"

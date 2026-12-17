@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: MIT
 """One unsaved Qt document inside recovery_login's private Wayland session."""
+from collections import Counter
 from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 EDITOR_ID = "org.example.MallowRecoveryEditor"
 _KEYS = "1234567890"
@@ -38,8 +40,8 @@ def _widget(app):
                 app.exit(2)
             return super().eventFilter(watched, event)
 
-        def ready(self):
-            return window.isExposed() and self.isActiveWindow() and self.hasFocus()
+        def readiness(self):
+            return window.isExposed(), self.isActiveWindow(), self.hasFocus()
 
         def retained(self):
             # msg windows IDs are mutable stack positions. Check the actual
@@ -52,11 +54,15 @@ def _widget(app):
             if not self.retained():
                 app.exit(2)
                 return
-            self.setWindowTitle(_title(os.getpid(), self.edits, self.ready()))
+            flags = self.readiness()
+            # Fixed diagnostic bits: exposed, active, keyboard focus. Never
+            # include the text of the document or change the ready receipt.
+            detail = "" if all(flags) else "".join("1" if flag else "0" for flag in flags)
+            self.setWindowTitle(_title(os.getpid(), self.edits, all(flags)) + detail)
 
         def keyPressEvent(self, event):
             if event.text() and event.text().isprintable():
-                if (not self.ready() or not self.retained() or event.isAutoRepeat()
+                if (not all(self.readiness()) or not self.retained() or event.isAutoRepeat()
                         or event.text() != _KEYS[self.edits:self.edits + 1]):
                     app.exit(2)
                     return
@@ -82,39 +88,64 @@ class _Draft:
         self.proc = proc
         self.edits = 0
         self.pending = False
+        self.samples = Counter()
 
     def _alive(self):
         self.session.check()
         if self.proc.poll() is not None:
             raise RuntimeError("original unsaved editor exited")
 
-    def _focus(self, recovery):
+    def _sample(self, recovery):
+        """Return only fixed categories, not titles, IPC payloads or process IDs."""
         self._alive()
         status = self.session.msg("status")
         listing = self.session.msg("windows")
         rows = listing["windows"]
-        if (status["ok"] is not True or listing["ok"] is not True or status["locked"] is not False
-                or status["window_count"] != len(rows) or len(rows) != 1 + int(recovery)
-                or any(row["workspace"] != status["workspace"] or row["minimized"] is not False
-                       or row["scratchpad"] is not False or min(row["width"], row["height"]) <= 0
-                       for row in rows)):
-            return None
+        if status["ok"] is not True or listing["ok"] is not True or status["locked"] is not False:
+            return "unavailable"
+        if status["window_count"] != len(rows):
+            return "count-changed"
+        if len(rows) != 1 + int(recovery):
+            return "window-count"
+        if any(row["workspace"] != status["workspace"] or row["minimized"] is not False
+               or row["scratchpad"] is not False or min(row["width"], row["height"]) <= 0
+               for row in rows):
+            return "not-visible"
         editors = [row for row in rows if row["app_id"] == EDITOR_ID]
         if len(editors) != 1:
-            return None
+            return "wrong-editor"
         draft = editors[0]
         if recovery:
             other = next(row for row in rows if row is not draft)
             if not other["title"].startswith("마시멜로 복구"):
-                return None
+                return "wrong-recovery"
         focused = [row for row in rows if row["focused"] is True]
-        if (len(focused) != 1 or status["focused_app_id"] != focused[0]["app_id"]
-                or status["focused_title"] != focused[0]["title"]):
-            return None
+        if not focused:
+            # No focused app can also mean a layer owns focus. Only the
+            # compositor's own transition trace distinguishes those cases.
+            return "focus-changed" if status["focused_app_id"] else "no-app-focus"
+        if len(focused) != 1:
+            return "ambiguous-focus"
+        if status["focused_app_id"] != focused[0]["app_id"]:
+            return "focus-changed"
+        if status["focused_title"] != focused[0]["title"]:
+            return "title-changed"
         ready = focused[0] is draft
-        if draft["title"].startswith(_title(self.proc.pid, self.edits, ready)):
+        title = draft["title"]
+        if title.startswith(_title(self.proc.pid, self.edits, ready)):
             return "editor" if ready else "recovery"
-        return None
+        idle = _title(self.proc.pid, self.edits, False)
+        if ready and title.startswith(idle):
+            flags = title[len(idle):len(idle) + 3]
+            if len(flags) == 3 and set(flags) <= {"0", "1"} and flags != "111":
+                return "qt-idle-" + flags
+            return "qt-idle"
+        return "wrong-receipt"
+
+    def _focus(self, recovery, phase):
+        result = self._sample(recovery)
+        self.samples[phase + ":" + result] += 1
+        return result if result in ("editor", "recovery") else None
 
     def _headless_key(self):
         """Use only the installed fixture's virtual keyboard, never host input."""
@@ -142,8 +173,8 @@ class _Draft:
             raise RuntimeError("virtual keyboard requires exactly the private HEADLESS-1 output")
         # Check the original process, socket and actual client keyboard focus
         # again at dispatch, after the output observation. No focus repair.
-        if self._focus(False) != "editor":
-            raise RuntimeError("private headless editor lost focus before input")
+        if self._focus(False, "dispatch") != "editor":
+            raise RuntimeError("private headless editor not confirmed at dispatch")
 
         serial = self.edits + 1
         body = {"kind": "key", "name": _KEYS[self.edits], "id": serial}
@@ -168,14 +199,37 @@ class _Draft:
         display = self.session.display
         if recovery and display is None:
             raise RuntimeError("headless trial does not send the fallback switch shortcut")
+        self.samples.clear()
+        started = time.monotonic()
+        stage = "first" if not self.edits else "continued"
+        try:
+            self._edit(display, recovery)
+        finally:
+            if display is None:
+                elapsed = round((time.monotonic() - started) * 1000)
+                print(f"editor {stage} elapsed_ms={elapsed} samples={dict(self.samples)}", flush=True)
+
+    def _edit(self, display, recovery):
         wait = self.session.wait
-        if recovery and wait("editor and recovery window", lambda: self._focus(True)) == "recovery":
+        if recovery and wait("editor and recovery window", lambda: self._focus(True, "fallback")) == "recovery":
             # The new fallback window may legitimately take focus. Never
             # repair lost focus after an ordinary daemon or shell restart.
             self._alive()
             self.pending = True
             display._send(self.session.compositor, _SWITCH)
-        wait("retained editor focus", lambda: self._focus(recovery) == "editor")
+
+        # A single matching IPC pair can land mid-transition at startup or
+        # as the Settings layer closes. Use consecutive observations within
+        # the existing wait budget. Never repair focus or retry dispatch.
+        consecutive = 0
+
+        def retained():
+            nonlocal consecutive
+            ready = self._focus(recovery, "before") == "editor"
+            consecutive = consecutive + 1 if ready else 0
+            return consecutive >= (2 if display is None else 1)
+
+        wait("retained editor focus", retained)
         self.pending = True
         if display is None:
             self._headless_key()
@@ -183,7 +237,7 @@ class _Draft:
             self._alive()
             display._send(self.session.compositor, _KEYS[self.edits])
         self.edits += 1
-        wait("fresh unsaved edit", lambda: self._focus(recovery) == "editor")
+        wait("fresh unsaved edit", lambda: self._focus(recovery, "after") == "editor")
         self._alive()
         self.pending = False
 

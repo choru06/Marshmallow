@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""One deliberate scale preview per disposable managed HEADLESS-1 login."""
+"""Isolated 100% controls and one-shot 125% previews on managed HEADLESS-1."""
 import fcntl
 from pathlib import Path
 import time
@@ -34,6 +34,11 @@ HOOK = """
             const ended = c.displayDraftEditable && c.displayDecisionSent && !c.displayStale;
             const reverted = ended && original
                 && c.displayMessage === qsTranslate("Controls", "이전 설정으로 되돌렸습니다.");
+            // A loaded sheet alone does not demonstrate keyboard ownership.
+            if (action === "focus")
+                return view.activeFocus && view.Window.window?.active ? "owned" : "waiting";
+            if (action === "closeBaseline" && original && !c.displayDecisionSent
+                    && !c.displayDraftChange && !c.displayStale && scene.closeSheet()) return "closed";
             if (action === "close" && reverted && scene.closeSheet()) return "closed";
             if (action === "state") {
                 if (pending) return c.remainingSeconds <= 3 ? "expiring" : "pending";
@@ -138,8 +143,24 @@ def unanswered(session, pair, original, changed, started):
     check_pair(session, pair)
 
 
+def focus_transition(session, target, previous=()):
+    # A QML close acknowledgement is not a Wayland keyboard handoff. Require
+    # a *new* compositor target; do not wait out or infer the exit animation.
+    def observed():
+        trace = session.focus_trace()
+        if trace[:len(previous)] != previous:
+            raise AssertionError("focus history changed during preview")
+        if len(trace) <= len(previous) or trace[-1] != target:
+            return None
+        if target == "layer" and ipc(session, "previewTest", "focus") != "owned":
+            return None
+        return trace
+
+    return session.wait(f"preview keyboard target: {target}", observed)
+
+
 def exercise(session, pair, *, decision):
-    if decision not in ("loss", "keep", "idle"):
+    if decision not in ("untouched", "baseline", "loss", "keep", "idle"):
         raise ValueError("unknown preview trial")
     original = output(session)
     if original["scale"] != 1:
@@ -154,17 +175,44 @@ def exercise(session, pair, *, decision):
     def state(name):
         session.wait(f"Settings: {name}", lambda: ipc(session, "previewTest", "state") == name)
 
+    before = focus_transition(session, "window")
+    if decision == "untouched":
+        # No Settings IPC or output transaction in the startup control.
+        return pair
     send("open", "opened")
     state("original")
+    owned = focus_transition(session, "layer", before)
+    print(f"preview {decision}: Settings owns keyboard at 100%", flush=True)
+
+    def dismiss(action):
+        # The previous shell and its active layer must still be present at
+        # dismissal. A missing acknowledgement is not permission to try again.
+        if ipc(session, "previewTest", "focus") != "owned":
+            raise AssertionError("Settings lost focus before dismissal")
+        at_close = session.focus_trace()
+        if at_close[:len(owned)] != owned or at_close[-1:] != ("layer",):
+            raise AssertionError("expected Settings layer before dismissal")
+        closing = now()
+        send(action, "closed")
+        print(f"preview {decision}: close acknowledged", flush=True)
+        focus_transition(session, "window", at_close)
+        print(f"preview {decision}: window focus after {(now() - closing) * 1000:.0f}ms", flush=True)
+        if output(session) != original:
+            raise AssertionError("display changed across Settings dismissal")
+        return pair
+
+    if decision == "baseline":
+        return dismiss("closeBaseline")
     started = now()
     send("apply", "started")
     state("pending")
     if output(session) != changed or not busy(session):
         raise AssertionError("preview was not applied by a pending worker")
+    print(f"preview {decision}: 125% applied, worker pending", flush=True)
     if decision == "idle":
         unanswered(session, pair, original, changed, started)
-        send("close", "closed")
-        return pair
+        print("preview idle: rollback and worker release confirmed", flush=True)
+        return dismiss("close")
     keep = decision == "keep"
     if keep:
         send("keep", "sent")
@@ -179,4 +227,6 @@ def exercise(session, pair, *, decision):
     check_pair(session, replacement)
     if output(session) != (changed if keep else original) or busy(session):
         raise AssertionError("wrong display state after replacement shell became ready")
+    focus_transition(session, "window", owned)
+    print(f"preview {decision}: replacement shell, display verified, window focus", flush=True)
     return replacement

@@ -15,6 +15,28 @@ import recovery_login as login
 
 
 class LoginSafety(unittest.TestCase):
+    def test_focus_trace_reports_only_private_complete_target_kinds(self):
+        # tracing_subscriber format for non-terminal compositor stderr.
+        header = b"2026-12-17T04:44:03.038024Z DEBUG marshmallow_compositor::shell: keyboard focus target="
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "login.log"
+            session = login._Login(None, Path(tmp), {}, None, None)
+            log.write_bytes(b"private child text " + header + b"Some(Lock(secret))\n"
+                            + header + b"Some(Window(WlSurface { id: private }))\n"
+                            + header.replace(b"::shell", b"::other") + b"None\n"
+                            + header + b"Some(Layer(private))\n"
+                            + header + b"None\n"
+                            + header + b"Some(Lock(private))")
+            self.assertEqual(session.focus_trace(), ("window", "layer", "none"))
+            with log.open("ab") as stream:
+                stream.write(b"\n")
+            self.assertEqual(session.focus_trace(), ("window", "layer", "none", "lock"))
+            with patch.object(login, "_MAX_LOG_BYTES", 16), self.assertRaisesRegex(RuntimeError, "limit"):
+                session.focus_trace()
+            session.display = Mock()
+            with self.assertRaisesRegex(RuntimeError, "headless"):
+                session.focus_trace()
+
     def test_native_plan_but_never_native_output_or_host_activation(self):
         with tempfile.TemporaryDirectory(prefix="mm login '") as tmp:
             work = Path(tmp).resolve()
