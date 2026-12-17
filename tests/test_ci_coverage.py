@@ -112,6 +112,9 @@ class CoverageTests(unittest.TestCase):
             "tests/test_candidate_install.py -v": ("prepare",),
             "tests/test_installed_candidate.py -v": ("native_build",),
             "tests/test_quit_nested.py -v": ("native_build",),
+            "tests/test_output_panel_unit.py -v": ("prepare",),
+            'tests/test_output_panel.py -v | tee "$receipt"': ("native_build", "recovery_fixture", "panel_fixture"),
+            'tests/test_panel_retirement.py -v | tee "$receipt"': ("native_build", "recovery_fixture", "panel_fixture"),
             "tests/test_recovery_login.py -v": ("prepare",),
             "tests/test_recovery_loss.py -v": ("prepare",),
             "tests/test_recovery_editor.py -v": ("prepare",),
@@ -129,6 +132,14 @@ class CoverageTests(unittest.TestCase):
                 self.assertIn("        if: ${{ !cancelled()" + guard + " }}", step.splitlines())
                 if prerequisites == ("prepare",) and "test_recovery_" in suite:
                     self.assertIn("        id: recovery_fixture", step.splitlines())
+                if "test_output_panel_unit.py" in suite:
+                    self.assertIn("        id: panel_fixture", step.splitlines())
+                if "test_output_panel.py" in suite:
+                    marker = "PASS nested panel: pointer opened windows, activated original draft, new edit received"
+                    self.assertIn(f"""test "$(grep -Fxc '{marker}' "$receipt")" -eq 1""", step)
+                if "test_panel_retirement.py" in suite:
+                    marker = "PASS headless retirement: surviving panel activated original draft, new edit, fresh second output"
+                    self.assertIn(f"""test "$(grep -Fxc '{marker}' "$receipt")" -eq 1""", step)
                 self.assertIn("runuser -u nested -- env -i ", step)
                 self.assertIn("/bin/bash -euo pipefail", step)
                 self.assertNotIn("continue-on-error", step)
@@ -148,7 +159,10 @@ class CoverageTests(unittest.TestCase):
         source = (WORKFLOWS / "folder-nested.yml").read_text(encoding="utf-8")
         pr = re.search(r"^  pull_request:\n((?:    .*\n)+)", source, re.MULTILINE).group(1)
         patterns = re.findall(r"^      - '([^']+)'$", pr, re.MULTILINE)
-        for path in ("tests/recovery_login.py", "tests/recovery_loss.py", "tests/recovery_editor.py",
+        for path in ("tests/test_output_panel_unit.py", "tests/test_output_panel.py", "companion-shell/Windows.qml",
+                     "tests/test_panel_retirement.py", "tests/panel_retirement.rs",
+                     "companion-shell/WindowSearchLogic.js", "companion-shell/WindowSearchTool.qml",
+                     "tests/recovery_login.py", "tests/recovery_loss.py", "tests/recovery_editor.py",
                      "tests/recovery_preview.py", "tests/test_recovery_login.py", "tests/test_recovery_editor.py",
                      "tests/test_recovery_loss.py", "tests/test_recovery_nested.py", "tests/test_recovery_preview.py",
                      "companion-shell/Controls.qml", "companion-shell/Surface.qml", "companion-shell/ScreenShell.qml",

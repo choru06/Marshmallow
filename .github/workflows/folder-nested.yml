@@ -13,6 +13,13 @@ on:
       - 'tests/test_recovery_editor.py'
       - 'tests/test_recovery_nested.py'
       - 'tests/test_recovery_preview.py'
+      - 'tests/test_output_panel_unit.py'
+      - 'tests/test_output_panel.py'
+      - 'tests/test_panel_retirement.py'
+      - 'tests/panel_retirement.rs'
+      - 'companion-shell/Windows.qml'
+      - 'companion-shell/WindowSearchLogic.js'
+      - 'companion-shell/WindowSearchTool.qml'
       - 'touch_session.py'
       - 'touch_rollback.py'
       - 'apps/native/native_package.py'
@@ -241,6 +248,15 @@ jobs:
           cd tests
           /usr/bin/python3 -B -m unittest -v test_recovery_preview.PreviewUnitTests
           TEST
+      - name: Check the nested panel pointer witnesses
+        id: panel_fixture
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_output_panel_unit.py -v
+          TEST
       - name: Build the shared compositor and daemon for live checks
         id: native_build
         # A focused test failure must not leave the other routes without binaries.
@@ -294,6 +310,32 @@ jobs:
             test_lost_owner_reverts test_unanswered_preview_expires test_explicit_keep_persists; do
             test "$(grep -Fxc "PASS headless: $case_name" "$receipts")" -eq 1
           done
+          TEST
+      # A real shell panel on one nested display. No connector is removed here.
+      - name: Click the nested panel and resume typing in the same unsaved editor
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' && steps.recovery_fixture.outcome == 'success' && steps.panel_fixture.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          receipt=$(mktemp)
+          trap 'rm -f "$receipt"' EXIT
+          /usr/bin/python3 -B tests/test_output_panel.py -v | tee "$receipt"
+          test "$(grep -Fxc 'PASS nested panel: pointer opened windows, activated original draft, new edit received' "$receipt")" -eq 1
+          TEST
+      # An instrumented CPU-headless copy, not native KMS or host input.
+      - name: Retire a virtual display, click the surviving panel and reconnect
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' && steps.recovery_fixture.outcome == 'success' && steps.panel_fixture.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          receipt=$(mktemp)
+          trap 'rm -f "$receipt"' EXIT
+          /usr/bin/python3 -B tests/test_panel_retirement.py -v | tee "$receipt"
+          test "$(grep -Fxc 'PASS headless retirement: surviving panel activated original draft, new edit, fresh second output' "$receipt")" -eq 1
           TEST
       - name: Verify both routes with live nested Super+E input
         if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
