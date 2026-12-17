@@ -691,9 +691,9 @@ fn send_request_with<R: Read>(
     }
     line.push('\n');
     let deadline = ipc_clock() + Duration::from_secs(2);
-    // A reset during startup can interrupt a snapshot before its first byte.
-    // Only these two reads may reconnect once, within the same I/O budget.
-    let mut can_retry = matches!(request, IpcRequest::Status | IpcRequest::Windows);
+    // A connection can reset before any snapshot response arrives. Only
+    // these read-only requests may reconnect once, within the same I/O budget.
+    let mut can_retry = matches!(request, IpcRequest::Status | IpcRequest::Windows | IpcRequest::Outputs);
     let mut bytes = Vec::new();
     loop {
         let stream = exchange(line.as_bytes(), deadline)?;
