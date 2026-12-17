@@ -5152,8 +5152,173 @@ class QmlTests(unittest.TestCase):
             for detail in ("저장 공간", "완료 1개", "중단 항목 1개", "미시도 1개"):
                 self.assertIn(detail, receipt.property("text"))
             self.assertEqual(self.host.copiedName, "")
+            self.assertFalse(self.item("filesRecoverCopy").isVisible())
             self.assertEqual(list(dest.iterdir()), [dest / "a.txt"])
             self.assertEqual((dest / "a.txt").read_bytes(), b"1234")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def open_files_recovery(self, label, dest, *, keyboard=False):
+        from PySide6.QtCore import QObject
+        button = self.item("filesRecoverCopy")
+        self.assertEqual(button.property("text"), label)
+        for target in (button, self.item("filesDismissRecovery")):
+            self.assertTrue(target.isVisible() and target.isEnabled())
+            self.assertGreaterEqual(min(target.width(), target.height()), 48)
+            bounds = target.mapRectToScene(target.boundingRect())
+            self.assertTrue(self.window.contentItem().boundingRect().contains(bounds), bounds)
+        if keyboard:
+            QTest.keyClick(self.window, Qt.Key.Key_V,
+                           Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+        else:
+            self.click("filesRecoverCopy")
+        self.files_until(lambda: self.window.property("automaticRefreshBlocked"))
+        self.files_until(self.item("cancelButton").hasActiveFocus)
+        dialog = self.window.findChild(QObject, "filesCopyRecoveryConfirm")
+        self.assertTrue(dialog.property("visible") and dialog.property("token"))
+        self.assertIn(str(dest), self.item("mallowDialogMessage").property("text"))
+        return dialog.property("token")
+
+    def test_files_move_recovery_requires_fresh_explicit_copy(self):
+        import errno
+        from unittest.mock import patch
+        from PySide6.QtCore import QObject
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "대상"
+            dest.mkdir()
+            source = root / "계약서 초안.txt"
+            source.write_bytes(b"original")
+            self.load("files", files_home=root, appearance_settings={"textScale": 1.3})
+            self.files_until(lambda: not self.host.busy and len(self.host.rows) == 2)
+            self.item("filesListing").forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_End)
+            self.shortcut(Qt.Key.Key_X)
+            self.assertTrue(self.host.cutMode)
+            QTest.keyClick(self.window, Qt.Key.Key_Home)
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
+            self.files_until(lambda: not self.host.busy and self.host.currentPath == str(dest))
+            self.shortcut(Qt.Key.Key_V)
+            move = self.window.findChild(QObject, "filesMoveConfirm")
+            self.assertTrue(move.property("token"))
+            tokens = {move.property("token")}
+            with patch("apps.native.files_move._rename_noreplace",
+                       side_effect=OSError(errno.EXDEV, "cross-device")) as rename:
+                self.click("confirmButton")
+                self.files_until(lambda: not self.host.busy)
+                rename.assert_called_once()
+            self.assertEqual(list(dest.iterdir()), [])
+
+            def review():
+                token = self.open_files_recovery("대신 복사", dest, keyboard=True)
+                self.assertNotIn(token, tokens)
+                tokens.add(token)
+                message = self.item("mallowDialogMessage").property("text")
+                self.assertIn(str(source), message)
+                self.assertIn("원본", message)
+                self.assertEqual(source.read_bytes(), b"original")
+                self.assertEqual(list(dest.iterdir()), [])
+                self.assertTrue(self.host.cutMode)
+
+            for key in (Qt.Key.Key_Return, Qt.Key.Key_Escape):
+                review()
+                QTest.keyClick(self.window, key)
+                self.files_until(lambda: not self.window.property("automaticRefreshBlocked"))
+                self.files_until(self.item("filesRecoverCopy").hasActiveFocus)
+                self.assertFalse(self.host.busy)
+            review()
+            QTest.keyClick(self.window, Qt.Key.Key_Tab)
+            self.assertTrue(self.item("confirmButton").hasActiveFocus())
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
+            self.files_until(lambda: not self.host.busy and (dest / source.name).exists())
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertEqual((dest / source.name).read_bytes(), b"original")
+            self.assertFalse(self.host.cutMode)
+            self.assertFalse(self.item("filesRecoverCopy").isVisible())
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_split_move_dismiss_recovery_preserves_other_copy(self):
+        import errno
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "Target"
+            dest.mkdir()
+            (root / "a.txt").write_bytes(b"original")
+            (root / "b.txt").write_bytes(b"other")
+            self.load("files", files_home=root, appearance_settings={"textScale": 1.3})
+            self.window.resize(720, 720)
+            self.files_until(lambda: not self.host.busy and self.item("filesSplit").isVisible())
+            self.click("filesSplit")
+            self.files_until(lambda: not self.host.busy)
+            self.host.openSplit(str(dest))
+            self.files_until(lambda: not self.host.busy and self.host.splitPath == str(dest))
+            self.click("fileEntry2")
+            self.shortcut(Qt.Key.Key_C)
+            self.assertEqual(self.host.copiedName, "b.txt")
+            self.click("fileEntry1")
+            self.click("filesMoveToRight")
+            with patch("apps.native.files_move._rename_noreplace",
+                       side_effect=OSError(errno.EXDEV, "cross-device")) as rename:
+                self.click("confirmButton")
+                self.files_until(lambda: not self.host.busy)
+                rename.assert_called_once()
+            self.open_files_recovery("대신 복사", dest)
+            self.assertIn(str(root / "a.txt"), self.item("mallowDialogMessage").property("text"))
+            self.click("cancelButton")
+            self.files_until(self.item("filesRecoverCopy").hasActiveFocus)
+            self.click("filesDismissRecovery")
+            self.assertFalse(self.item("filesRecoverCopy").isVisible())
+            self.assertFalse(self.host.copyRecovery)
+            QTest.keyClick(self.window, Qt.Key.Key_V,
+                           Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+            self.assertFalse(self.window.property("automaticRefreshBlocked"))
+            self.assertEqual(self.host.copiedName, "b.txt")
+            self.assertEqual((root / "a.txt").read_bytes(), b"original")
+            self.assertEqual((root / "b.txt").read_bytes(), b"other")
+            self.assertEqual(list(dest.iterdir()), [])
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_batch_recovery_copies_only_unattempted_after_confirmation(self):
+        from unittest.mock import patch
+        from apps.native.files_copy import copy_file
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "Target"
+            dest.mkdir()
+            # Names can contain line breaks and control characters: review
+            # them unambiguously but copy the literal names without edits.
+            names = ("a.txt", "b.txt", "c %2\n.txt", "d\u202e.txt")
+            for name in names:
+                (root / name).write_text(name)
+            (dest / "b.txt").write_text("existing")
+            self.load("files", files_home=root, appearance_settings={"textScale": 1.3})
+            self.files_until(lambda: not self.host.busy and len(self.host.rows) == 5)
+            self.item("filesListing").forceActiveFocus()
+            self.shortcut(Qt.Key.Key_A)
+            self.shortcut(Qt.Key.Key_C)
+            self.click("fileEntry0")
+            self.files_until(lambda: not self.host.busy and self.host.currentPath == str(dest))
+            with patch("apps.native.files_batch_copy.copy_file", wraps=copy_file) as copy:
+                self.shortcut(Qt.Key.Key_V)
+                self.files_until(lambda: not self.host.busy)
+                receipt = self.item("filesOperationStatus").property("text")
+                for detail in ("완료 1개", "중단 항목 1개", "미시도 2개"):
+                    self.assertIn(detail, receipt)
+                self.assertEqual(self.host.copiedName, "")
+                self.open_files_recovery("남은 2개 복사", dest)
+                message = self.item("mallowDialogMessage").property("text")
+                self.assertIn("2개", message)
+                self.assertEqual([line for line in message.splitlines() if line.startswith("• ")],
+                                 [r"• c %2\u000a.txt", r"• d\u202e.txt"])
+                self.assertEqual([Path(call.args[0]).name for call in copy.call_args_list], list(names[:2]))
+                self.assertEqual(sorted(p.name for p in dest.iterdir()), list(names[:2]))
+                self.click("confirmButton")
+                self.files_until(lambda: not self.host.busy)
+                self.assertEqual([Path(call.args[0]).name for call in copy.call_args_list], list(names))
+            self.assertFalse(self.item("filesRecoverCopy").isVisible())
+            for name in names:
+                self.assertEqual((root / name).read_text(), name)
+                self.assertEqual((dest / name).read_text(), "existing" if name == "b.txt" else name)
             self.assertFalse(self.warnings, self.warnings)
 
     def test_files_split_progress_follows_operation_not_staged_copy(self):

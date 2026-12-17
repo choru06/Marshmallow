@@ -238,3 +238,30 @@ class MoveBoundaryTests(unittest.TestCase):
         self.assertIsInstance(caught.exception, move.MoveUncertain)
         self.assertEqual(target.read_bytes(), b'foreign')
         self.assertEqual(retired.read_bytes(), b'approved')
+
+    def test_device_mismatch_is_known_refusal_without_attempting_rename(self):
+        # No mount needed. Both approved and observed destination identities
+        # describe the same file system change relative to the source.
+        original = self.dst_id
+        self.dst_id = (original[0] + 1, *original[1:])
+
+        def observed(info):
+            identity = directory_identity(info)
+            return self.dst_id if identity == original else identity
+
+        with patch.object(move, 'directory_identity', side_effect=observed), \
+                patch.object(move, '_rename_noreplace') as rename:
+            with self.assertRaises(OSError) as caught:
+                self.run_move()
+        rename.assert_not_called()
+        self.assertEqual(caught.exception.errno, errno.EXDEV)
+        self.assertIsInstance(caught.exception, move.CrossDeviceMove)
+        self.assertEqual(self.file.read_bytes(), b'approved')
+        self.assertEqual(list(self.dst.iterdir()), [])
+
+    def test_exdev_during_post_commit_verification_is_uncertain(self):
+        with patch.object(move, 'verify_published_entry', side_effect=OSError(errno.EXDEV, 'late')):
+            with self.assertRaises(move.MoveUncertain):
+                self.run_move()
+        self.assertFalse(self.file.exists())
+        self.assertEqual((self.dst / self.file.name).read_bytes(), b'approved')

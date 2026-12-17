@@ -29,12 +29,12 @@ from .files_properties import inspect_entry, property_identity
 from .files_tabs import BrowserTab, BrowserTabs, MAX_TABS, RefreshQueue, retains_selection, watch_needs_reset
 from .files_mutations import MutationCheckRequired, create_folder, rename_entry, validate_name
 from .files_copy import copy_file, CopyCancelled
-from .files_move import move_file
+from .files_move import CrossDeviceMove, move_file
 from .files_progress import CopyProgress
 from .files_batch_copy import BatchItem, copy_batch
 from .files_batch import make_trash_batch, move_trash_batch, select_all_trash_files
 from .files_folder_copy import copy_folder
-from .files_copy_selection import CopySelection, make_plan, selection_path_text
+from .files_copy_selection import CopySelection, make_plan, remaining_batch_plan, selection_path_text
 from .files_operation_tabs import invalidate_operation_snapshots
 from .files_write_watch import DirectoryWriteWatch
 from .files_standard_trash import StandardTrashStore
@@ -47,6 +47,7 @@ _TRANSFER_STORAGE_ERRORS = {
     errno.ENOSPC: '저장 공간이 부족합니다.',
     errno.EDQUOT: '저장 할당량을 초과했습니다.',
     errno.EROFS: '읽기 전용 저장소입니다.',
+    errno.EFBIG: '파일 크기 제한을 초과했습니다.',
 }
 
 
@@ -54,11 +55,22 @@ def _transfer_problem(error, fallback, *, move=False):
     # A storage error can surface during final verification, after publication.
     # Report the cause, not whether the original or target still exists.
     if isinstance(error, OSError):
-        if move and error.errno == errno.EXDEV:
+        if move and isinstance(error, CrossDeviceMove):
             return '다른 파일시스템으로 이동할 수 없습니다. 원본을 삭제하지 않았습니다.'
         if error.errno in _TRANSFER_STORAGE_ERRORS:
             return _TRANSFER_STORAGE_ERRORS[error.errno] + ' 양쪽 폴더를 확인하세요.'
     return fallback
+
+
+class _CopyRecovery:
+    """A proposed copy with original identities, never a write approval."""
+
+    def __init__(self, kind, plan, destination, from_right=None):
+        self.kind = kind
+        self.plan = plan
+        self.destination = destination['path']
+        self.directory_id = destination['directoryIdentity']
+        self.from_right = from_right  # None for ordinary paste, False for left → right.
 
 
 class FilesHost(AppHost):
@@ -124,6 +136,10 @@ class FilesHost(AppHost):
         self._cut_mode = False
         self._transfer_approval = None
         self._between_approval = None
+        self._queued_recovery = None
+        self._copy_recovery = None
+        self._recovery_approval = None
+        self.splitChanged.connect(self._clear_split_recovery)
         self._copy_progress = None
         self._last_progress = 0
         self.snapshotChanged.connect(self._clear_transfer_approval)
@@ -660,6 +676,9 @@ class FilesHost(AppHost):
         if (not self._selection_idle() or self.copySelectionMode or self._tab is not tab
                 or self._tab.snapshot is not left or self._split.snapshot is not right):
             return False
+        return self._begin_between(move, plan, left, right, from_right)
+
+    def _begin_between(self, move, plan, left, right, from_right):
         destination = left if from_right else right
         self._invalidate_auto_refresh()
         self._copy_cancel = Event()
@@ -693,7 +712,9 @@ class FilesHost(AppHost):
                     result = None
                 refreshed.append(result)
             keep_staged = move and _unchanged_after_split_move(staged, item, destination['path'], refreshed)
-            return clean, error, refreshed, keep_staged
+            recovery = (_CopyRecovery('move', plan, destination, from_right)
+                        if move and isinstance(error, CrossDeviceMove) else None)
+            return clean, error, refreshed, keep_staged, recovery
 
         self._last_progress = 0
         self._action = 'split-move' if move else 'split-copy'
@@ -708,9 +729,11 @@ class FilesHost(AppHost):
     def _finish_between(self, future):
         move = self._action == 'split-move'
         self._copy_progress = None
+        # Cancel may arrive after the worker returns but before Qt dispatch.
+        cancelled = self._copy_cancel.is_set()
         self._copy_cancel.clear()
         try:
-            clean, error, refreshed, keep_staged = future.result()
+            clean, error, refreshed, keep_staged, recovery = future.result()
         except WorkerStartError:
             self._set_copy_message('파일 작업을 시작하지 못했습니다. 다시 시도하세요.')
             self.busyChanged.emit()
@@ -743,6 +766,8 @@ class FilesHost(AppHost):
         self._set_copy_message(message)
         self.snapshotChanged.emit()
         self.splitChanged.emit()
+        if recovery is not None and not cancelled and all(refreshed):
+            self._offer_copy_recovery(recovery)
         self._watch_current()
         self.busyChanged.emit()
 
@@ -877,6 +902,9 @@ class FilesHost(AppHost):
             if rebind:
                 self._watch_current()
         self.snapshotChanged.emit()
+        recovery, self._queued_recovery = self._queued_recovery, None
+        if recovery is not None and self._action == 'refresh':
+            self._offer_copy_recovery(recovery)
         if retained_path:
             self.manualRefreshApplied.emit(retained_path)
         self.busyChanged.emit()
@@ -1670,6 +1698,96 @@ class FilesHost(AppHost):
     def _clear_transfer_approval(self):
         self._transfer_approval = None
         self._between_approval = None
+        self.dismissCopyRecovery()
+
+    def _clear_split_recovery(self):
+        if self._copy_recovery is not None and self._copy_recovery.from_right is not None:
+            self.dismissCopyRecovery()
+
+    def _queue_copy_recovery(self, kind, plan):
+        # Preserve the original destination across the mandatory rescan.
+        self._queued_recovery = _CopyRecovery(kind, plan, self._tab.snapshot)
+
+    def _recovery_current(self, recovery):
+        if not self._selection_idle() or self.copySelectionMode:
+            return False
+        destination = (self._split if recovery.from_right is False else self._tab).snapshot
+        if (destination['path'] != recovery.destination
+                or destination.get('directoryIdentity') != recovery.directory_id):
+            return False
+        if recovery.kind == 'batch':
+            return self._copy_source is None
+        source = recovery.plan.items[0].path
+        target = os.path.join(recovery.destination, os.path.basename(source))
+        if target in destination['selectionIdentities']:
+            return False
+        if recovery.from_right is None:
+            return self._cut_mode and self._copy_source is recovery.plan
+        pane = self._split if recovery.from_right else self._tab
+        rows = self._split_rows if recovery.from_right else self._rows
+        try:
+            return make_plan(pane.snapshot, rows, (source,)) == recovery.plan
+        except ValueError:
+            return False
+
+    def _offer_copy_recovery(self, recovery):
+        if self._recovery_current(recovery):
+            self._copy_recovery = recovery
+            self.copyChanged.emit()
+
+    @Property('QVariantMap', notify=copyChanged)
+    def copyRecovery(self):
+        recovery = self._copy_recovery
+        if recovery is None:
+            return {}
+        items = recovery.plan.items
+        result = dict(kind=recovery.kind, source=items[0].path, destination=recovery.destination,
+                      count=len(items), split=recovery.from_right is not None)
+        if recovery.kind == 'batch':
+            result['names'] = [os.path.basename(item.path) for item in items]
+        return result
+
+    @Slot(result=bool)
+    def dismissCopyRecovery(self):
+        if self._copy_recovery is None:
+            return False
+        self._copy_recovery = self._recovery_approval = None
+        self.copyChanged.emit()
+        return True
+
+    @Slot(result=str)
+    def prepareCopyRecovery(self):
+        recovery = self._copy_recovery
+        self._recovery_approval = None
+        if recovery is None or not self._recovery_current(recovery):
+            return ''
+        token = uuid4().hex
+        self._recovery_approval = (token, recovery, self._tab, self._tab.snapshot, self._split.snapshot)
+        return token
+
+    @Slot(str)
+    def cancelCopyRecovery(self, token):
+        if self._recovery_approval is not None and self._recovery_approval[0] == token:
+            self._recovery_approval = None
+
+    @Slot(str, result=bool)
+    def confirmCopyRecovery(self, token):
+        pending = self._recovery_approval
+        if pending is None or pending[0] != token:
+            return False
+        self._recovery_approval = None
+        _, recovery, tab, left, right = pending
+        if (self._copy_recovery is not recovery or self._tab is not tab or self._tab.snapshot is not left
+                or (recovery.from_right is not None and self._split.snapshot is not right)
+                or not self._recovery_current(recovery)):
+            self.dismissCopyRecovery()
+            return False
+        # The normal workers recheck the source and destination identities and
+        # publish without replacement. Neither path can move or unlink a source.
+        self._copy_recovery = None
+        if recovery.from_right is not None:
+            return self._begin_between(False, recovery.plan, left, right, recovery.from_right)
+        return self._begin_transfer(False, recovery_plan=recovery.plan)
 
     @Property(bool, notify=copySelectionChanged)
     def copySelectionMode(self):
@@ -1834,10 +1952,14 @@ class FilesHost(AppHost):
             return False
         return self._begin_transfer(False)
 
-    def _begin_transfer(self, move):
+    def _begin_transfer(self, move, *, recovery_plan=None):
         self._clear_transfer_approval()
         self._invalidate_auto_refresh()
-        plan = self._copy_source
+        plan = self._copy_source if recovery_plan is None else recovery_plan
+        if recovery_plan is not None:
+            # Batch completion needs the exact plan to identify untouched items.
+            self._copy_source = plan if plan.kind == 'batch' else None
+            self._cut_mode = False
         item = plan.items[0]
         self._copy_cancel = Event()
         self._copy_progress = None if move else CopyProgress(plan.total)
@@ -1878,6 +2000,7 @@ class FilesHost(AppHost):
     def _finish_copy(self, future):
         move = self._action == 'move-file'
         folder = self._action == 'copy-folder'
+        cancelled = self._copy_cancel.is_set()
         self._copy_cancel.clear()
         self._copy_progress = None
         try:
@@ -1889,6 +2012,8 @@ class FilesHost(AppHost):
         except FileExistsError:
             self._set_copy_message('같은 이름이 이미 있습니다. 덮어쓰지 않았습니다.')
         except (OSError, ValueError, RuntimeError) as error:
+            if move and isinstance(error, CrossDeviceMove) and not cancelled:
+                self._queue_copy_recovery('move', self._copy_source)
             self._set_copy_message(_transfer_problem(
                 error, '작업 상태를 확인하지 못했습니다. 파일 상태, 권한 및 저장소를 확인하세요.', move=move))
         else:
@@ -1909,6 +2034,7 @@ class FilesHost(AppHost):
         self._copy_cancel.clear()
         self._copy_progress = None
         # Never repeat a partly completed plan implicitly.
+        plan = self._copy_source
         self._copy_source = None
         self._cut_mode = False
         try:
@@ -1917,7 +2043,7 @@ class FilesHost(AppHost):
                       'collision': '이름 충돌로 중단 (덮어쓰지 않음)',
                       'check-required': '파일 상태 확인 필요',
                       'cleanup-warning': '저장 동기화 또는 임시 데이터 정리 확인 필요'}
-            label = labels[result.status]
+            label = labels.get(result.status, '일괄 복사 상태 확인 필요')
             if result.status == 'check-required' and result.error_number in _TRANSFER_STORAGE_ERRORS:
                 label = _TRANSFER_STORAGE_ERRORS[result.error_number] + ' ' + label
             message = '%s · 완료 %s개 · 미시도 %s개' % (
@@ -1926,6 +2052,9 @@ class FilesHost(AppHost):
                 message += ' · 중단 항목 1개'
             if result.status == 'complete':
                 self._last_progress = 100
+            remaining = remaining_batch_plan(plan, result)
+            if remaining is not None:
+                self._queue_copy_recovery('batch', remaining)
         except WorkerStartError:
             message = '일괄 복사를 시작하지 못했습니다. 다시 선택하고 시도하세요.'
         except (OSError, ValueError, RuntimeError) as error:
