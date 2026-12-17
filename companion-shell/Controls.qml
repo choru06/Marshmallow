@@ -1087,6 +1087,7 @@ Item {
     property bool systemTimeExpanded: false
     property bool systemUpdatesExpanded: false
     property bool fileBackupExpanded: false
+    property bool diskSpaceExpanded: false
     property bool favoriteFoldersExpanded: false
     property bool audioDevicesExpanded: false
     property bool defaultAppsExpanded: false
@@ -1423,6 +1424,7 @@ Item {
         systemTimeExpanded = false;
         systemUpdatesExpanded = false;
         fileBackupExpanded = false;
+        diskSpaceExpanded = false;
         accessibilityExpanded = false;
         favoriteFoldersExpanded = false;
         defaultAppsExpanded = false;
@@ -1559,7 +1561,7 @@ Item {
                 || name.startsWith("timerCustom"))
             settingsCategory = "tools";
         else if (["settingsAppearance", "settingsBrowseSearch", "quickAccessibilityToggle", "autoLockToggle",
-                  "systemTimeToggle", "systemUpdatesToggle", "fileBackupToggle", "defaultAppsToggle", "magnifierToggle",
+                  "systemTimeToggle", "systemUpdatesToggle", "fileBackupToggle", "diskSpaceToggle", "defaultAppsToggle", "magnifierToggle",
                   "dndToggle", "nightLightToggle"].includes(name))
             settingsCategory = "general";
         else if (["brightnessSlider", "volumeSlider", "audioOutputPicker", "audioInputPicker", "audioDevicesToggle",
@@ -5207,6 +5209,28 @@ Item {
             }
 
             DisclosureRow {
+                id: diskSpaceToggle
+                objectName: "diskSpaceToggle"
+                visible: controls.settings && controls.general
+                text: qsTr("저장 장치별 여유 공간")
+                label: expanded ? qsTr("저장 장치별 여유 공간 접기") : qsTr("저장 장치별 여유 공간 보기")
+                symbol: "list"
+                expanded: controls.diskSpaceExpanded
+                onClicked: controls.diskSpaceExpanded = !controls.diskSpaceExpanded
+            }
+            LazyReveal {
+                expanded: controls.diskSpaceExpanded && diskSpaceToggle.visible
+                opener: () => { controls.diskSpaceExpanded = true; }
+                DiskSpaceCard {
+                    objectName: "diskSpaceCard"
+                    theme: controls.theme
+                    requested: controls.visible && controls.diskSpaceExpanded && diskSpaceToggle.visible
+                    sessionActive: Standalone.idleSessionAllowed(controls.stateModel.taskMonitor?.sessionLifecycle,
+                        false, controls.stateModel.lockRouter?.lockState, controls.stateModel.lockRouter?.pending)
+                }
+            }
+
+            DisclosureRow {
                 id: defaultAppsToggle
                 objectName: "defaultAppsToggle"
                 visible: !controls.compact && controls.general && controls.stateModel.standaloneMode === true
@@ -5838,27 +5862,12 @@ Item {
                                 font.pixelSize: controls.theme.typeScale.control
                                 wrapMode: Text.Wrap
                             }
-                            Rectangle {
-                                id: storageTrack
+                            StorageMeter {
                                 objectName: "homeStorageTrack"
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 12
+                                fillName: "homeStorageUnavailableFill"
+                                theme: controls.theme
                                 visible: controls.storageOverview !== null
-                                radius: height / 2
-                                color: controls.theme.tint
-                                border.color: controls.theme.secondary
-                                border.width: 1
-                                Accessible.ignored: true
-                                Rectangle {
-                                    objectName: "homeStorageUnavailableFill"
-                                    anchors.left: parent.left
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    height: Math.max(0, parent.height - 2)
-                                    width: controls.storageOverview ? (parent.width - 2) * (1 - controls.storageOverview.availableFraction) : 0
-                                    anchors.leftMargin: 1
-                                    radius: Math.min(width / 2, height / 2)
-                                    color: controls.theme.berry
-                                }
+                                availableFraction: controls.storageOverview?.availableFraction ?? 1
                             }
                             ToolLabel {
                                 objectName: "homeStoragePercent"

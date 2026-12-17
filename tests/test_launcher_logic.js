@@ -267,6 +267,19 @@ test('file backup status opens a standalone setting, never an action', () => {
     }
 });
 
+test('a shortage search focuses the manual disk check only in standalone settings', () => {
+    for (const query of ['저장 장치별 여유 공간', '디스크별 여유 공간', '공간 부족', '디스크 부족', 'low disk space', 'mounted disks']) {
+        const entry = logic.settingMatches(query, {standalone:true})[0];
+        assert.equal(entry?.id, 'disk-space', query);
+        assert.equal(entry.page, 'settings');
+        assert.equal(entry.module, undefined);
+        assert.equal(logic.settingFocusTarget(entry), 'diskSpaceToggle');
+        assert.ok(!logic.settingMatches(query, {}).some(item => item.id === entry.id));
+    }
+    for (const query of ['disk space', '디스크 공간'])
+        assert.equal(logic.settingMatches(query, {standalone:true})[0]?.id, 'home-storage', query);
+});
+
 test('settings only name allowlisted focus targets', () => {
     const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget && !entry.module)
         .map(entry => [entry.id, logic.settingFocusTarget(entry)]));
@@ -279,6 +292,7 @@ test('settings only name allowlisted focus targets', () => {
         'screen-recording':'screenRecordingToggle', 'clipboard-history':'clipboardCurrent', 'timer-settings':'timerCurrent',
         'audio-output':'audioOutputPicker', 'audio-input':'audioInputPicker', 'app-audio':'audioDevicesToggle',
         pointer:'pointerSettingsToggle', 'system-updates':'systemUpdatesToggle', 'file-backup':'fileBackupToggle',
+        'disk-space':'diskSpaceToggle',
         'input-test':'inputCheckToggle', 'keep-awake':'keepAwakeCurrent', 'do-not-disturb':'dndToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');

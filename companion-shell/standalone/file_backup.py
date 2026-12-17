@@ -1129,7 +1129,29 @@ def _resolve_item(manifest, path):
     return [(parts[0], parts[1:], os.path.join(sources[parts[0]], *parts[1:]))]
 
 
-def _prepare_destination(destination, forbidden, *, new_only=False):
+def _available_bytes(fd):
+    """An unprivileged estimate only; neither quotas nor metadata are reserved."""
+    try:
+        space = os.fstatvfs(fd)
+    except (OSError, OverflowError):
+        return None
+    if space.f_flag & os.ST_RDONLY:
+        raise BackupError('restore destination is read-only')
+    unit = space.f_frsize if space.f_frsize != 0 else space.f_bsize
+    if (unit <= 0 or space.f_blocks <= 0 or space.f_blocks * unit >= (1 << 64)
+            or not 0 <= space.f_bavail <= space.f_bfree <= space.f_blocks):
+        return None
+    return space.f_bavail * unit
+
+
+def _check_empty_folder(fd):
+    with os.scandir(fd) as entries:
+        if os.fstat(fd).st_uid != os.getuid() or next(entries, None) is not None:
+            raise BackupError('restore folder must be a new or empty folder owned by you')
+
+
+@contextmanager
+def _prepare_destination(destination, forbidden, receipt, *, new_only=False):
     destination = _clean_path(destination, 'restore folder')
     real = _real(destination)
     for path in forbidden:
@@ -1137,19 +1159,48 @@ def _prepare_destination(destination, forbidden, *, new_only=False):
             raise BackupError('restore folder must be outside the original folders and the backup: ' + path)
         if _within(path, destination) or _within(_real(path), real):
             raise BackupError('restore folder must not contain an original folder: ' + path)
-    if new_only:
-        os.mkdir(destination, 0o700)  # Atomic refusal even for an existing empty folder.
-        return destination
+    # Keep the checked filesystem pinned through creation. An existing empty
+    # destination (exact IDs only) may itself be a separate mount.
+    folder, name = os.path.split(destination)
+    parent = os.open(folder, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    out = None
     try:
-        info = os.lstat(destination)
-    except FileNotFoundError:
-        os.mkdir(destination, 0o700)
-        return destination
-    if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
-        raise BackupError('restore folder must be a new or empty folder')
-    if info.st_uid != os.getuid() or os.listdir(destination):
-        raise BackupError('restore folder must be a new or empty folder owned by you')
-    return destination
+        try:
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            info = None
+        if info is not None:
+            if new_only:
+                raise BackupError('restore folder must be new')
+            if not stat.S_ISDIR(info.st_mode):
+                raise BackupError('restore folder must be a new or empty folder')
+            out = os.open(name, DIR_FLAGS, dir_fd=parent)
+            _check_empty_folder(out)
+        checked = parent if out is None else out
+        available = _available_bytes(checked)
+        if not os.access('.', os.W_OK | os.X_OK, dir_fd=checked):
+            raise BackupError('restore destination is not writable')
+        required = receipt['selectedBytes']
+        receipt['availableBytes'] = available
+        receipt['spaceStatus'] = ('unknown' if available is None else
+                                  'shortfall' if required > available else 'estimate')
+        if (_real(destination) != real or not os.path.samestat(os.fstat(parent), os.stat(folder))
+                or (out is not None and not os.path.samestat(os.fstat(out), os.lstat(destination)))):
+            raise BackupError('restore folder changed; retry')
+        if receipt['preview']:
+            yield destination, None
+            return
+        if receipt['spaceStatus'] == 'shortfall':
+            raise BackupError('insufficient restore space: %d logical bytes, %d available' %
+                              (required, available))
+        if out is None:
+            os.mkdir(name, 0o700, dir_fd=parent)  # Refuse even a newly appeared empty folder.
+            out = os.open(name, DIR_FLAGS, dir_fd=parent)
+        yield destination, out
+    finally:
+        if out is not None:
+            os.close(out)
+        os.close(parent)
 
 
 def _restore_file(src_dir, dst_dir, name, mode, mtime):
@@ -1355,9 +1406,10 @@ def _selected_snapshot(snapshots_fd, requested, sources):
     raise BackupError('no complete snapshot for the current source folders')
 
 
-def _check_snapshot_tree(fd, files, dirs, prefix='', depth=0):
+def _check_snapshot_tree(fd, files=None, dirs=None, prefix='', depth=0):
     # Match the on-disk names to the index without following links or opening
-    # file contents. This is a structural check, not a content checksum.
+    # file contents. With no index (exact-ID rescue), just count what
+    # _restore_tree would copy, including each hard-linked name separately.
     if depth > MAX_DEPTH:
         raise BackupError('snapshot folder too deep')
     count = size = folders = 0
@@ -1366,9 +1418,10 @@ def _check_snapshot_tree(fd, files, dirs, prefix='', depth=0):
             path = prefix + entry.name
             info = entry.stat(follow_symlinks=False)
             if stat.S_ISDIR(info.st_mode):
-                mode = dirs.get(path)
-                if type(mode) is not int or not 0 <= mode <= 0o7777:
-                    raise BackupError('invalid snapshot directory index')
+                if dirs is not None:
+                    mode = dirs.get(path)
+                    if type(mode) is not int or not 0 <= mode <= 0o7777:
+                        raise BackupError('invalid snapshot directory index')
                 sub = os.open(entry.name, DIR_FLAGS, dir_fd=fd)
                 try:
                     n, total, nested = _check_snapshot_tree(sub, files, dirs, path + '/', depth + 1)
@@ -1378,12 +1431,16 @@ def _check_snapshot_tree(fd, files, dirs, prefix='', depth=0):
                 size += total
                 folders += 1 + nested
             else:
-                meta = files.get(path)
-                if (not stat.S_ISREG(info.st_mode) or not isinstance(meta, list) or len(meta) != 3
-                        or any(type(x) is not int for x in meta) or meta[0] != info.st_size
-                        or not -(1 << 63) <= meta[1] // 1_000_000_000 < (1 << 63)
-                        or not 0 <= meta[2] <= 0o7777):
-                    raise BackupError('invalid snapshot file or index')
+                if files is None:
+                    if not stat.S_ISREG(info.st_mode):
+                        continue
+                else:
+                    meta = files.get(path)
+                    if (not stat.S_ISREG(info.st_mode) or not isinstance(meta, list) or len(meta) != 3
+                            or any(type(x) is not int for x in meta) or meta[0] != info.st_size
+                            or not -(1 << 63) <= meta[1] // 1_000_000_000 < (1 << 63)
+                            or not 0 <= meta[2] <= 0o7777):
+                        raise BackupError('invalid snapshot file or index')
                 count += 1
                 size += info.st_size
     return count, size, folders
@@ -1419,11 +1476,38 @@ def _check_selection(paths, config, repo, repo_path):
         raise BackupError('backup configuration or target changed; retry')
 
 
-def restore(paths, snapshot, path, destination=None, *, preview=False):
+def _selection_size(snap, items, checked_index):
+    count = size = 0
+    for key, parts, _ in items:
+        with _restore_entry(snap, key, parts) as (parent, leaf, info):
+            if stat.S_ISREG(info.st_mode):
+                count += 1
+                size += info.st_size
+            elif checked_index is not None:
+                # latest-complete just verified the entire tree. Don't walk it
+                # a second time. Include the slash to keep sibling names distinct.
+                prefix = '/'.join(parts) + '/' if parts else ''
+                for name, meta in checked_index[key]['files'].items():
+                    if name.startswith(prefix):
+                        count += 1
+                        size += meta[0]
+            else:
+                src = parent if leaf is None else os.open(leaf, DIR_FLAGS, dir_fd=parent)
+                try:
+                    n, total, _ = _check_snapshot_tree(src)
+                finally:
+                    if src != parent:
+                        os.close(src)
+                count += n
+                size += total
+    return count, size
+
+
+def restore(paths, snapshot, path, destination=None, *, preview=False, check_to=None):
     latest = snapshot == 'latest-complete'
     if not latest and not SNAPSHOT_NAME.fullmatch(snapshot or ''):
         raise BackupError('invalid snapshot name')
-    if preview != (destination is None):
+    if preview != (destination is None) or (check_to is not None and not preview):
         raise BackupError('choose either a restore folder or preview')
     config = load_config(paths)
     problem = _target_problem(config)
@@ -1441,18 +1525,21 @@ def restore(paths, snapshot, path, destination=None, *, preview=False):
                     index = _load_json('/proc/self/fd/%d/%s' % (snap, INDEX), limit=INDEX_LIMIT)
                     if latest:
                         _check_complete_snapshot(snap, manifest, index)
-                    if preview or latest:
-                        for key, parts, _ in items:
-                            with _restore_entry(snap, key, parts):
-                                pass  # Resolve requested paths before any destination is created.
+                    if latest and path is None:
+                        count, size = manifest['files'], manifest['bytes']
+                    else:
+                        count, size = _selection_size(snap, items, index if latest else None)
                     _check_selection(paths, config, repo, repo_path)
-                    receipt['preview'] = preview
-                    if preview:
+                    receipt.update(preview=preview, selectedFiles=count, selectedBytes=size,
+                                   availableBytes=None, spaceStatus='unchecked')
+                    if preview and check_to is None:
                         return receipt
                     forbidden = set(manifest['sources'].values()) | set(config['sources']) | {repo_path}
-                    destination = _prepare_destination(destination, sorted(forbidden), new_only=latest)
-                    receipt.update(_restore_items(snap, index if isinstance(index, dict) else {}, items,
-                                                  destination, receipt['snapshot']))
+                    target = check_to if preview else destination
+                    with _prepare_destination(target, sorted(forbidden), receipt, new_only=latest) as (dest, out):
+                        if not preview:
+                            receipt.update(_restore_items(snap, index if isinstance(index, dict) else {}, items,
+                                                          dest, out, receipt['snapshot']))
                     return receipt
             finally:
                 os.close(snapshots_fd)
@@ -1480,46 +1567,43 @@ def _restore_entry(snap, key, parts):
         os.close(parent)
 
 
-def _restore_items(snap, index, items, destination, snapshot):
+def _restore_items(snap, index, items, destination, out, snapshot):
     counts = {'files': 0, 'bytes': 0}
     results = []
-    out = os.open(destination, DIR_FLAGS)
-    try:
-        for key, parts, original in items:
-            meta = index.get(key) if isinstance(index.get(key), dict) else {}
-            files = meta.get('files') if isinstance(meta.get('files'), dict) else {}
-            dirs = meta.get('dirs') if isinstance(meta.get('dirs'), dict) else {}
-            name = parts[-1] if parts else key
-            rel = '/'.join(parts)
-            with _restore_entry(snap, key, parts) as (parent, leaf, info):
-                if stat.S_ISDIR(info.st_mode):
-                    os.mkdir(name, 0o700, dir_fd=out)
-                    src = parent if leaf is None else os.open(leaf, DIR_FLAGS, dir_fd=parent)
+    _check_empty_folder(out)
+    for key, parts, original in items:
+        meta = index.get(key) if isinstance(index.get(key), dict) else {}
+        files = meta.get('files') if isinstance(meta.get('files'), dict) else {}
+        dirs = meta.get('dirs') if isinstance(meta.get('dirs'), dict) else {}
+        name = parts[-1] if parts else key
+        rel = '/'.join(parts)
+        with _restore_entry(snap, key, parts) as (parent, leaf, info):
+            if stat.S_ISDIR(info.st_mode):
+                os.mkdir(name, 0o700, dir_fd=out)
+                src = parent if leaf is None else os.open(leaf, DIR_FLAGS, dir_fd=parent)
+                try:
+                    dst = os.open(name, DIR_FLAGS, dir_fd=out)
                     try:
-                        dst = os.open(name, DIR_FLAGS, dir_fd=out)
-                        try:
-                            prefix = rel + '/' if rel else ''
-                            sub_files = {k[len(prefix):]: v for k, v in files.items() if k.startswith(prefix)}
-                            sub_dirs = {k[len(prefix):]: v for k, v in dirs.items() if k.startswith(prefix)}
-                            _restore_tree(src, dst, '', sub_files, sub_dirs, counts)
-                            os.fsync(dst)
-                        finally:
-                            os.close(dst)
+                        prefix = rel + '/' if rel else ''
+                        sub_files = {k[len(prefix):]: v for k, v in files.items() if k.startswith(prefix)}
+                        sub_dirs = {k[len(prefix):]: v for k, v in dirs.items() if k.startswith(prefix)}
+                        _restore_tree(src, dst, '', sub_files, sub_dirs, counts)
+                        os.fsync(dst)
                     finally:
-                        if src != parent:
-                            os.close(src)
-                else:
-                    entry = files.get(rel)
-                    mode, mtime = (entry[2], entry[1]) if isinstance(entry, list) and len(entry) == 3 \
-                        else (info.st_mode, info.st_mtime_ns)
-                    _restore_file(parent, out, leaf, int(mode), int(mtime))
-                    counts['files'] += 1
-                    counts['bytes'] += info.st_size
-            restored = os.path.join(destination, name)
-            results.append({'original': original, 'restored': restored, 'diff': compare(restored, original)})
-        os.fsync(out)
-    finally:
-        os.close(out)
+                        os.close(dst)
+                finally:
+                    if src != parent:
+                        os.close(src)
+            else:
+                entry = files.get(rel)
+                mode, mtime = (entry[2], entry[1]) if isinstance(entry, list) and len(entry) == 3 \
+                    else (info.st_mode, info.st_mtime_ns)
+                _restore_file(parent, out, leaf, int(mode), int(mtime))
+                counts['files'] += 1
+                counts['bytes'] += info.st_size
+        restored = os.path.join(destination, name)
+        results.append({'original': original, 'restored': restored, 'diff': compare(restored, original)})
+    os.fsync(out)
     return {'snapshot': snapshot, 'restoredTo': destination, 'files': counts['files'], 'bytes': counts['bytes'],
             'items': results}
 
@@ -1728,6 +1812,8 @@ def build_parser():
     back.add_argument('path', nargs='?')
     destination = back.add_mutually_exclusive_group(required=True)
     destination.add_argument('--preview', action='store_true', help='show the selection without writing files')
+    destination.add_argument('--check-to', metavar='DIR',
+                             help='preview logical bytes vs. available space without writing or reserving space')
     destination.add_argument('--to', metavar='DIR', help='use a new folder (exact IDs also allow an empty one)')
     actions.add_parser('install-timer', help='write systemd --user unit files (does not run systemctl)')
     actions.add_parser('remove-timer', help='delete unit files written by install-timer')
@@ -1760,7 +1846,8 @@ def main(argv=None, environ=None):
         elif args.action == 'status':
             result = status(paths, check_timer=args.check_timer, environ=environ)
         elif args.action == 'restore':
-            result = restore(paths, args.snapshot, args.path, args.to, preview=args.preview)
+            result = restore(paths, args.snapshot, args.path, args.to,
+                             preview=args.preview or args.check_to is not None, check_to=args.check_to)
         elif args.action == 'install-timer':
             result = install_timer(paths, environ=environ)
         else:

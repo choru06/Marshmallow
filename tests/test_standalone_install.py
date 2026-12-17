@@ -130,6 +130,19 @@ class StandaloneInstallTests(unittest.TestCase):
                 self.assertEqual((self.standalone.bundle / name).read_bytes(), (ROOT / name).read_bytes())
         self.assertFalse((self.config / "systemd/user").exists())
 
+    def test_disk_settings_components_are_installed_and_upgraded(self):
+        files = ("companion-shell/DiskSpaceCard.qml", "companion-shell/StorageMeter.qml")
+        for name in files:
+            self.write(name, "// placeholder in the previous distribution\n")
+        self.build()
+        self.cli("install", "--standalone", "--apply")
+        for name in files:
+            self.assertEqual((self.standalone.bundle / name).read_bytes(), (self.source / name).read_bytes())
+            shutil.copy2(ROOT / name, self.source / name)
+        self.cli("update", "--standalone", "--apply")
+        for name in files:
+            self.assertEqual((self.standalone.bundle / name).read_bytes(), (ROOT / name).read_bytes())
+
     def test_installed_remover_keeps_its_product_and_default_data_root(self):
         other = self.root / "other-data"
         self.cli("install", "--data-home", str(other), "--apply")
