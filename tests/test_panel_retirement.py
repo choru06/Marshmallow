@@ -69,18 +69,26 @@ def outputs(session, count):
     return screens
 
 
-def shell_screens(session, screens, index):
+def shell_screens(session, screens, index, *, phase=None):
     # Read both live per-screen handlers. The survivor must positively report
     # a one-screen Qt list; a timeout talking to the missing panel proves nothing.
+    def mismatch(reason):
+        if phase is not None:
+            raise AssertionError(f"{phase}: {reason}")
+        return False
+
     for screen in screens:
         name = screen["name"]
         reply = ipc(session, "panelScreens", target=f"dock-{name}")
         if not reply:
-            return False
+            return mismatch("missing panelScreens reply")
         owner, rows, windows = json.loads(reply)
-        if (owner != name or sorted(rows, key=lambda row: row["name"]) != screens
-                or windows != [[EDITOR_ID, screens[index]["name"]]]):
-            return False
+        if owner != name:
+            return mismatch("wrong panel owner")
+        if sorted(rows, key=lambda row: row["name"]) != screens:
+            return mismatch("Qt screen roster changed")
+        if windows != [[EDITOR_ID, screens[index]["name"]]]:
+            return mismatch("editor row or destination changed")
     return True
 
 
@@ -123,19 +131,40 @@ def advance(session, pair, step, coords=()):
 
 
 def click(session, pair, step, screens):
-    def probe(waiting=False):
-        reply = ipc(session, "panelProbe", target="dock-HEADLESS-1")
-        return panel.point(reply, step, waiting=waiting)
+    label = ("lead", "editor card")[step]
+    previous = None
 
-    target = session.wait("measured surviving panel", lambda: probe(True))
+    def settled():
+        # The sheet and its delegate settle separately. Require consecutive
+        # matching card measurements inside the original read-only wait.
+        # A stale lead or a missing reply breaks the sequence.
+        nonlocal previous
+        sample = panel.point(ipc(session, "panelProbe", target="dock-HEADLESS-1"), step, waiting=True)
+        stable = sample == previous
+        previous = sample
+        return sample if step == 0 or stable else None
+
+    target = session.wait(f"measured surviving {label}", settled)
     width, height, x, y = target
     if (len(screens) != 1 or (width, height) != (screens[0]["width"], screens[0]["height"])
             or outputs(session, 1) != screens):
         raise AssertionError("survivor changed before motion")
+    shell_screens(session, screens, 0, phase=f"{label} before motion")
     move = 4 + 2 * step
     advance(session, pair, move, (x, y))
-    if outputs(session, 1) != screens or not shell_screens(session, screens, 0) or probe() != target:
-        raise AssertionError("surviving panel changed before click")
+    # No retries or retargeting after motion. Report only fixed reasons, not
+    # raw IPC payloads or window details, if the single click must be refused.
+    phase = f"{label} before click"
+    if outputs(session, 1) != screens:
+        raise AssertionError(f"{phase}: compositor geometry changed")
+    shell_screens(session, screens, 0, phase=phase)
+    reply = ipc(session, "panelProbe", target="dock-HEADLESS-1")
+    if reply is None:
+        raise AssertionError(f"{phase}: missing panelProbe reply")
+    if reply == "waiting":
+        raise AssertionError(f"{phase}: panel no longer ready")
+    if panel.point(reply, step) != target:
+        raise AssertionError(f"{phase}: measured point changed")
     advance(session, pair, move + 1, (x, y))
 
 

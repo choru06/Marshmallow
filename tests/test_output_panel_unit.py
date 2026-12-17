@@ -171,6 +171,64 @@ class RetirementGuardTests(unittest.TestCase):
                 self.assertEqual([call.args[2:] for call in events.call_args_list],
                                  [(4, (19, 27)), (5, (19, 27))] if reply == old else [(4, (19, 27))])
 
+    def card(self, events, samples, *, after_motion=True):
+        screens = self.screens[:1]
+        name = screens[0]["name"]
+        fresh = json.dumps([name, screens, [[panel.EDITOR_ID, name]]])
+        roster = iter([fresh, fresh if after_motion is True else after_motion])
+        points = iter(samples)
+        self.session.msg.return_value = dict(ok=True, outputs=self.rows[:1])
+
+        def wait(label, probe):
+            for _ in samples:
+                value = probe()
+                if value:
+                    return value
+            raise RuntimeError("never settled")
+
+        def ipc(session, method, *, target):
+            self.assertEqual(target, "dock-HEADLESS-1")
+            return next({"panelProbe": points, "panelScreens": roster}[method])
+
+        self.session.wait.side_effect = wait
+        with patch.object(retirement, "advance", side_effect=lambda *args: events.append(args[2:])), \
+                patch.object(retirement, "ipc", side_effect=ipc):
+            retirement.click(self.session, (), 1, screens)
+
+    def test_only_consecutive_ready_card_samples_allow_motion(self):
+        first, final = "[1,800,600,24,40]", "[1,800,600,30,46]"
+        for transient in ("waiting", None, "[0,800,600,10,10]"):
+            events = []
+            self.card(events, [first, transient, first, final, final, final])
+            self.assertEqual(events, [(6, (30, 46)), (7, (30, 46))])
+        events = []
+        with self.assertRaisesRegex(RuntimeError, "never settled"):
+            self.card(events, [first, final] * 3)
+        self.assertEqual(events, [])
+
+    def test_card_after_motion_never_retries_or_clicks_a_replacement(self):
+        current = "[1,800,600,24,40]"
+        for changed, reason in ((None, "missing panelProbe"), ("waiting", "no longer ready"),
+                                ("[1,800,600,25,40]", "measured point changed"),
+                                ("[0,800,600,24,40]", "unexpected panel target")):
+            events = []
+            with self.assertRaisesRegex(AssertionError, reason):
+                self.card(events, [current, current, changed, current])
+            self.assertEqual(events, [(6, (24, 40))])
+
+    def test_card_after_motion_rejects_missing_or_stale_survivor(self):
+        current = "[1,800,600,24,40]"
+        name = self.screens[0]["name"]
+        editor = [[panel.EDITOR_ID, name]]
+        for changed, reason in ((None, "missing panelScreens"),
+                                (["HEADLESS-2", self.screens[:1], editor], "wrong panel owner"),
+                                ([name, self.screens, editor], "screen roster"),
+                                ([name, self.screens[:1], []], "editor row")):
+            events = []
+            with self.assertRaisesRegex(AssertionError, "editor card before click: .*" + reason):
+                self.card(events, [current] * 3, after_motion=json.dumps(changed) if changed else None)
+            self.assertEqual(events, [(6, (24, 40))])
+
 
 if __name__ == "__main__":
     unittest.main()

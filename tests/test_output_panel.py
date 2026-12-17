@@ -53,8 +53,12 @@ PROBE = """
                         || view.shown !== "windows" || view.presentationAnimating || !view.settled)
                     return "waiting";
                 const row = view.findNamed(view, "windowActivate-" + scene.windows[0].id);
+                // Windows.qml queues settleArrival with Qt.callLater. A new
+                // delegate is not animating yet during that first layout.
                 if (!row || !row.visible || !row.enabled || !view.pageContains(row)
-                        || row.width <= 0 || row.height <= 0 || row.parent.animating) return "waiting";
+                        || row.width <= 0 || row.height <= 0 || row.parent?.layoutReady !== true
+                        || row.parent.entrancePending !== false || row.parent.animating !== false)
+                    return "waiting";
                 point = row.mapToItem(null, row.width / 2, row.height / 2);
             }
             return JSON.stringify([scene.panelClicks, scene.targetScreen.width, scene.targetScreen.height,
