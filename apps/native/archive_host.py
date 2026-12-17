@@ -1,5 +1,6 @@
 """Explicit local archive jobs; never overwrite an existing target."""
 from concurrent.futures import ThreadPoolExecutor
+import errno
 from pathlib import Path
 from threading import Event, Lock
 import zipfile
@@ -9,6 +10,37 @@ from .future_delivery import FutureDelivery
 from .archive_catalog import capture, inspect_zip, verify_zip, output_name
 from .archive_fs import CopyCancelled
 from .archive_zip import create_zip, extract_zip
+
+
+_STORAGE_ERRORS = {
+    errno.ENOSPC: '저장 공간이 부족합니다.',
+    errno.EDQUOT: '저장 할당량을 초과했습니다.',
+    errno.EFBIG: '파일 크기 제한을 초과했습니다.',
+    errno.EROFS: '읽기 전용 저장소입니다.',
+    errno.ENODEV: '저장 장치를 사용할 수 없습니다.',
+    errno.ENXIO: '저장 장치를 사용할 수 없습니다.',
+    errno.EIO: '저장소 입출력 오류가 발생했습니다.',
+    errno.EACCES: '파일 접근 권한이 부족합니다.',
+    errno.EPERM: '작업 권한이 부족합니다.',
+}
+
+
+def _archive_problem(kind, error):
+    # A storage error doesn't establish which path failed or whether output
+    # was published. Never interpolate an exception or its filenames.
+    if isinstance(error, FileExistsError):
+        if kind == 'operation':
+            return '같은 이름의 대상이 있습니다. 기존 파일은 덮어쓰지 않았습니다.'
+        reason = '원본 파일을 확인하세요.'
+    else:
+        reason = _STORAGE_ERRORS.get(error.errno) if isinstance(error, OSError) else None
+    if not reason:
+        return '작업 실패 · 경로, 권한, 원본 변경, ZIP 형식 및 용량 한도를 확인하세요. 자동 재시도하지 마세요.'
+    if kind == 'inspect':
+        return f'ZIP 목록 검사 실패 · {reason}'
+    if kind == 'verify':
+        return f'ZIP 무결성 검사 실패 · {reason}'
+    return f'{reason} 결과를 확인하세요. 자동 재시도하지 마세요.'
 
 
 def local(url):
@@ -229,10 +261,8 @@ class ArchiveHost(AppHost):
                 self._message('작업 완료' if value else '결과는 공개됐지만 동기화 또는 정리를 확인하지 못했습니다. 자동 재시도하지 마세요.')
         except CopyCancelled:
             self._message('작업을 중단했습니다.')
-        except FileExistsError:
-            self._message('같은 이름의 대상이 있습니다. 기존 파일은 덮어쓰지 않았습니다.')
-        except Exception:
-            self._message('작업 실패 · 경로, 권한, 원본 변경, ZIP 형식 및 용량 한도를 확인하세요. 자동 재시도하지 마세요.')
+        except Exception as error:
+            self._message(_archive_problem(kind, error))
 
     def close_archive(self):
         if self._closed:

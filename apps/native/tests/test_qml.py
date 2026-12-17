@@ -1554,6 +1554,250 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(80)
             self.assertFalse(self.warnings, self.warnings)
 
+
+    def _settle_archive(self):
+        for _ in range(250):
+            if not self.host.archiveBusy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.archiveBusy)
+        QTest.qWait(60)  # Deliver layout and focus updates.
+
+    def _archive_item_bounds(self, name, interactive=False):
+        from PySide6.QtCore import QRectF
+
+        item = self.item(name)
+        bounds = item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+        self.assertTrue(item.isVisible() and not bounds.isEmpty(), name)
+        window = QRectF(0, 0, self.window.width(), self.window.height())
+        self.assertTrue(window.adjusted(-0.5, -0.5, 0.5, 0.5).contains(bounds),
+                        (name, bounds, window))
+        parent = item.parentItem()
+        while parent:
+            if parent.clip():
+                clip = parent.mapRectToScene(QRectF(0, 0, parent.width(), parent.height()))
+                self.assertTrue(clip.adjusted(-0.5, -0.5, 0.5, 0.5).contains(bounds),
+                                (name, bounds, clip))
+            parent = parent.parentItem()
+        if interactive:
+            self.assertTrue(item.isEnabled(), name)
+            self.assertGreaterEqual(min(item.width(), item.height()), self.host.theme['target'], name)
+        return bounds
+
+    def _click_archive(self, name):
+        self._archive_item_bounds(name, interactive=True)
+        self.click(name)
+
+    def _compact_archive(self):
+        from zipfile import ZipFile
+
+        storage = tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        directory = Path(storage.name)
+        source = directory / '회의 기록.zip'
+        destination = directory / '저장 폴더'
+        destination.mkdir()
+        files = {'기록/회의록.txt': b'meeting', '기록/일정.txt': b'calendar',
+                 '사진/여름.txt': b'summer'}
+        with ZipFile(source, 'w') as archive:
+            archive.writestr('기록/', b'')
+            archive.writestr('사진/', b'')
+            for name, data in files.items():
+                archive.writestr(name, data)
+        self.load('archive', appearance_settings={'textScale': 1.3, 'highContrast': True,
+                                                  'reduceTransparency': True})
+        self.window.resize(320, 540)
+        self.window.requestActivate()
+        self.assertTrue(QTest.qWaitForWindowActive(self.window))
+        output = self.item('archiveOutput')
+        output.forceActiveFocus()
+        self.shortcut(Qt.Key.Key_F)
+        self.assertTrue(output.hasActiveFocus())
+        self._click_archive('archiveExtract')
+        output.forceActiveFocus()
+        self.shortcut(Qt.Key.Key_F)
+        self.assertTrue(output.hasActiveFocus())
+        self.assertTrue(self.host.chooseArchiveDestination(QUrl.fromLocalFile(str(destination))))
+        self.assertTrue(self.host.chooseArchiveSource(QUrl.fromLocalFile(str(source))))
+        self._settle_archive()
+        self.assertEqual(len(self.host.archiveCatalog['rows']), len(files) + 2)
+        output.setProperty('text', '정리한 기록')
+        self._settle_archive()
+        self.assertTrue(self.host.archiveReady)
+        return source, destination, files
+
+    def test_archive_compact_run_stays_reachable_and_filter_never_limits_extraction(self):
+        from PySide6.QtCore import QObject
+
+        source, destination, files = self._compact_archive()
+        original = source.read_bytes()
+        search = self.item('archiveSearch')
+        rows = self.item('archiveRows')
+        self.assertEqual(rows.property('count'), len(files) + 2)
+        for phase in ('loaded', 'verified', 'no matches'):
+            if phase == 'verified':
+                self._click_archive('archiveVerify')
+                self._settle_archive()
+                self.assertTrue(self.host.archiveVerified)
+            if phase == 'no matches':
+                search.forceActiveFocus()
+                QTest.keyClick(self.window, Qt.Key.Key_Z)
+                self._settle_archive()
+                self.assertEqual(rows.property('count'), 0)
+            for width, height in ((320, 540), (720, 540), (390, 700), (320, 540)):
+                self.window.resize(width, height)
+                self._settle_archive()
+                with self.subTest(phase=phase, size=(width, height)):
+                    self.assertEqual((self.window.width(), self.window.height()), (width, height))
+                    self._archive_item_bounds('archiveRun', interactive=True)
+                    self._archive_item_bounds('archiveVerify', interactive=True)
+                    self._archive_item_bounds('archiveStatus')
+                    self.assertEqual(self.item('archiveStatus').property('text'), self.host.archiveStatus)
+                    if phase == 'no matches':
+                        self._archive_item_bounds('archiveClearFilters', interactive=True)
+                    else:
+                        self._archive_item_bounds('archiveRows')
+                    self._archive_item_bounds('archiveScope')
+                    self.assertIn('전체', self.item('archiveScope').property('text'))
+            self.assertEqual(list(destination.iterdir()), [])
+            self.assertEqual(source.read_bytes(), original)
+
+        self.assertEqual(rows.property('count'), 0)
+        self._click_archive('archiveRun')
+        dialog = self.window.findChild(QObject, 'archiveRunConfirm')
+        self.assertIsNotNone(dialog)
+        self.assertTrue(dialog.property('confirmationEnabled'))
+        self.assertIn('전체 압축 해제', dialog.property('message'))
+        self.assertEqual(list(destination.iterdir()), [])
+        self.shortcut(Qt.Key.Key_F)
+        self.assertTrue(dialog.property('visible'))
+        self.assertFalse(search.hasActiveFocus())
+        self._click_archive('cancelButton')
+        self._settle_archive()
+        self.assertFalse(dialog.property('visible'))
+        self.assertEqual(list(destination.iterdir()), [])
+        self.assertEqual(rows.property('count'), 0)
+
+        self._click_archive('archiveRun')
+        self._click_archive('confirmButton')
+        self._settle_archive()
+        result = destination / '정리한 기록'
+        self.assertEqual({str(path.relative_to(result)): path.read_bytes()
+                          for path in result.rglob('*') if path.is_file()}, files)
+        self.assertEqual(source.read_bytes(), original)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_archive_compact_setup_controls_follow_keyboard_focus(self):
+        source, destination, _ = self._compact_archive()
+        original = source.read_bytes()
+        expected = ['archiveSourceFile', 'archiveDestination', 'archiveOutput']
+        for backtab in (False, True):
+            self.item('archiveSearch' if backtab else 'archiveExtract').forceActiveFocus(Qt.TabFocusReason)
+            modifier = Qt.ShiftModifier if backtab else Qt.NoModifier
+            focused = []
+            for _ in range(16):
+                QTest.keyClick(self.window, Qt.Key_Tab, modifier)
+                self._settle_archive()
+                item = self.window.activeFocusItem()
+                if item is None or item.objectName() not in expected:
+                    continue
+                name = item.objectName()
+                focused.append(name)
+                self._archive_item_bounds(name, interactive=True)
+                if len(focused) == len(expected):
+                    for size in ((720, 540), (320, 540)):
+                        self.window.resize(*size)
+                        self._settle_archive()
+                        self.assertTrue(item.hasActiveFocus(), name)
+                        self._archive_item_bounds(name, interactive=True)
+                        self._archive_item_bounds('archiveRun', interactive=True)
+                    break
+            self.assertEqual(focused, expected[::-1] if backtab else expected)
+        self.assertEqual(list(destination.iterdir()), [])
+        self.assertEqual(source.read_bytes(), original)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_archive_search_shortcuts_preserve_filter_and_respect_ime(self):
+        from PySide6.QtGui import QInputMethodEvent
+        from PySide6.QtQml import QQmlExpression, qmlContext
+
+        source, destination, files = self._compact_archive()
+        original = source.read_bytes()
+        output = self.item('archiveOutput')
+        output_name = output.property('text')
+        search = self.item('archiveSearch')
+        rows = self.item('archiveRows')
+        self._click_archive('archiveFilesOnly')
+        self.assertTrue(self.window.property('filesOnly'))
+        self.assertEqual(rows.property('count'), len(files))
+
+        sort = self.item('archiveSort')
+        self._click_archive('archiveSort')
+        expression = QQmlExpression(qmlContext(sort), sort, 'popup.visible')
+        self.assertEqual(expression.evaluate(), (True, False))
+        self.shortcut(Qt.Key.Key_F)
+        self.assertEqual(expression.evaluate(), (True, False))
+        self.assertFalse(search.hasActiveFocus())
+        QTest.keyClick(self.window, Qt.Key.Key_End)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self._settle_archive()
+        self.assertEqual(expression.evaluate(), (False, False))
+        self.assertEqual(self.window.property('sortMode'), 'packed')
+
+        # A shortcut must not steal focus from unrelated Korean composition.
+        output.forceActiveFocus()
+        self.app.sendEvent(output, QInputMethodEvent('결', []))
+        self.assertTrue(output.property('inputMethodComposing'))
+        self.shortcut(Qt.Key.Key_F)
+        self.assertTrue(output.hasActiveFocus())
+        self.assertTrue(output.property('inputMethodComposing'))
+        self.app.sendEvent(output, QInputMethodEvent('', []))
+        self.assertFalse(output.property('inputMethodComposing'))
+
+        self.shortcut(Qt.Key.Key_F)
+        self.assertTrue(search.hasActiveFocus())
+        self._archive_item_bounds('archiveSearch', interactive=True)
+        QTest.keyClick(self.window, Qt.Key.Key_Z)
+        self._settle_archive()
+        query = search.property('text')
+        self.assertEqual(self.window.property('query'), query)
+        self.assertTrue(query)
+        self.assertEqual(rows.property('count'), 0)
+        self.app.sendEvent(search, QInputMethodEvent('회', []))
+        self.assertTrue(search.property('inputMethodComposing'))
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertEqual(search.property('text'), query)
+        self.assertEqual(self.window.property('query'), query)
+
+        committed = QInputMethodEvent()
+        committed.setCommitString('회의', -len(query), len(query))
+        self.app.sendEvent(search, committed)
+        self._settle_archive()
+        self.assertFalse(search.property('inputMethodComposing'))
+        self.assertEqual(search.property('text'), '회의')
+        self.assertEqual(self.window.property('query'), '회의')
+        self.assertEqual(rows.property('count'), 1)
+        QTest.keyClick(self.window, Qt.Key.Key_Escape, Qt.KeyboardModifier.ShiftModifier)
+        self.assertTrue(search.property('text'))
+        output.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertTrue(search.property('text'))
+
+        self.shortcut(Qt.Key.Key_F)
+        self.assertTrue(search.hasActiveFocus())
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertEqual(search.property('text'), '')
+        self.assertEqual(self.window.property('query'), '')
+        self.assertEqual(rows.property('count'), len(files))
+        self.assertTrue(self.window.property('filesOnly'))
+        self.assertEqual(self.window.property('sortMode'), 'packed')
+        self.assertEqual(output.property('text'), output_name)
+        self.assertTrue(self.host.archiveReady)
+        self.assertFalse(self.window.property('runLocked'))
+        self.assertEqual(list(destination.iterdir()), [])
+        self.assertEqual(source.read_bytes(), original)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_files_live_refresh_preserves_exact_selection_and_preview(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
