@@ -588,7 +588,8 @@ python3 -B $F configure --source "$HOME/Documents" --source "$HOME/Pictures" \
     --target /run/media/$USER/BACKUP --schedule daily --keep 7   # --add-source/--remove-source, --require-mount
 python3 -B $F config
 python3 -B $F run                      # 지금 한 번 백업
-python3 -B $F status                   # 마지막 성공·실패·누락, 다음 예정, 스냅샷 목록 JSON
+python3 -B $F status                   # 마지막 성공·실패·누락, 다음 점검 기준, 스냅샷 목록 JSON
+python3 -B $F status --check-timer     # 실제 사용자 타이머와 서비스 상태 조회(읽기 전용)
 python3 -B $F restore SNAPSHOT_ID [PATH] --to "$HOME/복원-확인"
 python3 -B $F install-timer            # systemd --user 유닛 파일만 작성
 python3 -B $F remove-timer
@@ -600,7 +601,9 @@ python3 -B $F remove-timer
 - 스냅샷: `대상/marshmallow-backup/snapshots/YYYYMMDDTHHMMSSZ[-N]/<폴더이름-해시8>/...`. `.partial-*` 임시 폴더에 복사·fsync 후 index/manifest를 쓰고 마지막에 rename하므로, 중단된 반쪽 스냅샷은 목록·복원 대상이 아니며 다음 실행 때 지웁니다. 직전 스냅샷과 크기·수정 시각(ns)·권한이 같은 파일은 하드링크로 공간을 절약하고, 하드링크를 지원하지 않는 파일 시스템(exFAT/FAT 등)에서는 복사합니다. 복사 중 바뀐 파일은 기록하고 다음 번 하드링크 대상에서 뺍니다. 파일 0600/0700, 폴더 0700으로 보관하며 원래 권한·수정 시각은 index.json에 남겨 복원 때 적용합니다.
 - 심볼릭 링크는 따라가지 않고 건너뛰며(개수만 보고), FIFO·소켓·장치 파일도 건너뜁니다. 읽을 수 없는 파일은 `errorPaths`(최대 500개)에 남기고 백업은 계속합니다. 원본 폴더가 하나라도 없으면 스냅샷을 만들지 않고 실패로 기록합니다(오래된 스냅샷 자동 정리 보호). 같은 대상에 대한 동시 실행·복원은 `.lock` flock으로 거절합니다.
 - 보관 개수를 넘는 가장 오래된 완성 스냅샷은 성공한 실행 직후에만 지웁니다.
-- `status`의 `alert`: `not-configured`, `target-missing`, `failed`, `never-run`, `overdue`(예정 시각 후 한 주기 이상 지남) 또는 null. `nextDue`는 마지막 성공 + 주기(manual이면 null), `snapshots`는 대상이 연결되지 않았으면 null.
+- `status`의 `alert`: `not-configured`, `target-missing`, `failed`, `never-run`, `overdue`(예정 시각 후 한 주기 이상 지남) 또는 null. `nextDue`는 마지막 성공 + 주기(첫 성공 전에는 현재 시각, manual이면 null)로 계산한 기준이며 실제 예약 시각이 아닙니다. `snapshots`는 대상이 연결되지 않았으면 null입니다.
+- `timerInstalled`는 이전 버전과 같이 **타이머 파일 존재 여부만** 나타냅니다. `timer.state`는 현재 실행한 Python·스크립트 경로, XDG 설정과 주기를 기준으로 두 유닛을 대조합니다. `manual`은 수동, `timer-missing`·`service-missing`은 파일 누락, `service-mismatch`·`timer-mismatch`는 현 설치본과 불일치입니다. 폴더를 옮기기 전의 실행 경로인지 등을 먼저 확인하세요. `unit-unreadable`·`command-unavailable`은 파일 또는 실행 경로 확인이 필요합니다. 기본 `status`는 시스템 관리자에 연결하지 않아 파일이 맞아도 `not-checked`입니다.
+- `status --check-timer`는 파일이 일치할 때만 `/usr/bin/systemctl --user show`로 서비스와 타이머를 조회합니다(각 2초 제한). `scheduled`는 현재 유닛이 로드되고 타이머가 활성화된 대기 상태이며 다음 발동 시각(`timer.nextTrigger`, UTC)을 확인한 경우입니다. **백업 자체의 성공은 `lastSuccess`로 따로 확인하세요.** `disabled`와 `inactive`는 각각 자동 시작이 꺼졌거나 동작 중이 아닌 상태, `not-loaded`·`unit-override`·`reload-needed`는 유닛 로드·재정의·재읽기 여부를 확인할 상태입니다. 사용자 관리자가 없거나 응답을 확인할 수 없으면 `unknown`이며 예약 실패로 단정하지 않습니다. `scheduled` 외에는 `timer.nextTrigger`가 null입니다. 조회는 파일을 고치거나 타이머를 시작·중지하지 않습니다.
 - `restore`: 항상 새 폴더 또는 비어 있는 자기 소유 폴더(`--to`)로만 복원하고 O_EXCL로 만들어 기존 파일을 덮어쓰지 않습니다. 복원 폴더가 스냅샷/현재 설정의 원본 폴더 안이거나 백업 폴더 안이면 거절합니다. PATH는 원래 절대 경로(예: `$HOME/Documents/a.txt`) 또는 스냅샷 안 경로(`폴더이름-해시8/sub`)이며 생략하면 전체를 복원합니다. 결과 JSON의 `items[].diff`는 원본 현재 상태 기준 `added`(백업 뒤 생긴 항목), `removed`(백업에는 있으나 지금 없는 항목), `changed`(SHA-256 내용 또는 종류가 다름) 목록(각 최대 500개, `*Count`, `truncated`), `unchangedFiles`, `originalMissing`을 담습니다. 폴더는 `/`로 끝나고 `.`은 복원한 항목 자체입니다.
 - 예약: `install-timer`는 daily/weekly일 때만 `$XDG_CONFIG_HOME/systemd/user/marshmallow-file-backup.{service,timer}`를 씁니다(OnCalendar, Persistent=true, RandomizedDelaySec=15min, oneshot·Nice·idle I/O, `run --scheduled`). 이 도구가 쓴 표시가 없는 같은 이름의 파일은 바꾸지 않습니다. systemctl은 실행하지 않으며 출력의 `nextSteps`(`systemctl --user daemon-reload`, `systemctl --user enable --now marshmallow-file-backup.timer`)를 직접 실행하세요. `remove-timer`는 타이머가 아직 enable 상태면 먼저 `systemctl --user disable --now marshmallow-file-backup.timer`를 안내하고 거절합니다. 유닛에는 실행한 파이썬과 이 파일의 절대 경로가 들어가므로 배포 폴더를 옮기거나 업데이트한 뒤 다시 실행하세요.
 

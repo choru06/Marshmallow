@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Scheduled personal-folder backups with hard-linked snapshots.
 
-Only the Python standard library is used. Nothing here runs systemctl,
-changes the source folders or overwrites restored files.
+Only status --check-timer calls systemctl, for read-only inspection.
+Nothing changes the source folders or overwrites restored files.
 """
 import argparse
 from contextlib import contextmanager
@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import uuid
 
@@ -789,7 +790,7 @@ def list_snapshots(config):
     return rows
 
 
-def status(paths, now=None):
+def status(paths, now=None, *, check_timer=False, environ=None):
     now = now or _now()
     config = load_config(paths)
     state = load_state(paths)
@@ -819,7 +820,8 @@ def status(paths, now=None):
         'lastReason': state['lastReason'], 'lastSnapshot': state['lastSnapshot'],
         'nextDue': _iso(next_due) if next_due is not None else None,
         'alert': alert,
-        'timerInstalled': (paths.units / (UNIT + '.timer')).exists(),
+        'timerInstalled': (paths.units / (UNIT + '.timer')).exists(),  # legacy: timer file only
+        'timer': timer_status(paths, config, now, check_timer, environ),
         'snapshots': list_snapshots(config),
     }
 
@@ -1137,7 +1139,7 @@ def _restore_items(snap, index, items, destination, snapshot):
 
 
 # --------------------------------------------------------------------------
-# systemd --user timer files (written only; systemctl is never run here)
+# systemd --user timer files and opt-in, read-only manager observations
 # --------------------------------------------------------------------------
 
 def _systemd_escape(value):
@@ -1190,6 +1192,78 @@ def _read_text(path):
         return os.read(fd, SMALL_LIMIT).decode('utf-8', 'replace')
     finally:
         os.close(fd)
+
+
+def _show_unit(path, environ, *extra):
+    # Never execute anything from a unit file. Ask for a fixed set of properties
+    # and discard diagnostics, which can contain private paths or bus details.
+    fields = ('Id', 'LoadState', 'FragmentPath', 'NeedDaemonReload', 'DropInPaths') + extra
+    result = subprocess.run(
+        ['/usr/bin/systemctl', '--user', '--no-pager', 'show', '--all',
+         '--property=' + ','.join(fields), path.name],
+        env=dict(environ, LC_ALL='C', TZ='UTC'), timeout=2, check=True,
+        stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        encoding='utf-8')
+    props = _pairs(line.split('=', 1) for line in result.stdout.splitlines())
+    if not set(fields).issubset(props) or props['Id'] != path.name:
+        raise ValueError('incomplete unit response')
+    return props
+
+
+def timer_status(paths, config, now, check, environ):
+    """Describe only this install. A timer file is not a loaded schedule."""
+    def report(state, trigger=None):
+        return {'state': state, 'nextTrigger': trigger}
+
+    if config['schedule'] == 'manual':
+        return report('manual')
+    environ = os.environ if environ is None else environ
+    script = Path(__file__).resolve()
+    service = paths.units / (UNIT + '.service')
+    timer = paths.units / (UNIT + '.timer')
+    try:
+        expected_service, expected_timer = unit_texts(paths, config, script, sys.executable, environ)
+        for kind, path in [('timer', timer), ('service', service)]:
+            if not os.path.lexists(path):
+                return report(kind + '-missing')
+        if _read_text(service) != expected_service:
+            return report('service-mismatch')
+        if _read_text(timer) != expected_timer:
+            return report('timer-mismatch')
+        if not (script.is_file() and os.access(script, os.R_OK)
+                and os.path.isfile(sys.executable) and os.access(sys.executable, os.X_OK)):
+            return report('command-unavailable')
+    except (OSError, BackupError):
+        return report('unit-unreadable')
+    if not check:
+        return report('not-checked')
+
+    try:
+        for path, extra in ((service, ()), (timer, ('UnitFileState', 'ActiveState', 'SubState',
+                                                    'NextElapseUSecRealtime'))):
+            props = _show_unit(path, environ, *extra)
+            if props['LoadState'] != 'loaded':
+                return report('not-loaded')
+            if props['FragmentPath'] != str(path) or props['DropInPaths']:
+                return report('unit-override')
+            if props['NeedDaemonReload'] != 'no':
+                return report('reload-needed' if props['NeedDaemonReload'] == 'yes' else 'unknown')
+        if props['UnitFileState'] != 'enabled':
+            return report('disabled' if props['UnitFileState'] == 'disabled' else 'unknown')
+        if props['ActiveState'] != 'active':
+            return report('inactive' if props['ActiveState'] in ('inactive', 'failed') else 'unknown')
+        # systemctl show renders realtime timestamps in the client's zone.
+        # Reject absent, stale or unrecognized observations, never use nextDue.
+        value = props['NextElapseUSecRealtime']
+        if props['SubState'] != 'waiting' or not re.fullmatch(r'[A-Z][a-z]{2} .+ UTC', value):
+            return report('unknown')
+        trigger = datetime.datetime.strptime(value[4:], '%Y-%m-%d %H:%M:%S UTC').replace(
+            tzinfo=datetime.timezone.utc)
+        if trigger > now:
+            return report('scheduled', _iso(trigger))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return report('unknown')
 
 
 def install_timer(paths, script=None, python=None, environ=None):
@@ -1260,7 +1334,9 @@ def build_parser():
     mount.add_argument('--no-require-mount', dest='require_mount', action='store_false')
     run = actions.add_parser('run', help='make one snapshot now')
     run.add_argument('--scheduled', action='store_true', help='used by the timer; skipped when manual')
-    actions.add_parser('status', help='print status and snapshots as JSON')
+    report = actions.add_parser('status', help='print status and snapshots as JSON')
+    report.add_argument('--check-timer', action='store_true',
+                        help='also query the user timer and service with read-only systemctl show')
     back = actions.add_parser('restore', help='restore into a new folder and compare with the original')
     back.add_argument('snapshot')
     back.add_argument('path', nargs='?')
@@ -1286,7 +1362,7 @@ def main(argv=None, environ=None):
         elif args.action == 'run':
             code, result = run_backup(paths, scheduled=args.scheduled)
         elif args.action == 'status':
-            result = status(paths)
+            result = status(paths, check_timer=args.check_timer, environ=environ)
         elif args.action == 'restore':
             result = restore(paths, args.snapshot, args.path, args.to)
         elif args.action == 'install-timer':
