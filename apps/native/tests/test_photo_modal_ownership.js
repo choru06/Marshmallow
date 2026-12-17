@@ -51,11 +51,18 @@ const modal = /readonly property bool modalActive: ([^\n]+(?:\n\s+\|\|[^\n]+)?)/
 const ready = /readonly property bool shortcutReady: ([^\n]+)/.exec(qml)?.[1] || 'true';
 const shortcutBlock = qml.slice(qml.indexOf('    Shortcut {'), qml.indexOf('    ColumnLayout {',qml.indexOf('    Shortcut {')));
 const bindings = [...shortcutBlock.matchAll(/enabled: ([^\n]+)/g)].map(match=>match[1]);
-const enabled = new Function('which','busy','cropMode','compare','showTools',`
-    const host = {busy,ready:true,canUndo:true,canRedo:true,index:1,photos:[0,1,2]};
+const sequences = [...shortcutBlock.matchAll(/sequences?: ([^\n]+)/g)].map(match=>match[1]);
+const entries = /readonly property var entries: ([^\n]+)/.exec(qml)[1];
+const browsing = /readonly property bool browsing: ([^\n]+)/.exec(qml)[1];
+const toolsVisible = /PhotosTools \{[\s\S]*?\n\s+visible: ([^\n]+)/.exec(qml)[1];
+const enabled = new Function('which','busy','cropMode','compare','showTools',
+    '{ready = true, index = 1, photos = [0,1,2]} = {}',`
+    const host = {busy,ready,canUndo:true,canRedo:true,index,photos};
     const [folderDialog,openDialog,saveDialog,discardDialog] = [0,1,2,3].map(i=>({visible:i===which}));
     const modalActive = ${modal};
-    const root = {host,cropMode,compare,showTools,modalActive,shortcutReady:${ready}};
+    const entries = ${entries};
+    const root = {host,cropMode,compare,showTools,modalActive,shortcutReady:${ready},entries,browsing:${browsing}};
+    const tools = {visible:${toolsVisible}};
     return [${bindings.join(',')}];
 `);
 test('all app shortcuts yield to each modal surface',()=>{
@@ -68,4 +75,19 @@ test('all app shortcuts yield to each modal surface',()=>{
             assert.ok(enabled(modal,busy,crop,compare,tools).every(value=>!value));
     assert.ok(enabled(-1,false,false,false,false).slice(0,-1).every(Boolean));
     assert.equal(enabled(-1,false,true,false,false).at(-1),true);
+});
+
+test('arrow shortcuts follow the collection and the visible editor', () => {
+    assert.equal(sequences.length, bindings.length);
+    function arrows(showTools, state) {
+        const values = enabled(-1, false, false, false, showTools, state);
+        return ['"Left"', '"Right"'].map(key => values[sequences.indexOf(key)]);
+    }
+    assert.deepEqual(arrows(false, {photos:[0], index:0}), [false, false]);
+    assert.deepEqual(arrows(false, {photos:[0], index:-1, ready:false}), [false, false]);
+    assert.deepEqual(arrows(false, {index:0}), [false, true]);
+    assert.deepEqual(arrows(false, {index:2}), [true, false]);
+    assert.deepEqual(arrows(true, {ready:true}), [false, false]);
+    // The user left editing on, but a damaged selection hides the tools.
+    assert.deepEqual(arrows(true, {ready:false}), [true, true]);
 });
