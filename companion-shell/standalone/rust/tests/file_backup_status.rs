@@ -39,6 +39,15 @@ fn settings_probe_is_read_only_and_reports_no_paths_or_invented_times() {
     let reply = ask();
     assert_eq!(reply, json!({"configured":true,"schedule":"weekly","timer":{"state":"timer-missing","nextTrigger":null},
                               "lastSuccess":"2025-12-05T16:10:30Z","lastResult":"failure"}));
+    for success in [Value::Null, json!("2025-12-05T16:10:30Z")] {
+        let partial = json!({"version":1,"lastResult":"partial","lastSuccess":success,
+                             "lastFailure":"2025-12-06T16:10:30Z","lastReason":"private",
+                             "lastSnapshot":"private"}).to_string();
+        fs::write(&record, &partial).unwrap();
+        assert_eq!(ask(), json!({"configured":true,"schedule":"weekly","timer":reply["timer"],
+                                "lastSuccess":success,"lastResult":"partial"}));
+        assert_eq!(fs::read_to_string(&record).unwrap(), partial);
+    }
     fs::write(&record, r#"{"version":1,"lastResult":"success","lastResult":"failure","lastSuccess":null}"#).unwrap();
     assert_eq!(ask()["lastResult"], "unknown");
     fs::remove_file(&record).unwrap();

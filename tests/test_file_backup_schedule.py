@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: MIT
 """Real Settings helper and systemctl; only the D-Bus unit properties are synthetic.
 
-No user manager, timer installation or backup. The throwaway bus has no service
-activation directories and exposes only the read method used by systemctl show.
+No user manager, timer installation or personal data. Writer tests use only
+generated files. The throwaway bus has no service activation directories and
+exposes only the read method used by systemctl show.
 """
 from datetime import datetime, timezone
+import errno
 import json
 import os
 from pathlib import Path
@@ -15,6 +17,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from gi.repository import Gio, GLib
 from qml_fixtures import prepare_imports
@@ -113,7 +116,7 @@ class BackupScheduleTests(unittest.TestCase):
         self.reads.append((kind, method, args.unpack()))
         call.return_value(GLib.Variant("(a{sv})", (self.units[kind],)))
 
-    def check_status(self, expected, reads, next_time=None):
+    def check_status(self, expected, reads, next_time=None, *, result="failure", success=LAST):
         self.reads.clear()
         with subprocess.Popen([DAEMON, "--helper", "file-backup-status"], cwd=self.home, env=self.env,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
@@ -133,14 +136,14 @@ class BackupScheduleTests(unittest.TestCase):
         self.assertNotIn(bytes(self.home), raw)
         self.assertEqual(reply["value"], {"configured": True, "schedule": "weekly",
                                          "timer": {"state": expected, "nextTrigger": next_time},
-                                         "lastSuccess": LAST, "lastResult": "failure"})
+                                         "lastSuccess": success, "lastResult": result})
         for path, text in self.files.items():
             self.assertEqual(path.read_bytes(), text.encode())
         self.assertFalse((self.home / "private-source").exists())
         self.assertFalse((self.home / "private-target").exists())
-        self.check_card(raw, expected)
+        self.check_card(raw, expected, result, success)
 
-    def check_card(self, raw, expected):
+    def check_card(self, raw, expected, result, success):
         # Qt lives in the CI venv; GI lives in the system Python. Keep the
         # process double at the transport boundary; don't re-encode the reply.
         with tempfile.TemporaryDirectory(dir=self.home) as directory:
@@ -149,7 +152,8 @@ class BackupScheduleTests(unittest.TestCase):
             (work / "shell").symlink_to(SHELL, target_is_directory=True)
             suite = shutil.copyfile(TESTS / "qml/backup-schedule/Receipt.qml", work / "tst_receipt.qml")
             (work / "Receipt.js").write_text(
-                f"var raw = {json.dumps(raw.decode())};\nvar expected = {json.dumps(expected)};\n")
+                f"var raw = {json.dumps(raw.decode())};\nvar expected = {json.dumps(expected)};\n"
+                f"var result = {json.dumps(result)};\nvar hasSuccess = {json.dumps(success is not None)};\n")
             case = "BackupSchedule::test_receipt"
             check = subprocess.run(
                 [os.environ.get("MARSHMALLOW_QT_PYTHON", "python3"), "-B", TESTS / "qml_runner.py",
@@ -161,6 +165,49 @@ class BackupScheduleTests(unittest.TestCase):
 
     def test_units_alone_do_not_prove_a_schedule(self):
         self.check_status("unknown", [])
+
+    def write_partial_history(self, *, prior_success):
+        paths = backup.Paths.from_environ(self.env)
+        paths.state.unlink()  # Remove only setUp's synthetic failure history.
+        with tempfile.TemporaryDirectory(dir=self.home) as media:
+            source, target = Path(media) / "private-notes", Path(media) / "private-disk"
+            source.mkdir()
+            target.mkdir()
+            backup.configure(paths, sources=[str(source)], target=str(target), require_mount=False)
+            (source / "readable").write_text("generated")
+            if prior_success:
+                prior = datetime.strptime(LAST, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                code, complete = backup.run_backup(paths, now=prior)
+                self.assertEqual((code, complete["result"]), (0, "success"))
+            locked = source / "private-document"
+            locked.write_text("synthetic")
+            real_open = os.open
+
+            def deny_one_file(name, *args, **kwargs):
+                if name == locked.name:
+                    raise PermissionError(errno.EACCES, "synthetic read failure")
+                return real_open(name, *args, **kwargs)
+
+            with patch.object(os, "open", deny_one_file):
+                code, attempt = backup.run_backup(paths, scheduled=True,
+                                                  now=datetime(2025, 12, 7, tzinfo=timezone.utc))
+            self.assertNotEqual(code, 0)
+            self.assertEqual((attempt["result"], attempt["files"], attempt["errors"]), ("partial", 1, 1))
+        # Media is now absent. Pass the writer's unmodified metadata to Rust.
+        for path in (paths.config, paths.state):
+            self.files[path] = path.read_text()
+
+    def test_partial_without_manager_reports_only_a_prior_success(self):
+        for prior in (False, True):
+            with self.subTest(prior=prior):
+                self.write_partial_history(prior_success=prior)
+                self.check_status("unknown", [], result="partial", success=LAST if prior else None)
+
+    def test_partial_is_not_masked_by_a_working_schedule(self):
+        self.write_partial_history(prior_success=True)
+        self.start_fixture()
+        self.check_status("scheduled", ["service", "timer"], FUTURE.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                          result="partial")
 
     def test_real_systemctl_formats_a_typed_utc_trigger_then_reports_disabled(self):
         self.start_fixture()

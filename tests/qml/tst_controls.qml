@@ -3883,17 +3883,21 @@ Item {
                 lastSuccess: "2024-05-16T14:00:00Z",
                 timer: {state: state, nextTrigger: state === "scheduled" ? "2098-06-18T13:00:00Z" : null}};
         }
-        function test_file_backup_keyboard_and_readable_status() {
+        function test_file_backup_keyboard_and_readable_status_data() {
+            return [{tag:"failure", result:"failure", warning:"실패"},
+                    {tag:"partial", result:"partial", warning:"불완전"}];
+        }
+        function test_file_backup_keyboard_and_readable_status(data) {
             const {sheet, get, request, worker} = openFileBackup(240);
             sheet.height = 380;
             config.textScale = 1.3;
-            finishRequest(request, backupStatus("scheduled", "failure"));
+            finishRequest(request, backupStatus("scheduled", data.result));
             const refresh = get("Refresh");
             tryVerify(() => refresh.visible && refresh.enabled && refresh.width >= 48 && refresh.height >= 48);
             verify(get("State").text.includes("예약됨"));
             verify(get("NextTrigger").text.includes("2098"));
             verify(get("LastSuccess").text.includes("2024"));
-            verify(get("LastResult").visible && get("LastResult").text.includes("실패"),
+            verify(get("LastResult").visible && get("LastResult").text.includes(data.warning),
                    "scheduled does not imply the last attempt succeeded");
             for (const name of ["State", "NextTrigger", "LastSuccess", "LastResult"]) {
                 const label = get(name);
@@ -3917,6 +3921,7 @@ Item {
             verify(get("State").text.includes("확인 불가"));
             verify(!get("NextTrigger").visible);
             verify(get("LastSuccess").text.includes("2024"));
+            verify(!get("LastResult").visible && !get("LastResult").text);
             compare(scene.actions, []);
         }
         function test_file_backup_expiry_refreshes_once_data() {

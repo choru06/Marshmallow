@@ -39,9 +39,14 @@ Item {
             // The daemon emits UTC. In Asia/Seoul the previous success crosses midnight.
             compare(label("NextTrigger").text, Receipt.expected === "scheduled"
                     ? "다음 실행: 2099-03-02 10:02" : "");
-            verify(label("LastSuccess").visible && label("LastResult").visible);
-            compare(label("LastSuccess").text, "마지막 성공: 2025-12-06 01:10");
-            verify(label("LastResult").text.includes("실패"));
+            function checkHistory() {
+                verify(label("LastSuccess").visible && label("LastResult").visible);
+                compare(label("LastSuccess").text, Receipt.hasSuccess
+                        ? "마지막 성공: 2025-12-06 01:10" : "마지막 성공: 기록 없음");
+                compare(label("LastResult").text, Receipt.result === "partial"
+                        ? "최근 백업이 불완전합니다. 파일을 확인한 뒤 다시 백업하세요." : "최근 백업에 실패했습니다.");
+            }
+            checkHistory();
 
             // Pause the real receipt before its deadline. No helper polling
             // on return, and disabled or unknown must never become scheduled.
@@ -58,8 +63,7 @@ Item {
             compare(label("State").text, state[Receipt.expected]);
             compare(label("Expiry").running, Receipt.expected === "scheduled");
             compare(label("NextTrigger").visible, Receipt.expected === "scheduled");
-            compare(label("LastSuccess").text, "마지막 성공: 2025-12-06 01:10");
-            verify(label("LastResult").text.includes("실패"));
+            checkHistory();
         }
     }
 }

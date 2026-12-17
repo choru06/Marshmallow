@@ -59,8 +59,10 @@ fn history(data: &Value) -> Option<(Option<&str>, Option<&str>)> {
     if data["version"] != 1 { return None; }
     let result = match data.get("lastResult")? {
         Value::Null => None,
-        value => Some(value.as_str().filter(|s| matches!(*s, "success" | "failure" | "missing"))?),
+        value => Some(value.as_str().filter(|s| matches!(*s, "success" | "partial" | "failure" | "missing"))?),
     };
+    // A partial attempt is not a success. Only the writer's last complete
+    // timestamp can be shown; never infer one from the attempt or snapshot.
     let success = match data.get("lastSuccess")? {
         Value::Null if result != Some("success") => None,
         value => Some(value.as_str().filter(|s| utc(s).is_some())?),
