@@ -40,11 +40,15 @@ Item {
             compare(label("NextTrigger").text, Receipt.expected === "scheduled"
                     ? "다음 실행: 2099-03-02 10:02" : "");
             function checkHistory() {
-                verify(label("LastSuccess").visible && label("LastResult").visible);
-                compare(label("LastSuccess").text, Receipt.hasSuccess
-                        ? "마지막 성공: 2025-12-06 01:10" : "마지막 성공: 기록 없음");
-                compare(label("LastResult").text, Receipt.result === "partial"
-                        ? "최근 백업이 불완전합니다. 파일을 확인한 뒤 다시 백업하세요." : "최근 백업에 실패했습니다.");
+                const prior = Receipt.scope === "prior";
+                const detail = prior ? "이전 기록만 있습니다. 현재 설정으로 다시 백업하세요."
+                    : Receipt.result === "partial" ? "최근 백업이 불완전합니다. 파일을 확인한 뒤 다시 백업하세요."
+                    : Receipt.result === "failure" ? "최근 백업에 실패했습니다." : "";
+                verify(label("LastSuccess").visible);
+                compare(label("LastSuccess").text, "현재 설정의 마지막 성공: " +
+                        (prior ? "확인 불가" : Receipt.hasSuccess ? "2025-12-06 01:10" : "기록 없음"));
+                compare(label("LastResult").visible, detail !== "");
+                compare(label("LastResult").text, detail);
             }
             checkHistory();
 

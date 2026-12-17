@@ -32,10 +32,18 @@ Group {
     function observed(value) {
         if (!value || typeof value.configured !== "boolean" || !value.timer
                 || !["daily","weekly","manual"].includes(value.schedule)
-                || typeof value.timer.state !== "string"
-                || ![null,"success","partial","failure","missing","unknown"].includes(value.lastResult)
-                || (value.lastSuccess !== null && !Number.isFinite(timestamp(value.lastSuccess)))) return null;
-        return value;
+                || typeof value.timer.state !== "string") return null;
+        // A valid appointment says nothing about the files covered by an
+        // earlier run. Older helpers cannot attest to the configured roots.
+        const current = value.configured && value.historyScope === "current"
+            && ["success","partial","failure","missing"].includes(value.lastResult)
+            && (Number.isFinite(timestamp(value.lastSuccess))
+                || (value.lastSuccess === null && value.lastResult !== "success"));
+        const empty = value.lastSuccess === null && value.lastResult === null;
+        return {configured: value.configured, schedule: value.schedule, timer: value.timer,
+                prior: value.configured && empty && value.historyScope === "prior",
+                lastResult: current ? value.lastResult : empty && value.historyScope === "none" ? null : "unknown",
+                lastSuccess: current ? value.lastSuccess : null};
     }
     function stateText() {
         if (!sessionActive) return qsTr("백업 상태 확인 일시 중지");
@@ -151,7 +159,7 @@ Group {
             theme: card.theme
             objectName: "fileBackupLastSuccess"
             visible: text !== ""
-            text: !card.sessionActive || request.running ? "" : qsTr("마지막 성공: %1").arg(
+            text: !card.sessionActive || request.running ? "" : qsTr("현재 설정의 마지막 성공: %1").arg(
                 !card.snapshot || card.snapshot.lastResult === "unknown" ? qsTr("확인 불가")
                 : card.snapshot.lastSuccess ? card.localTime(card.snapshot.lastSuccess) : qsTr("기록 없음"))
         }
@@ -161,6 +169,7 @@ Group {
             color: card.theme.ink
             visible: text !== ""
             text: !card.sessionActive ? ""
+                : card.snapshot?.prior ? qsTr("이전 기록만 있습니다. 현재 설정으로 다시 백업하세요.")
                 : card.snapshot?.lastResult === "partial" ? qsTr("최근 백업이 불완전합니다. 파일을 확인한 뒤 다시 백업하세요.")
                 : card.snapshot?.lastResult === "failure" ? qsTr("최근 백업에 실패했습니다.")
                 : card.snapshot?.lastResult === "missing" ? qsTr("최근 백업 때 저장 장치를 찾지 못했습니다.") : ""

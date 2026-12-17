@@ -64,11 +64,11 @@ def _pairs(items):
     return result
 
 
-def _load_json(path, limit=SMALL_LIMIT):
+def _load_json(path, limit=SMALL_LIMIT, *, missing=None):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
-        return None
+        return missing
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
@@ -240,9 +240,28 @@ def save_config(paths, value):
     atomic_write(paths.config, _dump(value))
 
 
+@contextmanager
+def _config_change(paths, expected):
+    # Serialize configure and first-use target registration. Lock the parent,
+    # not the file inode that atomic_write replaces. Never lock during a copy.
+    paths.config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory = os.open(paths.config.parent, DIR_FLAGS)
+    try:
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise BackupError('backup configuration busy; retry') from None
+        if load_config(paths) != expected:
+            raise BackupError('backup configuration changed; retry')
+        yield
+    finally:
+        os.close(directory)
+
+
 def configure(paths, *, sources=None, add=(), remove=(), target=None, schedule=None, keep=None,
               require_mount=None):
-    config = load_config(paths)
+    original = load_config(paths)
+    config = dict(original, sources=original['sources'].copy())
     if sources is not None:
         config['sources'] = [_clean_path(source, 'source folder') for source in sources]
     for source in add:
@@ -266,7 +285,8 @@ def configure(paths, *, sources=None, add=(), remove=(), target=None, schedule=N
     if require_mount is not None:
         config['requireMount'] = require_mount
     validate_config(config)
-    save_config(paths, config)
+    with _config_change(paths, original):
+        save_config(paths, config)
     return config
 
 
@@ -279,7 +299,8 @@ def _iso(moment):
 
 
 def _parse_iso(value):
-    if not isinstance(value, str):
+    # strptime alone also accepts lowercase separators and padded spaces.
+    if not isinstance(value, str) or not re.fullmatch('[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z', value):
         return None
     try:
         return datetime.datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc)
@@ -292,22 +313,57 @@ def _empty_state():
             'lastResult': None, 'lastReason': None, 'lastSnapshot': None}
 
 
-def load_state(paths):
+def _scope(config):
+    # Shared with the native Settings reader. Validated paths are normalized
+    # and cannot contain NUL. Don't resolve them or depend on mounted media.
+    fields = ['marshmallow:file-backup:v1', config['target'] or '', config['targetId'] or '',
+              *sorted(config['sources'])]
+    return hashlib.sha256('\0'.join(fields).encode('utf-8')).hexdigest()
+
+
+def _history(paths, config):
+    """Project only this configuration's attempts; old records never set nextDue."""
     try:
-        value = _load_json(paths.state)
-    except BackupError:
-        value = None
-    if not isinstance(value, dict) or value.get('version') != VERSION:
-        return _empty_state()
+        value = _load_json(paths.state, missing=_empty_state())
+    except (OSError, BackupError):
+        return 'unknown', _empty_state()
+    if (not isinstance(value, dict) or type(value.get('version')) is not int or value['version'] != VERSION
+            or 'lastSuccess' not in value or 'lastResult' not in value):
+        return 'unknown', _empty_state()
+    success, result = value['lastSuccess'], value['lastResult']
+    if (result not in (None, 'success', 'failure', 'partial', 'missing')
+            or (success is not None and (_parse_iso(success) is None or result is None))
+            or (result == 'success' and success is None)
+            or ('scope' in value and not (isinstance(value['scope'], str)
+                                          and re.fullmatch('[0-9a-f]{64}', value['scope'])))):
+        return 'unknown', _empty_state()
+    if result is None:
+        return 'none', _empty_state()
+    # Legacy state has no binding. Preserve only a bounded historical timestamp
+    # across a subsequent failed attempt; never inherit its reason or snapshot.
+    previous = value.get('priorSuccess')
     state = _empty_state()
+    if _parse_iso(previous) is not None:
+        state['priorSuccess'] = previous
+    if not config['sources'] or not config['target'] or value.get('scope') != _scope(config):
+        if success is not None:
+            state['priorSuccess'] = success
+        return 'prior', state
+    if config['targetId'] is None and (success is not None or result == 'partial'):
+        return 'unknown', _empty_state()
     for key in state:
         if key != 'version' and isinstance(value.get(key), str):
             state[key] = value[key]
-    return state
+    return 'current', state
 
 
-def _record(paths, result, now, *, reason=None, snapshot=None):
-    state = load_state(paths)
+def _record(paths, config, result, now, *, reason=None, snapshot=None):
+    # Bind the attempt, not a potentially different configuration saved while
+    # copying. _open_repo has filled in this run's disk identity by this point.
+    _, state = _history(paths, config)
+    state['scope'] = _scope(config)
+    if result == 'success':
+        state.pop('priorSuccess', None)
     stamp = _iso(now)
     field = {'success': 'lastSuccess', 'failure': 'lastFailure', 'partial': 'lastFailure',
              'missing': 'lastMissing'}[result]
@@ -365,6 +421,13 @@ def _read_repo_id(target):
 
 def _open_repo(paths, config):
     """Open (creating on first use) the repository folder and return its fd."""
+    if config['targetId'] is None:
+        with _config_change(paths, config):
+            return _open_target(paths, config)
+    return _open_target(paths, config)
+
+
+def _open_target(paths, config):
     target = config['target']
     target_fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
@@ -537,80 +600,156 @@ class _SourceReadError(Exception):
         self.error = error
 
 
-def _copy_file(src_dir, dst_dir, name, rel, run, index):
+class _SourceChanged(Exception):
+    """The directory entry or the bytes no longer match the opened source."""
+
+
+_READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+
+
+def _source_chunks(src, size):
+    # Also verify EOF: a short read is valid, a short file is not. Bound the
+    # work even if the writer keeps appending.
     try:
-        src = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=src_dir)
+        while size:
+            chunk = os.read(src, min(CHUNK, size))
+            if not chunk:
+                raise _SourceChanged
+            size -= len(chunk)
+            yield chunk
+        if os.read(src, 1):
+            raise _SourceChanged
     except OSError as error:
-        if error.errno == errno.ELOOP:
-            run.symlinks += 1
-            return
+        raise _SourceReadError(error) from error
+
+
+def _version(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _unchanged(directory, name, fd, before):
+    try:
+        current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        return _version(current) == _version(before) == _version(os.fstat(fd))
+    except OSError:
+        return False
+
+
+def _contents_match(src, old, size):
+    for chunk in _source_chunks(src, size):
+        offset = 0
+        while offset < len(chunk):
+            part = os.read(old, len(chunk) - offset)
+            if not part or not chunk.startswith(part, offset):
+                return False
+            offset += len(part)
+    return not os.read(old, 1)
+
+
+def _try_link(src, src_dir, prev_dir, dst_dir, name, before):
+    # The index only selects candidates. Equal timestamps and sizes are not
+    # proof of equal bytes (preserved timestamps, damaged previous snapshots).
+    old = None
+    linked = accepted = False
+    try:
+        candidate = os.stat(name, dir_fd=prev_dir, follow_symlinks=False)
+        if (not stat.S_ISREG(candidate.st_mode) or candidate.st_size != before.st_size
+                or stat.S_IMODE(candidate.st_mode) != _private_mode(before.st_mode)
+                or os.path.samestat(candidate, before)):
+            return False
+        old = os.open(name, _READ_FLAGS, dir_fd=prev_dir)
+        if (_version(os.fstat(old)) != _version(candidate)
+                or not _contents_match(src, old, before.st_size)
+                or not _unchanged(prev_dir, name, old, candidate)):
+            return False
+        if not _unchanged(src_dir, name, src, before):
+            raise _SourceChanged
+        os.link(name, name, src_dir_fd=prev_dir, dst_dir_fd=dst_dir, follow_symlinks=False)
+        linked = True
+        # link() resolves the name again and changes ctime itself. Match the
+        # actual link to the verified descriptor and recheck the bytes across
+        # that boundary, including in-place edits with a restored mtime.
+        after = os.fstat(old)
+        if after.st_mode != candidate.st_mode or not _unchanged(dst_dir, name, old, after):
+            return False
+        os.lseek(src, 0, os.SEEK_SET)
+        os.lseek(old, 0, os.SEEK_SET)
+        accepted = (_contents_match(src, old, before.st_size)
+                    and _unchanged(prev_dir, name, old, after)
+                    and _unchanged(dst_dir, name, old, after))
+        return accepted
+    except OSError:
+        # The previous snapshot is optional. Source read failures are distinct
+        # and propagate to _copy_file instead of authorizing reuse or retry.
+        return False
+    finally:
+        if old is not None:
+            os.close(old)
+        if linked and not accepted:
+            os.unlink(name, dir_fd=dst_dir)
+
+
+def _copy_file(src_dir, dst_dir, name, rel, run, index, info, prev_dir, previous):
+    try:
+        src = os.open(name, _READ_FLAGS, dir_fd=src_dir)
+    except OSError as error:
         run.error(rel, error)
         return
+    created = False
     try:
         before = os.fstat(src)
-        if not stat.S_ISREG(before.st_mode):
-            run.special += 1
-            return
-        dst = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                      _private_mode(before.st_mode), dir_fd=dst_dir)
-        try:
+        if _version(info) != _version(before):
+            raise _SourceChanged
+        entry = [before.st_size, before.st_mtime_ns, stat.S_IMODE(before.st_mode)]
+        linked = False
+        if prev_dir is not None and before.st_mtime_ns and previous.get(rel) == entry:
+            linked = _try_link(src, src_dir, prev_dir, dst_dir, name, before)
+            if not linked:
+                if not _unchanged(src_dir, name, src, before):
+                    raise _SourceChanged
+                try:
+                    os.lseek(src, 0, os.SEEK_SET)
+                except OSError as error:
+                    raise _SourceReadError(error) from error
+        if linked:
+            created = True
+        else:
+            dst = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                          _private_mode(before.st_mode), dir_fd=dst_dir)
+            created = True
             try:
-                while True:
-                    try:
-                        chunk = os.read(src, CHUNK)
-                    except OSError as error:
-                        raise _SourceReadError(error) from error
-                    if not chunk:
-                        break
+                for chunk in _source_chunks(src, before.st_size):
                     view = memoryview(chunk)
                     while view:
-                        view = view[os.write(dst, view):]
-                copied_size = os.fstat(dst).st_size
+                        written = os.write(dst, view)
+                        if not written:
+                            raise OSError(errno.EIO, 'no progress writing backup')
+                        view = view[written:]
+                if os.fstat(dst).st_size != before.st_size:
+                    raise _SourceChanged
                 os.utime(dst, ns=(before.st_atime_ns, before.st_mtime_ns))
                 os.fsync(dst)
             finally:
                 os.close(dst)
-        except _SourceReadError as failure:
-            os.unlink(name, dir_fd=dst_dir)
-            run.error(rel, failure.error)
-            return
-        after = os.fstat(src)
-        stable = (copied_size == before.st_size == after.st_size
-                  and (before.st_mtime_ns, before.st_ctime_ns) == (after.st_mtime_ns, after.st_ctime_ns))
-        if not stable:
-            # A torn read is neither a restorable file nor a future hard-link source.
-            os.unlink(name, dir_fd=dst_dir)
-            run.changed += 1
-            return
-        index[rel] = [before.st_size, before.st_mtime_ns, stat.S_IMODE(before.st_mode)]
+        if not _unchanged(src_dir, name, src, before):
+            raise _SourceChanged
+        index[rel] = entry
         run.files += 1
-        run.copied += 1
+        if linked:
+            run.linked += 1
+        else:
+            run.copied += 1
         run.bytes += before.st_size
+    except (_SourceReadError, _SourceChanged) as failure:
+        # A torn read is neither a restorable file nor a future hard-link source.
+        if created:
+            os.unlink(name, dir_fd=dst_dir)
+        if isinstance(failure, _SourceReadError):
+            run.error(rel, failure.error)
+        else:
+            run.changed += 1
     finally:
         os.close(src)
-
-
-def _try_link(prev_dir, dst_dir, name, rel, info, previous, run, index):
-    if prev_dir is None:
-        return False
-    entry = [info.st_size, info.st_mtime_ns, stat.S_IMODE(info.st_mode)]
-    if info.st_mtime_ns == 0 or previous.get(rel) != entry:
-        return False
-    try:
-        old = os.stat(name, dir_fd=prev_dir, follow_symlinks=False)
-        if not stat.S_ISREG(old.st_mode) or old.st_size != info.st_size:
-            return False
-        os.link(name, name, src_dir_fd=prev_dir, dst_dir_fd=dst_dir, follow_symlinks=False)
-    except OSError as error:
-        if error.errno in (errno.ENOENT, errno.EPERM, errno.EMLINK, errno.EXDEV, errno.ENOTSUP,
-                           errno.EOPNOTSUPP):
-            return False
-        raise
-    index[rel] = entry
-    run.files += 1
-    run.linked += 1
-    run.bytes += info.st_size
-    return True
 
 
 def _copy_tree(src_dir, dst_dir, prev_dir, rel, depth, run, previous, index, dirs):
@@ -664,8 +803,7 @@ def _copy_tree(src_dir, dst_dir, prev_dir, rel, depth, run, previous, index, dir
             finally:
                 os.close(sub_src)
         elif stat.S_ISREG(info.st_mode):
-            if not _try_link(prev_dir, dst_dir, name, child, info, previous, run, index):
-                _copy_file(src_dir, dst_dir, name, child, run, index)
+            _copy_file(src_dir, dst_dir, name, child, run, index, info, prev_dir, previous)
         else:
             run.special += 1
 
@@ -771,7 +909,7 @@ def run_backup(paths, *, scheduled=False, now=None):
         raise BackupError('no target folder configured')
     problem = _target_problem(config)
     if problem is not None:
-        state = _record(paths, 'missing', now, reason=problem)
+        state = _record(paths, config, 'missing', now, reason=problem)
         return EXIT_MISSING, {'result': 'missing', 'reason': problem, 'at': state['lastMissing'],
                               'target': config['target']}
     try:
@@ -782,7 +920,7 @@ def run_backup(paths, *, scheduled=False, now=None):
         return code, result
     except (OSError, BackupError) as error:
         reason = str(error) if isinstance(error, BackupError) else errno.errorcode.get(error.errno or 0, 'EIO')
-        _record(paths, 'failure', now, reason=reason)
+        _record(paths, config, 'failure', now, reason=reason)
         raise
 
 
@@ -812,9 +950,9 @@ def _backup_into_target(paths, config, now):
             finally:
                 os.close(snapshots_fd)
             if result['result'] == 'partial':
-                _record(paths, 'partial', now, reason='source-incomplete')
+                _record(paths, config, 'partial', now, reason='source-incomplete')
             else:
-                _record(paths, 'success', now, snapshot=name)
+                _record(paths, config, 'success', now, snapshot=name)
     finally:
         os.close(repo)
     result.update({'snapshot': name, 'previous': previous_name, 'pruned': pruned, 'target': config['target']})
@@ -912,7 +1050,7 @@ def list_snapshots(config):
 def status(paths, now=None, *, check_timer=False, environ=None):
     now = now or _now()
     config = load_config(paths)
-    state = load_state(paths)
+    history, state = _history(paths, config)
     interval = SCHEDULES[config['schedule']]
     last_success = _parse_iso(state['lastSuccess'])
     next_due = None
@@ -922,6 +1060,8 @@ def status(paths, now=None, *, check_timer=False, environ=None):
     alert = None
     if not config['sources'] or config['target'] is None:
         alert = 'not-configured'
+    elif history in ('prior', 'unknown'):
+        alert = history
     elif state['lastResult'] == 'missing':
         alert = 'target-missing'
     elif state['lastResult'] == 'failure':
@@ -937,7 +1077,8 @@ def status(paths, now=None, *, check_timer=False, environ=None):
         'keep': config['keep'], 'requireMount': config['requireMount'],
         'targetConnected': problem is None, 'targetProblem': problem,
         'lastSuccess': state['lastSuccess'], 'lastFailure': state['lastFailure'],
-        'lastMissing': state['lastMissing'], 'lastResult': state['lastResult'],
+        'historyScope': history, 'lastMissing': state['lastMissing'],
+        'lastResult': 'unknown' if history == 'unknown' else state['lastResult'],
         'lastReason': state['lastReason'], 'lastSnapshot': state['lastSnapshot'],
         'nextDue': _iso(next_due) if next_due is not None else None,
         'alert': alert,

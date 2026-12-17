@@ -56,8 +56,9 @@ class BackupScheduleTests(unittest.TestCase):
         paths = backup.Paths.from_environ(self.env)
         config = {"version": 1, "sources": [str(self.home / "private-source")],
                   "target": str(self.home / "private-target"), "schedule": "weekly",
-                  "targetId": None, "keep": 7, "requireMount": True}
-        history = {"version": 1, "lastResult": "failure", "lastSuccess": LAST, "lastReason": "private"}
+                  "targetId": "a" * 32, "keep": 7, "requireMount": True}
+        history = {"version": 1, "scope": backup._scope(config), "lastResult": "failure",
+                   "lastSuccess": LAST, "lastReason": "private"}
         # Call the writer's pure formatter, not its installer. Nothing runs ExecStart.
         texts = backup.unit_texts(paths, config, Path(backup.__file__).resolve(), "/usr/bin/python3", self.env)
         self.files = {paths.config: json.dumps(config), paths.state: json.dumps(history)}
@@ -77,6 +78,7 @@ class BackupScheduleTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
         self.reads = []
+        self.retarget_during_probe = False
 
     def start_fixture(self):
         config = self.home / "bus.conf"
@@ -114,9 +116,15 @@ class BackupScheduleTests(unittest.TestCase):
     def get_all(self, conn, sender, path, interface, method, args, call):
         kind = path[len(UNIT_PATH):]
         self.reads.append((kind, method, args.unpack()))
+        if kind == "service" and self.retarget_during_probe:
+            self.retarget_during_probe = False
+            path = backup.Paths.from_environ(self.env).config
+            changed = dict(json.loads(self.files[path]), target=str(self.home / "private-other"), targetId=None)
+            self.files[path] = json.dumps(changed)
+            path.write_text(self.files[path])
         call.return_value(GLib.Variant("(a{sv})", (self.units[kind],)))
 
-    def check_status(self, expected, reads, next_time=None, *, result="failure", success=LAST):
+    def invoke_status(self, reads, *, exit_code=0):
         self.reads.clear()
         with subprocess.Popen([DAEMON, "--helper", "file-backup-status"], cwd=self.home, env=self.env,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
@@ -128,22 +136,26 @@ class BackupScheduleTests(unittest.TestCase):
                 if not GLib.MainContext.default().iteration(False):
                     time.sleep(0.002)
             raw, err = proc.communicate()
-        self.assertEqual((proc.returncode, err), (0, b""))
+        self.assertEqual((proc.returncode, err), (exit_code, b""))
         self.assertEqual(self.reads, [(kind, "GetAll", ("",)) for kind in reads])
-        reply = json.loads(raw)
-        self.assertIs(reply["ok"], True)
         self.assertNotIn(b"private", raw)
         self.assertNotIn(bytes(self.home), raw)
-        self.assertEqual(reply["value"], {"configured": True, "schedule": "weekly",
-                                         "timer": {"state": expected, "nextTrigger": next_time},
-                                         "lastSuccess": success, "lastResult": result})
         for path, text in self.files.items():
             self.assertEqual(path.read_bytes(), text.encode())
         self.assertFalse((self.home / "private-source").exists())
         self.assertFalse((self.home / "private-target").exists())
-        self.check_card(raw, expected, result, success)
+        return raw
 
-    def check_card(self, raw, expected, result, success):
+    def check_status(self, expected, reads, next_time=None, *, scope="current", result="failure", success=LAST):
+        raw = self.invoke_status(reads)
+        reply = json.loads(raw)
+        self.assertIs(reply["ok"], True)
+        self.assertEqual(reply["value"], {"configured": True, "schedule": "weekly",
+                                         "timer": {"state": expected, "nextTrigger": next_time},
+                                         "historyScope": scope, "lastSuccess": success, "lastResult": result})
+        self.check_card(raw, expected, scope, result, success)
+
+    def check_card(self, raw, expected, scope, result, success):
         # Qt lives in the CI venv; GI lives in the system Python. Keep the
         # process double at the transport boundary; don't re-encode the reply.
         with tempfile.TemporaryDirectory(dir=self.home) as directory:
@@ -153,7 +165,8 @@ class BackupScheduleTests(unittest.TestCase):
             suite = shutil.copyfile(TESTS / "qml/backup-schedule/Receipt.qml", work / "tst_receipt.qml")
             (work / "Receipt.js").write_text(
                 f"var raw = {json.dumps(raw.decode())};\nvar expected = {json.dumps(expected)};\n"
-                f"var result = {json.dumps(result)};\nvar hasSuccess = {json.dumps(success is not None)};\n")
+                f"var scope = {json.dumps(scope)};\nvar result = {json.dumps(result)};\n"
+                f"var hasSuccess = {json.dumps(success is not None)};\n")
             case = "BackupSchedule::test_receipt"
             check = subprocess.run(
                 [os.environ.get("MARSHMALLOW_QT_PYTHON", "python3"), "-B", TESTS / "qml_runner.py",
@@ -165,6 +178,52 @@ class BackupScheduleTests(unittest.TestCase):
 
     def test_units_alone_do_not_prove_a_schedule(self):
         self.check_status("unknown", [])
+
+    def test_changed_roots_do_not_inherit_success_without_manager(self):
+        paths = backup.Paths.from_environ(self.env)
+        first, second, extra, disk, empty = (self.home / name for name in
+                                             ("private-사진 모음", "private-notes", "private-docs", "disk-a", "disk-b"))
+        for directory in (first, second, extra, disk, empty):
+            directory.mkdir()
+        (first / "private-photo").write_bytes(b"generated")
+        roots = [str(first), str(second)]
+        backup.configure(paths, sources=roots, target=str(disk), require_mount=False)
+        prior = datetime.strptime(LAST, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        code, complete = backup.run_backup(paths, now=prior)
+        self.assertEqual((code, complete["result"]), (0, "success"))
+        self.files[paths.state] = paths.state.read_text()
+        for change, current in (({"sources": roots[::-1], "keep": 3}, True),
+                                ({"add": [str(extra)]}, False),
+                                ({"sources": [str(extra)]}, False),
+                                ({"sources": roots}, True),
+                                ({"target": str(empty)}, False)):
+            with self.subTest(change=change):
+                backup.configure(paths, **change)
+                self.files[paths.config] = paths.config.read_text()
+                self.check_status("unknown", [], scope="current" if current else "prior",
+                                  result="success" if current else None, success=LAST if current else None)
+                self.assertFalse(any(empty.iterdir()))
+                saved = disk / backup.REPO / backup.SNAPSHOTS / complete["snapshot"]
+                self.assertEqual((saved / backup.source_key(str(first)) / "private-photo").read_bytes(), b"generated")
+
+    def test_retarget_during_timer_probe_discards_obsolete_reply(self):
+        self.retarget_during_probe = True
+        self.start_fixture()
+        raw = self.invoke_status(["service", "timer"], exit_code=1)
+        self.assertEqual(json.loads(raw)["error"], "backup-status-unavailable")
+        self.assertNotIn(LAST.encode(), raw)
+        self.check_status("scheduled", ["service", "timer"], FUTURE.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                          scope="prior", result=None, success=None)
+
+    def test_legacy_history_is_not_proof_even_when_scheduled(self):
+        paths = backup.Paths.from_environ(self.env)
+        legacy = json.loads(self.files[paths.state])
+        del legacy["scope"]
+        self.files[paths.state] = json.dumps(legacy)
+        paths.state.write_text(self.files[paths.state])
+        self.start_fixture()
+        self.check_status("scheduled", ["service", "timer"], FUTURE.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                          scope="prior", result=None, success=None)
 
     def write_partial_history(self, *, prior_success):
         paths = backup.Paths.from_environ(self.env)
