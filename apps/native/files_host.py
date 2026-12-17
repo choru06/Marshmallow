@@ -43,6 +43,22 @@ from .files_trash_selection import TrashApproval
 
 
 _AUTO_REFRESH_ERROR = '폴더 변경을 확인하지 못했습니다. 새로고침하거나 다른 폴더를 여세요.'
+_TRANSFER_STORAGE_ERRORS = {
+    errno.ENOSPC: '저장 공간이 부족합니다.',
+    errno.EDQUOT: '저장 할당량을 초과했습니다.',
+    errno.EROFS: '읽기 전용 저장소입니다.',
+}
+
+
+def _transfer_problem(error, fallback, *, move=False):
+    # A storage error can surface during final verification, after publication.
+    # Report the cause, not whether the original or target still exists.
+    if isinstance(error, OSError):
+        if move and error.errno == errno.EXDEV:
+            return '다른 파일시스템으로 이동할 수 없습니다. 원본을 삭제하지 않았습니다.'
+        if error.errno in _TRANSFER_STORAGE_ERRORS:
+            return _TRANSFER_STORAGE_ERRORS[error.errno] + ' 양쪽 폴더를 확인하세요.'
+    return fallback
 
 
 class FilesHost(AppHost):
@@ -612,7 +628,7 @@ class FilesHost(AppHost):
 
     @Slot(str, bool, bool, result=str)
     def prepareBetween(self, path, from_right, move):
-        self._between_approval = None
+        self._clear_transfer_approval()
         if not self._selection_idle() or self.copySelectionMode:
             return ''
         source = self._split if from_right else self._tab
@@ -651,6 +667,7 @@ class FilesHost(AppHost):
         self._copy_progress = None if move else CopyProgress(plan.total)
         progress = self._copy_progress
         item = plan.items[0]
+        staged = self._copy_source
 
         def work():
             error, clean = None, False
@@ -675,7 +692,8 @@ class FilesHost(AppHost):
                 except (OSError, ValueError, RuntimeError):
                     result = None
                 refreshed.append(result)
-            return clean, error, refreshed
+            keep_staged = move and _unchanged_after_split_move(staged, item, destination['path'], refreshed)
+            return clean, error, refreshed, keep_staged
 
         self._last_progress = 0
         self._action = 'split-move' if move else 'split-copy'
@@ -692,7 +710,7 @@ class FilesHost(AppHost):
         self._copy_progress = None
         self._copy_cancel.clear()
         try:
-            clean, error, refreshed = future.result()
+            clean, error, refreshed, keep_staged = future.result()
         except WorkerStartError:
             self._set_copy_message('파일 작업을 시작하지 못했습니다. 다시 시도하세요.')
             self.busyChanged.emit()
@@ -710,10 +728,8 @@ class FilesHost(AppHost):
             message = '파일 작업을 취소했습니다.'
         elif isinstance(error, FileExistsError):
             message = '같은 이름이 이미 있습니다. 덮어쓰지 않았습니다.'
-        elif isinstance(error, OSError) and error.errno == errno.EXDEV:
-            message = '다른 파일시스템으로 이동할 수 없습니다. 원본을 삭제하지 않았습니다.'
         elif error is not None:
-            message = '파일 작업 결과를 확인하지 못했습니다. 양쪽 폴더를 확인하세요.'
+            message = _transfer_problem(error, '파일 작업 결과를 확인하지 못했습니다. 양쪽 폴더를 확인하세요.', move=move)
         else:
             self._last_progress = 100
             message = '파일을 이동했습니다.' if move else '파일을 복사했습니다. 원본은 그대로입니다.'
@@ -721,7 +737,7 @@ class FilesHost(AppHost):
                 message += ' 저장 동기화 또는 임시 데이터 정리를 확인하세요.'
         if any(snapshot is None for snapshot in refreshed):
             message += ' 양쪽 폴더를 새로고침하세요.'
-        if move:
+        if move and not keep_staged:
             self._copy_source = None
             self._cut_mode = False
         self._set_copy_message(message)
@@ -1753,11 +1769,13 @@ class FilesHost(AppHost):
 
     @Slot(result=bool)
     def clearCopy(self):
-        if self._closed or self.busy or not self.singleCopyStaged:
+        if self._closed or self.busy or self._copy_source is None:
             return False
+        cut = self._cut_mode
         self._copy_source = None
+        self._cut_mode = False
         self._clear_transfer_approval()
-        self._set_copy_message('복사 선택을 해제했습니다.')
+        self._set_copy_message('이동 선택을 해제했습니다.' if cut else '복사 선택을 해제했습니다.')
         return True
 
     def _prepare_transfer(self, move):
@@ -1871,12 +1889,8 @@ class FilesHost(AppHost):
         except FileExistsError:
             self._set_copy_message('같은 이름이 이미 있습니다. 덮어쓰지 않았습니다.')
         except (OSError, ValueError, RuntimeError) as error:
-            if move and isinstance(error, OSError) and error.errno == errno.EXDEV:
-                self._set_copy_message('다른 파일시스템으로 이동할 수 없습니다. 원본을 삭제하지 않았습니다.')
-            elif isinstance(error, OSError) and error.errno == errno.ENOSPC:
-                self._set_copy_message('저장 공간이 부족합니다. 파일 상태를 확인하세요.')
-            else:
-                self._set_copy_message('작업 상태를 확인하지 못했습니다. 파일 상태, 권한 및 저장소를 확인하세요.')
+            self._set_copy_message(_transfer_problem(
+                error, '작업 상태를 확인하지 못했습니다. 파일 상태, 권한 및 저장소를 확인하세요.', move=move))
         else:
             if move:
                 self._copy_source = None
@@ -1903,16 +1917,19 @@ class FilesHost(AppHost):
                       'collision': '이름 충돌로 중단 (덮어쓰지 않음)',
                       'check-required': '파일 상태 확인 필요',
                       'cleanup-warning': '저장 동기화 또는 임시 데이터 정리 확인 필요'}
+            label = labels[result.status]
+            if result.status == 'check-required' and result.error_number in _TRANSFER_STORAGE_ERRORS:
+                label = _TRANSFER_STORAGE_ERRORS[result.error_number] + ' ' + label
             message = '%s · 완료 %s개 · 미시도 %s개' % (
-                labels[result.status], len(result.completed), len(result.unattempted))
+                label, len(result.completed), len(result.unattempted))
             if result.stopped is not None:
                 message += ' · 중단 항목 1개'
             if result.status == 'complete':
                 self._last_progress = 100
         except WorkerStartError:
             message = '일괄 복사를 시작하지 못했습니다. 다시 선택하고 시도하세요.'
-        except (OSError, ValueError, RuntimeError):
-            message = '일괄 복사 상태를 확인하지 못했습니다. 대상 폴더를 다시 확인하세요.'
+        except (OSError, ValueError, RuntimeError) as error:
+            message = _transfer_problem(error, '일괄 복사 상태를 확인하지 못했습니다. 대상 폴더를 다시 확인하세요.')
         self._set_copy_message(message)
         self._refresh_after_operation()
 
@@ -2287,3 +2304,22 @@ class FilesHost(AppHost):
         self._refresh_pool.shutdown(wait=True)
         self._preview_pool.shutdown(wait=True)
         self._thumbnail_pool.shutdown(wait=True)
+
+
+def _unchanged_after_split_move(staged, moved, destination, refreshed):
+    """Keep only disjoint files witnessed again, never a write approval."""
+    # Neither a folder's descendants nor an off-pane source can be verified
+    # from the two scans. An alias of the moved inode is also related, even
+    # on a collision where both old paths may still be visible.
+    if (staged is None or staged.kind not in ('file', 'batch')
+            or any(snapshot is None for snapshot in refreshed)):
+        return False
+    target = os.path.join(destination, os.path.basename(moved.path))
+    for snapshot in refreshed:
+        if snapshot['directoryIdentity'] == staged.parent_id:
+            return all(item.path not in (moved.path, target)
+                       and item.entry[:2] != moved.entry[:2]
+                       and snapshot['mutationIdentities'].get(item.path) == item.entry
+                       and snapshot['identities'].get(item.path) == item.expected
+                       for item in staged.items)
+    return False

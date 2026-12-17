@@ -179,6 +179,9 @@ MallowWindow {
         && !pathField.inputMethodComposing && !searchField.inputMethodComposing && !root.splitComposing
     readonly property bool canPasteFile: listingActionsReady && !host.copySelectionMode && host.copiedName.length > 0
         && host.copyDestinationReady
+    // A split transfer need not have a clipboard, and a move can coexist
+    // with an unrelated copy plan. Only the live job owns progress.
+    readonly property bool copyInProgress: host.copying && !host.moving
     function pasteSelected() {
         if (!canPasteFile) return
         closeTools()
@@ -1272,91 +1275,139 @@ MallowWindow {
                             }
                         }
                     }
-                    RowLayout {
+                    // Keep paste and its staged target together. Let less frequent
+                    // actions scroll rather than overlapping the footer at large type.
+                    Flickable {
+                        id: actionsView
+                        Layout.fillHeight: true
                         visible: root.toolPanel === "actions"
                         Layout.fillWidth: true
-                        MallowButton {
-                            objectName: "filesNewFolder"
-                            theme: root.theme
-                            Layout.fillWidth: true
-                            enabled: root.canMutate
-                            text: qsTr("새 폴더")
-                            Accessible.description: qsTr("Ctrl+Shift+N")
-                            onClicked: root.askName(false)
-                        }
-                        MallowButton {
-                            objectName: "filesRename"
-                            theme: root.theme
-                            Layout.fillWidth: true
-                            enabled: root.canRename
-                            text: qsTr("이름 변경")
-                            Accessible.description: qsTr("F2")
-                            onClicked: root.askName(true)
-                        }
-                    }
-                    MallowButton {
-                        objectName: "filesTrashEntry"
-                        theme: root.theme
-                        Layout.fillWidth: true
-                        visible: root.toolPanel === "actions" && root.trashEligible
-                        enabled: root.canTrash
-                        text: qsTr("휴지통으로 이동")
-                        Accessible.description: qsTr("목록에서 Delete")
-                        onClicked: root.confirmTrash()
-                    }
-                    RowLayout {
-                        visible: root.toolPanel === "actions"
-                        Layout.fillWidth: true
-                        spacing: 4
-                        MallowButton {
-                            objectName: "filesCopyFile"
-                            theme: root.theme
-                            Layout.fillWidth: true
-                            text: qsTr("복사")
-                            Accessible.description: qsTr("목록에서 Ctrl+C")
-                            enabled: root.canCopyFile
-                            onClicked: { root.closeTools(); root.host.copyEntry(root.selectedPath) }
-                        }
-                        MallowButton {
-                            objectName: "filesCutFile"
-                            theme: root.theme
-                            Layout.fillWidth: true
-                            text: qsTr("잘라내기")
-                            Accessible.description: qsTr("목록에서 Ctrl+X")
-                            enabled: root.canCutFile
-                            onClicked: { root.closeTools(); root.host.cutEntry(root.selectedPath) }
-                        }
-                        MallowButton {
-                            objectName: "filesPasteFile"
-                            theme: root.theme
-                            Layout.fillWidth: true
-                            text: root.host.copying ? (root.host.moving ? qsTr("이동 취소") : qsTr("복사 취소")) : qsTr("붙여넣기")
-                            Accessible.description: root.host.copying ? qsTr("진행 중인 작업 취소 요청") : qsTr("목록에서 Ctrl+V")
-                            enabled: root.host.copying ? !root.host.copyCancelPending : root.canPasteFile
-                            onClicked: {
-                                if (root.host.copying) root.host.cancelCopy()
-                                else root.pasteSelected()
+                        Layout.preferredHeight: actions.implicitHeight
+                        Layout.maximumHeight: actions.implicitHeight
+                        Layout.minimumHeight: Math.max(root.theme.target, transferRow.implicitHeight)
+                        contentWidth: width
+                        contentHeight: actions.implicitHeight
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        flickableDirection: Flickable.VerticalFlick
+                        ScrollBar.vertical: ScrollBar { id: actionsBar }
+                        onVisibleChanged: if (visible) contentY = 0
+                        function reveal(item) {
+                            for (let ancestor = item; ancestor; ancestor = ancestor.parent) {
+                                if (ancestor !== actions) continue
+                                cancelFlick()
+                                const top = item.mapToItem(actions, 0, 0).y
+                                if (top < contentY) contentY = top
+                                else if (top + item.height > contentY + height)
+                                    contentY = Math.max(0, top + item.height - height)
+                                break
                             }
                         }
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        visible: root.toolPanel === "actions" && root.host.copiedName.length > 0
-                        MallowLabel {
-                            theme: root.theme
-                            Layout.fillWidth: true
-                            text: (root.host.cutMode ? qsTr("이동 대상: %1") : qsTr("복사 대상: %1")).arg(root.host.copiedName)
-                            wrapMode: Text.NoWrap
-                            elide: Text.ElideMiddle
+                        onHeightChanged: if (visible) Qt.callLater(reveal, root.activeFocusItem)
+                        Connections {
+                            target: root
+                            function onActiveFocusItemChanged() {
+                                if (actionsView.visible) actionsView.reveal(root.activeFocusItem)
+                            }
                         }
-                        MallowButton {
-                            objectName: "filesClearCopy"
-                            theme: root.theme
-                            visible: root.host.singleCopyStaged
-                            enabled: root.listingActionsReady
-                            text: qsTr("선택 해제")
-                            Accessible.name: qsTr("복사 대상 선택 해제")
-                            onClicked: if (root.host.clearCopy()) listing.forceActiveFocus()
+                        ColumnLayout {
+                            id: actions
+                            width: Math.max(0, actionsView.width - actionsBar.implicitWidth)
+                            spacing: root.theme.spacing[0]
+                            RowLayout {
+                                id: transferRow
+                                Layout.fillWidth: true
+                                visible: root.host.copiedName.length > 0
+                                spacing: root.theme.spacing[0]
+                                MallowButton {
+                                    objectName: "filesPasteFile"
+                                    theme: root.theme
+                                    Layout.fillWidth: true
+                                    text: root.host.copying ? (root.host.moving ? qsTr("이동 취소") : qsTr("복사 취소")) : qsTr("붙여넣기")
+                                    Accessible.description: root.host.copying ? qsTr("진행 중인 작업 취소 요청") : qsTr("목록에서 Ctrl+V")
+                                    enabled: root.host.copying ? !root.host.copyCancelPending : root.canPasteFile
+                                    onClicked: {
+                                        if (root.host.copying) root.host.cancelCopy()
+                                        else root.pasteSelected()
+                                    }
+                                }
+                                MallowButton {
+                                    objectName: "filesClearCopy"
+                                    theme: root.theme
+                                    Layout.fillWidth: true
+                                    enabled: root.listingActionsReady
+                                    text: qsTr("선택 해제")
+                                    Accessible.name: root.host.cutMode ? qsTr("이동 대상 선택 해제") : qsTr("복사 대상 선택 해제")
+                                    Accessible.description: root.host.copiedName
+                                    onClicked: {
+                                        if (!root.host.clearCopy()) return
+                                        root.closeTools()
+                                        listing.forceActiveFocus()
+                                    }
+                                }
+                            }
+                            MallowLabel {
+                                visible: root.host.copiedName.length > 0
+                                theme: root.theme
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: (root.host.cutMode ? qsTr("이동 대상: %1") : qsTr("복사 대상: %1")).arg(root.host.copiedName)
+                                wrapMode: Text.NoWrap
+                                elide: Text.ElideMiddle
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: root.theme.spacing[0]
+                                MallowButton {
+                                    objectName: "filesCopyFile"
+                                    theme: root.theme
+                                    Layout.fillWidth: true
+                                    text: qsTr("복사")
+                                    Accessible.description: qsTr("목록에서 Ctrl+C")
+                                    enabled: root.canCopyFile
+                                    onClicked: { root.closeTools(); root.host.copyEntry(root.selectedPath) }
+                                }
+                                MallowButton {
+                                    objectName: "filesCutFile"
+                                    theme: root.theme
+                                    Layout.fillWidth: true
+                                    text: qsTr("잘라내기")
+                                    Accessible.description: qsTr("목록에서 Ctrl+X")
+                                    enabled: root.canCutFile
+                                    onClicked: { root.closeTools(); root.host.cutEntry(root.selectedPath) }
+                                }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                MallowButton {
+                                    objectName: "filesNewFolder"
+                                    theme: root.theme
+                                    Layout.fillWidth: true
+                                    enabled: root.canMutate
+                                    text: qsTr("새 폴더")
+                                    Accessible.description: qsTr("Ctrl+Shift+N")
+                                    onClicked: root.askName(false)
+                                }
+                                MallowButton {
+                                    objectName: "filesRename"
+                                    theme: root.theme
+                                    Layout.fillWidth: true
+                                    enabled: root.canRename
+                                    text: qsTr("이름 변경")
+                                    Accessible.description: qsTr("F2")
+                                    onClicked: root.askName(true)
+                                }
+                            }
+                            MallowButton {
+                                objectName: "filesTrashEntry"
+                                theme: root.theme
+                                Layout.fillWidth: true
+                                visible: root.trashEligible
+                                enabled: root.canTrash
+                                text: qsTr("휴지통으로 이동")
+                                Accessible.description: qsTr("목록에서 Delete")
+                                onClicked: root.confirmTrash()
+                            }
                         }
                     }
                     MallowLabel {
@@ -1364,18 +1415,21 @@ MallowWindow {
                         theme: root.theme
                         Layout.fillWidth: true
                         visible: root.operationMessage.length > 0
-                        text: root.operationMessage + (root.host.copying && !root.host.moving
+                        text: root.operationMessage + (root.copyInProgress
                             ? (root.host.copyPercent < 0 ? qsTr(" · 항목 조사 중") : qsTr(" · %1%").arg(root.host.copyPercent)) : "")
                         Accessible.role: Accessible.AlertMessage
                     }
                     ProgressBar {
                         objectName: "filesCopyProgress"
                         Layout.fillWidth: true
-                        visible: root.host.copying && root.host.singleCopyStaged
+                        visible: root.copyInProgress
+                        indeterminate: visible && root.host.copyPercent < 0 && !root.theme.reducedMotion
+                        palette.dark: root.theme.accent
+                        palette.midlight: root.theme.tint
                         from: 0
                         to: 100
                         value: Math.max(0, root.host.copyPercent)
-                        Accessible.name: qsTr("파일 복사 진행률")
+                        Accessible.name: root.host.copyPercent < 0 ? qsTr("복사할 항목 조사 중") : qsTr("파일 복사 진행률")
                     }
                     GridView {
                         id: listing
@@ -1614,6 +1668,7 @@ MallowWindow {
             id: openActions
             Layout.fillWidth: true
             visible: !root.showingCompactPlaces && root.selectedFile && !root.host.copySelectionMode
+                && root.toolPanel !== "actions"
             FontMetrics { id: actionMetrics; font: defaultOpen.font }
             readonly property bool compact: (width - spacing) / 2 < Math.max(
                 actionMetrics.advanceWidth(defaultOpen.label) + defaultOpen.leftPadding + defaultOpen.rightPadding,
