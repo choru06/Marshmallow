@@ -3880,23 +3880,49 @@ Item {
         }
         function backupStatus(state, result) {
             return {configured: true, schedule: "daily", lastResult: result,
+                historyScope: result === null ? "none" : result === "unknown" ? "unknown" : "current",
                 lastSuccess: "2024-05-16T14:00:00Z",
                 timer: {state: state, nextTrigger: state === "scheduled" ? "2098-06-18T13:00:00Z" : null}};
         }
+        function test_file_backup_history_requires_current_settings_data() {
+            return [{tag:"older helper"}, {tag:"prior settings", scope:"prior"},
+                    {tag:"empty scope with time", scope:"none"}, {tag:"unrecognized scope", scope:"other"},
+                    {tag:"not configured", scope:"current", configured:false}];
+        }
+        function test_file_backup_history_requires_current_settings(data) {
+            const {get, request} = openFileBackup(320);
+            // Even a well-formed receipt from an old helper, or one with
+            // contradictory scope, cannot prove that today's roots were copied.
+            const reply = backupStatus("scheduled", "partial");
+            if (data.scope) reply.historyScope = data.scope;
+            else delete reply.historyScope;
+            reply.configured = data.configured !== false;
+            finishRequest(request, reply);
+            compare(get("NextTrigger").visible, reply.configured);
+            verify(get("LastSuccess").text.includes("확인 불가"));
+            verify(!get("LastSuccess").Accessible.name.includes("2024"));
+            verify(!get("LastResult").Accessible.name.includes("불완전"));
+        }
         function test_file_backup_keyboard_and_readable_status_data() {
             return [{tag:"failure", result:"failure", warning:"실패"},
-                    {tag:"partial", result:"partial", warning:"불완전"}];
+                    {tag:"partial", result:"partial", warning:"불완전"},
+                    {tag:"prior", result:null, warning:"이전 기록"}];
         }
         function test_file_backup_keyboard_and_readable_status(data) {
             const {sheet, get, request, worker} = openFileBackup(240);
             sheet.height = 380;
             config.textScale = 1.3;
-            finishRequest(request, backupStatus("scheduled", data.result));
+            const receipt = backupStatus("scheduled", data.result);
+            if (data.tag === "prior") {
+                receipt.historyScope = "prior";
+                receipt.lastSuccess = null;
+            }
+            finishRequest(request, receipt);
             const refresh = get("Refresh");
             tryVerify(() => refresh.visible && refresh.enabled && refresh.width >= 48 && refresh.height >= 48);
             verify(get("State").text.includes("예약됨"));
             verify(get("NextTrigger").text.includes("2098"));
-            verify(get("LastSuccess").text.includes("2024"));
+            verify(get("LastSuccess").text.includes(data.tag === "prior" ? "확인 불가" : "2024"));
             verify(get("LastResult").visible && get("LastResult").text.includes(data.warning),
                    "scheduled does not imply the last attempt succeeded");
             for (const name of ["State", "NextTrigger", "LastSuccess", "LastResult"]) {

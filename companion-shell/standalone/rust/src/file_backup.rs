@@ -3,7 +3,7 @@
 //! metadata only: do not walk snapshots or wake a removable backup volume.
 //! In particular neither the service's command nor a script from it is run.
 use super::{recent_files::timestamp, shell_helpers::{home, refusal, run_tool, which, Reply}};
-use crate::output_control::strict_json;
+use crate::output_control::{sha256_hex, strict_json};
 use serde_json::{json, Value};
 use std::{collections::HashMap, env, fs::OpenOptions, io::{self, Read}, os::unix::fs::OpenOptionsExt,
           path::{Path, PathBuf}, process::{Command, Stdio}, time::{Duration, SystemTime, UNIX_EPOCH}};
@@ -68,6 +68,37 @@ fn history(data: &Value) -> Option<(Option<&str>, Option<&str>)> {
         value => Some(value.as_str().filter(|s| utc(s).is_some())?),
     };
     Some((result, success))
+}
+
+// Match file_backup.py's v1 fingerprint of a validated configuration. NUL
+// cannot occur in a path or ID. Policy changes and source order are irrelevant.
+fn scope(config: &Value) -> Option<String> {
+    let mut sources = config["sources"].as_array()?.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+    sources.sort_unstable();
+    let mut fields = vec!["marshmallow:file-backup:v1", config["target"].as_str()?,
+                          config["targetId"].as_str().unwrap_or_default()];
+    fields.extend(sources);
+    Some(sha256_hex(fields.join("\0").as_bytes()))
+}
+
+type SummaryHistory<'a> = (&'static str, Option<&'a str>, Option<&'a str>);
+
+fn scoped_history<'a>(record: &'a Value, config: Option<&Value>) -> Option<SummaryHistory<'a>> {
+    let (result, success) = history(record)?;
+    let saved = match record.get("scope") {
+        None => None, // Legacy writers cannot establish which folders were protected.
+        Some(value) => Some(value.as_str().filter(|s| s.len() == 64
+            && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))?),
+    };
+    if result.is_none() {
+        return success.is_none().then_some(("none", None, None));
+    }
+    let prior = Some(("prior", None, None));
+    let (Some(saved), Some(config)) = (saved, config) else { return prior };
+    if saved != scope(config)? { return prior; }
+    // Failure and missing can precede first use. Publishing a snapshot cannot.
+    if config["targetId"].is_null() && (success.is_some() || result == Some("partial")) { return None; }
+    Some(("current", result, success))
 }
 
 fn timer(state: &str, next: Option<&str>) -> Value {
@@ -195,21 +226,26 @@ fn schedule_status(directory: &Path, schedule: &str) -> Option<Value> {
 }
 
 fn summary(config: &Path, state: &Path) -> Option<Value> {
-    let data = read(&config.join("marshmallow/file-backup.json")).ok()?
-        .map(|s| strict_json(&s)).transpose().ok()?;
+    let path = config.join("marshmallow/file-backup.json");
+    let raw = read(&path).ok()?;
+    let data = raw.as_deref().map(strict_json).transpose().ok()?;
     let (configured, schedule) = match data.as_ref() {
         Some(value) => configuration(value)?,
         None => (false, "manual"),
     };
+    let timer_info = if configured { schedule_status(&config.join("systemd/user"), schedule) } else { Some(timer("manual", None)) };
     let record = read(&state.join("marshmallow/file-backup-state.json"));
     let parsed = record.as_ref().ok().and_then(|s| s.as_deref()).and_then(|s| strict_json(s).ok());
-    let (result, success) = if matches!(record, Ok(None)) { (None, None) } else {
-        parsed.as_ref().and_then(history).unwrap_or((Some("unknown"), None))
+    let current = data.as_ref().filter(|_| configured);
+    let (history_scope, result, success) = if matches!(record, Ok(None)) { ("none", None, None) } else {
+        parsed.as_ref().and_then(|value| scoped_history(value, current)).unwrap_or(("unknown", Some("unknown"), None))
     };
-    let timer_info = if configured { schedule_status(&config.join("systemd/user"), schedule) } else { Some(timer("manual", None)) };
+    // A manager query can take several seconds. Refuse to certify stale
+    // history if the user changed configuration during this lookup.
+    if read(&path).ok()? != raw { return None; }
     Some(json!({"configured":configured, "schedule":schedule,
                 "timer":timer_info.unwrap_or_else(|| timer("unknown", None)),
-                "lastSuccess":success, "lastResult":result}))
+                "historyScope":history_scope, "lastSuccess":success, "lastResult":result}))
 }
 
 pub(super) fn status() -> Reply<Value> {

@@ -50,6 +50,60 @@ fn partial_never_uses_the_attempt_time_as_a_success() {
     assert!(history(&json!({"version":1,"lastResult":"partial"})).is_none());
 }
 
+#[test]
+fn scope_matches_the_python_writer_without_probing_folders() {
+    let mut config = metadata();
+    config["sources"] = json!(["/한 글", "/notes/😀", "/절대/경로", "/!\""]);
+    config["targetId"] = json!("b".repeat(32));
+    // Independent hashlib vector: UTF-8, no trailing separator, not JSON text.
+    let digest = "86744bf7f600efb5ac965ce6995e4ed87305fa761ae6f3e7f94a7820a5d2425c";
+    let record = json!({"version":1, "lastResult":"success", "lastSuccess":"2026-12-01T01:02:03Z", "scope":digest});
+    assert_eq!(scope(&config).as_deref(), Some(digest));
+    config["sources"].as_array_mut().unwrap().reverse();
+    config["schedule"] = json!("weekly");
+    config["requireMount"] = json!(true);
+    config["keep"] = json!(5);
+    assert_eq!(scoped_history(&record, Some(&config)), Some(("current", Some("success"), Some("2026-12-01T01:02:03Z"))));
+    let prior = Some(("prior", None, None));
+    assert_eq!(scoped_history(&record, None), prior);
+    for (key, value) in [
+        ("target", json!("/elsewhere")), ("targetId", json!("c".repeat(32))),
+        ("targetId", Value::Null), ("sources", json!(["/한 글"])),
+        ("sources", json!(["/한 글", "/notes/😀", "/절대/경로", "/!\"", "/added"])),
+        ("sources", json!(["/한 글", "/notes/😀", "/절대/경로", "/other"])),
+    ] {
+        let mut changed = config.clone();
+        changed[key] = value;
+        assert_eq!(scoped_history(&record, Some(&changed)), prior);
+    }
+}
+
+#[test]
+fn an_unbound_or_malformed_record_cannot_certify_a_snapshot() {
+    let config = metadata();
+    let mut record = json!({"version":1, "lastResult":"success", "lastSuccess":"2026-12-01T01:02:03Z"});
+    assert_eq!(scoped_history(&record, Some(&config)), Some(("prior", None, None)));
+    for bad in [Value::Null, json!(true), json!(""), json!("F".repeat(64)), json!("0".repeat(63)), json!("private")] {
+        record["scope"] = bad;
+        assert!(scoped_history(&record, Some(&config)).is_none());
+    }
+    // A volume may be missing before the first run assigns its repository ID.
+    record["scope"] = json!("12cacdeabf782a62f458b6e309f573cc1aa0039f486df7450656ca37b9e07277");
+    for result in [Value::Null, json!("success"), json!("partial"), json!("failure")] {
+        record["lastResult"] = result;
+        assert!(scoped_history(&record, Some(&config)).is_none());
+    }
+    record["lastSuccess"] = Value::Null;
+    for result in ["failure", "missing"] {
+        record["lastResult"] = json!(result);
+        assert_eq!(scoped_history(&record, Some(&config)), Some(("current", Some(result), None)));
+    }
+    record["lastResult"] = json!("partial");
+    assert!(scoped_history(&record, Some(&config)).is_none());
+    record["lastResult"] = Value::Null;
+    assert_eq!(scoped_history(&record, Some(&config)), Some(("none", None, None)));
+}
+
 const WHEN: &str = "Tue 2030-01-01 00:00:00 UTC";
 fn properties(path: &Path, when: &str) -> String {
     format!("Id={}\nLoadState=loaded\nFragmentPath={}\nDropInPaths=\nNeedDaemonReload=no\n\

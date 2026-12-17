@@ -87,6 +87,128 @@ class FileBackupTests(unittest.TestCase):
         config = fb.configure(self.paths, target=str(other))
         self.assertIsNone(config['targetId'])
 
+    def test_scope_matches_native_utf8_vector(self):
+        config = dict(fb.default_config(), target='/media/외장 디스크',
+                      targetId='a' * 32, sources=['/한글', '/a'])
+        self.assertEqual(fb._scope(config), 'ef1733a7f986c69aa6b8322820f1524eda7a24b8d40aad27bdb43a04c1cab373')
+
+    def test_scope_changes_do_not_claim_coverage_or_modify_history(self):
+        self.configure()
+        old = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        original = fb.load_config(self.paths)
+        record = self.paths.state.read_bytes()
+        other = self.root / '다른 디스크'
+        other.mkdir()
+        extra = self.root / '새 폴더'
+        extra.mkdir()
+        for change in (dict(add=[str(extra)]), dict(remove=[str(self.pics)]),
+                       dict(sources=[str(extra), str(self.docs)]), dict(target=str(other))):
+            with self.subTest(change=change):
+                fb.save_config(self.paths, original)
+                fb.configure(self.paths, **change)
+                status = fb.status(self.paths, now=at(1, 4))
+                for field in ('lastSuccess', 'lastSnapshot', 'lastResult', 'lastReason', 'lastMissing', 'lastFailure'):
+                    self.assertIsNone(status[field])
+                self.assertEqual((status['historyScope'], status['alert'], status['nextDue']),
+                                 ('prior', 'prior', '2026-12-01T04:00:00Z'))
+                self.assertEqual(self.paths.state.read_bytes(), record)
+                self.assertEqual(list(other.iterdir()), [])
+                self.assertEqual(self.copy_of(old, self.docs, 'a.txt').read_bytes(), b'alpha')
+        fb.save_config(self.paths, dict(original, targetId='0' * 32))
+        self.assertIsNone(fb.status(self.paths, now=at(1))['lastSuccess'])
+
+    def test_scope_ignores_order_and_schedule_policy(self):
+        self.configure()
+        self.assertEqual(fb.status(self.paths, now=at(1))['historyScope'], 'none')
+        fb.run_backup(self.paths, now=at(1))
+        raw = self.paths.state.read_bytes()
+        self.assertNotIn(bytes(self.root), raw)
+        self.assertEqual(self.paths.state.stat().st_mode & 0o777, 0o600)
+        config = fb.configure(self.paths, sources=[str(self.pics) + '/.', str(self.docs)],
+                              schedule='weekly', keep=1, require_mount=True)
+        status = fb.status(self.paths, now=at(2))
+        self.assertEqual((status['historyScope'], status['lastSuccess'], status['nextDue']),
+                         ('current', '2026-12-01T03:00:00Z', '2026-12-08T03:00:00Z'))
+        self.assertNotIn(fb._scope(config), json.dumps(status))
+        self.assertEqual(self.paths.state.read_bytes(), raw)
+
+    def test_scope_legacy_or_corrupt_history_is_not_a_current_success(self):
+        self.configure()
+        fb.run_backup(self.paths, now=at(1))
+        current = json.loads(self.paths.state.read_bytes())
+        legacy = current.copy()
+        legacy.pop('scope')
+        for state, expected in ((legacy, 'prior'), (dict(legacy, scope='private'), 'unknown'),
+                                (dict(current, lastSuccess='2026-12-01t03:00:00z'), 'unknown'),
+                                (dict(current, lastSuccess='2026-12- 1T03:00:00Z'), 'unknown'),
+                                (dict(current, lastSuccess='𝟐026-12-01T03:00:00Z'), 'unknown'),
+                                (dict(legacy, lastSuccess='bad'), 'unknown'), ({}, 'unknown')):
+            with self.subTest(state=state):
+                self.paths.state.write_text(json.dumps(state))
+                status = fb.status(self.paths, now=at(2))
+                self.assertEqual((status['historyScope'], status['alert']), (expected, expected))
+                self.assertIsNone(status['lastSuccess'])
+                self.assertEqual(json.loads(self.paths.state.read_bytes()), state)
+
+    def test_scope_first_missing_failure_and_partial_do_not_adopt_old_success(self):
+        self.configure(sources=[str(self.docs)], keep=1)
+        full = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        fb.configure(self.paths, add=[str(self.pics)], require_mount=True)
+        self.assertEqual(fb.run_backup(self.paths, now=at(2))[0], fb.EXIT_MISSING)
+        self.assertIsNone(fb.status(self.paths, now=at(2))['lastSuccess'])
+        fb.configure(self.paths, require_mount=False)
+        displaced = self.root / 'unplugged'
+        self.pics.rename(displaced)
+        with self.assertRaises(fb.BackupError):
+            fb.run_backup(self.paths, now=at(3))
+        displaced.rename(self.pics)
+        self.assertIsNone(fb.status(self.paths, now=at(3))['lastSuccess'])
+        with self._interrupt_read(self.pics / 'p.raw'):
+            code, _ = fb.run_backup(self.paths, scheduled=True, now=at(4))
+        self.assertEqual(code, fb.EXIT_PARTIAL)
+        status = fb.status(self.paths, now=at(4))
+        self.assertEqual((status['historyScope'], status['lastResult'], status['lastSuccess'], status['lastSnapshot']),
+                         ('current', 'partial', None, None))
+        self.assertEqual(json.loads(self.paths.state.read_bytes())['priorSuccess'], '2026-12-01T03:00:00Z')
+        self.assertEqual(self._restore_bytes(full, self.docs / 'a.txt'), b'alpha')
+        fb.run_backup(self.paths, now=at(5))
+        self.assertEqual(fb.status(self.paths, now=at(5))['lastSuccess'], '2026-12-05T03:00:00Z')
+
+    def test_scope_in_flight_changes_cannot_relabel_a_finished_copy(self):
+        self.configure(sources=[str(self.docs)])
+        fill = fb._fill_snapshot
+
+        def change(*args):
+            result = fill(*args)
+            fb.configure(self.paths, add=[str(self.pics)])
+            return result
+
+        with patch.object(fb, '_fill_snapshot', change):
+            fb.run_backup(self.paths, now=at(1))
+        status = fb.status(self.paths, now=at(1))
+        self.assertEqual(status['snapshots'][0]['sources'], [str(self.docs)])
+        self.assertEqual((status['historyScope'], status['lastSuccess']), ('prior', None))
+        fb.configure(self.paths, remove=[str(self.pics)])
+        self.assertEqual(fb.status(self.paths, now=at(1))['historyScope'], 'current')
+
+    def test_scope_first_registration_cannot_overwrite_a_retarget(self):
+        self.configure()
+        other = self.root / 'other'
+        other.mkdir()
+        open_repo = fb._open_repo
+
+        def retarget(paths, config):
+            fb.configure(paths, target=str(other))
+            return open_repo(paths, config)
+
+        with patch.object(fb, '_open_repo', retarget), self.assertRaisesRegex(fb.BackupError, 'configuration changed'):
+            fb.run_backup(self.paths, now=at(1))
+        status = fb.status(self.paths, now=at(1))
+        self.assertEqual((status['target'], status['historyScope'], status['lastSuccess']), (str(other), 'prior', None))
+        self.assertEqual(list(other.iterdir()), [])
+        self.assertEqual(fb.run_backup(self.paths, now=at(2))[0], 0)
+        self.assertEqual(fb.status(self.paths, now=at(2))['historyScope'], 'current')
+
     # -- run ---------------------------------------------------------------
 
     def test_missing_target_is_recorded_without_writing(self):
@@ -157,6 +279,181 @@ class FileBackupTests(unittest.TestCase):
                             self.copy_of(second, self.docs, 'a.txt').stat().st_ino)
         self.assertEqual(self.copy_of(first, self.docs, 'a.txt').read_text(), 'alpha')
         self.assertEqual(self.copy_of(second, self.docs, 'a.txt').read_text(), 'alpha changed')
+
+    def _link_candidate(self, keep=2):
+        self.configure(sources=[str(self.docs)], keep=keep)
+        first = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        return first, self.docs / 'a.txt', self.copy_of(first, self.docs, 'a.txt')
+
+    def _assert_fresh_copy(self, result, document, old, expected=b'alpha'):
+        # sub/b.txt is still eligible; only the suspect file needs copying.
+        new = self.copy_of(result['snapshot'], self.docs, document.name)
+        self.assertFalse(new.is_symlink())
+        self.assertEqual(self._restore_bytes(result['snapshot'], document), expected)
+        self.assertFalse(os.path.samestat(old.lstat(), new.stat()))
+        self.assertEqual((result['result'], result['linked'], result['copied']), ('success', 1, 1))
+
+    def _assert_incomplete_link(self, first, document, code, result):
+        self.assertEqual((code, result['result'], result['pruned']), (2, 'partial', []))
+        partial = self.snapshots_dir() / result['snapshot']
+        self.assertFalse(os.path.lexists(self.copy_of(result['snapshot'], self.docs, document.name)))
+        files = json.loads((partial / fb.INDEX).read_text())[fb.source_key(str(self.docs))]['files']
+        self.assertNotIn(document.name, files)
+        self.assertEqual(self._restore_bytes(first, document), b'alpha')
+        self.assertEqual(self._restore_bytes(result['snapshot'], self.docs / 'sub/b.txt'), b'beta')
+
+    @staticmethod
+    def _edit_last_byte(path):
+        before = path.stat()
+        path.write_bytes(b'alphZ')
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    def test_link_candidate_edited_with_preserved_size_and_timestamp(self):
+        first, document, old = self._link_candidate()
+        self._edit_last_byte(document)
+        with patch.object(fb, 'CHUNK', 2):  # Difference only in the final chunk.
+            result = fb.run_backup(self.paths, now=at(2))[1]
+        self._assert_fresh_copy(result, document, old, b'alphZ')
+        self.assertEqual(self._restore_bytes(first, document), b'alpha')
+
+    def test_link_candidate_fresh_copy_write_failure_does_not_prune(self):
+        first, document, _ = self._link_candidate(keep=1)
+        self._edit_last_byte(document)
+        write = os.write
+
+        def full(fd, data):
+            if data == b'alphZ':
+                raise OSError(errno.ENOSPC, 'disk full')
+            return write(fd, data)
+
+        with patch('os.write', full), self.assertRaises(OSError) as failure:
+            fb.run_backup(self.paths, now=at(2), scheduled=True)
+        self.assertEqual(failure.exception.errno, errno.ENOSPC)
+        status = fb.status(self.paths, now=at(2))
+        self.assertEqual((status['lastReason'], status['lastSnapshot']), ('ENOSPC', first))
+        self.assertEqual([row['id'] for row in status['snapshots']], [first])
+        self.assertEqual(self._restore_bytes(first, document), b'alpha')
+
+    def test_link_candidate_same_size_damage_in_previous_snapshot(self):
+        _, document, old = self._link_candidate()
+        self._edit_last_byte(old)
+        result = fb.run_backup(self.paths, now=at(2))[1]
+        self._assert_fresh_copy(result, document, old)
+        self.assertEqual(old.read_bytes(), b'alphZ')  # Do not edit history in place.
+
+    def test_link_candidate_short_reads_can_still_share_identical_bytes(self):
+        _, document, old = self._link_candidate()
+        source, read = document.stat(), os.read
+        sizes = []
+
+        def short(fd, size):
+            if os.path.samestat(os.fstat(fd), source):
+                sizes.append(size)
+                size = min(size, 1)
+            return read(fd, size)
+
+        with patch('os.read', short):
+            result = fb.run_backup(self.paths, now=at(2))[1]
+        self.assertGreaterEqual(len(sizes), source.st_size)
+        self.assertEqual((result['linked'], result['copied']), (2, 0))
+        self.assertTrue(old.samefile(self.copy_of(result['snapshot'], self.docs, document.name)))
+        self.assertEqual(self._restore_bytes(result['snapshot'], document), b'alpha')
+
+    def test_link_candidate_source_early_eof_retains_last_full(self):
+        first, document, _ = self._link_candidate(keep=1)
+        source, read = document.stat(), os.read
+
+        def truncated(fd, size):
+            if os.path.samestat(os.fstat(fd), source):
+                return b''
+            return read(fd, size)
+
+        with patch('os.read', truncated):
+            code, result = fb.run_backup(self.paths, now=at(2), scheduled=True)
+        self.assertEqual(result['changedDuringCopy'], 1)
+        self._assert_incomplete_link(first, document, code, result)
+
+    def test_link_candidate_source_read_error_retains_last_full(self):
+        first, document, _ = self._link_candidate(keep=1)
+        with self._interrupt_read(document):
+            code, result = fb.run_backup(self.paths, now=at(2), scheduled=True)
+        self.assertEqual(result['errorPaths'], [{'path': document.name, 'error': 'EIO'}])
+        self._assert_incomplete_link(first, document, code, result)
+
+    def test_link_candidate_previous_read_error_copies_source(self):
+        _, document, old = self._link_candidate()
+        with self._interrupt_read(old):
+            result = fb.run_backup(self.paths, now=at(2))[1]
+        self._assert_fresh_copy(result, document, old)
+
+    def test_link_candidate_previous_special_files_are_not_read(self):
+        first, document, old = self._link_candidate()
+        other = self.copy_of(first, self.docs, 'sub/b.txt')
+        old.unlink()
+        old.symlink_to(self.secret)
+        other.unlink()
+        os.mkfifo(other)
+        # Never let a regression stall CI waiting for a FIFO writer.
+        original_open = os.open
+
+        def checked_open(name, flags, *args, **kwargs):
+            if name in (document.name, other.name) and not flags & os.O_CREAT:
+                self.assertTrue(flags & os.O_NOFOLLOW)
+                self.assertTrue(flags & os.O_NONBLOCK)
+            return original_open(name, flags, *args, **kwargs)
+
+        with patch('os.open', checked_open):
+            result = fb.run_backup(self.paths, now=at(2))[1]
+        self.assertEqual((result['result'], result['linked'], result['copied']), ('success', 0, 2))
+        self.assertEqual(self._restore_bytes(result['snapshot'], document), b'alpha')
+        self.assertEqual(self._restore_bytes(result['snapshot'], self.docs / 'sub/b.txt'), b'beta')
+
+    def _change_at_link(self, change):
+        # Deterministic final-boundary changes, no sleeps or background writers.
+        link = os.link
+        called = []
+
+        def changing(name, *args, **kwargs):
+            if name == 'a.txt':
+                called.append(name)
+                change()
+            return link(name, *args, **kwargs)
+
+        with patch('os.link', changing):
+            outcome = fb.run_backup(self.paths, now=at(2), scheduled=True)
+        self.assertEqual(called, ['a.txt'])
+        return outcome
+
+    def test_link_candidate_atomic_source_save_cannot_publish_old_bytes(self):
+        first, document, _ = self._link_candidate(keep=1)
+        replacement = self.root / 'new-document'
+        replacement.write_bytes(b'alphZ')
+        stamp = document.stat().st_mtime_ns
+        os.utime(replacement, ns=(stamp, stamp))
+        code, result = self._change_at_link(lambda: replacement.replace(document))
+        self.assertEqual(result['changedDuringCopy'], 1)
+        self._assert_incomplete_link(first, document, code, result)
+
+    def test_link_candidate_replaced_previous_is_not_followed(self):
+        _, document, old = self._link_candidate()
+        replacement = self.root / 'new-link'
+        replacement.symlink_to(self.secret)
+        _, result = self._change_at_link(lambda: replacement.replace(old))
+        self._assert_fresh_copy(result, document, old)
+
+    def test_link_candidate_previous_edited_during_link(self):
+        _, document, old = self._link_candidate()
+        _, result = self._change_at_link(lambda: self._edit_last_byte(old))
+        self._assert_fresh_copy(result, document, old)
+
+    def test_link_candidate_unsupported_link_copies_source(self):
+        _, document, old = self._link_candidate()
+
+        def unsupported():
+            raise OSError(errno.EXDEV, 'hard links unavailable')
+
+        _, result = self._change_at_link(unsupported)
+        self._assert_fresh_copy(result, document, old)
 
     def test_same_second_runs_get_distinct_names(self):
         self.configure()
