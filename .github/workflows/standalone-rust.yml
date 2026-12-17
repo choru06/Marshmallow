@@ -22,6 +22,9 @@ on:
       - 'tests/test_folder_activation.py'
       - 'tests/test_default_apps.py'
       - 'tests/test_power_confirmation.py'
+      - 'tests/test_file_backup_schedule.py'
+      - 'tests/qml/backup-schedule/**'
+      - 'companion-shell/FileBackupCard.qml'
       - 'tests/test_open_with.py'
       - 'tests/test_files_other_app_qt.py'
       - 'apps/native/files_open*.py'
@@ -53,6 +56,9 @@ on:
       - 'tests/test_folder_activation.py'
       - 'tests/test_default_apps.py'
       - 'tests/test_power_confirmation.py'
+      - 'tests/test_file_backup_schedule.py'
+      - 'tests/qml/backup-schedule/**'
+      - 'companion-shell/FileBackupCard.qml'
       - 'tests/test_open_with.py'
       - 'tests/test_files_other_app_qt.py'
       - 'apps/native/files_open*.py'
@@ -86,6 +92,10 @@ jobs:
           cargo build --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --bin marshmallow-daemon
       - name: Verify checked power requests on a private bus with a recording login1 fixture
         run: /usr/bin/python3 -B tests/test_power_confirmation.py -v
+      - name: Read synthetic backup schedules through the Rust helper and real systemctl on a private bus
+        env:
+          MARSHMALLOW_QT_PYTHON: ${{ runner.temp }}/window-contract-qt/bin/python
+        run: /usr/bin/python3 -B tests/test_file_backup_schedule.py -v
       - name: Exercise Super+E and directory activation in a private session
         run: |
           # Qt lives in the venv; python3-gi belongs to Ubuntu's Python.

@@ -15,9 +15,8 @@ Group {
     property bool ready: false
     property int generation: 0
     property var snapshot: null
-    property bool expired: false
     readonly property bool scheduled: !!snapshot && snapshot.configured && snapshot.timer.state === "scheduled"
-        && snapshot.schedule !== "manual" && !expired && timestamp(snapshot.timer.nextTrigger) > Date.now()
+        && snapshot.schedule !== "manual" && timestamp(snapshot.timer.nextTrigger) > Date.now()
 
     function timestamp(value) {
         if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value)) return NaN;
@@ -75,16 +74,30 @@ Group {
                 Qt.callLater(card.refresh);
                 return;
             }
-            card.expired = false;
             card.snapshot = result.ok === true ? card.observed(result.value) : null;
         }
     }
-    // A previously observed trigger must not become a fictitious next run.
+    // Only a new, future appointment can arm another read. A late or
+    // unchanged reply stays unknown until the user requests a refresh.
+    onScheduledChanged: {
+        if (scheduled) expiry.arm();
+        else expiry.stop();
+    }
     Timer {
-        running: card.presented && card.scheduled
-        interval: card.scheduled ? Math.max(1, Math.min(2147483647,
-            card.timestamp(card.snapshot.timer.nextTrigger) - Date.now())) : 0
-        onTriggered: card.expired = true
+        id: expiry
+        objectName: "fileBackupExpiry"
+        function arm() {
+            const remaining = card.timestamp(card.snapshot.timer.nextTrigger) - Date.now();
+            interval = Math.max(1, Math.min(2147483647, remaining));
+            restart();
+        }
+        onTriggered: {
+            if (!card.presented || !card.snapshot) return;
+            // Qt timer intervals are signed ints. A long wait may be
+            // split, and the wall clock may have moved backwards.
+            if (card.timestamp(card.snapshot.timer.nextTrigger) > Date.now()) arm();
+            else card.refresh();
+        }
     }
     ColumnLayout {
         Layout.fillWidth: true
