@@ -2257,14 +2257,28 @@ pub fn take_presentation_feedback(
     feedback
 }
 
-/// Feedback for a frame in which KMS shows `window`'s own buffer instead of
-/// a composited image. Only that surface tree was presented, without a copy.
+/// A queued direct flip bypasses the renderer. Report its one eligible
+/// root to the same primary-output and presentation paths as a composed
+/// frame, before frame callbacks and FIFO barriers consult that ownership.
+/// The backend still completes the feedback only on the KMS page flip.
 pub fn take_direct_scanout_feedback(scene: &Scene<'_>, window: &Window) -> OutputPresentationFeedback {
-    let mut feedback = OutputPresentationFeedback::new(scene.output);
-    window.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |_, _| {
-        smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::ZeroCopy
+    use smithay::backend::renderer::element::{RenderElementPresentationState, RenderElementState};
+
+    // The scanout gate requires an untransformed, opaque buffer exactly
+    // matching the mode. No child, popup or other surface was scanned out.
+    let (Some(root), Some(mode)) = (window.wl_surface(), scene.output.current_mode()) else {
+        return OutputPresentationFeedback::new(scene.output);
+    };
+    let Ok(visible_area) = usize::try_from(i64::from(mode.size.w) * i64::from(mode.size.h)) else {
+        return OutputPresentationFeedback::new(scene.output);
+    };
+    let mut states = RenderElementStates::default();
+    states.states.insert(root.as_ref().into(), RenderElementState {
+        visible_area,
+        presentation_state: RenderElementPresentationState::ZeroCopy,
     });
-    feedback
+    update_primary_outputs(scene, &states);
+    take_presentation_feedback(scene, &states)
 }
 
 #[derive(Debug)]
