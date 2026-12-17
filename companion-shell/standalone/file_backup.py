@@ -406,12 +406,16 @@ def _target_problem(config):
     return None
 
 
-def _read_repo_id(target):
+def _read_repo_id(target, *, repo_fd=None):
+    marker = os.path.join(target, REPO, REPO_ID) if repo_fd is None else REPO_ID
     try:
-        fd = os.open(os.path.join(target, REPO, REPO_ID), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(marker, _READ_FLAGS, dir_fd=repo_fd)
     except OSError:
         return None
     try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 64:
+            return None
         raw = os.read(fd, 64).strip()
     finally:
         os.close(fd)
@@ -468,11 +472,15 @@ def _open_target(paths, config):
 
 
 @contextmanager
-def _repo_lock(repo):
-    fd = os.open('.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=repo)
+def _repo_lock(repo, *, read_only=False):
+    flags = _READ_FLAGS if read_only else os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open('.lock', flags, 0o600, dir_fd=repo)
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise BackupError('invalid backup lock')
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            operation = fcntl.LOCK_SH if read_only else fcntl.LOCK_EX
+            fcntl.flock(fd, operation | fcntl.LOCK_NB)
         except BlockingIOError:
             raise BackupError('another backup or restore is using this target') from None
         yield
@@ -658,22 +666,23 @@ def _try_link(src, src_dir, prev_dir, dst_dir, name, before):
                 or os.path.samestat(candidate, before)):
             return False
         old = os.open(name, _READ_FLAGS, dir_fd=prev_dir)
-        if (_version(os.fstat(old)) != _version(candidate)
-                or not _contents_match(src, old, before.st_size)
-                or not _unchanged(prev_dir, name, old, candidate)):
+        if not _unchanged(prev_dir, name, old, candidate):
             return False
         if not _unchanged(src_dir, name, src, before):
             raise _SourceChanged
+        # This link is provisional in the private, unpublished snapshot.
+        # Compare once on the actual linked inode, not once on each side
+        # of link(). A mismatch must remove the link before a fresh copy.
         os.link(name, name, src_dir_fd=prev_dir, dst_dir_fd=dst_dir, follow_symlinks=False)
         linked = True
-        # link() resolves the name again and changes ctime itself. Match the
-        # actual link to the verified descriptor and recheck the bytes across
-        # that boundary, including in-place edits with a restored mtime.
+        # Only ctime may change in the pinned file's version due to link().
+        # Check both names against the descriptor before and after reading.
         after = os.fstat(old)
-        if after.st_mode != candidate.st_mode or not _unchanged(dst_dir, name, old, after):
+        if (after.st_mode != candidate.st_mode or after.st_size != candidate.st_size
+                or after.st_mtime_ns != candidate.st_mtime_ns
+                or not _unchanged(prev_dir, name, old, after)
+                or not _unchanged(dst_dir, name, old, after)):
             return False
-        os.lseek(src, 0, os.SEEK_SET)
-        os.lseek(old, 0, os.SEEK_SET)
         accepted = (_contents_match(src, old, before.st_size)
                     and _unchanged(prev_dir, name, old, after)
                     and _unchanged(dst_dir, name, old, after))
@@ -1120,7 +1129,7 @@ def _resolve_item(manifest, path):
     return [(parts[0], parts[1:], os.path.join(sources[parts[0]], *parts[1:]))]
 
 
-def _prepare_destination(destination, forbidden):
+def _prepare_destination(destination, forbidden, *, new_only=False):
     destination = _clean_path(destination, 'restore folder')
     real = _real(destination)
     for path in forbidden:
@@ -1128,6 +1137,9 @@ def _prepare_destination(destination, forbidden):
             raise BackupError('restore folder must be outside the original folders and the backup: ' + path)
         if _within(path, destination) or _within(_real(path), real):
             raise BackupError('restore folder must not contain an original folder: ' + path)
+    if new_only:
+        os.mkdir(destination, 0o700)  # Atomic refusal even for an existing empty folder.
+        return destination
     try:
         info = os.lstat(destination)
     except FileNotFoundError:
@@ -1308,9 +1320,111 @@ def compare(restored, original):
             'unchangedFiles': unchanged, 'truncated': truncated, 'originalMissing': original_kind is None}
 
 
-def restore(paths, snapshot, path, destination):
-    if not SNAPSHOT_NAME.fullmatch(snapshot or ''):
+@contextmanager
+def _selected_snapshot(snapshots_fd, requested, sources):
+    # IDs are ordered by publication, even across clock rollback. Never use
+    # lastSuccess, a cached status row or the wall time as a recovery point.
+    latest = requested == 'latest-complete'
+    names = _complete_snapshots(snapshots_fd)
+    if not latest and requested not in names:
+        raise BackupError('no such snapshot: ' + requested)
+    newer_partial = None
+    for name in reversed(names) if latest else [requested]:
+        snap = os.open(name, DIR_FLAGS, dir_fd=snapshots_fd)
+        try:
+            manifest = _load_json('/proc/self/fd/%d/%s' % (snap, MANIFEST))
+            result = _snapshot_result(manifest)
+            if result is None:
+                raise BackupError('invalid snapshot manifest: ' + name)
+            current = sorted(manifest['sources'].values()) == sorted(sources)
+            if latest and (not current or result != 'success'):
+                if current and result == 'partial' and newer_partial is None:
+                    newer_partial = name
+                continue
+            # Once selected, never silently try a different snapshot if the
+            # index, data or requested item is missing. Pin the same directory.
+            receipt = {'snapshot': name, 'created': manifest['created'], 'result': result,
+                       'currentSources': current, 'selection': 'latest-complete' if latest else 'exact',
+                       'snapshotFiles': manifest['files'], 'snapshotBytes': manifest['bytes']}
+            if latest:
+                receipt['newerPartial'] = newer_partial
+            yield snap, manifest, receipt
+            return
+        finally:
+            os.close(snap)
+    raise BackupError('no complete snapshot for the current source folders')
+
+
+def _check_snapshot_tree(fd, files, dirs, prefix='', depth=0):
+    # Match the on-disk names to the index without following links or opening
+    # file contents. This is a structural check, not a content checksum.
+    if depth > MAX_DEPTH:
+        raise BackupError('snapshot folder too deep')
+    count = size = folders = 0
+    with os.scandir(fd) as entries:
+        for entry in entries:
+            path = prefix + entry.name
+            info = entry.stat(follow_symlinks=False)
+            if stat.S_ISDIR(info.st_mode):
+                mode = dirs.get(path)
+                if type(mode) is not int or not 0 <= mode <= 0o7777:
+                    raise BackupError('invalid snapshot directory index')
+                sub = os.open(entry.name, DIR_FLAGS, dir_fd=fd)
+                try:
+                    n, total, nested = _check_snapshot_tree(sub, files, dirs, path + '/', depth + 1)
+                finally:
+                    os.close(sub)
+                count += n
+                size += total
+                folders += 1 + nested
+            else:
+                meta = files.get(path)
+                if (not stat.S_ISREG(info.st_mode) or not isinstance(meta, list) or len(meta) != 3
+                        or any(type(x) is not int for x in meta) or meta[0] != info.st_size
+                        or not -(1 << 63) <= meta[1] // 1_000_000_000 < (1 << 63)
+                        or not 0 <= meta[2] <= 0o7777):
+                    raise BackupError('invalid snapshot file or index')
+                count += 1
+                size += info.st_size
+    return count, size, folders
+
+
+def _check_complete_snapshot(snap, manifest, index):
+    if not isinstance(index, dict) or index.keys() != manifest['sources'].keys():
+        raise BackupError('incomplete snapshot index')
+    count = size = 0
+    for key, path in manifest['sources'].items():
+        meta = index[key]
+        if (not isinstance(meta, dict) or meta.get('path') != path
+                or type(meta.get('mode')) is not int or not 0 <= meta['mode'] <= 0o7777
+                or not isinstance(meta.get('files'), dict) or not isinstance(meta.get('dirs'), dict)):
+            raise BackupError('invalid snapshot source index')
+        source = os.open(key, DIR_FLAGS, dir_fd=snap)
+        try:
+            n, total, folders = _check_snapshot_tree(source, meta['files'], meta['dirs'])
+        finally:
+            os.close(source)
+        if n != len(meta['files']) or folders != len(meta['dirs']):
+            raise BackupError('snapshot entries missing')
+        count += n
+        size += total
+    if count != manifest['files'] or size != manifest['bytes']:
+        raise BackupError('snapshot totals do not match')
+
+
+def _check_selection(paths, config, repo, repo_path):
+    if (load_config(paths) != config
+            or not os.path.samestat(os.fstat(repo), os.stat(repo_path, follow_symlinks=False))
+            or _read_repo_id(config['target'], repo_fd=repo) != config['targetId']):
+        raise BackupError('backup configuration or target changed; retry')
+
+
+def restore(paths, snapshot, path, destination=None, *, preview=False):
+    latest = snapshot == 'latest-complete'
+    if not latest and not SNAPSHOT_NAME.fullmatch(snapshot or ''):
         raise BackupError('invalid snapshot name')
+    if preview != (destination is None):
+        raise BackupError('choose either a restore folder or preview')
     config = load_config(paths)
     problem = _target_problem(config)
     if problem is not None or config['targetId'] is None:
@@ -1318,27 +1432,52 @@ def restore(paths, snapshot, path, destination):
     repo_path = os.path.join(config['target'], REPO)
     repo = os.open(repo_path, DIR_FLAGS)
     try:
-        with _repo_lock(repo):
+        with _repo_lock(repo, read_only=preview):
+            _check_selection(paths, config, repo, repo_path)
             snapshots_fd = os.open(SNAPSHOTS, DIR_FLAGS, dir_fd=repo)
             try:
-                if snapshot not in _complete_snapshots(snapshots_fd):
-                    raise BackupError('no such snapshot: ' + snapshot)
-                manifest = _read_manifest(snapshots_fd, snapshot) or {}
-                if _snapshot_result(manifest) is None:
-                    raise BackupError('invalid snapshot manifest')
-                index = _load_index(snapshots_fd, snapshot)
-                items = _resolve_item(manifest, path)
-                forbidden = sorted(set(manifest['sources'].values()) | set(config['sources']) | {repo_path})
-                destination = _prepare_destination(destination, forbidden)
-                snap = os.open(snapshot, DIR_FLAGS, dir_fd=snapshots_fd)
-                try:
-                    return _restore_items(snap, index, items, destination, snapshot)
-                finally:
-                    os.close(snap)
+                with _selected_snapshot(snapshots_fd, snapshot, config['sources']) as (snap, manifest, receipt):
+                    items = _resolve_item(manifest, path)
+                    index = _load_json('/proc/self/fd/%d/%s' % (snap, INDEX), limit=INDEX_LIMIT)
+                    if latest:
+                        _check_complete_snapshot(snap, manifest, index)
+                    if preview or latest:
+                        for key, parts, _ in items:
+                            with _restore_entry(snap, key, parts):
+                                pass  # Resolve requested paths before any destination is created.
+                    _check_selection(paths, config, repo, repo_path)
+                    receipt['preview'] = preview
+                    if preview:
+                        return receipt
+                    forbidden = set(manifest['sources'].values()) | set(config['sources']) | {repo_path}
+                    destination = _prepare_destination(destination, sorted(forbidden), new_only=latest)
+                    receipt.update(_restore_items(snap, index if isinstance(index, dict) else {}, items,
+                                                  destination, receipt['snapshot']))
+                    return receipt
             finally:
                 os.close(snapshots_fd)
     finally:
         os.close(repo)
+
+
+@contextmanager
+def _restore_entry(snap, key, parts):
+    parent = os.open(key, DIR_FLAGS, dir_fd=snap)
+    try:
+        for part in parts[:-1]:
+            nxt = os.open(part, DIR_FLAGS, dir_fd=parent)
+            os.close(parent)
+            parent = nxt
+        leaf = parts[-1] if parts else None
+        try:
+            info = os.fstat(parent) if leaf is None else os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            raise BackupError('path is not in this snapshot') from None
+        if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+            raise BackupError('unexpected entry in snapshot')
+        yield parent, leaf, info
+    finally:
+        os.close(parent)
 
 
 def _restore_items(snap, index, items, destination, snapshot):
@@ -1351,21 +1490,8 @@ def _restore_items(snap, index, items, destination, snapshot):
             files = meta.get('files') if isinstance(meta.get('files'), dict) else {}
             dirs = meta.get('dirs') if isinstance(meta.get('dirs'), dict) else {}
             name = parts[-1] if parts else key
-            parent = os.open(key, DIR_FLAGS, dir_fd=snap)
-            try:
-                for part in parts[:-1]:
-                    nxt = os.open(part, DIR_FLAGS, dir_fd=parent)
-                    os.close(parent)
-                    parent = nxt
-                leaf = parts[-1] if parts else None
-                rel = '/'.join(parts)
-                if leaf is None:
-                    info = os.fstat(parent)
-                else:
-                    try:
-                        info = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
-                    except FileNotFoundError:
-                        raise BackupError('path is not in this snapshot') from None
+            rel = '/'.join(parts)
+            with _restore_entry(snap, key, parts) as (parent, leaf, info):
                 if stat.S_ISDIR(info.st_mode):
                     os.mkdir(name, 0o700, dir_fd=out)
                     src = parent if leaf is None else os.open(leaf, DIR_FLAGS, dir_fd=parent)
@@ -1382,17 +1508,13 @@ def _restore_items(snap, index, items, destination, snapshot):
                     finally:
                         if src != parent:
                             os.close(src)
-                elif stat.S_ISREG(info.st_mode):
+                else:
                     entry = files.get(rel)
                     mode, mtime = (entry[2], entry[1]) if isinstance(entry, list) and len(entry) == 3 \
                         else (info.st_mode, info.st_mtime_ns)
                     _restore_file(parent, out, leaf, int(mode), int(mtime))
                     counts['files'] += 1
                     counts['bytes'] += info.st_size
-                else:
-                    raise BackupError('unexpected entry in snapshot')
-            finally:
-                os.close(parent)
             restored = os.path.join(destination, name)
             results.append({'original': original, 'restored': restored, 'diff': compare(restored, original)})
         os.fsync(out)
@@ -1602,9 +1724,11 @@ def build_parser():
     report.add_argument('--check-timer', action='store_true',
                         help='also query the user timer and service with read-only systemctl show')
     back = actions.add_parser('restore', help='restore into a new folder and compare with the original')
-    back.add_argument('snapshot')
+    back.add_argument('snapshot', help='snapshot ID or latest-complete for the current folders')
     back.add_argument('path', nargs='?')
-    back.add_argument('--to', required=True, metavar='DIR')
+    destination = back.add_mutually_exclusive_group(required=True)
+    destination.add_argument('--preview', action='store_true', help='show the selection without writing files')
+    destination.add_argument('--to', metavar='DIR', help='use a new folder (exact IDs also allow an empty one)')
     actions.add_parser('install-timer', help='write systemd --user unit files (does not run systemctl)')
     actions.add_parser('remove-timer', help='delete unit files written by install-timer')
     return parser
@@ -1612,6 +1736,7 @@ def build_parser():
 
 def main(argv=None, environ=None):
     args = build_parser().parse_args(argv)
+    scheduled = args.action == 'run' and args.scheduled
     code = 0
     try:
         if os.getuid() == 0 or os.getuid() != os.geteuid():
@@ -1624,19 +1749,32 @@ def main(argv=None, environ=None):
                                target=args.target, schedule=args.schedule, keep=args.keep,
                                require_mount=args.require_mount)
         elif args.action == 'run':
-            code, result = run_backup(paths, scheduled=args.scheduled)
+            code, result = run_backup(paths, scheduled=scheduled)
+            if scheduled:
+                # Both streams may be retained by the journal. Never forward
+                # paths, snapshot IDs or new fields from the manual report.
+                outcome = result['result']
+                if outcome not in ('success', 'skipped', 'partial', 'missing'):
+                    raise BackupError('unexpected backup outcome')
+                result = {'result': outcome}
         elif args.action == 'status':
             result = status(paths, check_timer=args.check_timer, environ=environ)
         elif args.action == 'restore':
-            result = restore(paths, args.snapshot, args.path, args.to)
+            result = restore(paths, args.snapshot, args.path, args.to, preview=args.preview)
         elif args.action == 'install-timer':
             result = install_timer(paths, environ=environ)
         else:
             result = remove_timer(paths)
         print(json.dumps(result, ensure_ascii=False))
         return code
-    except (OSError, ValueError, RecursionError) as error:
-        print('개인 파일 백업 작업을 완료하지 못했습니다: ' + str(error), file=sys.stderr)
+    except Exception as error:
+        if scheduled:
+            # Even an unexpected traceback can disclose the user's paths.
+            print(json.dumps({'result': 'failure'}), file=sys.stderr)
+        elif isinstance(error, (OSError, ValueError, RecursionError)):
+            print('개인 파일 백업 작업을 완료하지 못했습니다: ' + str(error), file=sys.stderr)
+        else:
+            raise
         return 1
 
 

@@ -341,6 +341,44 @@ class FileBackupTests(unittest.TestCase):
         self._assert_fresh_copy(result, document, old)
         self.assertEqual(old.read_bytes(), b'alphZ')  # Do not edit history in place.
 
+    @contextlib.contextmanager
+    def _link_read_bytes(self, document, old):
+        # Count returned payload, not requests, EOF probes or filesystem timing.
+        # The staged link and the previous path name the same inode.
+        source, prior, read = document.stat(), old.stat(), os.read
+        counts = {'source': 0, 'prior': 0}
+
+        def measured(fd, size):
+            info = os.fstat(fd)
+            data = read(fd, size)
+            if os.path.samestat(info, source):
+                counts['source'] += len(data)
+            elif os.path.samestat(info, prior):
+                counts['prior'] += len(data)
+            return data
+
+        with patch('os.read', measured):
+            yield counts
+
+    def test_link_candidate_reads_each_payload_once_across_chunks(self):
+        data = b'a' * fb.CHUNK + b'b' * fb.CHUNK + b'tail'
+        (self.docs / 'a.txt').write_bytes(data)
+        _, document, old = self._link_candidate()
+        with self._link_read_bytes(document, old) as counts:
+            code, result = fb.run_backup(self.paths, now=at(2), scheduled=True)
+        self.assertEqual((code, result['linked'], result['copied']), (0, 2, 0))
+        self.assertEqual(counts, {'source': len(data), 'prior': len(data)})
+        self.assertTrue(old.samefile(self.copy_of(result['snapshot'], self.docs, document.name)))
+        self.assertEqual(self._restore_bytes(result['snapshot'], document), data)
+
+    def test_link_candidate_append_during_comparison_discards_staged_link(self):
+        first, document, old = self._link_candidate(keep=1)
+        with self._interrupt_read(document, change=True):
+            code, result = fb.run_backup(self.paths, now=at(2), scheduled=True)
+        self.assertEqual((result['errors'], result['changedDuringCopy']), (0, 1))
+        self._assert_incomplete_link(first, document, code, result)
+        self.assertEqual(old.stat().st_nlink, 1)
+
     def test_link_candidate_short_reads_can_still_share_identical_bytes(self):
         _, document, old = self._link_candidate()
         source, read = document.stat(), os.read
@@ -452,7 +490,9 @@ class FileBackupTests(unittest.TestCase):
         def unsupported():
             raise OSError(errno.EXDEV, 'hard links unavailable')
 
-        _, result = self._change_at_link(unsupported)
+        with self._link_read_bytes(document, old) as counts:
+            _, result = self._change_at_link(unsupported)
+        self.assertEqual(counts, {'source': document.stat().st_size, 'prior': 0})
         self._assert_fresh_copy(result, document, old)
 
     def test_same_second_runs_get_distinct_names(self):
@@ -731,6 +771,147 @@ class FileBackupTests(unittest.TestCase):
 
     # -- restore -----------------------------------------------------------
 
+    def _restore_cli(self, *args, code=0):
+        if os.getuid() == 0:
+            self.skipTest('the command line refuses root')
+        env = {'HOME': str(self.root / 'home'), 'XDG_CONFIG_HOME': str(self.paths.config_home),
+               'XDG_STATE_HOME': str(self.paths.state_home), 'PYTHONUTF8': '1'}
+        call = subprocess.run([sys.executable, '-B', fb.__file__, 'restore', *args], cwd=self.root,
+                              env=env, capture_output=True, encoding='utf-8', timeout=10)
+        self.assertEqual(call.returncode, code, (args, call.stdout, call.stderr))
+        if code:
+            self.assertEqual(call.stdout, '')
+            self.assertTrue(call.stderr)
+            self.assertNotIn('Traceback', call.stderr)
+            return
+        self.assertEqual(call.stderr, '')
+        return json.loads(call.stdout)
+
+    def test_latest_complete_preview_and_restore_after_clock_reset_and_partial(self):
+        self.configure()
+        fb.run_backup(self.paths, now=at(3))
+        document = self.docs / '보고서 1.txt'
+        document.write_text('saved')
+        full = fb.run_backup(self.paths, now=at(1))[1]
+        document.write_text('unsaved')
+        with self._interrupt_read(document):
+            partial = fb.run_backup(self.paths, now=at(2))[1]
+        self.assertEqual(partial['result'], 'partial')
+        # Do not depend on the local status file, which may be missing after a reinstall.
+        self.paths.state.unlink()
+
+        def tree():
+            # Reading may change atime, not ctime. Include config, repository and originals.
+            return {p: p.lstat().st_ctime_ns for p in self.root.rglob('*')}
+
+        before = tree()
+        preview = self._restore_cli('latest-complete', document, '--preview')
+        self.assertEqual(tree(), before)
+        self.assertEqual((preview['selection'], preview['snapshot'], preview['created'], preview['result']),
+                         ('latest-complete', full['snapshot'], '2026-12-01T03:00:00Z', 'success'))
+        self.assertIs(preview['preview'], True)
+        self.assertIs(preview['currentSources'], True)
+        self.assertEqual(preview['newerPartial'], partial['snapshot'])
+        self.assertEqual((preview['snapshotFiles'], preview['snapshotBytes']), (full['files'], full['bytes']))
+        self.assertNotIn('restoredTo', preview)
+        self.assertNotIn('items', preview)
+
+        target = self.root / '복원 결과'
+        result = self._restore_cli('latest-complete', document, '--to', target)
+        self.assertIs(result['preview'], False)
+        self.assertEqual((result['snapshot'], result['files'], result['bytes']), (full['snapshot'], 1, 5))
+        self.assertEqual((target / document.name).read_text(), 'saved')
+        self.assertEqual(result['items'][0]['diff']['changed'], ['.'])
+        self.assertEqual(document.read_text(), 'unsaved')
+
+    def test_latest_complete_filters_by_current_folders_and_keeps_explicit_recovery(self):
+        self.configure()
+        full = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        self.configure(sources=[str(self.docs)])
+        other = fb.run_backup(self.paths, now=at(2))[1]['snapshot']
+        self.configure(sources=[str(self.pics), str(self.docs)])
+        restored = self.root / 'all'
+        self.assertEqual(self._restore_cli('latest-complete', '--to', restored)['snapshot'], full)
+        self.assertEqual((restored / fb.source_key(str(self.pics)) / 'p.raw').read_bytes(),
+                         (self.pics / 'p.raw').read_bytes())
+        self.assertIs(self._restore_cli(other, '--preview')['currentSources'], False)
+
+        # Only a legacy copy, a partial and a success for other folders remain.
+        manifest = self.snapshots_dir() / full / fb.MANIFEST
+        details = json.loads(manifest.read_text())
+        del details['result'], details['changedDuringCopy']
+        manifest.write_text(json.dumps(details))
+        with self._interrupt_read(self.docs / 'a.txt'):
+            partial = fb.run_backup(self.paths, now=at(3))[1]['snapshot']
+        self._restore_cli('latest-complete', '--preview', code=1)
+        self._restore_cli('latest-complete', '--to', self.root / 'never', code=1)
+        self.assertFalse((self.root / 'never').exists())
+        for name, expected in ((full, 'unknown'), (partial, 'partial'), (other, 'success')):
+            dest = self.root / expected
+            receipt = self._restore_cli(name, self.docs / 'sub/b.txt', '--to', dest)
+            self.assertEqual((receipt['selection'], receipt['result']), ('exact', expected))
+            self.assertEqual((dest / 'b.txt').read_text(), 'beta')
+
+    def test_latest_complete_rejects_unsafe_or_ambiguous_requests(self):
+        self.configure()
+        fb.run_backup(self.paths, now=at(1))
+        latest = 'latest-complete'
+        new = self.root / 'never'
+        self._restore_cli(latest, code=2)
+        self._restore_cli(latest, '--preview', '--to', new, code=2)
+        self._restore_cli(latest, self.docs / 'missing', '--to', new, code=1)
+        self._restore_cli(latest, '../outside.txt', '--preview', code=1)
+        self.assertFalse(new.exists())
+        empty = self.root / 'empty'
+        empty.mkdir()
+        alias = self.root / 'link'
+        alias.symlink_to(empty)
+        for dest in (empty, alias, self.docs / 'out', self.snapshots_dir() / 'out'):
+            self._restore_cli(latest, '--to', dest, code=1)
+        self.assertEqual(list(empty.iterdir()), [])
+        self.assertFalse((self.docs / 'out').exists())
+        self.assertFalse((self.snapshots_dir() / 'out').exists())
+
+    def test_latest_complete_no_silent_fallback_when_selected_copy_is_damaged(self):
+        self.configure()
+        older = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        newer = fb.run_backup(self.paths, now=at(2))[1]['snapshot']
+        index = self.snapshots_dir() / newer / fb.INDEX
+        original = index.read_bytes()
+        index.write_text('{}')
+        self._restore_cli('latest-complete', '--preview', code=1)
+        bad_time = json.loads(original)
+        bad_time[fb.source_key(str(self.docs))]['files']['a.txt'][1] = 10 ** 40
+        index.write_text(json.dumps(bad_time))
+        self._restore_cli('latest-complete', '--to', self.root / 'never', code=1)
+        self.assertFalse((self.root / 'never').exists())
+        index.write_bytes(original)
+        self.copy_of(newer, self.docs, 'a.txt').unlink()
+        self._restore_cli('latest-complete', '--preview', code=1)
+        self._restore_cli('latest-complete', '--to', self.root / 'never', code=1)
+        self.assertFalse((self.root / 'never').exists())
+        self.assertEqual(self._restore_cli(older, '--preview')['snapshot'], older)
+
+    def test_latest_complete_preview_respects_lock_and_target_identity(self):
+        self.configure()
+        fb.run_backup(self.paths, now=at(1))
+        repo = self.disk / fb.REPO
+        fd = os.open(repo, fb.DIR_FLAGS)
+        try:
+            with fb._repo_lock(fd):
+                self._restore_cli('latest-complete', '--preview', code=1)
+        finally:
+            os.close(fd)
+        lock = repo / '.lock'
+        lock.unlink()
+        self._restore_cli('latest-complete', '--preview', code=1)
+        self.assertFalse(lock.exists())
+        lock.touch(mode=0o600)
+        (repo / fb.REPO_ID).write_text('f' * 32)
+        self._restore_cli('latest-complete', '--preview', code=1)
+        self._restore_cli('latest-complete', '--to', self.root / 'never', code=1)
+        self.assertFalse((self.root / 'never').exists())
+
     def test_restore_whole_snapshot_and_compare(self):
         self.configure()
         name = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
@@ -931,18 +1112,62 @@ class FileBackupTests(unittest.TestCase):
 
     # -- command line ------------------------------------------------------
 
-    def test_cli_json_and_exit_codes(self):
+    def _cli(self, *argv):
         if os.getuid() == 0:
             self.skipTest('the command line refuses root')
         environ = {'HOME': str(self.root / 'home'), 'XDG_CONFIG_HOME': str(self.root / 'config'),
                    'XDG_STATE_HOME': str(self.root / 'state')}
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = fb.main(list(argv), environ=environ)
+        return code, out.getvalue(), err.getvalue()
 
-        def call(*argv):
-            out, err = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = fb.main(list(argv), environ=environ)
-            return code, out.getvalue(), err.getvalue()
+    def test_scheduled_cli_emits_only_a_fixed_outcome(self):
+        def check(code, outcome):
+            with self.subTest(outcome=outcome):
+                actual, out, err = self._cli('run', '--scheduled')
+                self.assertEqual(actual, code)
+                self.assertEqual(out if code == 1 else err, '')
+                self.assertEqual(json.loads(err if code == 1 else out), {'result': outcome})
 
+        self.configure(schedule='manual')
+        check(0, 'skipped')
+        self.configure()
+        check(0, 'success')
+        document = self.docs / '개인 문서.txt'
+        document.write_text('changed')
+        with self._interrupt_read(document):
+            check(2, 'partial')
+        with self._interrupt_read(document):
+            code, out, err = self._cli('run')
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual(json.loads(out)['target'], str(self.disk))
+        self.assertEqual(json.loads(out)['errorPaths'], [{'path': document.name, 'error': 'EIO'}])
+
+        self.docs.rename(self.root / 'moved')
+        check(1, 'failure')
+        code, out, err = self._cli('run')
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn(str(self.docs), err)
+        self.disk.rename(self.root / 'disconnected')
+        check(75, 'missing')
+
+    def test_scheduled_cli_rejects_unknown_outcome_text(self):
+        with patch.object(fb, 'run_backup', return_value=(0, {'result': str(self.docs)})):
+            code, out, err = self._cli('run', '--scheduled')
+        self.assertEqual((code, out), (1, ''))
+        self.assertEqual(json.loads(err), {'result': 'failure'})
+
+    def test_scheduled_cli_never_prints_a_traceback_for_bad_configuration(self):
+        config = self.configure()
+        config['schedule'] = [str(self.docs)]
+        self.paths.config.write_text(json.dumps(config))
+        code, out, err = self._cli('run', '--scheduled')
+        self.assertEqual((code, out), (1, ''))
+        self.assertEqual(json.loads(err), {'result': 'failure'})
+
+    def test_cli_json_and_exit_codes(self):
+        call = self._cli
         code, out, _ = call('configure', '--source', str(self.docs), '--target', str(self.root / 'none'),
                             '--schedule', 'daily', '--keep', '5')
         self.assertEqual((code, json.loads(out)['keep']), (0, 5))
