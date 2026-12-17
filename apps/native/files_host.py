@@ -49,6 +49,23 @@ _TRANSFER_STORAGE_ERRORS = {
     errno.EROFS: '읽기 전용 저장소입니다.',
     errno.EFBIG: '파일 크기 제한을 초과했습니다.',
 }
+_TRASH_STORAGE_ERRORS = {
+    **_TRANSFER_STORAGE_ERRORS,
+    errno.ENODEV: '저장 장치를 사용할 수 없습니다.',
+    errno.ENXIO: '저장 장치를 사용할 수 없습니다.',
+    errno.EIO: '저장소 입출력 오류가 발생했습니다.',
+    errno.EACCES: '파일 접근 권한이 부족합니다.',
+    errno.EPERM: '작업 권한이 부족합니다.',
+}
+_TRASH_CHECK_LOCATIONS = '원래 위치와 휴지통을 확인하세요.'
+
+
+def _trash_move_problem(number):
+    if number == errno.EXDEV:
+        return '같은 파일시스템에서만 휴지통을 쓸 수 있습니다.'
+    if number in (errno.ENOSYS, errno.EOPNOTSUPP):
+        return '이 파일시스템에서는 덮어쓰기 없는 이동을 지원하지 않습니다.'
+    return _TRASH_STORAGE_ERRORS.get(number)
 
 
 def _transfer_problem(error, fallback, *, move=False):
@@ -1605,10 +1622,15 @@ class FilesHost(AppHost):
         label = {'complete': '휴지통 이동 완료', 'cancelled': '휴지통 이동 중단',
                  'sync-warning': '저장 동기화 확인 필요',
                  'check-required': '파일 상태 확인 필요'}[result.status]
+        if result.status == 'check-required':
+            reason = _trash_move_problem(result.error_number)
+            if reason:
+                label = reason + ' ' + label
         self._trash_message = f'{label} · 이동 {result.moved}개 · 미시도 {result.unattempted}개'
+        if result.status == 'check-required':
+            self._trash_message += ' · 중단 항목 1개\n' + _TRASH_CHECK_LOCATIONS
         if result.check_path is not None:
             self._trash_message += '\n' + result.check_path
-
 
     def _finish_trash(self, future, action):
         restored_id, self._trash_restore_id = self._trash_restore_id, ''
@@ -1617,15 +1639,17 @@ class FilesHost(AppHost):
         except WorkerStartError:
             self._trash_message = '휴지통 작업을 시작하지 못했습니다. 다시 시도하세요.'
         except FileExistsError:
-            self._trash_message = ('원래 위치에 같은 이름이 있습니다. 휴지통 파일을 유지했습니다.'
+            self._trash_message = ('원래 위치에 같은 이름이 있습니다. ' + _TRASH_CHECK_LOCATIONS
                                    if action == 'trash-restore' else '휴지통 저장 이름이 충돌했습니다.')
         except OSError as error:
-            if error.errno == errno.EXDEV:
-                self._trash_message = '같은 파일시스템에서만 휴지통을 쓸 수 있습니다.'
-            elif error.errno in (errno.ENOSYS, errno.EOPNOTSUPP):
-                self._trash_message = '이 파일시스템에서는 덮어쓰기 없는 이동을 지원하지 않습니다.'
+            # Even a storage error may be reported after the payload moved.
+            if action == 'trash-list':
+                self._trash_message = '휴지통 목록을 확인하지 못했습니다.'
+                if error.errno in _TRASH_STORAGE_ERRORS:
+                    self._trash_message += ' ' + _TRASH_STORAGE_ERRORS[error.errno]
             else:
-                self._trash_message = '휴지통 작업에 실패했습니다. 경로와 권한을 확인하세요.'
+                reason = _trash_move_problem(error.errno) or '휴지통 작업 결과를 확인하지 못했습니다.'
+                self._trash_message = reason + ' ' + _TRASH_CHECK_LOCATIONS
         except (ValueError, RuntimeError):
             self._trash_message = '파일이나 복구 기록이 변경됐거나 휴지통 한도에 도달했습니다.'
         else:
@@ -1639,7 +1663,7 @@ class FilesHost(AppHost):
                 if restored_id:
                     self._trash_records = [row for row in self._trash_records if row['id'] != restored_id]
                 if result.endswith('-unconfirmed'):
-                    self._trash_message = '이동 후 파일 상태를 확인하지 못했습니다. 원래 위치와 휴지통을 확인하세요.'
+                    self._trash_message = '이동 후 파일 상태를 확인하지 못했습니다. ' + _TRASH_CHECK_LOCATIONS
                 else:
                     self._trash_message = ('원래 위치에 복원했습니다.' if restored_id
                                            else '휴지통으로 이동했습니다.')

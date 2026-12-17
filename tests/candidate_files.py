@@ -7,6 +7,11 @@ import subprocess
 import sys
 import time
 
+# Only these fixed stage names leave the private observer. Never propagate
+# native logs, a document path, an app ID or a dynamic QML objectName.
+STAGES = ("files-exposed", "files-selected", "files-chooser-target", "files-chooser-click",
+          "files-chooser-started", "files-chooser-ready", "files-recipient", "files-confirm",
+          "files-chosen-receipt", "files-default-click", "files-default-receipt")
 DEFAULT = "org.example.MallowCandidateDefault.desktop"
 OTHER = "org.example.MallowCandidateOther.desktop"
 PREFERENCES = f"# preserve across rollback\n[Default Applications]\nimage/gif={DEFAULT};\n".encode()
@@ -64,7 +69,7 @@ def check_default(home):
     checked_command(["/usr/bin/python3", "-B", "-c", READ_DEFAULT], "GIO default changed")
 
 
-def run(home: Path, bundle: Path):
+def run(home: Path, bundle: Path, mark):
     """Called once per login in a fresh interpreter with the generated environment."""
     check(Path.home() == home and Path(os.environ["XDG_DATA_HOME"]) == home / "data"
           and Path(os.environ["XDG_CONFIG_HOME"]) == home / "profile/config"
@@ -95,54 +100,104 @@ def run(home: Path, bundle: Path):
         window = engine.rootObjects()[0]
         window.resize(840, 760)
         check(QTest.qWaitForWindowExposed(window, 5000), "installed Files not exposed")
-        exercise(window, model, source, events, prior, Qt, QTest)
+        mark("files-exposed")
+        exercise(window, model, source, events, prior, Qt, QTest, mark)
         check_default(home)
         window.close()
     finally:
         host.dispose_native_host(model, engine)
 
 
-def exercise(window, model, source, events, prior, qt, test):
+def exercise(window, model, source, events, prior, qt, test, mark):
     """Exercise actual QML controls and the unmodified QDesktopServices route."""
-    def wait(predicate, label):
+    from PySide6.QtCore import QObject
+    from PySide6.QtTest import QSignalSpy
+
+    def wait(predicate, label, *, before_click=False):
         deadline = time.monotonic() + 5
         while not predicate():
             check(time.monotonic() < deadline, label)
             test.qWait(10)
-        test.qWait(40)
+        if not before_click:
+            return
+        # State changes can precede the layout pass. A Wayland frame may
+        # arrive later than a fixed wait, leaving stale footer coordinates.
+        frames = QSignalSpy(window.frameSwapped)
+        window.update()
+        while not frames.count():
+            check(time.monotonic() < deadline, "Files frame unavailable")
+            test.qWait(10)
+        check(predicate(), label)
 
-    def click(name):
+    def click(name, *, target=None):
         items = [window.contentItem()]
         while items:
             item = items.pop()
             if item.objectName() == name and item.isVisible() and item.isEnabled():
+                # Nested layouts own placement, not just the button itself.
+                ancestor = item
+                while ancestor is not None:
+                    ancestor.ensurePolished()
+                    ancestor = ancestor.parentItem()
                 point = item.mapToScene(item.boundingRect().center()).toPoint()
-                check(window.contentItem().boundingRect().contains(point), "Files control clipped")
+                # Scene coordinates alone don't prove a hit: the center can
+                # be inside the window but outside a scrolling ancestor.
+                check(window.contentItem().boundingRect().contains(point)
+                      and item.contains(item.mapFromScene(point)), "Files control clipped")
+                parent = item.parentItem()
+                while parent is not None:
+                    if parent.clip():
+                        check(parent.boundingRect().contains(parent.mapFromScene(point)),
+                              "Files control outside viewport")
+                    parent = parent.parentItem()
+                spies = [QSignalSpy(signal) for signal in
+                         (item.pressed, item.released, item.clicked, item.canceled)]
+                if target:
+                    mark(target)
                 test.mouseClick(window, qt.LeftButton, qt.NoModifier, point)
-                test.qWait(30)
+                check([spy.count() for spy in spies] == [1, 1, 1, 0], "Files click not delivered")
                 return
             items.extend(item.childItems())
         raise AssertionError("missing Files control")
 
-    wait(lambda: not model.busy and model.visibleRowIndex(str(source)) >= 0, "document unavailable")
+    wait(lambda: not model.busy and model.visibleRowIndex(str(source)) >= 0,
+         "document unavailable", before_click=True)
     click("fileEntry" + str(model.visibleRowIndex(str(source))))
-    wait(lambda: window.property("selectedPath") == str(source), "wrong document selected")
-    click("filesOpenWith")
-    wait(lambda: model.openWithInfo.get("state") == "ready", "chooser not ready")
+    wait(lambda: window.property("selectedPath") == str(source),
+         "wrong document selected", before_click=True)
+    mark("files-selected")
+    click("filesOpenWith", target="files-chooser-target")
+    mark("files-chooser-click")
+    info = model.openWithInfo
+    check(info.get("state") in ("loading", "ready", "error") and info.get("path") == str(source),
+          "chooser did not start")
+    mark("files-chooser-started")
+    wait(lambda: model.openWithInfo.get("state") in ("ready", "error"),
+         "chooser not ready", before_click=True)
+    dialog = window.findChild(QObject, "filesOpenWithDialog")
+    check(model.openWithInfo["state"] == "ready" and dialog and dialog.property("visible"),
+          "chooser unavailable")
+    mark("files-chooser-ready")
     entries = model.openWithInfo["apps"]
     ids = [app["id"] for app in entries]
     check(DEFAULT in ids and OTHER in ids, "missing recipients")
     check(entries[ids.index(DEFAULT)]["name"] == entries[ids.index(OTHER)]["name"], "labels differ")
     click("filesOpenWithApp" + str(ids.index(OTHER)))
-    check(events.read_bytes() == prior, "premature handoff")
+    check(dialog.property("selectedId") == OTHER and events.read_bytes() == prior,
+          "wrong recipient or premature handoff")
+    mark("files-recipient")
     click("confirmButton")
+    mark("files-confirm")
     chosen = prior + b"chosen\n"
     wait(lambda: not model.busy and not model.openWithPending and events.read_bytes() == chosen,
-         "wrong chosen-app receipt")
+         "wrong chosen-app receipt", before_click=True)
     check_default(events.parent)
+    mark("files-chosen-receipt")
     # No hook, no independent gio open: ordinary Open must come from Files itself.
     click("filesOpen")
+    mark("files-default-click")
     expected = chosen + b"default\n"
     wait(lambda: not model.busy and events.read_bytes() == expected, "wrong default receipt")
     test.qWait(250)
     check(events.read_bytes() == expected and source.read_bytes() == GIF, "handoff or document changed")
+    mark("files-default-receipt")

@@ -10,6 +10,8 @@ import subprocess
 import sys
 import time
 
+import candidate_files
+
 
 DISPLAY = "wayland-dock"
 LIMIT = 75
@@ -96,8 +98,13 @@ def observe(bundle):
         import candidate_launch
         candidate_launch.run(home, bundle)
         (runtime / "refocused").touch(exist_ok=False)
-    import candidate_files
-    candidate_files.run(home, bundle)
+
+    def mark(step):
+        if step not in candidate_files.STAGES:
+            raise AssertionError("unknown Files stage")
+        (runtime / step).touch(exist_ok=False)
+
+    candidate_files.run(home, bundle, mark)
     (runtime / "files").touch(exist_ok=False)
     check_shell(shell)
     (runtime / "finished").touch(exist_ok=False)
@@ -118,11 +125,19 @@ class MissingWitness(Exception):
     """Only a fixed stage label, never the contents of a receipt."""
 
 
+def require_witnesses(runtime, recovered):
+    stages = ["private", "shell"] + ([] if recovered else ["refocused"])
+    for step in (*stages, *candidate_files.STAGES, "files", "finished"):
+        if not (runtime / step).is_file():
+            raise MissingWitness(step)
+    if (runtime / "failed").exists():
+        raise MissingWitness("observer")
+
+
 def login(home, *, recovered):
     runtime = home / ("recovered" if recovered else "initial")
     runtime.mkdir(mode=0o700)
     env = environment(home, runtime)
-    stages = ["private", "shell"] + ([] if recovered else ["refocused"]) + ["files", "finished"]
     with subprocess.Popen([home / "profile/login.sh"], env=env, cwd=home,
                           start_new_session=True, **SILENT) as session:
         try:
@@ -130,11 +145,7 @@ def login(home, *, recovered):
             while (session.poll() is None and time.monotonic() < deadline
                    and not (runtime / "finished").exists() and not (runtime / "failed").exists()):
                 time.sleep(.1)
-            for step in stages:
-                if not (runtime / step).is_file():
-                    raise MissingWitness(step)
-            if (runtime / "failed").exists():
-                raise MissingWitness("observer")
+            require_witnesses(runtime, recovered)
             logout(runtime)
             if session.wait(timeout=12):
                 raise AssertionError("login did not close normally")

@@ -142,19 +142,45 @@ class InstalledOpenWithTests(unittest.TestCase):
         self.qt, self.test = Qt, QTest
         self.dialog = self.window.findChild(QObject, "filesOpenWithDialog")
         self.assertIsNotNone(self.dialog)
-        self.wait(lambda: not self.host.busy and len(self.host.rows) == 2)
+        self.properties_dialog = self.window.findChild(QObject, "filesPropertiesDialog")
+        self.assertIsNotNone(self.properties_dialog)
+        self.wait(lambda: not self.host.busy and len(self.host.rows) == 2, frame=True)
         self.listing = self.item("filesListing")
         self.index = self.host.visibleRowIndex(str(self.source))
         self.assertIn(self.index, (0, 1))
         self.click("fileEntry" + str(self.index))
-        self.wait(lambda: self.window.property("selectedPath") == str(self.source))
+        self.wait(lambda: self.window.property("selectedPath") == str(self.source), frame=True)
 
-    def wait(self, condition):
+    def status(self):
+        # Fixed fixture facts only: no paths, application arguments or error strings.
+        info = self.host.openWithInfo
+        state = info.get("state", "idle")
+        return (f"{self.window.width()}x{self.window.height()} compact={self.window.property('compactHeader')} "
+                f"selected={self.window.property('selectedPath') == str(self.source)} "
+                f"canOpen={self.window.property('canOpen')} busy={self.host.busy} "
+                f"chooser={state} dialog={self.dialog.property('visible')} "
+                f"properties={self.properties_dialog.property('visible')}")
+
+    def wait(self, condition, *, frame=False):
         deadline = time.monotonic() + 5
-        while not condition():
-            self.assertLess(time.monotonic(), deadline, "Files transition timed out")
-            self.test.qWait(10)
-        self.test.qWait(30)
+
+        def until(predicate, phase):
+            while not predicate():
+                if time.monotonic() >= deadline:
+                    self.fail(f"Files {phase} timed out: {self.status()}")
+                self.test.qWait(10)
+
+        until(condition, "transition")
+        if frame:
+            # The host can expose the selection before Qt lays out the footer.
+            # Observe a new frame after the condition, within the same deadline.
+            from PySide6.QtTest import QSignalSpy
+            frames = QSignalSpy(self.window.frameSwapped)
+            self.window.update()
+            until(frames.count, "layout frame")
+            self.assertTrue(condition(), "state changed during layout: " + self.status())
+        else:
+            self.test.qWait(30)
 
     def item(self, name):
         pending = [self.window.contentItem()]
@@ -163,22 +189,57 @@ class InstalledOpenWithTests(unittest.TestCase):
             if item.objectName() == name and item.isVisible():
                 return item
             pending.extend(item.childItems())
-        self.fail("missing visible control: " + name)
+        self.fail(f"missing visible control: {name}: {self.status()}")
 
     def click(self, name):
+        from PySide6.QtTest import QSignalSpy
+
         item = self.item(name)
-        self.assertTrue(item.isEnabled(), name)
+        # A leaf can still share the previous Properties position while its
+        # enclosing layouts are pending. Polish the whole path before mapping.
+        ancestor = item
+        while ancestor:
+            ancestor.ensurePolished()
+            ancestor = ancestor.parentItem()
+        rect = item.mapRectToScene(item.boundingRect())
         point = item.mapToScene(item.boundingRect().center()).toPoint()
-        self.assertTrue(self.window.contentItem().boundingRect().contains(point), name)
+        target = f"{name} rect={rect.getRect()} center={point.toTuple()} {self.status()}"
+        self.assertTrue(item.isVisible() and item.isEnabled() and item.contains(item.mapFromScene(point)), target)
+        visible = self.window.contentItem().boundingRect()
+        parent = item.parentItem()
+        while parent:
+            if parent.clip():
+                visible = visible.intersected(parent.mapRectToScene(parent.clipRect()))
+            parent = parent.parentItem()
+        self.assertTrue(visible.contains(point), f"center outside clip={visible.getRect()}: {target}")
+        if name in ("filesOpenWith", "filesOpen"):
+            self.assertTrue(visible.contains(rect), f"footer clipped={visible.getRect()}: {target}")
+
+        # A center inside the window need not reach this button. Send exactly
+        # one mouse click; distinguish a stolen press from a rejected request.
+        signals = [QSignalSpy(s) for s in (item.pressed, item.released, item.clicked, item.canceled)]
         self.test.mouseClick(self.window, self.qt.LeftButton, self.qt.NoModifier, point)
-        self.test.qWait(25)
+        self.assertEqual([s.count() for s in signals], [1, 1, 1, 0],
+                         f"pressed/released/clicked/canceled: {target}; after: {self.status()}")
 
     def choose(self, shortcut=False):
         if shortcut:
             self.test.keyClick(self.window, self.qt.Key_O, self.qt.ControlModifier | self.qt.AltModifier)
         else:
-            self.click("filesOpenWith")
-        self.wait(lambda: self.host.openWithInfo.get("state") in ("ready", "error"))
+            starts = []
+
+            def record_start():
+                info = self.host.openWithInfo
+                if info.get("state") == "loading":
+                    starts.append(info.get("path") == str(self.source))
+
+            self.host.openWithChanged.connect(record_start)
+            try:
+                self.click("filesOpenWith")
+            finally:
+                self.host.openWithChanged.disconnect(record_start)
+            self.assertEqual(starts, [True], "expected one chooser request for selection: " + self.status())
+        self.wait(lambda: self.host.openWithInfo.get("state") in ("ready", "error"), frame=True)
         self.assertEqual(self.host.openWithInfo["state"], "ready")
         self.assertTrue(self.dialog.property("visible"))
         self.assertFalse(self.item("confirmButton").isEnabled())
@@ -190,7 +251,8 @@ class InstalledOpenWithTests(unittest.TestCase):
         self.assertEqual(self.item("filesOpenWithFile").property("text"), self.source.name)
         self.click("filesOpenWithApp" + str(index))
         self.assertEqual(self.dialog.property("selectedId"), B)
-        self.assertTrue(self.item("confirmButton").isEnabled())
+        self.wait(lambda: self.dialog.property("selectedId") == B and self.item("confirmButton").isEnabled(),
+                  frame=True)
         self.assertFalse(self.received.exists())
 
     def assert_idle(self, *, delivered=False):
@@ -213,14 +275,22 @@ class InstalledOpenWithTests(unittest.TestCase):
         self.assertFalse(self.host.confirmOpenWith(str(self.source), B))
         self.assert_idle(delivered=True)
         self.assertIn("전달", self.host.openMessage)
-        self.wait(lambda: not self.dialog.property("visible"))
+        self.wait(lambda: not self.dialog.property("visible"), frame=True)
         self.click("filesOpen")
         self.wait(lambda: not self.host.busy)
         self.assertTrue(self.defaults == [str(self.source)])
 
+    def test_compact_footer_chooses_the_same_file_on_first_click(self):
+        self.window.resize(320, 480)
+        self.wait(lambda: self.window.width() == 320 and self.window.height() == 480
+                  and self.window.property("compactHeader"), frame=True)
+        self.choose()
+        self.click("confirmButton")
+        self.assert_idle(delivered=True)
+
     def test_cancel_and_escape_restore_focus_in_narrow_large_text_layout(self):
         self.window.resize(320, 720)
-        self.test.qWait(80)
+        self.wait(lambda: self.window.width() == 320 and self.window.height() == 720, frame=True)
         self.choose(shortcut=True)
         for name in ("cancelButton", "confirmButton"):
             control = self.item(name)
