@@ -2066,7 +2066,16 @@ pub fn update_primary_outputs(scene: &Scene<'_>, states: &RenderElementStates) {
             output,
             data,
             states,
-            default_primary_scanout_output_compare,
+            |current, previous, candidate, rendered| {
+                // Output-management heads can keep a retired Output alive.
+                // It will never render again to clear its old primary role.
+                // Compare identities, not names: a replug may reuse the name.
+                if scene.space.outputs().any(|mapped| mapped == current) {
+                    default_primary_scanout_output_compare(current, previous, candidate, rendered)
+                } else {
+                    candidate
+                }
+            },
         );
         if let Some(primary) = surface_primary_scanout_output(surface, data) {
             with_fractional_scale(data, |fractional| {

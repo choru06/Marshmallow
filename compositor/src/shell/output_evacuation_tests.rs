@@ -777,3 +777,59 @@ mod layer_surfaces {
             "the exclusive layer must regain focus without another surface commit");
     }
 }
+
+fn primary_scanout(window: &TestWindow) -> Option<Output> {
+    use smithay::{desktop::utils::surface_primary_scanout_output, wayland::compositor::with_states};
+    let surface = &window.server_surface;
+    with_states(surface, |data| surface_primary_scanout_output(surface, data))
+}
+
+#[test]
+fn a_retired_but_referenced_output_cannot_keep_frames_after_evacuation() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 200, 150);
+    // Output-management head resources can outlive their global. Keep the
+    // object alive, with the same visible area and refresh on both displays.
+    let retired = extra_output(&server);
+    place(&mut server, &window, 1020, 165);
+    server.state.render_frame();
+    server.state.render_virtual(0);
+    assert_eq!(primary_scanout(&window).as_ref(), Some(&retired));
+
+    server.state.retire_extra_output(0);
+    assert_eq!(server.state.window_output(&window.window), server.state.output);
+    let buffer = server.buffer_color(&client, 200, 150, 0xff_63_b4_7c);
+    window.surface.frame(&client.queue.handle(), 1);
+    window.surface.attach(Some(&buffer), 0, 0);
+    window.surface.damage_buffer(0, 0, 200, 150);
+    window.surface.commit();
+    server.roundtrip(&mut client);
+    assert!(client.data.overlay_frames.is_empty());
+    server.state.render_frame();
+    server.roundtrip(&mut client);
+    assert_eq!(primary_scanout(&window).as_ref(), Some(&server.state.output));
+    assert_eq!(client.data.overlay_frames, [1]);
+
+    let extras = headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+    let replacement = extras[0].output.clone();
+    assert_eq!(replacement.name(), retired.name());
+    assert_ne!(replacement, retired);
+    server.state.add_extra_outputs(extras);
+    server.state.return_to_output(&replacement);
+    server.state.render_frame();
+    server.state.render_virtual(0);
+    assert_eq!(primary_scanout(&window), Some(replacement));
+}
+
+#[test]
+fn a_window_split_evenly_across_live_outputs_keeps_its_primary() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 200, 150);
+    place(&mut server, &window, 700, 165);
+    server.state.render_frame();
+    assert_eq!(primary_scanout(&window).as_ref(), Some(&server.state.output));
+    server.state.render_virtual(0);
+    assert_eq!(primary_scanout(&window).as_ref(), Some(&server.state.output));
+}
