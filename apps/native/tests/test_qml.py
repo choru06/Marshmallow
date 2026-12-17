@@ -5008,6 +5008,147 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.item("filesPasteFile").property("enabled"))
             self.assertFalse(self.warnings, self.warnings)
 
+    def assert_files_exposed(self, item, *, control=True):
+        from PySide6.QtCore import QRectF
+        # TextInput's boundingRect includes horizontally scrolled text. Only
+        # the field itself must fit, including inside *every* clipping parent.
+        self.assertTrue(item.isVisible(), item.objectName())
+        if control:
+            self.assertTrue(item.isEnabled(), item.objectName())
+            self.assertGreaterEqual(min(item.width(), item.height()), 48, item.objectName())
+        box = item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+        self.assertTrue(self.window.contentItem().boundingRect().contains(box), (item.objectName(), box))
+        parent = item.parentItem()
+        while parent is not None:
+            if parent.clip():
+                clip = parent.mapRectToScene(parent.clipRect())
+                self.assertTrue(clip.contains(box), (item.objectName(), box, clip))
+            parent = parent.parentItem()
+
+    def test_files_short_window_keeps_fields_preedit_and_selected_row_visible(self):
+        from PySide6.QtGui import QInputMethodEvent
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / ("긴 폴더 이름 " * 6)
+            folder.mkdir()
+            for index in range(18):
+                (folder / f"자료 {index:02d}.txt").touch()
+            (folder / "other.txt").touch()
+            self.load("files", files_home=folder, appearance_settings={"textScale": 1.3, "highContrast": True})
+            self.files_until(lambda: not self.host.busy and len(self.host.rows) == 19)
+            listing = self.item("filesListing")
+            location = self.item("filesPath")
+            search = self.item("filesSearch")
+            self.window.resize(320, 480)
+            listing.forceActiveFocus()
+            self.shortcut(Qt.Key.Key_L)
+            self.assertTrue(location.hasActiveFocus())
+            self.assert_files_exposed(location)
+            QTest.keyClick(self.window, Qt.Key.Key_X)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.assertEqual(location.property("text"), str(folder))
+            self.shortcut(Qt.Key.Key_F)
+            self.assertTrue(search.hasActiveFocus())
+            self.assert_files_exposed(search)
+            self.app.sendEvent(search, QInputMethodEvent("자", []))
+            self.window.resize(720, 360)
+            self.shortcut(Qt.Key.Key_L)
+            QTest.keyClick(self.window, Qt.Key.Key_Down)
+            self.assertTrue(search.hasActiveFocus() and search.property("inputMethodComposing"))
+            self.assert_files_exposed(search)
+            self.assertEqual(self.host.searchQuery, "")
+            commit = QInputMethodEvent()
+            commit.setCommitString("자료")
+            self.app.sendEvent(search, commit)
+            self.files_until(lambda: listing.property("count") == 18)
+            for width, height in ((720, 360), (320, 480), (840, 620), (320, 700)):
+                with self.subTest(size=(width, height)):
+                    self.window.resize(width, height)
+                    QTest.qWait(60)
+                    self.assertEqual((self.window.width(), self.window.height()), (width, height))
+                    self.assert_files_exposed(search)
+                    QTest.keyClick(self.window, Qt.Key.Key_Down)
+                    self.files_until(listing.hasActiveFocus)
+                    QTest.keyClick(self.window, Qt.Key.Key_Home)
+                    QTest.keyClick(self.window, Qt.Key.Key_End)
+                    QTest.qWait(60)
+                    self.assertEqual(self.window.property("selectedPath"), str(folder / "자료 17.txt"))
+                    self.assertGreaterEqual(listing.height(), listing.property("cellHeight"))
+                    self.assert_files_exposed(listing.property("currentItem"))
+                    if (width, height) == (320, 480):
+                        self.assert_files_exposed(self.item("filesNavigation"))
+                        for name in ("Open", "OpenWith", "Properties", "Preview", "CopyPath"):
+                            QTest.keyClick(self.window, Qt.Key.Key_Tab)
+                            action = self.item("files" + name)
+                            self.assertTrue(action.hasActiveFocus(), name)
+                            self.assert_files_exposed(action)
+                        listing.forceActiveFocus()
+                    QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                    self.files_until(search.hasActiveFocus)
+                    QTest.qWait(40)
+                    self.assert_files_exposed(search)
+                    self.assertEqual(self.host.searchQuery, "자료")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_short_window_exposes_quota_and_tabbed_transfer_actions(self):
+        import errno
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "대상"
+            dest.mkdir()
+            source = root / "원본.txt"
+            source.write_bytes(b"original")
+            keep = dest / "기존.txt"
+            keep.write_bytes(b"keep")
+            self.load("files", files_home=root, trash_root=root / ".trash")
+            self.files_until(lambda: not self.host.busy and len(self.host.rows) == 2)
+            listing = self.item("filesListing")
+            listing.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_End)
+            self.shortcut(Qt.Key.Key_C)
+            QTest.keyClick(self.window, Qt.Key.Key_Home)
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
+            self.files_until(lambda: not self.host.busy and self.host.currentPath == str(dest))
+            self.shortcut(Qt.Key.Key_V)
+            with patch("apps.native.files_copy._copy_payload", side_effect=OSError(errno.EDQUOT, "quota")):
+                self.click("confirmButton")
+                self.files_until(lambda: not self.host.busy and "할당량" in self.host.copyMessage)
+            listing.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_Home)
+            self.window.resize(320, 360)
+            QTest.qWait(60)
+            self.assert_files_exposed(self.item("filesActionTools"))
+            self.click("filesActionTools")
+            status = self.item("filesOperationStatus")
+            self.assertIn("할당량", status.property("text"))
+            self.assertFalse(status.property("truncated"))
+            self.assertLessEqual(status.property("contentHeight"), status.height() + 1)
+            self.assert_files_exposed(status, control=False)
+            paste = self.item("filesPasteFile")
+            paste.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+            order = ("PasteFile", "ClearCopy", "CopyFile", "CutFile", "NewFolder", "Rename", "TrashEntry")
+            for name in order:
+                action = self.item("files" + name)
+                if name != "PasteFile":
+                    QTest.keyClick(self.window, Qt.Key.Key_Tab)
+                QTest.qWait(30)
+                self.assertTrue(action.hasActiveFocus(), name)
+                self.assert_files_exposed(action)
+                self.assertFalse(action.property("contentItem").property("truncated"), name)
+            self.assertEqual(self.host.copiedName, source.name)
+            for name in reversed(order[1:-1]):  # From TrashEntry back to ClearCopy.
+                QTest.keyClick(self.window, Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier)
+                action = self.item("files" + name)
+                self.assertTrue(action.hasActiveFocus(), name)
+                self.assert_files_exposed(action)
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
+            self.files_until(listing.hasActiveFocus)
+            self.assertFalse(self.host.copiedName)
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertEqual(list(dest.iterdir()), [keep])
+            self.assertEqual(keep.read_bytes(), b"keep")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_clear_transfer_by_tab_or_click_returns_to_list_without_pasting(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -5031,14 +5172,7 @@ class QmlTests(unittest.TestCase):
                     self.assertEqual(self.host.cutMode, kind == "cut")
                     self.click("filesActionTools")
                     clear = self.item("filesClearCopy")
-                    self.assertTrue(clear.isVisible() and clear.isEnabled())
-                    bounds = clear.mapRectToScene(clear.boundingRect())
-                    self.assertTrue(self.window.contentItem().boundingRect().contains(bounds), bounds)
-                    parent = clear.parentItem()
-                    while parent is not None:
-                        if parent.clip():
-                            self.assertTrue(parent.mapRectToScene(parent.boundingRect()).contains(bounds), bounds)
-                        parent = parent.parentItem()
+                    self.assert_files_exposed(clear)
                     if kind in ("file", "cut"):
                         self.click("filesClearCopy")
                     else:
@@ -5162,10 +5296,7 @@ class QmlTests(unittest.TestCase):
         button = self.item("filesRecoverCopy")
         self.assertEqual(button.property("text"), label)
         for target in (button, self.item("filesDismissRecovery")):
-            self.assertTrue(target.isVisible() and target.isEnabled())
-            self.assertGreaterEqual(min(target.width(), target.height()), 48)
-            bounds = target.mapRectToScene(target.boundingRect())
-            self.assertTrue(self.window.contentItem().boundingRect().contains(bounds), bounds)
+            self.assert_files_exposed(target)
         if keyboard:
             QTest.keyClick(self.window, Qt.Key.Key_V,
                            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
@@ -5219,7 +5350,9 @@ class QmlTests(unittest.TestCase):
                 self.assertEqual(list(dest.iterdir()), [])
                 self.assertTrue(self.host.cutMode)
 
-            for key in (Qt.Key.Key_Return, Qt.Key.Key_Escape):
+            for height, key in ((480, Qt.Key.Key_Return), (700, Qt.Key.Key_Escape)):
+                self.window.resize(320, height)
+                QTest.qWait(60)
                 review()
                 QTest.keyClick(self.window, key)
                 self.files_until(lambda: not self.window.property("automaticRefreshBlocked"))
