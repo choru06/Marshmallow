@@ -19,6 +19,7 @@ MallowWindow {
     onSplitOpenChanged: if (splitOpen) splitEverOpened = true
     readonly property bool splitComposing: !!splitLoader.item && splitLoader.item.composing
     readonly property bool splitVisible: splitOpen && width >= 720 && height >= 720
+    onSplitVisibleChanged: if (!splitVisible && host.copyRecovery.split) host.dismissCopyRecovery()
     function toggleSplit() {
         const hadSplitFocus = !!splitLoader.item && splitLoader.item.activeFocus
         splitOpen = !splitOpen
@@ -53,7 +54,8 @@ MallowWindow {
     }
     readonly property bool filtersActive: host.searchQuery.length > 0 || host.filterCategory !== "all"
     readonly property bool automaticRefreshBlocked: previewDialog.visible || propertiesDialog.visible || nameDialog.visible
-        || transferDialog.visible || openWithDialog.visible || compatDialog.visible || trashConfirm.visible || trashDialog.visible
+        || transferDialog.visible || recoveryDialog.visible || openWithDialog.visible || compatDialog.visible
+        || trashConfirm.visible || trashDialog.visible
     onAutomaticRefreshBlockedChanged: host.setAutoRefreshBlocked(automaticRefreshBlocked)
     readonly property bool thumbnailsEnabled: root.visible && listing.visible && gridMode
         && !host.busy && !host.previewBusy && !root.automaticRefreshBlocked
@@ -182,6 +184,26 @@ MallowWindow {
     // A split transfer need not have a clipboard, and a move can coexist
     // with an unrelated copy plan. Only the live job owns progress.
     readonly property bool copyInProgress: host.copying && !host.moving
+    // Recovery is not paste. Only the host can identify a safe, unattempted
+    // set or a refused move, and each review needs its own approval.
+    readonly property var recovery: host.copyRecovery
+    readonly property bool recoveryOffered: (recovery.kind === "move" || recovery.kind === "batch")
+        && (!recovery.split || splitVisible) && !host.copySelectionMode
+    readonly property bool canRecoverCopy: recoveryOffered && listingActionsReady
+        && !pathField.inputMethodComposing && !searchField.inputMethodComposing && !splitComposing
+    function reviewCopyRecovery() {
+        if (!canRecoverCopy) return
+        const offer = recovery
+        const token = host.prepareCopyRecovery()
+        if (!token) {
+            if (!host.busy) operationMessage = qsTr("파일이나 대상 폴더가 바뀌었습니다. 다시 선택하세요.")
+            return
+        }
+        closeTools()
+        recoveryDialog.offer = offer
+        recoveryDialog.token = token
+        recoveryDialog.open()
+    }
     function pasteSelected() {
         if (!canPasteFile) return
         closeTools()
@@ -498,6 +520,64 @@ MallowWindow {
             if (root.visible) listing.forceActiveFocus()
         }
     }
+    MallowConfirmDialog {
+        id: recoveryDialog
+        objectName: "filesCopyRecoveryConfirm"
+        parent: Overlay.overlay
+        theme: root.theme
+        width: parent ? Math.max(0, Math.min(theme.target * 10, parent.width - 2 * theme.spacing[1])) : 0
+        property var offer: ({})
+        property string token: ""
+        readonly property bool batch: offer.kind === "batch"
+        title: batch ? qsTr("남은 %1개 복사").arg(offer.count) : qsTr("이동 대신 복사")
+        confirmationText: qsTr("복사")
+        readonly property bool current: root.recoveryOffered && !root.host.busy && !root.host.previewBusy
+        confirmationEnabled: !!token && current
+        // Linux path components can contain control/bidi characters and '%2'.
+        // Show a reversible literal representation without altering the request.
+        function displayPath(value) {
+            return value.replace(/[\\\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
+                ch => ch === "\\" ? "\\\\" : "\\u" + ("0000" + ch.charCodeAt(0).toString(16)).slice(-4))
+        }
+        message: {
+            if (!offer.kind) return ""
+            const action = batch
+                ? qsTr("아직 시도하지 않은 %1개만 복사합니다. 완료한 항목과 중단된 항목은 건너뜁니다.").arg(offer.count)
+                : qsTr("원본은 그대로 두고 대상 폴더에 복사본을 만듭니다.")
+            const heading = action + " " + qsTr("같은 이름의 항목은 덮어쓰지 않습니다.") + "\n\n"
+                + qsTr("대상 폴더: %1").arg(displayPath(offer.destination)) + "\n\n"
+            if (!batch) return heading + qsTr("원본: %1").arg(displayPath(offer.source))
+            const folder = offer.source.slice(0, offer.source.lastIndexOf("/")) || "/"
+            return heading + qsTr("원본 폴더: %1").arg(displayPath(folder)) + "\n"
+                + offer.names.map(name => "• " + displayPath(name)).join("\n")
+        }
+        function revoke() {
+            if (token) root.host.cancelCopyRecovery(token)
+            token = ""
+        }
+        // Latch a lost offer immediately, but don't close inside the binding
+        // that observed it: hiding the popup releases the refresh block.
+        onCurrentChanged: if (!current && token && presentationRequested) {
+            revoke()
+            Qt.callLater(() => { if (presentationRequested && !token) reject() })
+        }
+        onRejected: revoke()
+        onAccepted: {
+            if (!confirmationEnabled) return
+            const approval = token
+            token = ""
+            if (!root.host.confirmCopyRecovery(approval) && !root.host.busy)
+                root.operationMessage = qsTr("파일이나 대상 폴더가 바뀌었습니다. 다시 선택하세요.")
+        }
+        onClosed: {
+            revoke()
+            offer = ({})
+            if (root.visible) {
+                if (recoverButton.visible && root.recoveryOffered) recoverButton.forceActiveFocus(Qt.TabFocusReason)
+                else listing.forceActiveFocus()
+            }
+        }
+    }
     FilesPropertiesDialog {
         id: propertiesDialog
         host: root.host
@@ -517,7 +597,11 @@ MallowWindow {
     Connections {
         target: root.host
         function onMutationChanged() { if (root.host.mutationMessage) root.operationMessage = root.host.mutationMessage }
-        function onCopyChanged() { if (root.host.copyMessage) root.operationMessage = root.host.copyMessage }
+        function onCopyChanged() {
+            if (root.host.copyMessage) root.operationMessage = root.host.copyMessage
+            // A split transfer can finish after a resize hid the other pane.
+            if (!root.splitVisible && root.host.copyRecovery.split) root.host.dismissCopyRecovery()
+        }
         function onTrashChanged() {
             if (!trashDialog.visible && root.host.trashMessage)
                 root.operationMessage = root.host.trashMessage
@@ -600,6 +684,12 @@ MallowWindow {
     Shortcut { sequence: "Escape"; enabled: listing.activeFocus && root.host.copySelectionMode && root.canSelectCopy; onActivated: root.host.setCopySelectionMode(false) }
     Shortcut { sequence: "Ctrl+X"; enabled: listing.activeFocus && root.canCutFile; onActivated: root.host.cutEntry(root.selectedPath) }
     Shortcut { sequence: "Ctrl+V"; enabled: listing.activeFocus && root.canPasteFile; onActivated: root.pasteSelected() }
+    Shortcut {
+        sequence: "Ctrl+Alt+V"
+        enabled: (listing.activeFocus || recoverButton.activeFocus) && root.canRecoverCopy
+        autoRepeat: false
+        onActivated: root.reviewCopyRecovery()
+    }
     Shortcut { sequence: "F5"; enabled: !root.automaticRefreshBlocked && !root.host.busy; onActivated: root.host.refreshFiles(root.selectedPath) }
     Shortcut { sequence: "Ctrl+T"; autoRepeat: false; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
     Shortcut { sequence: "Ctrl+W"; autoRepeat: false; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
@@ -1418,6 +1508,30 @@ MallowWindow {
                         text: root.operationMessage + (root.copyInProgress
                             ? (root.host.copyPercent < 0 ? qsTr(" · 항목 조사 중") : qsTr(" · %1%").arg(root.host.copyPercent)) : "")
                         Accessible.role: Accessible.AlertMessage
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: root.theme.spacing[0]
+                        visible: root.recoveryOffered
+                        MallowButton {
+                            id: recoverButton
+                            objectName: "filesRecoverCopy"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            enabled: root.canRecoverCopy
+                            text: root.recovery.kind === "batch"
+                                ? qsTr("남은 %1개 복사").arg(root.recovery.count) : qsTr("대신 복사")
+                            Accessible.description: qsTr("원본을 유지하고 복사할 항목 확인 · Ctrl+Alt+V")
+                            onClicked: root.reviewCopyRecovery()
+                        }
+                        MallowButton {
+                            objectName: "filesDismissRecovery"
+                            theme: root.theme
+                            enabled: root.canRecoverCopy
+                            text: qsTr("닫기")
+                            Accessible.name: qsTr("복사 제안 닫기")
+                            onClicked: if (root.host.dismissCopyRecovery()) listing.forceActiveFocus()
+                        }
                     }
                     ProgressBar {
                         objectName: "filesCopyProgress"
