@@ -1088,6 +1088,7 @@ Item {
     property bool systemUpdatesExpanded: false
     property bool fileBackupExpanded: false
     property bool diskSpaceExpanded: false
+    property bool diskHealthExpanded: false
     property bool favoriteFoldersExpanded: false
     property bool audioDevicesExpanded: false
     property bool defaultAppsExpanded: false
@@ -1425,6 +1426,7 @@ Item {
         systemUpdatesExpanded = false;
         fileBackupExpanded = false;
         diskSpaceExpanded = false;
+        diskHealthExpanded = false;
         accessibilityExpanded = false;
         favoriteFoldersExpanded = false;
         defaultAppsExpanded = false;
@@ -1561,7 +1563,7 @@ Item {
                 || name.startsWith("timerCustom"))
             settingsCategory = "tools";
         else if (["settingsAppearance", "settingsBrowseSearch", "quickAccessibilityToggle", "autoLockToggle",
-                  "systemTimeToggle", "systemUpdatesToggle", "fileBackupToggle", "diskSpaceToggle", "defaultAppsToggle", "magnifierToggle",
+                  "systemTimeToggle", "systemUpdatesToggle", "fileBackupToggle", "diskSpaceToggle", "diskHealthToggle", "defaultAppsToggle", "magnifierToggle",
                   "dndToggle", "nightLightToggle"].includes(name))
             settingsCategory = "general";
         else if (["brightnessSlider", "volumeSlider", "audioOutputPicker", "audioInputPicker", "audioDevicesToggle",
@@ -5225,6 +5227,28 @@ Item {
                     objectName: "diskSpaceCard"
                     theme: controls.theme
                     requested: controls.visible && controls.diskSpaceExpanded && diskSpaceToggle.visible
+                    sessionActive: Standalone.idleSessionAllowed(controls.stateModel.taskMonitor?.sessionLifecycle,
+                        false, controls.stateModel.lockRouter?.lockState, controls.stateModel.lockRouter?.pending)
+                }
+            }
+
+            DisclosureRow {
+                id: diskHealthToggle
+                objectName: "diskHealthToggle"
+                visible: controls.settings && controls.general
+                text: qsTr("디스크 상태")
+                label: expanded ? qsTr("디스크 상태 접기") : qsTr("디스크 상태 보기")
+                symbol: "heart"
+                expanded: controls.diskHealthExpanded
+                onClicked: controls.diskHealthExpanded = !controls.diskHealthExpanded
+            }
+            LazyReveal {
+                expanded: controls.diskHealthExpanded && diskHealthToggle.visible
+                opener: () => { controls.diskHealthExpanded = true; }
+                DiskHealthCard {
+                    objectName: "diskHealthCard"
+                    theme: controls.theme
+                    requested: controls.visible && controls.diskHealthExpanded && diskHealthToggle.visible
                     sessionActive: Standalone.idleSessionAllowed(controls.stateModel.taskMonitor?.sessionLifecycle,
                         false, controls.stateModel.lockRouter?.lockState, controls.stateModel.lockRouter?.pending)
                 }

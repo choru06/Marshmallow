@@ -280,6 +280,17 @@ test('a shortage search focuses the manual disk check only in standalone setting
         assert.equal(logic.settingMatches(query, {standalone:true})[0]?.id, 'home-storage', query);
 });
 
+test('drive health searches focus an unopened native setting, never a diagnostic action', () => {
+    for (const query of ['디스크 상태', '디스크 건강', 'SMART', 'NVMe', 'disk health']) {
+        const entry = logic.settingMatches(query, {standalone:true})[0];
+        assert.equal(entry?.id, 'disk-health', query);
+        assert.equal(entry.page, 'settings');
+        assert.equal(entry.module, undefined);
+        assert.equal(logic.settingFocusTarget(entry), 'diskHealthToggle');
+        assert.ok(!logic.settingMatches(query, {}).some(item => item.id === entry.id));
+    }
+});
+
 test('settings only name allowlisted focus targets', () => {
     const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget && !entry.module)
         .map(entry => [entry.id, logic.settingFocusTarget(entry)]));
@@ -292,7 +303,7 @@ test('settings only name allowlisted focus targets', () => {
         'screen-recording':'screenRecordingToggle', 'clipboard-history':'clipboardCurrent', 'timer-settings':'timerCurrent',
         'audio-output':'audioOutputPicker', 'audio-input':'audioInputPicker', 'app-audio':'audioDevicesToggle',
         pointer:'pointerSettingsToggle', 'system-updates':'systemUpdatesToggle', 'file-backup':'fileBackupToggle',
-        'disk-space':'diskSpaceToggle',
+        'disk-space':'diskSpaceToggle', 'disk-health':'diskHealthToggle',
         'input-test':'inputCheckToggle', 'keep-awake':'keepAwakeCurrent', 'do-not-disturb':'dndToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');

@@ -505,12 +505,12 @@ def _published_snapshots(snapshots_fd):
     for name in reversed(_complete_snapshots(snapshots_fd)):
         try:
             manifest = _read_manifest(snapshots_fd, name)
-        except (OSError, BackupError):
+        except BackupError:
             continue
         if _snapshot_result(manifest) is not None:
             # Old writers did not record changes during copy. Such snapshots
             # can be restored but never count toward (or age out of) a quota.
-            yield name, manifest.get('result')
+            yield name, manifest
 
 
 def _snapshot_order(name):
@@ -857,42 +857,87 @@ def _remove_partials(snapshots_fd):
             shutil.rmtree('/proc/self/fd/%d/%s' % (snapshots_fd, entry.name))
 
 
-def _prune(snapshots_fd, keep, current):
+def _snapshot_stamp(snapshots_fd, name):
+    snap = os.open(name, DIR_FLAGS, dir_fd=snapshots_fd)
+    try:
+        return tuple(_version(os.stat(file, dir_fd=snap, follow_symlinks=False))
+                     for file in (MANIFEST, INDEX))
+    except FileNotFoundError:
+        return None
+    finally:
+        os.close(snap)
+
+
+def _load_index(snapshots_fd, name, manifest):
+    """Use the same structural checks as latest-complete, never a subset of a bad index."""
+    snap = os.open(name, DIR_FLAGS, dir_fd=snapshots_fd)
+    try:
+        value = _load_json('/proc/self/fd/%d/%s' % (snap, INDEX), limit=INDEX_LIMIT)
+        try:
+            _check_complete_snapshot(snap, manifest, value)
+        except (FileNotFoundError, NotADirectoryError):
+            return None  # An indexed source folder is missing or no longer a folder.
+        if any(meta.keys() != {'path', 'mode', 'files', 'dirs'} for meta in value.values()):
+            return None  # Unknown writer format, even if existing fields still look readable.
+        return value
+    except BackupError:
+        # Missing, uninterpretable or inconsistent metadata is not a disk
+        # read failure. Let actual I/O errors reach the backup failure path.
+        return None
+    finally:
+        os.close(snap)
+
+
+def _removals(older, keep, result):
     # An incomplete run cannot evict a good recovery point, even after a
     # decrease in keep. Retain one extra partial until keep newer full copies.
-    published = _published_snapshots(snapshots_fd)
-    latest, result = next(published, (None, None))
-    if latest != current or result not in ('success', 'partial'):
-        raise BackupError('cannot verify latest snapshot before retention')
     prune_full = result == 'success'
     full_count = int(prune_full)
     kept_partial = not prune_full
     removed = []
-    for name, result in published:
-        if result == 'success':
+    for name, manifest in older:
+        if manifest.get('result') == 'success':
             full_count += 1
             if prune_full and full_count > keep:
                 removed.append(name)
-        elif result == 'partial':
+        elif manifest.get('result') == 'partial':
             if kept_partial or full_count >= keep:
                 removed.append(name)
             else:
                 kept_partial = True
     removed.reverse()
+    return removed
+
+
+def _retention_plan(snapshots_fd, keep, result, previous, stamp):
+    # Don't walk history when nothing could be removed. When it could, a
+    # questionable copy may neither displace another nor be deleted itself.
+    # A partial run only needs to consider older partials. Reuse the verdict
+    # for the immediate predecessor under the same exclusive repository lock
+    # only if neither of its metadata files changed while copying.
+    older = []
+    for name, manifest in _published_snapshots(snapshots_fd):
+        state = manifest.get('result')
+        if state is None or (result == 'partial' and state != 'partial'):
+            continue
+        if name == previous and (stamp is None or _snapshot_stamp(snapshots_fd, name) != stamp):
+            continue
+        older.append((name, manifest))
+    if not _removals(older, keep, result):
+        return []
+    checked = ((name, manifest) for name, manifest in older
+               if name == previous or _load_index(snapshots_fd, name, manifest) is not None)
+    return _removals(checked, keep, result)
+
+
+def _prune(snapshots_fd, current, result, removed):
+    latest, manifest = next(_published_snapshots(snapshots_fd), (None, None))
+    if latest != current or manifest.get('result') != result:
+        raise BackupError('cannot verify latest snapshot before retention')
     for name in removed:
         shutil.rmtree('/proc/self/fd/%d/%s' % (snapshots_fd, name))
     if removed:
         os.fsync(snapshots_fd)
-    return removed
-
-
-def _load_index(snapshots_fd, name):
-    snap = os.open(name, DIR_FLAGS, dir_fd=snapshots_fd)
-    try:
-        value = _load_json('/proc/self/fd/%d/%s' % (snap, INDEX), limit=INDEX_LIMIT)
-    finally:
-        os.close(snap)
-    return value if isinstance(value, dict) else {}
 
 
 def _write_small(dir_fd, name, data):
@@ -945,17 +990,26 @@ def _backup_into_target(paths, config, now):
             snapshots_fd = os.open(SNAPSHOTS, DIR_FLAGS, dir_fd=repo)
             try:
                 _remove_partials(snapshots_fd)
-                previous_name, _ = next(_published_snapshots(snapshots_fd), (None, None))
-                previous_index = _load_index(snapshots_fd, previous_name) if previous_name else {}
+                previous_name, manifest = next(_published_snapshots(snapshots_fd), (None, None))
+                stamp = _snapshot_stamp(snapshots_fd, previous_name) if previous_name else None
+                previous_index = _load_index(snapshots_fd, previous_name, manifest) if stamp else None
+                if previous_index is None:
+                    stamp = None
                 name = _snapshot_name(snapshots_fd, now, previous_name)
                 partial = PARTIAL_PREFIX + name + '-' + uuid.uuid4().hex[:8]
                 os.mkdir(partial, 0o700, dir_fd=snapshots_fd)
-                result = _fill_snapshot(snapshots_fd, partial, previous_name, previous_index, config, now)
+                result = _fill_snapshot(snapshots_fd, partial, previous_name if stamp else None,
+                                        previous_index or {}, config, now)
+                del previous_index  # Release this potentially large index before checking older ones.
+                result['previousIndexUnavailable'] = previous_name is not None and stamp is None
+                # Plan before publishing so an I/O error reading an older
+                # index cannot leave a newly visible, unrecorded snapshot.
+                pruned = _retention_plan(snapshots_fd, config['keep'], result['result'], previous_name, stamp)
                 # Both complete and explicitly partial snapshots are restorable.
                 # Interrupted writes keep their staging name.
                 os.rename(partial, name, src_dir_fd=snapshots_fd, dst_dir_fd=snapshots_fd)
                 os.fsync(snapshots_fd)
-                pruned = _prune(snapshots_fd, config['keep'], name)
+                _prune(snapshots_fd, name, result['result'], pruned)
             finally:
                 os.close(snapshots_fd)
             if result['result'] == 'partial':
