@@ -2644,6 +2644,7 @@ impl State {
             return;
         }
         self.clear_drag_snap_for(&window);
+        Self::forget_evacuated_window_home(&window);
         self.space.map_element(window, origin, false);
         self.sync_space();
         self.refresh_workspace_pointer();
@@ -2685,6 +2686,11 @@ impl State {
             }
         }
         if self.space.element_location(&window) != Some(target.loc) {
+            // A nudge picks a new position. A size preset may merely adjust
+            // the origin to keep the new bounds reachable.
+            if !resize {
+                Self::forget_evacuated_window_home(&window);
+            }
             self.space.map_element(window, target.loc, false);
         }
         self.sync_space();
