@@ -383,7 +383,7 @@ class DoctorTests(unittest.TestCase):
                     path.write_bytes(contents)
 
     def test_standalone_requires_disk_components_before_starting_shell(self):
-        for name in ("DiskSpaceCard.qml", "StorageMeter.qml"):
+        for name in ("DiskSpaceCard.qml", "StorageMeter.qml", "DiskHealthCard.qml", "DiskHealthLogic.js"):
             with self.subTest(file=name):
                 self.assertIn(name, self.required)
                 path = self.shell / name

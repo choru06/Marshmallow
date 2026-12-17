@@ -695,6 +695,99 @@ class FileBackupTests(unittest.TestCase):
         self.assertEqual([row['id'] for row in status['snapshots']], [first])
         self.assertEqual(self._restore_bytes(first, self.docs / 'a.txt'), b'alpha')
 
+    def _assert_independent_backup(self, first, broken_index):
+        folder = self.snapshots_dir() / first
+        manifest = (folder / fb.MANIFEST).read_bytes()
+        (folder / fb.INDEX).write_bytes(broken_index)
+        code, fresh = fb.run_backup(self.paths, now=at(2), scheduled=True)
+        self.assertEqual((code, fresh['result'], fresh['linked'], fresh['copied']), (0, 'success', 0, 2))
+        self.assertEqual((fresh['previous'], fresh['pruned']), (first, []))
+        self.assertIs(fresh['previousIndexUnavailable'], True)
+        for path in ('a.txt', 'sub/b.txt'):
+            old = self.copy_of(first, self.docs, path)
+            new = self.copy_of(fresh['snapshot'], self.docs, path)
+            self.assertFalse(old.samefile(new))
+            self.assertEqual(new.read_bytes(), (self.docs / path).read_bytes())
+        plan = fb.restore(self.paths, 'latest-complete', None, preview=True)
+        self.assertEqual((plan['snapshot'], plan['selectedFiles']), (fresh['snapshot'], 2))
+
+        # keep=1 must work again without deleting the uncertain copy a run later.
+        next_run = fb.run_backup(self.paths, now=at(3))[1]
+        self.assertEqual((next_run['linked'], next_run['pruned']), (2, [fresh['snapshot']]))
+        self.assertIs(next_run['previousIndexUnavailable'], False)
+        self.assertEqual((folder / fb.INDEX).read_bytes(), broken_index)
+        self.assertEqual((folder / fb.MANIFEST).read_bytes(), manifest)
+        self.assertEqual(self.copy_of(first, self.docs, 'a.txt').read_bytes(), b'alpha')
+
+    def test_previous_index_truncated_json_does_not_block_scheduled_copy(self):
+        first, document, _ = self._link_candidate(keep=1)
+        index = self.snapshots_dir() / first / fb.INDEX
+        self._assert_independent_backup(first, index.read_bytes()[:-1])
+        # A writer fallback is not permission to redirect an explicit restore.
+        with self.assertRaises(fb.BackupError):
+            fb.restore(self.paths, first, str(document), preview=True)
+
+    def test_previous_index_wrong_json_shape(self):
+        first, _, _ = self._link_candidate(keep=1)
+        self._assert_independent_backup(first, b'[]')
+
+    def test_previous_index_invalid_entry_disables_reuse_for_the_whole_copy(self):
+        first, _, _ = self._link_candidate(keep=1)
+        index = json.loads((self.snapshots_dir() / first / fb.INDEX).read_bytes())
+        # The other entry still matches a real file, but the index is incomplete.
+        del index[fb.source_key(str(self.docs))]['files']['sub/b.txt']
+        self._assert_independent_backup(first, json.dumps(index).encode())
+
+    def test_previous_index_missing_does_not_displace_a_good_recovery_point(self):
+        first, document, _ = self._link_candidate(keep=2)
+        document.write_bytes(b'second')
+        second = fb.run_backup(self.paths, now=at(2))[1]['snapshot']
+        index = self.snapshots_dir() / second / fb.INDEX
+        index.unlink()
+        with self.assertRaises(fb.BackupError):
+            fb.restore(self.paths, 'latest-complete', None, preview=True)
+        document.write_bytes(b'third')
+        third = fb.run_backup(self.paths, now=at(3))[1]
+        self.assertEqual((third['pruned'], third['linked']), ([], 0))
+        self.assertIs(third['previousIndexUnavailable'], True)
+        self.assertEqual(self._restore_bytes(first, document), b'alpha')
+        fourth = fb.run_backup(self.paths, now=at(4))[1]
+        self.assertEqual(fourth['pruned'], [first])
+        self.assertFalse(index.exists())
+        self.assertEqual(self._restore_bytes(second, document), b'second')
+        self.assertEqual(self._restore_bytes(fourth['snapshot'], document), b'third')
+
+    def test_previous_index_damaged_partial_survives_later_pruning(self):
+        self.configure(keep=1)
+        with self._interrupt_read(self.docs / 'a.txt'):
+            code, partial = fb.run_backup(self.paths, scheduled=True, now=at(1))
+        self.assertEqual((code, partial['result']), (2, 'partial'))
+        folder = self.snapshots_dir() / partial['snapshot']
+        (folder / fb.INDEX).write_bytes(b'not JSON')
+        fresh = fb.run_backup(self.paths, now=at(2))[1]
+        self.assertEqual((fresh['result'], fresh['linked'], fresh['pruned']), ('success', 0, []))
+        self.assertEqual(fb.run_backup(self.paths, now=at(3))[1]['pruned'], [fresh['snapshot']])
+        self.assertEqual((folder / fb.INDEX).read_bytes(), b'not JSON')
+        self.assertEqual(self.copy_of(partial['snapshot'], self.docs, 'sub/b.txt').read_bytes(), b'beta')
+
+    def test_previous_index_io_error_is_a_failure_not_a_copy_hint(self):
+        first, document, _ = self._link_candidate(keep=1)
+        original_open = os.open
+
+        def fail_index_read(path, flags, *args, **kwargs):
+            if os.path.basename(path) == fb.INDEX and not flags & os.O_CREAT:
+                raise OSError(errno.EIO, 'read error')
+            return original_open(path, flags, *args, **kwargs)
+
+        with patch('os.open', fail_index_read), self.assertRaises(OSError) as failure:
+            fb.run_backup(self.paths, scheduled=True, now=at(2))
+        self.assertEqual(failure.exception.errno, errno.EIO)
+        status = fb.status(self.paths, now=at(2))
+        self.assertEqual((status['lastResult'], status['lastReason'], status['lastSnapshot']),
+                         ('failure', 'EIO', first))
+        self.assertEqual(os.listdir(self.snapshots_dir()), [first])
+        self.assertEqual(self._restore_bytes(first, document), b'alpha')
+
     def test_keep_one_does_not_reuse_pruned_name_in_same_second(self):
         self.configure(keep=1)
         document = self.docs / 'a.txt'

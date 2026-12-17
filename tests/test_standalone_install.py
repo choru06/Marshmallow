@@ -131,7 +131,8 @@ class StandaloneInstallTests(unittest.TestCase):
         self.assertFalse((self.config / "systemd/user").exists())
 
     def test_disk_settings_components_are_installed_and_upgraded(self):
-        files = ("companion-shell/DiskSpaceCard.qml", "companion-shell/StorageMeter.qml")
+        files = ("companion-shell/DiskSpaceCard.qml", "companion-shell/StorageMeter.qml",
+                 "companion-shell/DiskHealthCard.qml", "companion-shell/DiskHealthLogic.js")
         for name in files:
             self.write(name, "// placeholder in the previous distribution\n")
         self.build()

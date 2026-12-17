@@ -1465,7 +1465,8 @@ Item {
                 verify(item.mapToItem(sheet, item.width, 0).x <= sheet.width + 1, name);
             }
             for (const name of ["audioDevicesToggle", "micVolumeSlider", "screenRecordingCard", "timerCard",
-                     "powerAndAwake", "systemTimeToggle", "systemUpdatesToggle", "fileBackupToggle", "diskSpaceToggle", "defaultAppsToggle",
+                     "powerAndAwake", "systemTimeToggle", "systemUpdatesToggle", "fileBackupToggle", "diskSpaceToggle",
+                     "diskHealthToggle", "defaultAppsToggle",
                      "networkInfoToggle", "deviceInfoToggle", "recentFilesToggle", "quickAccessibilityToggle"]) {
                 verify(!get(name).visible, name + " waits for settings or activity");
             }
@@ -4222,16 +4223,16 @@ Item {
         }
         // Only Quickshell's process is a double. Exercise the real settings
         // disclosure, focus traversal, request envelope and rendered labels.
-        function openDiskSpace(width = 320) {
+        function openDiskCard(prefix, width = 320) {
             Quickshell.testDaemon = "fixture-daemon";
             const sheet = controlPage(true, width);
-            const get = name => findChild(sheet, "diskSpace" + name);
-            verify(sheet.focusControl("diskSpaceToggle"));
-            verify(!sheet.diskSpaceExpanded && !get("Request"));
+            const get = name => findChild(sheet, prefix + name);
+            verify(sheet.focusControl(prefix + "Toggle"));
+            verify(!sheet[prefix + "Expanded"] && !get("Request"));
             keyClick(Qt.Key_Return);
             tryVerify(() => get("Refresh")?.enabled);
             const request = get("Request");
-            compare(request.serial, 0, "opening the card must not query mounted disks");
+            compare(request.serial, 0, "opening the card must not query disks");
             return {sheet, get, request, worker: findChild(request, "bridgeWorker")};
         }
         function diskVolume(mountPoint, level, available) {
@@ -4242,8 +4243,9 @@ Item {
         function diskReport(filesystems, unmeasured = []) {
             return {filesystems, unmeasured, partial: unmeasured.length > 0};
         }
-        function test_disk_space_readable_shortage_order_and_keyboard() {
-            const {sheet, get, request, worker} = openDiskSpace(240);
+        function startDiskCheck(prefix, helper, label) {
+            const card = openDiskCard(prefix, 240);
+            const {sheet, get, request, worker} = card;
             sheet.height = 380;
             config.textScale = 1.3;
             const refresh = get("Refresh"), scroll = findChild(sheet, "controlsScroller");
@@ -4252,11 +4254,25 @@ Item {
                 const y = refresh.mapToItem(scroll, 0, 0).y;
                 return refresh.activeFocus && y >= -1 && y + refresh.height <= scroll.height + 1;
             }, 1000, "Tab reaches a fully visible disk check");
-            verify(refresh.width >= 48 && refresh.height >= 48 && refresh.Accessible.name.includes("공간"));
+            verify(refresh.width >= 48 && refresh.height >= 48 && refresh.Accessible.name.includes(label));
             keyClick(Qt.Key_Return);
             tryVerify(() => request.running && !refresh.enabled);
-            compare(worker.command, ["fixture-daemon", "--helper", "disk-space"]);
+            compare(worker.command, ["fixture-daemon", "--helper", helper]);
             verify(get("State").text.includes("확인 중"));
+            return card;
+        }
+        function checkDiskLabels(sheet, get, labels) {
+            for (const name of labels) {
+                const label = get(name);
+                compare(label.Accessible.name, label.text);
+                verify(!label.text.includes("PRIVATE"), name);
+                verify(label.visible && !label.truncated && label.paintedHeight <= label.height + 1, name);
+                const x = label.mapToItem(sheet, 0, 0).x;
+                verify(x >= -1 && x + label.paintedWidth <= sheet.width + 1, name + " fits at 130%");
+            }
+        }
+        function test_disk_space_readable_shortage_order_and_keyboard() {
+            const {sheet, get, request} = startDiskCheck("diskSpace", "disk-space", "공간");
             const path = "/media/한글 폴더/<b>사진</b>/a-very-long-mount-name-with-no-spaces";
             finishRequest(request, diskReport([diskVolume("/", "ok", 4000000000),
                 diskVolume(path, "critical", 0), diskVolume("/사진", "read-only", 3000000000),
@@ -4281,13 +4297,7 @@ Item {
                 verify(track.visible && track.width > 0);
                 fuzzyCompare(fill.width, (track.width - 2 * track.border.width) * fraction, 0.01);
             }
-            for (const name of labels) {
-                const label = get(name);
-                compare(label.Accessible.name, label.text);
-                verify(label.visible && !label.truncated && label.paintedHeight <= label.height + 1, name);
-                const x = label.mapToItem(sheet, 0, 0).x;
-                verify(x >= -1 && x + label.paintedWidth <= sheet.width + 1, name + " fits at 130%");
-            }
+            checkDiskLabels(sheet, get, labels);
             compare(request.serial, 1);
             compare(scene.actions, []);
         }
@@ -4299,7 +4309,7 @@ Item {
                     {tag:"too many", value:diskReport([], Array(65).fill("/other")), message:"확인 불가"}];
         }
         function test_disk_space_empty_and_malformed(data) {
-            const {get, request} = openDiskSpace();
+            const {get, request} = openDiskCard("diskSpace");
             get("Refresh").click();
             finishRequest(request, data.value);
             verify(get("State").text.includes(data.message));
@@ -4307,7 +4317,7 @@ Item {
             verify(!get("Row-0") && get("Refresh").enabled);
         }
         function test_disk_space_invalid_rows_do_not_hide_good_rows_or_report_success() {
-            const {get, request} = openDiskSpace();
+            const {get, request} = openDiskCard("diskSpace");
             get("Refresh").click();
             const good = diskVolume("/보관함", "low", 1000000000);
             finishRequest(request, diskReport([good, null, good,
@@ -4335,17 +4345,19 @@ Item {
             return [{tag:"reopen"}, {tag:"unlock", lock:true}];
         }
         function test_disk_space_late_reply(data) {
-            const {sheet, get, request} = openDiskSpace();
-            const report = diskReport([diskVolume("/private", "ok", 4000000000)]);
+            checkDiskLateReply("diskSpace", diskReport([diskVolume("/private", "ok", 4000000000)]), data.lock);
+        }
+        function checkDiskLateReply(prefix, report, lock) {
+            const {sheet, get, request} = openDiskCard(prefix);
             get("Refresh").click();
             try {
-                if (data.lock) {
+                if (lock) {
                     scene.taskMonitor = {sessionLifecycle:{active:true, preparingForSleep:false, lockedHint:true}};
                     verify(!get("Card").presented);
                     scene.taskMonitor = null;
                 } else {
-                    sheet.diskSpaceExpanded = false;
-                    sheet.diskSpaceExpanded = true;
+                    sheet[prefix + "Expanded"] = false;
+                    sheet[prefix + "Expanded"] = true;
                 }
                 tryVerify(() => get("Card").presented);
                 finishRequest(request, report);
@@ -4363,6 +4375,68 @@ Item {
             } finally {
                 scene.taskMonitor = null;
             }
+        }
+        function healthReport() {
+            // One denied NVMe log must not bury an actionable ATA warning.
+            return {partial:true, truncated:false, drives:[
+                {devices:["nvme0n1"], vendor:"ACME", model:"Fast NVMe", size:2000000, bus:"", removable:false,
+                 smart:{source:"nvme", state:"unknown", log:"denied", updatedAt:1700000000,
+                        temperatureC:40, powerOnHours:50, criticalWarnings:[]}},
+                {devices:["sda"], vendor:"ACME", model:"HDD 1TB", size:1000000, bus:"", removable:false,
+                 smart:{source:"ata", state:"warning", updatedAt:1700000000, temperatureC:35, powerOnHours:2000,
+                        failingAttributes:0, attributesFailedInPast:1, badSectors:3, selfTest:"success"}}
+            ]};
+        }
+        function test_disk_health_cached_warning_first_and_keyboard() {
+            const {sheet, get, request} = startDiskCheck("diskHealth", "disk-health", "기록");
+            const report = healthReport();
+            report.drives[1].serial = "PRIVATE";
+            finishRequest(request, report);
+            tryVerify(() => get("Row-1")?.visible);
+            verify(get("State").text.includes("경고 1개") && get("State").text.includes("백업"));
+            verify(get("Partial").text.includes("일부"));
+            verify(get("Level-0").text.includes("주의") && get("Name-0").text.includes("sda"));
+            verify(get("Detail-0").text.includes("불량 섹터 3개"));
+            verify(get("Level-1").text.includes("판단 불가") && get("Name-1").text.includes("nvme0n1"));
+            verify(get("Log-1").text.includes("권한"));
+            const cached = Qt.formatDateTime(new Date(1700000000000), "yyyy-MM-dd HH:mm");
+            const labels = ["State", "Partial", "Log-1"];
+            for (const i of [0, 1]) {
+                verify(get("Updated-" + i).text.includes(cached), "show when the evidence was collected, not now");
+                labels.push("Name-" + i, "Level-" + i, "Updated-" + i, "Detail-" + i);
+            }
+            checkDiskLabels(sheet, get, labels);
+            compare(request.serial, 1);
+            compare(scene.actions, []);
+        }
+        function test_disk_health_empty_and_refused_data() {
+            return [{tag:"no drives", reply:{ok:true, value:{drives:[], partial:false, truncated:false}}, text:"표시할 디스크"},
+                    {tag:"malformed", reply:{ok:true, value:{drives:[], truncated:false}}, text:"확인 불가"},
+                    {tag:"denied", reply:{ok:false, error:"disk-health-denied", message:"PRIVATE"}, code:1, text:"권한"},
+                    {tag:"no service", reply:{ok:false, error:"disk-health-no-service"}, code:1, text:"서비스"},
+                    {tag:"failed exit", reply:{ok:true, value:healthReport()}, code:1, text:"확인 불가"}];
+        }
+        function test_disk_health_empty_and_refused(data) {
+            const {get, request, worker} = openDiskCard("diskHealth");
+            get("Refresh").click();
+            finishRequest(request, healthReport());
+            tryVerify(() => get("Row-0")?.visible);
+            get("Refresh").click();
+            verify(worker.running && !get("Row-0")?.visible, "clear stale health while rechecking");
+            worker.stdout.text = JSON.stringify(data.reply);
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(data.code || 0, 0);
+            tryVerify(() => !request.running);
+            verify(get("State").text.includes(data.text) && !get("State").text.includes("PRIVATE"));
+            verify(!get("Row-0") && !get("Partial").visible && get("Refresh").enabled);
+            compare(request.serial, 2);
+        }
+        function test_disk_health_late_reply_data() {
+            return [{tag:"reopen"}, {tag:"unlock", lock:true}];
+        }
+        function test_disk_health_late_reply(data) {
+            checkDiskLateReply("diskHealth", healthReport(), data.lock);
         }
         function openDefaultGroups() {
             Quickshell.testDaemon = "fixture-daemon";
