@@ -123,6 +123,151 @@ class PhotosTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             edit_photo(read_photo(self.path), 0, "invalid", 0)
 
+    def _open_host(self):
+        host = make_host("photos", reduced_motion=True)
+        self.addCleanup(host.wait_for_photos)
+        return host
+
+    def _wait_for_open(self, host):
+        for _ in range(200):
+            if not host.busy:
+                return
+            QTest.qWait(20)
+        self.assertFalse(host.busy, host.status)
+
+    def test_open_retry_reads_only_the_requested_file_even_with_a_valid_neighbor(self):
+        bad = self.folder / "한글 %2 #1.PNG"
+        bad.write_bytes(b"not an image")
+        host = self._open_host()
+        host.openFile(QUrl.fromLocalFile(str(bad)))
+        self._wait_for_open(host)
+        self.assertFalse(host.ready)
+        self.assertIn("열 수 없", host.status)
+        self.assertTrue(host.canRetry)
+
+        host.retryOpen()
+        self.assertTrue(host.busy)
+        self.assertFalse(host.canRetry)
+        self._wait_for_open(host)
+        self.assertFalse(host.ready)
+        self.assertTrue(host.canRetry)
+        self.assertEqual(bad.read_bytes(), b"not an image")
+
+        bad.write_bytes(self.path.read_bytes())
+        host.retryOpen()
+        self._wait_for_open(host)
+        self.assertTrue(host.ready)
+        self.assertEqual(host.filename, bad.name)
+        self.assertFalse(host.canRetry)
+        self.assertFalse(host.dirty)
+        self.assertFalse(host.canUndo)
+
+    def _corrupt_album(self):
+        album = self.folder / "여행 사진"
+        album.mkdir()
+        for name in ("1.png", "2.png"):
+            (album / name).write_bytes(b"bad")
+        return album
+
+    def test_open_retry_rescans_a_folder_when_no_photo_decoded(self):
+        album = self._corrupt_album()
+        host = self._open_host()
+        host.openFolder(QUrl.fromLocalFile(str(album)))
+        self._wait_for_open(host)
+        self.assertFalse(host.ready)
+        self.assertEqual(host.index, -1)
+        self.assertEqual([row["name"] for row in host.photos], ["1.png", "2.png"])
+        self.assertIn("열 수 없", host.status)
+        self.assertTrue(host.canRetry)
+
+        added = album / "3.png"
+        added.write_bytes(self.path.read_bytes())
+        host.retryOpen()
+        self._wait_for_open(host)
+        self.assertTrue(host.ready)
+        self.assertEqual(host.filename, added.name)
+        self.assertEqual(host.index, 2)
+        self.assertFalse(host.canRetry)
+
+    def test_open_retry_uses_the_selected_entry_instead_of_rescanning_the_old_folder(self):
+        album = self._corrupt_album()
+        first, second = album / "1.png", album / "2.png"
+        host = self._open_host()
+        host.openFolder(QUrl.fromLocalFile(str(album)))
+        self._wait_for_open(host)
+        host.select(1)
+        self._wait_for_open(host)
+        self.assertTrue(host.canRetry)
+        self.assertEqual(host.filename, second.name)
+
+        for path in (first, second):
+            path.write_bytes(self.path.read_bytes())
+        host.retryOpen()
+        self._wait_for_open(host)
+        self.assertTrue(host.ready)
+        self.assertEqual(host.filename, second.name)
+        self.assertFalse(host.canRetry)
+
+    def test_open_retry_forgets_old_target_on_empty_folder_unsupported_file_or_close(self):
+        empty = self.folder / "empty"
+        empty.mkdir()
+        unsupported = self.folder / "notes.txt"
+        unsupported.write_bytes(self.path.read_bytes())
+        bad = self.folder / "bad.png"
+        for target in (empty, unsupported, None):
+            with self.subTest(target=target):
+                host = self._open_host()
+                bad.write_bytes(b"bad")
+                host.openFile(QUrl.fromLocalFile(str(bad)))
+                self._wait_for_open(host)
+                self.assertTrue(host.canRetry)
+                bad.write_bytes(self.path.read_bytes())
+                if target is None:
+                    host.wait_for_photos()
+                elif target == empty:
+                    host.openFolder(QUrl.fromLocalFile(str(empty)))
+                    self._wait_for_open(host)
+                    self.assertIn("지원하는 사진이 없", host.status)
+                else:
+                    host.openFile(QUrl.fromLocalFile(str(unsupported)))
+                    self._wait_for_open(host)
+                self.assertFalse(host.canRetry)
+                host.retryOpen()
+                self.assertFalse(host.busy)
+                self.assertFalse(host.ready)
+
+    def test_open_retry_never_replaces_the_current_photo_or_unsaved_edits(self):
+        bad = self.folder / "bad.png"
+        bad.write_bytes(b"bad")
+        host = self._open_host()
+        host.openFile(QUrl.fromLocalFile(str(self.path)))
+        self._wait_for_open(host)
+        host.rotate()
+        host.undo()
+        self.assertTrue(host.canRedo)
+        before = host.photos, host.index, host.originalUrl, host.previewUrl
+        for action, path in ((host.openFile, bad), (host.openFolder, self._corrupt_album())):
+            with self.subTest(replacement=path):
+                action(QUrl.fromLocalFile(str(path)))
+                self._wait_for_open(host)
+                self.assertIn("현재 사진", host.status)
+                self.assertEqual((host.photos, host.index, host.originalUrl, host.previewUrl), before)
+                self.assertFalse(host.canRetry)
+                self.assertTrue(host.canRedo)
+
+        host.redo()
+        self.assertTrue(host.dirty)
+        edited = host.previewUrl
+        bad.write_bytes(self.path.read_bytes())
+        host.openFile(QUrl.fromLocalFile(str(bad)))
+        host.openFolder(QUrl.fromLocalFile(str(self.folder)))
+        host.retryOpen()
+        self.assertFalse(host.busy)
+        self.assertTrue(host.dirty)
+        self.assertTrue(host.canUndo)
+        self.assertEqual(host.previewUrl, edited)
+        self.assertEqual(host.filename, self.path.name)
+
     def test_corrupt_middle_entry_can_be_skipped(self):
         bad = self.folder / "a.png"
         bad.write_bytes(b"not a photo")
@@ -738,3 +883,208 @@ class PhotosTests(unittest.TestCase):
             self.assertIsNone(host._callback)
         finally:
             host.wait_for_photos()
+
+    def _compact_photos(self):
+        self.host = make_host("photos", reduced_motion=True,
+                              appearance_settings={"textScale": 1.3, "highContrast": True})
+        engine, url = create_engine("photos", self.host)
+        warnings = []
+        engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+        self.addCleanup(self.assertFalse, warnings, warnings)
+        self.addCleanup(dispose_native_host, self.host, engine)
+        engine.load(url)
+        self.assertTrue(engine.rootObjects(), warnings)
+        self.window = engine.rootObjects()[0]
+        self.addCleanup(self.window.close)
+        self.window.resize(320, 600)
+        self.window.requestActivate()
+        self.assertTrue(QTest.qWaitForWindowActive(self.window))
+        self._settle_view()
+
+    def _settle_view(self):
+        for _ in range(200):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        QTest.qWait(50)  # Deliver queued focus restoration and Qt Quick layout.
+
+    def _photo_item(self, name):
+        item = self.window.findChild(QObject, name)
+        self.assertIsNotNone(item, name)
+        return item
+
+    def _in_view(self, item):
+        # Active focus alone is not enough: ScrollView can clip a focused button.
+        bounds = item.mapRectToScene(item.boundingRect())
+        self.assertTrue(item.isVisible() and not bounds.isEmpty(), item.objectName())
+        parent = item.parentItem()
+        while parent is not None:
+            if parent.clip() or parent == self.window.contentItem():
+                clip = parent.mapRectToScene(parent.boundingRect())
+                self.assertTrue(clip.adjusted(-1, -1, 1, 1).contains(bounds),
+                                (item.objectName(), bounds, clip))
+            parent = parent.parentItem()
+
+    def _click_photo_action(self, name):
+        item = self._photo_item(name)
+        self._in_view(item)
+        self.assertTrue(item.isEnabled(), name)
+        self.assertGreaterEqual(min(item.width(), item.height()), self.host.theme["target"])
+        QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         item.mapToScene(item.boundingRect().center()).toPoint())
+        self._settle_view()
+
+    def test_compact_photo_navigation_only_uses_space_for_a_collection(self):
+        self._compact_photos()
+        navigation = ("photoPrevious", "photoNext", "photoStrip")
+        for name in (*navigation, "photoZoomFit", "photoRetry"):
+            self.assertFalse(self._photo_item(name).isVisible(), name)
+        self._in_view(self._photo_item("photoEmptyStatus"))
+        self.assertFalse(self._photo_item("photoStatus").isVisible())
+
+        self.host.openFile(QUrl.fromLocalFile(str(self.path)))
+        self._settle_view()
+        self.assertEqual(len(self.host.photos), 1)
+        for name in navigation:
+            self.assertFalse(self._photo_item(name).isVisible(), name)
+        view = self._photo_item("photoInspectionViewport")
+        self._in_view(view)
+        self._in_view(self._photo_item("photoZoomFit"))
+        single_height = view.height()
+        self._click_photo_action("photoEdit")
+        self.assertTrue(self.window.property("showTools"))
+        self._in_view(view)
+        self.assertGreaterEqual(view.height(), 3 * self.host.theme["target"])
+        self._click_photo_action("photoEdit")
+
+        other = self.folder / "두 번째.png"
+        self.assertTrue(read_photo(self.path).save(str(other)))
+        self.host.openFile(QUrl.fromLocalFile(str(self.path)))
+        self._settle_view()
+        self.assertEqual(len(self.host.photos), 2)
+        for name in navigation:
+            self._in_view(self._photo_item(name))
+        self.assertLess(view.height(), single_height)
+        self._click_photo_action("photoNext" if self.host.index == 0 else "photoPrevious")
+        self.assertEqual(self.host.filename, other.name)
+
+        # The thumbnail strip, tools and unsaved-edit message must fit together.
+        self._click_photo_action("photoEdit")
+        self._photo_item("photoRotate").forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        self._settle_view()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self._settle_view()
+        try:
+            self.assertTrue(self.host.dirty)
+            self._in_view(self._photo_item("photoStatus"))
+        finally:
+            self.host.discardEdits()
+
+    def test_compact_photo_retry_by_keyboard_returns_to_image_controls(self):
+        self._compact_photos()
+        original = self.path.read_bytes()
+        self.path.write_bytes(b"not a photo")
+        self.host.openFile(QUrl.fromLocalFile(str(self.path)))
+        self._settle_view()
+        self.assertFalse(self.host.ready)
+        retry = self._photo_item("photoRetry")
+        self._in_view(retry)
+        self.assertEqual(self._photo_item("photoEmptyStatus").property("text"), self.host.status)
+        self.assertFalse(self._photo_item("photoStatus").isVisible())
+        self._photo_item("photoOpenFile").forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        for _ in range(10):
+            QTest.keyClick(self.window, Qt.Key.Key_Tab)
+            if retry.hasActiveFocus():
+                break
+        self.assertTrue(retry.hasActiveFocus())
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self._settle_view()
+        self.assertFalse(self.host.ready)
+        self.assertTrue(retry.hasActiveFocus())
+        self.path.write_bytes(original)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self._settle_view()
+        self.assertTrue(self.host.ready)
+        self.assertEqual(self.host.filename, self.path.name)
+        self.assertFalse(retry.isVisible())
+        self.assertTrue(self._photo_item("photoZoomFit").hasActiveFocus())
+        self._in_view(self.window.activeFocusItem())
+
+    def test_compact_photo_folder_retry_uses_refreshed_contents(self):
+        self._compact_photos()
+        folder = self.folder / "새 폴더"
+        folder.mkdir()
+        (folder / "bad.png").write_bytes(b"not a photo")
+        self.host.openFolder(QUrl.fromLocalFile(str(folder)))
+        self._settle_view()
+        self.assertFalse(self.host.ready)
+        self.assertFalse(self._photo_item("photoStrip").isVisible())
+        other = folder / "추가.png"
+        self.assertTrue(read_photo(self.path).save(str(other)))
+        self._click_photo_action("photoRetry")
+        self.assertTrue(self.host.ready)
+        self.assertEqual(self.host.filename, other.name)
+        self._in_view(self._photo_item("photoStrip"))
+        self.assertFalse(self._photo_item("photoRetry").isVisible())
+
+        # The current zoom control disappears when the next entry is corrupt.
+        self._photo_item("photoZoomFit").forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        key = Qt.Key.Key_Right if self.host.index == 0 else Qt.Key.Key_Left
+        QTest.keyClick(self.window, key)
+        self._settle_view()
+        self.assertFalse(self.host.ready)
+        self.assertEqual(self.host.filename, "bad.png")
+        self.assertTrue(self._photo_item("photoRetry").hasActiveFocus())
+        self._in_view(self.window.activeFocusItem())
+
+    def test_compact_photo_failed_open_keeps_picture_without_stale_retry(self):
+        self._compact_photos()
+        self.host.openFile(QUrl.fromLocalFile(str(self.path)))
+        self._settle_view()
+        self.assertTrue(self.host.ready)
+        previous = self.host.previewUrl
+        other = self.folder / "다른 사진.png"
+        other.write_bytes(b"not a photo")
+        self.host.openFile(QUrl.fromLocalFile(str(other)))
+        self._settle_view()
+        self.assertIn("현재 사진", self.host.status)
+        self.assertEqual(self.host.previewUrl, previous)
+        self._in_view(self._photo_item("photoInspectionViewport"))
+        self.assertFalse(self._photo_item("photoEmptyStatus").isVisible())
+        self._in_view(self._photo_item("photoStatus"))
+        self.assertFalse(self._photo_item("photoRetry").isVisible())
+        self.assertEqual(self.host.filename, self.path.name)
+
+    def test_compact_photo_tools_follow_tab_backtab_and_resize(self):
+        self._compact_photos()
+        self.host.openFile(QUrl.fromLocalFile(str(self.path)))
+        self._settle_view()
+        self.window.setProperty("showTools", True)
+        self._settle_view()
+        start = self._photo_item("photoOpenFile")
+        for modifier in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier):
+            start.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+            pending = {"photoRotate", "photoFreeCrop", "photoBrightness", "photoSaveCopy"}
+            for _ in range(48):
+                QTest.keyClick(self.window, Qt.Key.Key_Tab, modifier)
+                item = self.window.activeFocusItem()
+                self.assertIsNotNone(item)
+                if item == start:
+                    break
+                if item.objectName() in pending:
+                    self._settle_view()
+                    self.assertTrue(item.hasActiveFocus())
+                    self._in_view(item)
+                    pending.remove(item.objectName())
+                    if item.objectName() == "photoSaveCopy":
+                        for size in ((1080, 760), (320, 600)):
+                            self.window.resize(*size)
+                            self._settle_view()
+                            self.assertTrue(item.hasActiveFocus())
+                            self._in_view(item)
+                if not pending:
+                    break
+            self.assertFalse(pending, (modifier, pending))
+        self.assertFalse(self.host.dirty)
+        self.assertFalse(self.window.property("modalActive"))

@@ -17,7 +17,33 @@ MallowWindow {
     readonly property bool modalActive: folderDialog.visible || openDialog.visible
         || saveDialog.visible || discardDialog.visible
     readonly property bool shortcutReady: !host.busy && !modalActive
+    readonly property var entries: host.photos
+    readonly property bool browsing: entries.length > 1
+    readonly property bool loading: host.busy
+    property Item lastPhotoControl: null
     minimumHeight: 600
+
+    function focusWithin(container) {
+        for (let item = activeFocusItem; item; item = item.parent)
+            if (item === container) return true
+        return false
+    }
+
+    // Busy disables the current button before its replacement is known.
+    // Keep a stable list reference, never a delegate from the old collection.
+    onActiveFocusItemChanged: {
+        if (!modalActive && !loading && activeFocusItem && activeFocusItem.activeFocusOnTab)
+            lastPhotoControl = focusWithin(strip) ? strip : activeFocusItem
+    }
+    onLoadingChanged: if (!loading) Qt.callLater(settlePhotoFocus)
+    function settlePhotoFocus() {
+        if (modalActive || loading || !active || !lastPhotoControl) return
+        if (activeFocusItem && activeFocusItem.activeFocusOnTab
+                && activeFocusItem.enabled && activeFocusItem.visible) return
+        const target = lastPhotoControl.visible && lastPhotoControl.enabled ? lastPhotoControl
+            : host.ready ? fitButton : host.canRetry ? retryButton : openButton
+        target.forceActiveFocus(Qt.TabFocusReason)
+    }
 
     // The anchor is a point in viewport coordinates, not image pixels.
     // With PreserveAspectFit, the entire painted image scales uniformly.
@@ -80,7 +106,11 @@ MallowWindow {
         function onSelectionChanged() { root.compare = false; root.cropMode = false; root.zoom = 1.0 }
     }
     readonly property bool wide: width >= 780
-    onShowToolsChanged: if (!showTools) cropMode = false
+    onShowToolsChanged: if (!showTools) {
+        cropMode = false
+        if (focusWithin(tools) && !modalActive && editButton.visible)
+            editButton.forceActiveFocus(Qt.TabFocusReason)
+    }
 
     FolderDialog {
         id: folderDialog
@@ -158,12 +188,12 @@ MallowWindow {
     }
     Shortcut {
         sequence: "Left"
-        enabled: root.shortcutReady && root.host.index > 0 && !root.showTools
+        enabled: root.shortcutReady && root.browsing && root.host.index > 0 && !tools.visible
         onActivated: root.navigateToIndex(root.host.index - 1)
     }
     Shortcut {
         sequence: "Right"
-        enabled: root.shortcutReady && root.host.index + 1 < root.host.photos.length && !root.showTools
+        enabled: root.shortcutReady && root.browsing && root.host.index + 1 < root.entries.length && !tools.visible
         onActivated: root.navigateToIndex(root.host.index + 1)
     }
 
@@ -194,13 +224,17 @@ MallowWindow {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 12
-        spacing: 8
+        anchors.margins: root.theme.spacing[2]
+        spacing: root.theme.spacing[1]
 
         RowLayout {
             Layout.fillWidth: true
+            spacing: root.theme.spacing[0]
             MallowButton {
+                id: openButton
                 objectName: "photoOpenFile"
+                horizontalPadding: root.theme.spacing[1]
+                primary: !root.host.ready && !root.host.canRetry
                 theme: root.theme
                 text: qsTr("사진 열기")
                 enabled: !root.host.busy
@@ -208,13 +242,20 @@ MallowWindow {
                 Layout.fillWidth: true
             }
             MallowButton {
+                objectName: "photoOpenFolder"
                 theme: root.theme
+                horizontalPadding: root.theme.spacing[1]
+                Layout.fillWidth: !root.host.ready
                 text: qsTr("폴더 열기")
                 enabled: !root.host.busy
                 onClicked: folderDialog.open()
             }
             MallowButton {
+                id: editButton
+                objectName: "photoEdit"
                 theme: root.theme
+                horizontalPadding: root.theme.spacing[1]
+                visible: root.host.ready
                 text: qsTr("편집")
                 checkable: true
                 checked: root.showTools
@@ -227,17 +268,20 @@ MallowWindow {
             columns: root.wide ? 2 : 1
             Layout.fillWidth: true
             Layout.fillHeight: true
-            rowSpacing: 8
-            columnSpacing: 12
+            rowSpacing: root.theme.spacing[1]
+            columnSpacing: root.theme.spacing[2]
 
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 8
+                spacing: root.theme.spacing[1]
                 Rectangle {
+                    objectName: "photoFrame"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.minimumHeight: Math.max(100, emptyState.visible ? emptyState.implicitHeight + 24 : 100)
+                    Layout.minimumHeight: emptyState.visible
+                        ? emptyState.implicitHeight + 2 * root.theme.spacing[2]
+                        : 2 * (root.theme.target + root.theme.spacing[1])
                     color: root.theme.view
                     radius: root.theme.radius
                     clip: true
@@ -246,7 +290,7 @@ MallowWindow {
                         id: photoCanvas
                         objectName: "photoInspectionViewport"
                         anchors.fill: parent
-                        anchors.margins: 8
+                        anchors.margins: root.theme.spacing[1]
                         clip: true
                         visible: root.host.ready
                         contentWidth: width * root.zoom
@@ -377,31 +421,35 @@ MallowWindow {
                     ColumnLayout {
                         id: emptyState
                         anchors.centerIn: parent
-                        width: Math.max(0, parent.width - 24)
-                        spacing: 8
+                        width: Math.max(0, parent.width - 2 * root.theme.spacing[2])
+                        spacing: root.theme.spacing[1]
                         visible: !root.host.ready
                         MallowLabel {
+                            objectName: "photoEmptyStatus"
                             theme: root.theme
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
-                            text: root.host.busy ? qsTr("사진을 여는 중입니다…") : root.host.status
+                            text: root.host.status
                         }
                         MallowButton {
+                            id: retryButton
                             objectName: "photoRetry"
                             theme: root.theme
+                            primary: true
                             Layout.alignment: Qt.AlignHCenter
                             Layout.maximumWidth: emptyState.width
                             text: qsTr("다시 열기")
-                            Accessible.name: qsTr("현재 사진 다시 열기")
-                            visible: root.host.index >= 0
-                            enabled: !root.host.busy
-                            onClicked: root.host.select(root.host.index)
+                            Accessible.description: root.host.status
+                            visible: root.host.canRetry
+                            enabled: root.shortcutReady && visible
+                            onClicked: root.host.retryOpen()
                         }
                     }
                 }
 
                 RowLayout {
                     Layout.fillWidth: true
+                    visible: root.browsing
                     MallowButton {
                         theme: root.theme
                         text: qsTr("이전")
@@ -412,20 +460,21 @@ MallowWindow {
                     MallowLabel {
                         theme: root.theme
                         Layout.fillWidth: true
-                        text: root.host.index < 0 ? "—" : (root.host.index + 1) + " / " + root.host.photos.length
+                        text: root.host.index < 0 ? "—" : (root.host.index + 1) + " / " + root.entries.length
                         horizontalAlignment: Text.AlignHCenter
                     }
                     MallowButton {
                         theme: root.theme
                         text: qsTr("다음")
                         objectName: "photoNext"
-                        enabled: !root.host.busy && root.host.index + 1 < root.host.photos.length
+                        enabled: !root.host.busy && root.host.index + 1 < root.entries.length
                         onClicked: root.navigateToIndex(root.host.index + 1)
                     }
                 }
 
                 RowLayout {
                     Layout.fillWidth: true
+                    visible: root.host.ready
                     MallowButton {
                         theme: root.theme
                         text: "−"
@@ -435,6 +484,7 @@ MallowWindow {
                         onClicked: root.setInspectionZoom(root.zoom - 0.5)
                     }
                     MallowButton {
+                        id: fitButton
                         theme: root.theme
                         text: root.zoom === 1 ? qsTr("화면 맞춤") : Math.round(root.zoom * 100) + "%"
                         Layout.fillWidth: true
@@ -454,15 +504,24 @@ MallowWindow {
                     }
                 }
 
+                FontMetrics {
+                    id: captionMetrics
+                    font.family: root.theme.fontFamily
+                    font.pixelSize: root.theme.caption
+                }
                 ListView {
                     id: strip
                     objectName: "photoStrip"
+                    visible: root.browsing
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 92
+                    // Reserve a full thumbnail target, measured caption and
+                    // the delegate's padding. Do not decode a lone thumbnail.
+                    Layout.preferredHeight: root.theme.target + Math.ceil(captionMetrics.height)
+                        + 3 * root.theme.spacing[0]
                     orientation: ListView.Horizontal
-                    spacing: 8
+                    spacing: root.theme.spacing[1]
                     clip: true
-                    model: root.host.photos
+                    model: root.browsing ? root.entries : null
                     currentIndex: root.host.index
                     onCurrentIndexChanged: if (currentIndex >= 0 && currentIndex < count) positionViewAtIndex(currentIndex, ListView.Contain)
                     onCountChanged: if (root.host.index >= 0 && root.host.index < count) positionViewAtIndex(root.host.index, ListView.Contain)
@@ -471,15 +530,15 @@ MallowWindow {
                         required property int index
                         required property var modelData
                         theme: root.theme
-                        width: 112
-                        height: 88
-                        padding: 4
+                        width: 2 * (root.theme.target + root.theme.spacing[1])
+                        height: strip.height
+                        padding: root.theme.spacing[0]
                         text: modelData.name
                         Accessible.name: modelData.name
                         checked: index === root.host.index
                         enabled: !root.host.busy
                         contentItem: ColumnLayout {
-                            spacing: 2
+                            spacing: root.theme.spacing[0]
                             Image {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
@@ -508,6 +567,7 @@ MallowWindow {
             }
 
             PhotosTools {
+                id: tools
                 theme: root.theme
                 host: root.host
                 compare: root.compare
@@ -523,20 +583,28 @@ MallowWindow {
                 visible: root.showTools && root.host.ready
                 Layout.fillWidth: !root.wide
                 Layout.preferredWidth: root.wide ? 268 : -1
-                Layout.fillHeight: root.wide
-                Layout.preferredHeight: root.wide ? -1 : 164
+                readonly property real compactHeight: 3 * editButton.implicitHeight + 2 * root.theme.spacing[1]
+                Layout.fillHeight: true
+                Layout.minimumHeight: editButton.implicitHeight
+                Layout.preferredHeight: root.wide ? -1 : compactHeight
+                Layout.maximumHeight: root.wide ? Infinity : compactHeight
             }
         }
 
         MallowLabel {
+            objectName: "photoMetadata"
             theme: root.theme
+            visible: text.length > 0
             Layout.fillWidth: true
             maximumLineCount: 1
             elide: Text.ElideMiddle
-            text: root.host.filename ? root.host.filename + " · " + root.host.dimensions : root.host.folder
+            text: root.host.ready ? root.host.filename + " · " + root.host.dimensions
+                : root.host.filename || root.host.folder
         }
         MallowLabel {
+            objectName: "photoStatus"
             theme: root.theme
+            visible: root.host.ready
             Layout.fillWidth: true
             maximumLineCount: 2
             elide: Text.ElideRight
