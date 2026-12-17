@@ -191,3 +191,25 @@ jobs:
           bash compositor/tests/native-two-screens-vm.sh host
           "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/explicit-sync-vm"
           explicit_sync::native_explicit_sync_acquire_and_release
+      - name: Verify native fullscreen and DMA-BUF receipt checks without a device
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        shell: bash
+        run: |
+          binary=$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")
+          cases=(
+            secondary_edits::fullscreen_requires_role_state_and_positive_size
+            direct_scanout::only_the_target_flip_and_zero_copy_prove_direct_scanout
+          )
+          for name in "${cases[@]}"; do
+            [[ $("$binary" "$name" --exact --list --format terse) == "$name: test" ]]
+            "$binary" "$name" --exact | tee "$RUNNER_TEMP/native-receipt.log"
+            grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/native-receipt.log"
+          done
+      # A valid composited DMA-BUF is not evidence of a direct page flip.
+      - name: Verify fullscreen DMA-BUF transfer and report zero-copy per head
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: >-
+          bash compositor/tests/native-two-screens-vm.sh host
+          "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/native-gbm-transfer-vm"
+          native_gbm_secondary_transfer

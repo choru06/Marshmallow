@@ -114,6 +114,21 @@ fn output_period(output: &smithay::output::Output) -> Option<Duration> {
 /// A frame KMS shows straight from the fullscreen client's buffer.
 type DirectFrame = (ClientScanout, smithay::desktop::Window);
 
+/// Both output paths must reserve a pending presentation only for a queued flip.
+fn direct_scanout_feedback(scene: &Scene<'_>, direct: Option<&DirectFrame>) -> Option<OutputPresentationFeedback> {
+    match direct {
+        Some((ClientScanout::Queued, window)) => Some(render::take_direct_scanout_feedback(scene, window)),
+        Some((ClientScanout::Unchanged, window)) => {
+            // The same buffer can regain this output after another one
+            // disappears. Refresh callback ownership, but there is no new
+            // flip: do not let this commit's requests claim a later one.
+            render::take_direct_scanout_feedback(scene, window).discarded();
+            None
+        }
+        Some((ClientScanout::Declined, _)) | None => None,
+    }
+}
+
 /// Offer `scene`'s fullscreen client buffer to `backend`'s primary plane,
 /// for the primary and every secondary output alike. The planner judges the
 /// scene against this output's own mode and plane formats. `Ok(None)` means
@@ -458,10 +473,9 @@ impl State {
             let feedback = if let Ok(Some(states)) = &result {
                 render::update_primary_outputs(&scene, states);
                 Some(render::take_presentation_feedback(&scene, states))
-            } else if let (true, Some((_, window))) = (direct_queued, &direct) {
-                // Every queued flip needs its presentation for the completion.
-                Some(render::take_direct_scanout_feedback(&scene, window))
-            } else { None };
+            } else {
+                direct_scanout_feedback(&scene, direct.as_ref())
+            };
             render::send_frames(&scene, time);
             let period = output_period(scene.output).unwrap_or(Duration::from_micros(16_667));
             released = render::release_frame_barriers(&scene, time, period);
@@ -1352,14 +1366,9 @@ impl State {
             }
             Ok(None) => {
                 if pending && extra.lock_epoch != Some(epoch) { extra.dirty = true; }
-                match &direct {
-                    Some((ClientScanout::Queued, window)) => {
-                        let mark = self.frame_stats.rendered(&output_name, time, Duration::from(self.clock.now()));
-                        // Every queued flip needs its presentation for the completion.
-                        Some((render::take_direct_scanout_feedback(&scene, window), mark))
-                    }
-                    _ => None,
-                }
+                let mark = matches!(direct, Some((ClientScanout::Queued, _)))
+                    .then(|| self.frame_stats.rendered(&output_name, time, Duration::from(self.clock.now())));
+                direct_scanout_feedback(&scene, direct.as_ref()).zip(mark)
             }
             Err(err) => {
                 self.frame_stats.render_failed(&output_name);
