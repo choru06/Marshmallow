@@ -95,6 +95,7 @@ fn first_fullscreen_frame(
     surface: &WlSurface,
     target: u32,
     step: &str,
+    probe: Option<&direct_scanout::Probe>,
 ) -> (i32, i32) {
     let (width, height, _) = client.output_modes[&target];
     let size = (width, height);
@@ -113,6 +114,17 @@ fn first_fullscreen_frame(
         // No pending serial means the same size was already acknowledged.
         None => "unchanged",
     };
+    if let Some(probe) = probe {
+        probe.frame(
+            queue,
+            client,
+            surface,
+            target,
+            step,
+            direct_scanout::Phase::First,
+        );
+        return size;
+    }
     let done = Arc::new(AtomicBool::new(false));
     let _callback = surface.frame(&queue.handle(), done.clone());
     present_on(queue, client, surface, size, 0xff_16_28_3b, target, step);
@@ -146,11 +158,11 @@ fn ready(client: &Client, surface: &WlSurface, primary: u32, target: u32) -> boo
 pub(super) fn verify(
     queue: &mut EventQueue<Client>,
     client: &mut Client,
-    surface: &WlSurface,
-    toplevel: &XdgToplevel,
+    (surface, toplevel): (&WlSurface, &XdgToplevel),
     size: (i32, i32),
     (primary_connector, secondary_connector): (&str, &str),
     primary: u32,
+    probe: Option<&direct_scanout::Probe>,
 ) {
     let qh = queue.handle();
     let seat = Client::global(&client.draft.seat, "wl_seat");
@@ -234,7 +246,7 @@ pub(super) fn verify(
         // No feedback from a previous commit can satisfy the first
         // fullscreen frame. The next key must also produce a fresh frame.
         let size = if fullscreen {
-            first_fullscreen_frame(queue, client, surface, target, step)
+            first_fullscreen_frame(queue, client, surface, target, step, probe)
         } else {
             size
         };
@@ -258,7 +270,18 @@ pub(super) fn verify(
             client.draft.keys, expected,
             "{step}: missing, repeated or misdirected keystroke"
         );
-        present_on(queue, client, surface, size, colour, target, step);
+        if let Some(probe) = probe.filter(|_| fullscreen) {
+            probe.frame(
+                queue,
+                client,
+                surface,
+                target,
+                step,
+                direct_scanout::Phase::Replacement,
+            );
+        } else {
+            present_on(queue, client, surface, size, colour, target, step);
+        }
         assert!(
             ready(client, surface, primary, target),
             "{step}: input target changed after presentation"

@@ -2257,10 +2257,11 @@ pub fn take_presentation_feedback(
     feedback
 }
 
-/// A queued direct flip bypasses the renderer. Report its one eligible
+/// Direct scanout bypasses the renderer. Report its one eligible
 /// root to the same primary-output and presentation paths as a composed
 /// frame, before frame callbacks and FIFO barriers consult that ownership.
-/// The backend still completes the feedback only on the KMS page flip.
+/// The backend presents feedback only on an actual KMS page flip and
+/// discards it when the same buffer is already on screen.
 pub fn take_direct_scanout_feedback(scene: &Scene<'_>, window: &Window) -> OutputPresentationFeedback {
     use smithay::backend::renderer::element::{RenderElementPresentationState, RenderElementState};
 

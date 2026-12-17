@@ -33,6 +33,20 @@ cargo test --locked --features native-session --manifest-path compositor/Cargo.t
 bash compositor/tests/native-two-screens-vm.sh host compositor/target/debug/deps/native_two_screens-<hash> /tmp/two-screens
 ```
 
+## 두 화면 GBM: 전체 화면 앱의 버퍼와 입력
+
+별도 게스트 `native_gbm_secondary_transfer`는 기본 두 화면 시험과 같은 자동 출력 추가 경로에 `--native-gbm`을 켭니다. 창과 뷰포트 애니메이션은 끄고, 포인터가 주 화면에 남아도 클라이언트가 `wl_pointer.enter`를 받으면 커서를 숨길 수 있도록 앱 뒤에 배경 레이어를 둡니다. 기존 두 화면 시험의 VT·자동 시작 검사를 대체하지 않습니다.
+
+- 위 7번과 같은 창·포커스·입력 검사를 거쳐, 8번의 **둘째 화면 → 남은 주 화면 → 새로 연결한 둘째 화면**마다 전체 화면 크기에 맞는 XRGB8888 DMA-BUF를 제출합니다. 각 제출마다 별도의 프레임 콜백과 그 커밋의 presentation을 기다립니다. 정확히 한 번, 현재 출력 객체에 대한 `sync_output`과 `vsync`가 와야 합니다.
+- `Direct`는 해당 presentation에 `zero_copy`까지 있는 경우입니다. 같은 버퍼를 붙인 상태에서 새 attach·damage 없이 한 번 더 커밋하면 **다음 키를 보내기 전에** 콜백과 `discarded`만 와야 합니다. 새 flip을 꾸며서도, 이후 프레임까지 응답을 미뤄서도 안 됩니다. `Composed`면 같은 버퍼에 대해서는 콜백만 요청하며 직접 경로 통과로 세지 않습니다.
+- 그다음 키를 한 번 보내고 **다른 DMA-BUF**로 교체해 콜백과 새 presentation, 입력 기록을 확인합니다. 다음 분리·재연결 동안에도 마지막 DMA-BUF를 붙여 둡니다. 이 시험은 이미 표시된 프레임 사이에 출력을 바꾸며, 완료 대기 중인 flip과 분리가 경합하는 순간이나 화면 픽셀은 검사하지 않습니다.
+
+CI의 성공 여부만으로는 직접 스캔아웃을 확인할 수 없습니다. 게스트 로그에서 단계별 `PASS DMA-BUF`의 `First`와 `Replacement`, 같은 버퍼의 결과를 구분합니다. 모든 단계에서 직접 경로를 요구하려면 지원되는 **격리 시험 환경**에서 다음처럼 실행합니다. 같은 명령의 마지막 인자를 `native_gbm_secondary_transfer`로 바꾸면 CI와 같은 조건입니다.
+
+```sh
+bash compositor/tests/native-two-screens-vm.sh host compositor/target/debug/deps/native_two_screens-<hash> /tmp/gbm-two-screens native_gbm_secondary_require_direct
+```
+
 ## 터치·펜 시험 (가짜 uinput 장치)
 
 같은 작업의 다음 단계는 같은 바이너리와 같은 게스트로 `touch_pen::native_touch_and_pen_map_to_the_right_screen`을 실행합니다(스크립트의 네 번째 인자가 시험 경로이고, 그 이름의 시험이 정확히 하나가 아니면 실패로 끝납니다). 시험은 `tests/native_two_screens/touch_pen.rs`에 있습니다. 컴포지터는 로그인 세션과 같은 `--input-auto`로 시작해 libinput이 seat의 장치를 udev로 찾습니다. 장치는 `tests/uinput-devices.py`(Python 표준 라이브러리만 씀)가 `/dev/uinput`으로 만드는 가짜입니다.
@@ -86,7 +100,7 @@ bash compositor/tests/native-two-screens-vm.sh host compositor/target/debug/deps
 - **추가 출력의 mode 유지:** main에서 추가 출력은 분리되면 `wl_output`째 제거되고, 다시 꽂으면 새 출력으로 추가되어 우선 mode로 켜집니다. 출력 관리로 고른 mode를 기억하지 않는 것이 현재 정의이므로 이 시험은 주 출력의 mode 유지만 봅니다.
 - **실제 모니터의 mode 목록:** 게스트의 첫 head는 재연결 때마다 같은 EDID 없는 목록을 냅니다. 모니터가 다시 연결되면서 목록이 바뀌어 원래 mode를 잃는 경우("원래 모드를 잃은 화면")는 단위 테스트에만 있습니다.
 - **표시 내용:** debugfs로 컴포지터의 framebuffer가 CRTC에 올라갔는지와 presentation 완료만 봅니다. 화면에 실제로 보이는 색, 방향, 찢어짐은 보지 않습니다. virgl은 호스트 Mesa가 그리므로 GPU 드라이버별 modifier, 대역폭·클럭 같은 공유 자원 제약, 두 화면의 서로 다른 주사율도 확인하지 않습니다.
-- **GBM 경로:** 두 화면 시험은 기본 dumb buffer 직접 합성(`--native-output … auto`)만 씁니다. explicit sync 시험은 `--native-gbm`으로 화면 하나만 씁니다. 8번의 전체 화면 창도 `wl_shm`을 사용하므로 클라이언트 DMA-BUF 직접 스캔아웃은 확인할 수 없습니다. 직접 경로는 별도의 두 화면 GBM 환경에서 출력 크기의 DMA-BUF와 `wp_presentation_feedback.kind.zero_copy`를 확인해야 합니다.
+- **GBM 경로:** 기본 두 화면 시험은 dumb buffer와 앱의 `wl_shm`을, explicit sync 시험은 GBM 화면 하나를 씁니다. 별도 두 화면 GBM 시험에서의 `Direct`도 해당 게스트의 presentation 증거입니다. 실제 GPU의 plane·modifier 호환성이나 물리 모니터의 표시 결과와는 다릅니다.
 - **VT 복귀 때 콘솔이 둘째 화면을 어떻게 두는지:** fbcon이 둘째 CRTC를 끄는지 복제하는지는 드라이버마다 다릅니다. 이 시험은 복귀 뒤 컴포지터가 두 화면을 다시 내보내는지만 봅니다.
 - **입력:** 물리 키보드·포인터는 없어 창 이동을 IPC로 부릅니다. 가상 키 입력은 게스트 내부 시험 컴포지터에만 보냅니다. 포인터로 창을 끌어 화면 경계를 넘기는 이동과 단축키 자체는 확인하지 않습니다.
 - **실제 터치·펜:** 터치·펜 시험의 장치는 QEMU 게스트 안의 uinput 가짜입니다. 실제 패널의 보정(calibration) 오차와 장치별 quirk, 손바닥 무시(palm rejection), 실제 압력 곡선과 도구 id·일련번호·지우개 같은 도구 종류, 펌웨어·버스가 알려 주는 내장·외장 정보(`ID_INTEGRATION`), 입력 지연, 무선·USB 장치의 끊김과 재연결, 실제 펜과 손가락 사이의 arbitration 시간은 실기기에서 확인해야 합니다.
@@ -95,4 +109,4 @@ bash compositor/tests/native-two-screens-vm.sh host compositor/target/debug/deps
 ## 다음 단계
 
 - 두 화면을 쓰는 같은 게스트에서 실제 Quickshell 패널을 눌러 분리 전의 편집기를 다시 활성화하고 입력하는지 확인.
-- GBM 경로(`--native-multi-output … --native-gbm`)를 같은 게스트에서 돌릴 수 있는지 확인.
+- 자동 추가 대신 커넥터를 명시하는 `--native-multi-output … --native-gbm` 경로도 같은 게스트에서 확인.
