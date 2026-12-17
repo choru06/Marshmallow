@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Local controls for the disposable login. No display, bus or fault injection."""
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
+import io
 import os
 from pathlib import Path
 import select
@@ -8,6 +9,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 from unittest.mock import Mock, patch
 
@@ -36,6 +38,62 @@ class LoginSafety(unittest.TestCase):
             session.display = Mock()
             with self.assertRaisesRegex(RuntimeError, "headless"):
                 session.focus_trace()
+
+    def test_snapshot_relays_only_the_exact_retry_acknowledgment(self):
+        session = login._Login(None, None, {"MARSHMALLOW_COMPOSITOR_BIN": "/private/staged"}, None, None)
+        notice = b"marshmallow-compositor msg: outputs reset before response; retrying once"
+        for stderr, emitted in (
+            (notice + b"\nother private stderr", notice.decode() + "\n"),
+            (b" " + notice + b"\n" + notice + b" partial\n", ""),
+            (notice.replace(b"outputs", b"status") + b"\n", ""),
+            ((notice + b"\n") * 2, ""),
+            (notice, ""),
+        ):
+            with self.subTest(emitted=bool(emitted)), patch.object(login.subprocess, "run") as run:
+                run.return_value = subprocess.CompletedProcess([], 0, b'{"ok":true}', stderr)
+                with redirect_stdout(io.StringIO()) as capture:
+                    self.assertEqual(session.msg("outputs"), {"ok": True})
+                run.assert_called_once()  # no Python-level retries
+                self.assertEqual(run.call_args.args[0], ["/private/staged", "msg", "--socket", "mm-recovery", "outputs"])
+                self.assertIs(run.call_args.kwargs["capture_output"], True)
+                self.assertEqual(capture.getvalue(), emitted)
+
+    def test_snapshot_failure_never_discloses_args_or_partial_output(self):
+        session = login._Login(None, None, {"MARSHMALLOW_COMPOSITOR_BIN": "/private/staged"}, None, None)
+        fixtures = (
+            (subprocess.CompletedProcess([], 1, b"private partial stdout", b"private stderr"), "observation failed"),
+            (subprocess.CompletedProcess([], 0, b"non-json private stdout", b""), "invalid private"),
+            (subprocess.CompletedProcess([], 0, b"[1]", b""), "invalid private"),
+            (subprocess.TimeoutExpired(["/private/staged"], 5, output=b"private partial"), "timed out"),
+            (OSError("private path"), "could not start"),
+        )
+        for result, reason in fixtures:
+            with self.subTest(reason=reason), patch.object(login.subprocess, "run") as run, \
+                    redirect_stdout(io.StringIO()) as capture:
+                if isinstance(result, Exception):
+                    run.side_effect = result
+                else:
+                    run.return_value = result
+                with self.assertRaisesRegex(RuntimeError, reason) as caught:
+                    try:
+                        session.msg("outputs")
+                    except RuntimeError:
+                        diagnostic = traceback.format_exc()
+                        raise
+                self.assertTrue(caught.exception.__suppress_context__ or not caught.exception.__context__)
+                self.assertNotIn("/private/staged", diagnostic)
+                self.assertNotIn("private partial", diagnostic)
+                self.assertNotIn("private stderr", diagnostic)
+                self.assertEqual(capture.getvalue(), "")
+                run.assert_called_once()
+
+    @patch("recovery_login.subprocess.run")
+    def test_snapshot_observer_does_not_accept_a_write(self, run):
+        session = login._Login(None, None, {}, None, None)
+        for command in ("action quit", "reload", "stats reset", "output", "windows\noutputs"):
+            with self.subTest(command=command), self.assertRaisesRegex(ValueError, "read-only"):
+                session.msg(command)
+        run.assert_not_called()
 
     def test_native_plan_but_never_native_output_or_host_activation(self):
         with tempfile.TemporaryDirectory(prefix="mm login '") as tmp:

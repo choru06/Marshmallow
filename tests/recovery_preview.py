@@ -121,26 +121,38 @@ def restored(session, original, started):
 
 
 def unanswered(session, pair, original, changed, started):
-    # Read-only observations only until the full Rust confirmation deadline.
-    # Sample the live worker and real output even in the final three seconds.
+    # Keep observing the real output and held worker lease throughout the
+    # countdown. A sample is not evidence until the full read completes.
+    deadline = started + 15
+    late = deadline - 3
+
     def countdown():
+        if now() >= deadline:
+            raise AssertionError("no late preview observation before the deadline")
         check_pair(session, pair)
         state = ipc(session, "previewTest", "state")
         if state not in ("pending", "expiring") or output(session) != changed or not busy(session):
             raise AssertionError("preview did not survive to the end of the countdown")
+        observed = now()
+        if observed >= deadline:
+            raise AssertionError("late preview observation completed outside the countdown")
         if state == "expiring":
+            if observed < late:
+                raise AssertionError("countdown advanced too early")
+            print(f"preview idle: live 125% at {(observed - started) * 1000:.0f}ms", flush=True)
             return True
         time.sleep(.5)
         return False
 
     session.wait("unanswered preview in final three seconds", countdown, timeout=17)
-    if now() - started < 12:
-        raise AssertionError("countdown advanced too early")
     session.wait("positive automatic rollback receipt",
                  lambda: ipc(session, "previewTest", "state") == "reverted", timeout=8)
-    if not 15 <= now() - started < 25 or output(session) != original or busy(session):
+    latest = started + 25
+    if not deadline <= now() < latest or output(session) != original or busy(session):
         raise AssertionError("invalid unattended rollback time, output or lease")
     check_pair(session, pair)
+    if now() >= latest:
+        raise AssertionError("unattended rollback observation expired")
 
 
 def focus_transition(session, target, previous=()):

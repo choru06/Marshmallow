@@ -159,21 +159,54 @@ class PreviewUnitTests(unittest.TestCase):
     @patch("recovery_preview.ipc")
     @patch("recovery_preview.busy")
     @patch("recovery_preview.now")
-    def test_idle_needs_a_late_pending_sample_and_full_deadline(self, clock, busy, ipc, check):
-        self.session.wait.side_effect = lambda label, probe, **kwargs: self.assertTrue(probe())
+    @patch("recovery_preview.time.sleep")
+    def test_idle_observes_the_live_preview_until_its_final_three_seconds(self, nap, clock, busy, ipc, check):
         changed = dict(self.row, scale=1.25)
-        for early, second, held, ok in ((11, 16, True, False), (12, 14.9, True, False),
-                                        (12, 16, False, False), (12, 16, True, True)):
-            with self.subTest(early=early, second=second, held=held):
-                clock.side_effect = [early, second]
-                busy.side_effect = [held, False]
-                ipc.side_effect = ["expiring", "reverted"]
-                self.session.msg.side_effect = [dict(ok=True, outputs=[r]) for r in (changed, self.row)]
-                if ok:
+        clock.side_effect = [5, 5.2, 12.1, 12.5, 15.5, 16]
+        ipc.side_effect = ["pending", "expiring", "reverted"]
+        busy.side_effect = [True, True, False]
+        self.session.msg.side_effect = [dict(ok=True, outputs=[row])
+                                        for row in (changed, changed, self.row)]
+
+        def wait(label, probe, **kwargs):
+            if "final three" in label:
+                self.assertFalse(probe())
+                self.session.msg.assert_called_once_with("outputs")
+                busy.assert_called_once_with(self.session)
+            self.assertTrue(probe())
+
+        self.session.wait.side_effect = wait
+        preview.unanswered(self.session, (), self.row, changed, 0)
+        self.assertEqual(self.session.msg.call_count, 3)
+        self.assertEqual(busy.call_count, 3)
+        self.assertEqual(check.call_count, 3)
+        nap.assert_called_once_with(.5)
+        self.assertTrue(all(call.args[-1] == "state" for call in ipc.call_args_list))
+
+    @patch("recovery_preview.check_pair")
+    @patch("recovery_preview.ipc")
+    @patch("recovery_preview.busy")
+    @patch("recovery_preview.now")
+    def test_idle_rejects_late_receipts_wrong_display_and_unconfirmed_rollback(self, clock, busy, ipc, check):
+        changed = dict(self.row, scale=1.25)
+        for times, held, rows, states in (
+            ((15,), [True], [changed], ["expiring"]),
+            ((14.9, 15), [True], [changed], ["expiring"]),
+            ((11, 11.9), [True], [changed], ["expiring"]),
+            ((12,), [True], [self.row], ["expiring"]),
+            ((12,), [False], [changed], ["expiring"]),
+            ((12, 13, 14.9), [True, False], [changed, self.row], ["expiring", "reverted"]),
+            ((12, 13), [True], [changed], ["expiring", "waiting"]),
+            ((12, 13, 16), [True, True], [changed, self.row], ["expiring", "reverted"]),
+            ((12, 13, 16, 25), [True, False], [changed, self.row], ["expiring", "reverted"]),
+        ):
+            with self.subTest(times=times, held=held, rows=rows, states=states):
+                clock.side_effect = times
+                busy.side_effect = held
+                ipc.side_effect = states
+                self.session.msg.side_effect = [dict(ok=True, outputs=[row]) for row in rows]
+                with self.assertRaises((AssertionError, TimeoutError)):
                     preview.unanswered(self.session, (), self.row, changed, 0)
-                else:
-                    with self.assertRaises(AssertionError):
-                        preview.unanswered(self.session, (), self.row, changed, 0)
 
 
 if __name__ == "__main__":

@@ -20,9 +20,10 @@ impl Read for Reply {
 const RESET: Option<io::ErrorKind> = Some(io::ErrorKind::ConnectionReset);
 
 #[test]
-fn status_and_windows_recover_one_empty_reset_in_the_same_budget() {
+fn status_outputs_and_windows_recover_one_empty_reset_in_the_same_budget() {
     for (query, frame) in [
         (IpcRequest::Status, "status\n"),
+        (IpcRequest::Outputs, "outputs\n"),
         (IpcRequest::Windows, "windows\n"),
     ] {
         let mut deadlines = Vec::new();
@@ -46,12 +47,12 @@ fn persistent_reset_stops_after_two_attempts_only_for_snapshots() {
     use IpcRequest::*;
     for (query, expected) in [
         (Status, 2),
+        (Outputs, 2),
         (Windows, 2),
         (Action("show-launcher".into()), 1),
         (Subscribe, 1),
         (Reload, 1),
         (StatsReset, 1),
-        (Outputs, 1),
         (Workspaces, 1),
         (Binds, 1),
         (Stats, 1),
@@ -69,35 +70,41 @@ fn persistent_reset_stops_after_two_attempts_only_for_snapshots() {
 
 #[test]
 fn partial_response_timeout_eof_and_setup_failure_are_not_replayed() {
-    for reply in [
-        Ok(Reply(b"{\"ok\":", RESET)),
-        Ok(Reply(b"", Some(io::ErrorKind::TimedOut))),
-        Ok(Reply(b"", None)),
-        Err("could not connect to IPC socket".to_owned()),
-    ] {
-        let mut once = Some(reply);
-        let response = send_request_with(&IpcRequest::Status, |_, _| {
-            assert!(once.is_some(), "unexpected second exchange");
-            once.take().ok_or_else(|| "no reply left".to_owned())?
-        });
-        assert!(response.is_err());
-        assert!(once.is_none());
+    for query in [IpcRequest::Status, IpcRequest::Outputs, IpcRequest::Windows] {
+        for reply in [
+            Ok(Reply(b"{\"ok\":", RESET)),
+            Ok(Reply(b"{\"ok\":", None)),
+            Ok(Reply(b"", Some(io::ErrorKind::TimedOut))),
+            Ok(Reply(b"", Some(io::ErrorKind::BrokenPipe))),
+            Ok(Reply(b"", None)),
+            Err("could not connect to IPC socket".to_owned()),
+        ] {
+            let mut once = Some(reply);
+            let response = send_request_with(&query, |_, _| {
+                assert!(once.is_some(), "unexpected second exchange for {query:?}");
+                once.take().ok_or_else(|| "no reply left".to_owned())?
+            });
+            assert!(response.is_err(), "{query:?}");
+            assert!(once.is_none(), "{query:?}");
+        }
     }
 }
 
 #[test]
 fn complete_replies_including_server_errors_are_delivered_once() {
-    for reply in [
-        "{\"ok\":true}\n",
-        "{\"ok\":false,\"error\":\"not ready\"}\n",
-    ] {
-        let mut attempts = 0;
-        let response = send_request_with(&IpcRequest::Windows, |_, _| {
-            attempts += 1;
-            Ok(Reply(reply.as_bytes(), None))
-        });
-        assert_eq!(response.as_deref(), Ok(reply.trim_end()));
-        assert_eq!(attempts, 1);
+    for query in [IpcRequest::Outputs, IpcRequest::Windows] {
+        for reply in [
+            "{\"ok\":true}\n",
+            "{\"ok\":false,\"error\":\"not ready\"}\n",
+        ] {
+            let mut attempts = 0;
+            let response = send_request_with(&query, |_, _| {
+                attempts += 1;
+                Ok(Reply(reply.as_bytes(), None))
+            });
+            assert_eq!(response.as_deref(), Ok(reply.trim_end()), "{query:?}");
+            assert_eq!(attempts, 1);
+        }
     }
 }
 

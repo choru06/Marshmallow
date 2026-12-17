@@ -12,6 +12,7 @@ import time
 EDITOR_ID = "org.example.MallowRecoveryEditor"
 _KEYS = "1234567890"
 _SWITCH = "Super_L+Alt_L+Tab"
+_EXPOSURE_TRANSITIONS = ("editor-title-changed", "qt-idle-011")
 
 
 def _title(pid, edits, ready):
@@ -128,9 +129,18 @@ class _Draft:
             return "ambiguous-focus"
         if status["focused_app_id"] != focused[0]["app_id"]:
             return "focus-changed"
-        if status["focused_title"] != focused[0]["title"]:
-            return "title-changed"
         ready = focused[0] is draft
+        status_title, listed_title = status["focused_title"], focused[0]["title"]
+        if status_title != listed_title:
+            # These are separate IPC snapshots. Re-observe only when both
+            # carry the exact current editor receipt, with no evidence that
+            # Qt lost activation or keyboard focus. Never dispatch from them.
+            current = (_title(self.proc.pid, self.edits, True),
+                       _title(self.proc.pid, self.edits, False) + "011")
+            if ready and all(isinstance(value, str) and value.startswith(current)
+                             for value in (status_title, listed_title)):
+                return "editor-title-changed"
+            return "title-changed"
         title = draft["title"]
         if title.startswith(_title(self.proc.pid, self.edits, ready)):
             return "editor" if ready else "recovery"
@@ -142,13 +152,17 @@ class _Draft:
             return "qt-idle"
         return "wrong-receipt"
 
-    def _focus(self, recovery, phase):
+    def _observe(self, recovery, phase):
         result = self._sample(recovery)
         self.samples[phase + ":" + result] += 1
+        return result
+
+    def _focus(self, recovery, phase):
+        result = self._observe(recovery, phase)
         return result if result in ("editor", "recovery") else None
 
-    def _headless_key(self):
-        """Use only the installed fixture's virtual keyboard, never host input."""
+    def _headless_target(self):
+        """Validate the private output and readiness without sending input."""
         session = self.session
         self._alive()
         env, work = session.env, session.work
@@ -171,11 +185,13 @@ class _Draft:
                     ("name", "HEADLESS-1"), ("make", "Marshmallow"), ("model", "Headless")))
                 or rows[0]["primary"] is not True or min(rows[0]["width"], rows[0]["height"]) <= 0):
             raise RuntimeError("virtual keyboard requires exactly the private HEADLESS-1 output")
-        # Check the original process, socket and actual client keyboard focus
-        # again at dispatch, after the output observation. No focus repair.
-        if self._focus(False, "dispatch") != "editor":
-            raise RuntimeError("private headless editor not confirmed at dispatch")
+        # Check the original process, socket and actual client keyboard
+        # focus again after the output observation. No focus repair.
+        return daemon, self._observe(False, "dispatch")
 
+    def _headless_key(self, daemon):
+        """Dispatch once, using only the validated disposable keyboard."""
+        env, work = self.session.env, self.session.work
         serial = self.edits + 1
         body = {"kind": "key", "name": _KEYS[self.edits], "id": serial}
         expected = {"version": 1, "kind": "virtual-keyboard", "ok": True}
@@ -225,14 +241,32 @@ class _Draft:
 
         def retained():
             nonlocal consecutive
-            ready = self._focus(recovery, "before") == "editor"
+            observation = self._observe(recovery, "before")
+            ready = observation == "editor"
+            if display is None and self.pending and not ready and observation not in _EXPOSURE_TRANSITIONS:
+                raise RuntimeError("private headless editor changed during dispatch observation")
             consecutive = consecutive + 1 if ready else 0
-            return consecutive >= (2 if display is None else 1)
+            if display is not None:
+                return ready
+            if consecutive < 2:
+                return None
+            self.pending = True
+            daemon, final = self._headless_target()
+            if final == "editor":
+                return daemon
+            # Wayland may briefly suspend Qt exposure without changing
+            # keyboard focus; the two IPC reads can straddle its new title.
+            # Within the existing deadline require two fresh good samples and
+            # revalidate the output. No key has been sent at this point.
+            if final in _EXPOSURE_TRANSITIONS:
+                consecutive = 0
+                return None
+            raise RuntimeError("private headless editor not confirmed at dispatch")
 
-        wait("retained editor focus", retained)
+        target = wait("retained editor focus", retained)
         self.pending = True
         if display is None:
-            self._headless_key()
+            self._headless_key(target)
         else:
             self._alive()
             display._send(self.session.compositor, _KEYS[self.edits])

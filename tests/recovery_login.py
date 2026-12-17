@@ -175,9 +175,28 @@ class _Login:
     def msg(self, verb):
         if verb not in ("status", "windows", "outputs"):
             raise ValueError("expected a read-only observation")
-        data = subprocess.check_output([self.env["MARSHMALLOW_COMPOSITOR_BIN"], "msg", "--socket",
-                                        SOCKET, verb], env=self.env, cwd=self.work, timeout=5)
-        return json.loads(data)
+        try:
+            result = subprocess.run([self.env["MARSHMALLOW_COMPOSITOR_BIN"], "msg", "--socket", SOCKET, verb],
+                                    env=self.env, cwd=self.work, timeout=5, stdin=subprocess.DEVNULL,
+                                    capture_output=True)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"private compositor {verb} observation timed out") from None
+        except OSError:
+            raise RuntimeError(f"private compositor {verb} observation could not start") from None
+        # The CLI owns its bounded read retry policy. Only relay its fixed
+        # diagnostic, not arbitrary stderr, partial JSON, or its staged path.
+        notice = f"marshmallow-compositor msg: {verb} reset before response; retrying once"
+        if result.stderr.split(b"\n")[:-1].count(notice.encode("ascii")) == 1:
+            print(notice, flush=True)
+        if result.returncode != 0:
+            raise RuntimeError(f"private compositor {verb} observation failed")
+        try:
+            reply = json.loads(result.stdout)
+        except (ValueError, RecursionError):
+            raise RuntimeError(f"invalid private compositor {verb} reply") from None
+        if not isinstance(reply, dict):
+            raise RuntimeError(f"invalid private compositor {verb} reply")
+        return reply
 
     def check(self):
         if (any(proc.poll() is not None for _, proc in self.live)

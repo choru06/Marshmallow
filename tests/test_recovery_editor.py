@@ -49,6 +49,7 @@ class EditorTests(unittest.TestCase):
                     return value
             raise TimeoutError(label)
 
+        self.msg = msg
         self.session.msg.side_effect = msg
         self.session.wait.side_effect = wait
         self.session.display._send.side_effect = lambda _, key: self.sent.append(key)
@@ -141,6 +142,103 @@ class EditorTests(unittest.TestCase):
         self.window.update(focused=True)
         with self.assertRaisesRegex(RuntimeError, "no further edit"):
             self.draft.verify()
+        run.assert_not_called()
+
+    def final_titles(self, status_title, window_title, *, every=False):
+        """Return these titles only across the observation following outputs."""
+        self.private_headless()
+        original = self.session.msg.side_effect
+        counts, armed = [], False
+        listings = 0
+
+        def observe(name):
+            nonlocal armed, listings
+            result = original(name)
+            if name == "outputs":
+                counts.append(listings)
+                armed = every or len(counts) == 1
+            elif name == "status" and armed:
+                return dict(result, focused_title=status_title)
+            elif name == "windows":
+                listings += 1
+                if armed:
+                    armed = False
+                    return dict(result, windows=[dict(self.window, title=window_title)])
+            return result
+
+        self.session.msg.side_effect = observe
+        return counts
+
+    @patch("recovery_editor.subprocess.run")
+    def test_headless_reobserves_current_editor_exposure_without_resending(self, run):
+        ready = _title(42, 0, True)
+        covered = _title(42, 0, False) + "011"
+        for status, windows, reason in ((covered, covered, "qt-idle-011"),
+                                        (ready, covered, "editor-title-changed"),
+                                        (covered, ready, "editor-title-changed")):
+            with self.subTest(reason=reason, status=status):
+                self.window.update(title=ready)
+                self.session.msg.side_effect = self.msg
+                counts = self.final_titles(status, windows)
+                run.reset_mock()
+
+                def send(*args, **kwargs):
+                    self.assertEqual(counts, [2, 5])  # observe twice again after disagreement
+                    self.window.update(title=_title(42, 1, True))
+                    return self.keyboard_reply(id=1)
+
+                run.side_effect = send
+                draft = _Draft(self.session, self.proc)
+                draft.verify()
+                run.assert_called_once()
+                self.assertEqual(draft.samples["dispatch:" + reason], 1)
+                self.assertEqual(draft.samples["dispatch:editor"], 1)
+
+    @patch("recovery_editor.subprocess.run")
+    def test_headless_reobservation_is_bounded_without_a_key(self, run):
+        counts = self.final_titles(_title(42, 0, True), _title(42, 0, False) + "011", every=True)
+        with self.assertRaises(TimeoutError):
+            self.draft.verify()
+        self.assertEqual(counts, [2, 5])
+        run.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "no further edit"):
+            self.draft.verify()
+
+    @patch("recovery_editor.subprocess.run")
+    def test_headless_target_loss_during_reobservation_is_terminal(self, run):
+        counts = self.final_titles(_title(42, 0, True), _title(42, 0, False) + "011")
+        original = self.session.msg.side_effect
+        listings = 0
+
+        def unfocus(name):
+            nonlocal listings
+            result = original(name)
+            if name == "windows":
+                listings += 1
+                if listings == 4:
+                    return dict(result, windows=[dict(self.window, focused=False)])
+            return result
+
+        self.session.msg.side_effect = unfocus
+        with self.assertRaisesRegex(RuntimeError, "changed during dispatch observation"):
+            self.draft.verify()
+        self.assertEqual((listings, counts), (4, [2]))
+        self.assertEqual(self.draft.samples["before:focus-changed"], 1)
+        run.assert_not_called()
+
+    @patch("recovery_editor.subprocess.run")
+    def test_headless_unverified_final_titles_fail_without_reobservation(self, run):
+        ready = _title(42, 0, True)
+        inactive = _title(42, 0, False) + "100"
+        for status, windows in ((ready, "other title"), (ready, _title(43, 0, False) + "011"),
+                                (ready, _title(42, 1, False) + "011"),
+                                (ready, inactive), (inactive, inactive)):
+            with self.subTest(status=status, windows=windows):
+                self.session.msg.side_effect = self.msg
+                counts = self.final_titles(status, windows)
+                with self.assertRaisesRegex(RuntimeError, "not confirmed at dispatch"):
+                    _Draft(self.session, self.proc).verify()
+                self.assertEqual(counts, [2])
         run.assert_not_called()
 
     @patch("recovery_editor.subprocess.run")
