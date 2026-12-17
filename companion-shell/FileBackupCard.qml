@@ -33,7 +33,7 @@ Group {
         if (!value || typeof value.configured !== "boolean" || !value.timer
                 || !["daily","weekly","manual"].includes(value.schedule)
                 || typeof value.timer.state !== "string"
-                || ![null,"success","failure","missing","unknown"].includes(value.lastResult)
+                || ![null,"success","partial","failure","missing","unknown"].includes(value.lastResult)
                 || (value.lastSuccess !== null && !Number.isFinite(timestamp(value.lastSuccess)))) return null;
         return value;
     }
@@ -161,6 +161,7 @@ Group {
             color: card.theme.ink
             visible: text !== ""
             text: !card.sessionActive ? ""
+                : card.snapshot?.lastResult === "partial" ? qsTr("최근 백업이 불완전합니다. 파일을 확인한 뒤 다시 백업하세요.")
                 : card.snapshot?.lastResult === "failure" ? qsTr("최근 백업에 실패했습니다.")
                 : card.snapshot?.lastResult === "missing" ? qsTr("최근 백업 때 저장 장치를 찾지 못했습니다.") : ""
         }

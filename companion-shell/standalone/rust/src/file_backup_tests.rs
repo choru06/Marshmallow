@@ -35,6 +35,21 @@ fn history_is_independent_of_the_last_attempt_and_contains_no_private_fields() {
     assert!(history(&json!({"version":1,"lastResult":"a private path","lastSuccess":null})).is_none());
 }
 
+#[test]
+fn partial_never_uses_the_attempt_time_as_a_success() {
+    let mut record = json!({"version":1,"lastResult":"partial","lastSuccess":null,
+                            "lastFailure":"2026-12-05T16:10:30Z","lastSnapshot":"private"});
+    assert_eq!(history(&record), Some((Some("partial"), None)));
+    // The clock can move backwards between the complete and partial runs.
+    record["lastSuccess"] = json!("2026-12-05T17:10:30Z");
+    assert_eq!(history(&record), Some((Some("partial"), Some("2026-12-05T17:10:30Z"))));
+    for bad in [json!(true), json!("2026-02-29T01:02:03Z"), json!("private")] {
+        record["lastSuccess"] = bad;
+        assert!(history(&record).is_none());
+    }
+    assert!(history(&json!({"version":1,"lastResult":"partial"})).is_none());
+}
+
 const WHEN: &str = "Tue 2030-01-01 00:00:00 UTC";
 fn properties(path: &Path, when: &str) -> String {
     format!("Id={}\nLoadState=loaded\nFragmentPath={}\nDropInPaths=\nNeedDaemonReload=no\n\

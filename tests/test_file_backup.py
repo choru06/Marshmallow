@@ -1,6 +1,7 @@
 """Personal file backup: snapshots, missing targets, restore comparison and timer files."""
 import contextlib
 import datetime
+import errno
 import io
 import json
 import os
@@ -203,6 +204,212 @@ class FileBackupTests(unittest.TestCase):
         names = [fb.run_backup(self.paths, now=at(day))[1]['snapshot'] for day in (1, 2, 3)]
         self.assertEqual(sorted(os.listdir(self.snapshots_dir())), names[1:])
         self.assertEqual(self.copy_of(names[2], self.docs, 'a.txt').read_text(), 'alpha')
+
+    def _restore_bytes(self, snapshot, path):
+        # Go through the restore API, not just the copy in the snapshot folder.
+        with tempfile.TemporaryDirectory(dir=self.root) as destination:
+            fb.restore(self.paths, snapshot, str(path), destination)
+            return (Path(destination) / path.name).read_bytes()
+
+    def _interrupt_read(self, path, *, change=False):
+        # Write one real chunk before the error. Only the selected input is
+        # affected, including when the test runner can bypass file permissions.
+        source = path.stat()
+        read = os.read
+        started = False
+
+        def interrupted(fd, size):
+            nonlocal started
+            if not os.path.samestat(source, os.fstat(fd)):
+                return read(fd, size)
+            if started:
+                if not change:
+                    raise OSError(errno.EIO, 'read interrupted')
+                return read(fd, size)
+            started = True
+            chunk = read(fd, 1)
+            if change:
+                with path.open('ab') as stream:
+                    stream.write(b' appended')
+            return chunk
+
+        return patch('os.read', interrupted)
+
+    def test_read_error_keeps_last_full_and_restores_surviving_files(self):
+        self.configure(keep=1)
+        full = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        document = self.docs / 'sub/b.txt'
+        image = self.pics / '사진.raw'
+        document.write_bytes(b'new version')
+        image.write_bytes(b'\x00\xffnew photo')
+        with self._interrupt_read(document):
+            code, result = fb.run_backup(self.paths, now=at(2))
+        self.assertEqual(result['errorPaths'], [{'path': 'sub/b.txt', 'error': 'EIO'}])
+        self.assertEqual((code, result['result'], result['pruned']), (0, 'partial', []))
+        partial = result['snapshot']
+        self.assertFalse(self.copy_of(partial, self.docs, 'sub/b.txt').exists())
+        self.assertEqual(self._restore_bytes(full, document), b'beta')
+        self.assertEqual(self._restore_bytes(partial, image), image.read_bytes())
+        status = fb.status(self.paths, now=at(2, 4))
+        self.assertEqual((status['lastResult'], status['alert']), ('partial', 'partial'))
+        self.assertEqual((status['lastSnapshot'], status['lastSuccess']), (full, '2026-12-01T03:00:00Z'))
+        self.assertEqual(status['nextDue'], '2026-12-02T03:00:00Z')
+        self.assertEqual((status['lastFailure'], status['lastReason']),
+                         ('2026-12-02T03:00:00Z', 'source-incomplete'))
+        self.assertEqual([row['id'] for row in status['snapshots']], [partial, full])
+        self.assertEqual(status['snapshots'][0]['result'], 'partial')
+        self.assertNotIn('sub/b.txt', self.paths.state.read_text())
+
+        code, retry = fb.run_backup(self.paths, now=at(3))
+        self.assertEqual((code, retry['result']), (0, 'success'))
+        status = fb.status(self.paths, now=at(3))
+        self.assertIsNone(status['alert'])
+        self.assertEqual([row['id'] for row in status['snapshots']], [retry['snapshot']])
+        self.assertEqual(self._restore_bytes(status['lastSnapshot'], document), b'new version')
+        self.assertEqual(self._restore_bytes(status['lastSnapshot'], image), image.read_bytes())
+
+    def test_first_scheduled_incomplete_copy_is_not_success(self):
+        self.configure(keep=1)
+        with self._interrupt_read(self.docs / 'a.txt'):
+            code, result = fb.run_backup(self.paths, now=at(1), scheduled=True)
+        self.assertEqual((code, result['result']), (2, 'partial'))
+        status = fb.status(self.paths, now=at(1))
+        self.assertEqual((status['alert'], status['lastSuccess'], status['lastSnapshot']),
+                         ('partial', None, None))
+        self.assertEqual(self._restore_bytes(result['snapshot'], self.docs / 'sub/b.txt'), b'beta')
+
+    def test_change_during_copy_without_read_error_protects_old_bytes(self):
+        self.configure(keep=1)
+        full = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        document = self.docs / 'a.txt'
+        document.write_bytes(b'new text')
+        with self._interrupt_read(document, change=True):
+            code, result = fb.run_backup(self.paths, now=at(2), scheduled=True)
+        self.assertEqual((result['errors'], result['changedDuringCopy']), (0, 1))
+        self.assertEqual((code, result['result']), (2, 'partial'))
+        status = fb.status(self.paths, now=at(2))
+        self.assertEqual((status['alert'], status['lastSnapshot']), ('partial', full))
+        self.assertEqual(status['snapshots'][0]['changedDuringCopy'], 1)
+        self.assertFalse(self.copy_of(result['snapshot'], self.docs, 'a.txt').exists())
+        self.assertEqual(self._restore_bytes(full, document), b'alpha')
+        retry = fb.run_backup(self.paths, now=at(3))[1]
+        self.assertEqual(self._restore_bytes(retry['snapshot'], document), b'new text appended')
+
+    def test_too_deep_subtree_does_not_block_whole_partial_restore(self):
+        self.configure()
+        deep = self.docs / 'sub/too-deep'
+        deep.mkdir()
+        (deep / 'excluded').write_bytes(b'below depth limit')
+        target = self.root / 'restored'
+        with patch.object(fb, 'MAX_DEPTH', 1):
+            result = fb.run_backup(self.paths, now=at(1))[1]
+            self.assertEqual(result['errorPaths'], [{'path': 'sub/too-deep', 'error': 'too-deep'}])
+            fb.restore(self.paths, result['snapshot'], None, str(target))
+        self.assertEqual(result['result'], 'partial')
+        docs = target / fb.source_key(str(self.docs))
+        self.assertFalse((docs / 'sub/too-deep').exists())
+        self.assertEqual((docs / 'sub/b.txt').read_bytes(), b'beta')
+        self.assertEqual((target / fb.source_key(str(self.pics)) / 'p.raw').read_bytes(), b'\x00' * 4096)
+
+    def test_repeated_partials_never_trim_full_copies_when_keep_decreases(self):
+        self.configure(keep=2)
+        first, second = [fb.run_backup(self.paths, now=at(day))[1]['snapshot'] for day in (1, 2)]
+        self.configure(keep=1)
+        document = self.docs / 'a.txt'
+        document.write_bytes(b'not readable')
+        for day in (3, 4):
+            with self._interrupt_read(document):
+                result = fb.run_backup(self.paths, now=at(day))[1]
+            self.assertEqual(set(os.listdir(self.snapshots_dir())), {first, second, result['snapshot']})
+            self.assertEqual(self._restore_bytes(second, document), b'alpha')
+
+    def test_legacy_snapshots_stay_restorable_outside_the_new_quota(self):
+        self.configure(keep=2)
+        first, second = [fb.run_backup(self.paths, now=at(day))[1]['snapshot'] for day in (1, 2)]
+        # The old schema had an error count, but neither an explicit result
+        # nor the number of files that changed while being copied.
+        for snapshot, errors in ((first, 0), (second, 1)):
+            path = self.snapshots_dir() / snapshot / fb.MANIFEST
+            manifest = json.loads(path.read_text())
+            manifest.pop('result', None)
+            manifest.pop('changedDuringCopy', None)
+            manifest['errors'] = errors
+            path.write_text(json.dumps(manifest))
+        self.configure(keep=1)
+        third = fb.run_backup(self.paths, now=at(3))[1]['snapshot']
+        rows = fb.status(self.paths, now=at(3))['snapshots']
+        self.assertEqual([row['id'] for row in rows], [third, second, first])
+        self.assertEqual([row['result'] for row in rows], ['success', 'partial', 'unknown'])
+        fourth = fb.run_backup(self.paths, now=at(4))[1]['snapshot']
+        self.assertEqual(set(os.listdir(self.snapshots_dir())), {first, second, fourth})
+        for snapshot in (first, second):
+            self.assertEqual(self._restore_bytes(snapshot, self.docs / 'a.txt'), b'alpha')
+
+    def test_oversized_index_is_rejected_before_publish_or_prune(self):
+        self.configure(keep=1)
+        first = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        # Keep the existing index readable; only the new one exceeds the limit.
+        limit = (self.snapshots_dir() / first / fb.INDEX).stat().st_size
+        (self.docs / 'one more.txt').write_bytes(b'larger index')
+        with patch.object(fb, 'INDEX_LIMIT', limit), self.assertRaises(fb.BackupError):
+            fb.run_backup(self.paths, now=at(2))
+        status = fb.status(self.paths, now=at(2))
+        self.assertEqual((status['alert'], status['lastSnapshot']), ('failed', first))
+        self.assertEqual([row['id'] for row in status['snapshots']], [first])
+        self.assertEqual(self._restore_bytes(first, self.docs / 'a.txt'), b'alpha')
+
+    def test_keep_one_does_not_reuse_pruned_name_in_same_second(self):
+        self.configure(keep=1)
+        document = self.docs / 'a.txt'
+        previous = None
+        seen = set()
+        for run in range(12):  # cross the single-digit suffix boundary too
+            contents = b'x' * (run + 1)
+            document.write_bytes(contents)
+            code, result = fb.run_backup(self.paths, now=at(1))
+            self.assertEqual((code, result['previous']), (0, previous))
+            self.assertNotIn(result['snapshot'], result['pruned'])
+            self.assertNotIn(result['snapshot'], seen)
+            seen.add(result['snapshot'])
+            self.assertEqual(self._restore_bytes(result['snapshot'], document), contents)
+            previous = result['snapshot']
+
+    def test_clock_rollback_retains_latest_bytes_and_real_creation_time(self):
+        self.configure(keep=1)
+        old = fb.run_backup(self.paths, now=at(2))[1]['snapshot']
+        document = self.docs / 'a.txt'
+        document.write_bytes(b'edited after clock reset')
+        result = fb.run_backup(self.paths, now=at(1))[1]
+        self.assertEqual((result['previous'], result['pruned']), (old, [old]))
+        status = fb.status(self.paths, now=at(1))
+        self.assertEqual([row['id'] for row in status['snapshots']], [result['snapshot']])
+        self.assertEqual(status['lastSuccess'], '2026-12-01T03:00:00Z')
+        self.assertEqual(status['snapshots'][0]['created'], status['lastSuccess'])
+        self.assertEqual(self._restore_bytes(status['lastSnapshot'], document), document.read_bytes())
+
+    def test_suffix_exhaustion_does_not_alias_or_change_wall_time(self):
+        self.configure(keep=1)
+        first = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        # Simulate the last surviving name after a burst, without 1,000 runs.
+        last = first + '-999'
+        (self.snapshots_dir() / first).rename(self.snapshots_dir() / last)
+        result = fb.run_backup(self.paths, now=at(1))[1]
+        self.assertEqual((result['previous'], result['pruned']), (last, [last]))
+        row = fb.status(self.paths, now=at(1))['snapshots'][0]
+        self.assertEqual((row['id'], row['created']), (result['snapshot'], '2026-12-01T03:00:00Z'))
+        self.assertEqual(self._restore_bytes(result['snapshot'], self.docs / 'a.txt'), b'alpha')
+
+    def test_retention_ignores_unrecognized_folders_and_skips_name_collisions(self):
+        self.configure(keep=1)
+        first = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        foreign = self.snapshots_dir() / '20261202T030000Z'
+        foreign.mkdir()
+        (foreign / fb.MANIFEST).write_text('not a manifest')
+        (foreign / 'keep').write_bytes(b'untouched')
+        result = fb.run_backup(self.paths, now=at(2))[1]
+        self.assertEqual((result['previous'], result['pruned']), (first, [first]))
+        self.assertEqual((foreign / 'keep').read_bytes(), b'untouched')
+        self.assertEqual(self._restore_bytes(result['snapshot'], self.docs / 'a.txt'), b'alpha')
 
     def test_missing_source_fails_without_snapshot(self):
         self.configure()
