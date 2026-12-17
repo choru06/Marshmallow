@@ -42,6 +42,24 @@ Item {
             verify(label("LastSuccess").visible && label("LastResult").visible);
             compare(label("LastSuccess").text, "마지막 성공: 2025-12-06 01:10");
             verify(label("LastResult").text.includes("실패"));
+
+            // Pause the real receipt before its deadline. No helper polling
+            // on return, and disabled or unknown must never become scheduled.
+            const serial = request.serial;
+            card.sessionActive = false;
+            verify(!label("Expiry").running && !label("Refresh").enabled);
+            for (const item of ["NextTrigger", "LastSuccess", "LastResult"]) {
+                verify(!label(item).visible);
+                compare(label(item).text, "");
+            }
+            card.sessionActive = true;
+            wait(0);
+            compare(request.serial, serial);
+            compare(label("State").text, state[Receipt.expected]);
+            compare(label("Expiry").running, Receipt.expected === "scheduled");
+            compare(label("NextTrigger").visible, Receipt.expected === "scheduled");
+            compare(label("LastSuccess").text, "마지막 성공: 2025-12-06 01:10");
+            verify(label("LastResult").text.includes("실패"));
         }
     }
 }

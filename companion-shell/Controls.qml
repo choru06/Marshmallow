@@ -5198,6 +5198,11 @@ Item {
                     objectName: "fileBackupCard"
                     theme: controls.theme
                     requested: controls.visible && controls.fileBackupExpanded && fileBackupToggle.visible
+                    clock: controls.stateModel.clock ?? null
+                    // A read-only status display needs no power permission.
+                    // Defer on observed sleep/lock, not on missing telemetry.
+                    sessionActive: Standalone.idleSessionAllowed(controls.stateModel.taskMonitor?.sessionLifecycle,
+                        false, controls.stateModel.lockRouter?.lockState, controls.stateModel.lockRouter?.pending)
                 }
             }
 
