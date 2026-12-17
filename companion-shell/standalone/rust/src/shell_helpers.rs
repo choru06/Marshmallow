@@ -932,6 +932,7 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["vpn-disconnect", uuid] => vpn_helpers::disconnect(uuid),
         ["vpn-import", kind, path] => vpn_helpers::import(kind, path),
         ["system-updates"] => system_updates::status(),
+        ["file-backup-status"] => super::file_backup::status(),
         ["wired-status"] => wired::status(),
         ["wired-ipv4", ref rest @ ..] => wired::set_ipv4(rest),
         ["time-status" | "timezones" | "set-timezone" | "set-ntp" | "locale-status" | "set-system-locale", ..] => return locale_time::dispatch(&args),

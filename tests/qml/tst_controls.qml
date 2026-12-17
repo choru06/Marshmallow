@@ -1463,7 +1463,7 @@ Item {
                 verify(item.mapToItem(sheet, item.width, 0).x <= sheet.width + 1, name);
             }
             for (const name of ["audioDevicesToggle", "micVolumeSlider", "screenRecordingCard", "timerCard",
-                     "powerAndAwake", "systemTimeToggle", "systemUpdatesToggle", "defaultAppsToggle",
+                     "powerAndAwake", "systemTimeToggle", "systemUpdatesToggle", "fileBackupToggle", "defaultAppsToggle",
                      "networkInfoToggle", "deviceInfoToggle", "recentFilesToggle", "quickAccessibilityToggle"]) {
                 verify(!get(name).visible, name + " waits for settings or activity");
             }
@@ -3857,6 +3857,103 @@ Item {
             finishRequest(request, {mime:"application/pdf",current:null,apps:[a,a]});
             compare(card.snapshot,null,"duplicate ids are not accepted");
             controls.defaultAppsExpanded = false;
+        }
+        function openFileBackup(width) {
+            Quickshell.testDaemon = "fixture-daemon";
+            const sheet = controlPage(true, width);
+            const get = name => findChild(sheet, "fileBackup" + name);
+            verify(sheet.focusControl("fileBackupToggle"));
+            verify(!sheet.fileBackupExpanded && !get("Request")?.running);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => get("Request")?.running);
+            const request = get("Request");
+            const worker = findChild(request, "bridgeWorker");
+            compare(worker.command, ["fixture-daemon", "--helper", "file-backup-status"]);
+            return {sheet, get, request, worker};
+        }
+        function backupStatus(state, result) {
+            return {configured: true, schedule: "daily", lastResult: result,
+                lastSuccess: "2024-05-16T14:00:00Z",
+                timer: {state: state, nextTrigger: state === "scheduled" ? "2098-06-18T13:00:00Z" : null}};
+        }
+        function test_file_backup_keyboard_and_readable_status() {
+            const {sheet, get, request, worker} = openFileBackup(240);
+            sheet.height = 380;
+            config.textScale = 1.3;
+            finishRequest(request, backupStatus("scheduled", "failure"));
+            const refresh = get("Refresh");
+            tryVerify(() => refresh.visible && refresh.enabled && refresh.width >= 48 && refresh.height >= 48);
+            verify(get("State").text.includes("예약됨"));
+            verify(get("NextTrigger").text.includes("2098"));
+            verify(get("LastSuccess").text.includes("2024"));
+            verify(get("LastResult").visible && get("LastResult").text.includes("실패"),
+                   "scheduled does not imply the last attempt succeeded");
+            for (const name of ["State", "NextTrigger", "LastSuccess", "LastResult"]) {
+                const label = get(name);
+                verify(label.visible && label.text.length > 0, name);
+                compare(label.Accessible.name, label.text);
+                verify(!label.truncated && label.paintedHeight <= label.height + 1, name + " wraps at 130%");
+                const x = label.mapToItem(sheet, 0, 0).x;
+                verify(x >= -1 && x + label.paintedWidth <= sheet.width + 1, name + " fits on a narrow sheet");
+            }
+            verify(refresh.Accessible.name.includes("백업"));
+            keyClick(Qt.Key_Tab);
+            const scroll = findChild(sheet, "controlsScroller");
+            tryVerify(() => {
+                const y = refresh.mapToItem(scroll, 0, 0).y;
+                return refresh.activeFocus && y >= -1 && y + refresh.height <= scroll.height + 1;
+            }, 1000, "Tab reaches a fully visible refresh button");
+            keyClick(Qt.Key_Return);
+            tryVerify(() => request.running);
+            compare(worker.command, ["fixture-daemon", "--helper", "file-backup-status"]);
+            finishRequest(request, backupStatus("unknown", "success"));
+            verify(get("State").text.includes("확인 불가"));
+            verify(!get("NextTrigger").visible);
+            verify(get("LastSuccess").text.includes("2024"));
+            compare(scene.actions, []);
+        }
+        function test_file_backup_history_and_timer_are_independent_data() {
+            return [
+                {tag:"manual", state:"manual", expected:"수동 백업", last:null},
+                {tag:"stale service", state:"service-mismatch", expected:"재설치 필요", last:"missing"},
+                {tag:"no history", state:"unknown", expected:"확인 불가", last:null},
+                {tag:"unreadable history", state:"scheduled", expected:"예약됨", last:"unknown"}
+            ];
+        }
+        function test_file_backup_history_and_timer_are_independent(data) {
+            const {get, request} = openFileBackup(320);
+            const reply = backupStatus(data.state, data.last);
+            reply.lastSuccess = null;
+            if (data.state === "manual") reply.schedule = "manual";
+            finishRequest(request, reply);
+            verify(get("State").text.includes(data.expected));
+            compare(get("NextTrigger").visible, data.state === "scheduled");
+            verify(get("LastSuccess").text.includes(data.last === "unknown" ? "확인 불가" : "기록 없음"));
+            compare(get("LastResult").visible, data.last === "missing");
+        }
+        function test_file_backup_new_opening_ignores_old_timer_and_untrusted_reply() {
+            const {sheet, get, request, worker} = openFileBackup(320);
+            sheet.fileBackupExpanded = false;
+            sheet.fileBackupExpanded = true;
+            worker.stdout.text = JSON.stringify({ok:true, value:backupStatus("scheduled", "success")});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => get("Request")?.running && get("Request").generation === get("Card").generation
+                      && findChild(get("Request"), "bridgeWorker").running);
+            verify(!get("State").text.includes("예약됨") && !get("NextTrigger").visible);
+            finishRequest(get("Request"), backupStatus("disabled", "missing"));
+            verify(get("State").text.includes("예약 꺼짐") && !get("NextTrigger").visible);
+            const refresh = get("Refresh");
+            refresh.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => get("Request").running);
+            const broken = backupStatus("scheduled", "success");
+            broken.timer.nextTrigger = "not-a-timestamp";
+            finishRequest(get("Request"), broken);
+            verify(!get("NextTrigger").visible && !get("State").text.includes("예약됨"),
+                "invalid receipt must not promise the next backup");
+            compare(scene.actions, []);
         }
         function openDefaultGroups() {
             Quickshell.testDaemon = "fixture-daemon";

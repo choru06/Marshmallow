@@ -189,6 +189,7 @@ Item {
         function test_standalone_settings_links_data() {
             return [{tag: "mouse", query: "설정: 마우스", target: "pointerSettingsToggle"},
                     {tag: "touchpad", query: "설정: 터치패드", target: "pointerSettingsToggle"},
+                    {tag: "backup", query: "설정: 파일 백업", target: "fileBackupToggle"},
                     {tag: "updates", query: "settings: system updates", target: "systemUpdatesToggle"}];
         }
         function test_standalone_settings_links(data) {
@@ -198,6 +199,10 @@ Item {
             compare(scene.page, "settings");
             tryVerify(() => focused(data.target));
             const page = findChild(surface, "sheetPage").item;
+            if (data.target === "fileBackupToggle") {
+                verify(!page.fileBackupExpanded);
+                verify(!findChild(page, "fileBackupRequest")?.running, "a search must not query the timer");
+            }
             verify(!page.pointerSettingsExpanded && !page.systemUpdatesExpanded);
             compare(scene.pendingSettingTarget, "");
             compare(scene.actions.length, 0);

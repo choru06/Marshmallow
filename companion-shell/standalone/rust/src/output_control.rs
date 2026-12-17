@@ -221,7 +221,7 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
 }
 
-fn strict_json(raw: &str) -> Outcome<Value> {
+pub(crate) fn strict_json(raw: &str) -> Outcome<Value> {
     serde_json::from_str::<Strict>(raw)
         .map(|Strict(value)| value)
         .map_err(|error| bad(format!("invalid output JSON: {error}")))
