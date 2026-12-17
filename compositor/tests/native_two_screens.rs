@@ -52,7 +52,7 @@ use wayland_protocols::{
     },
     xdg::shell::client::{
         xdg_surface::{self, XdgSurface},
-        xdg_toplevel::XdgToplevel,
+        xdg_toplevel::{self, XdgToplevel},
         xdg_wm_base::{self, XdgWmBase},
     },
 };
@@ -188,6 +188,10 @@ struct Client {
     /// Outputs each surface (by protocol id) has entered and not left.
     surface_outputs: BTreeMap<u32, BTreeSet<u32>>,
     xdg_configure: Option<(XdgSurface, u32)>,
+    // This client has one xdg_toplevel. Its state takes effect at the
+    // following xdg_surface.configure, not the role event alone.
+    pending_fullscreen: Option<(i32, i32)>,
+    configured_fullscreen: Option<(i32, i32)>,
     layer_configure: Option<(u32, u32, u32)>,
     lock_configure: Option<(u32, u32, u32)>,
     locked: bool,
@@ -438,6 +442,7 @@ impl Dispatch<XdgSurface, ()> for Client {
         _: &QueueHandle<Self>,
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
+            state.configured_fullscreen = state.pending_fullscreen;
             state.xdg_configure = Some((surface.clone(), serial));
         }
     }
@@ -654,7 +659,6 @@ delegate_noop!(Client: ignore WlShmPool);
 delegate_noop!(Client: ignore WlBuffer);
 delegate_noop!(Client: ignore ZwlrLayerShellV1);
 delegate_noop!(Client: ignore ExtSessionLockManagerV1);
-delegate_noop!(Client: ignore XdgToplevel);
 
 /// Commits one buffer with presentation feedback and waits until it was
 /// presented with `output` as its sync output: a real page flip on that
@@ -1371,15 +1375,15 @@ fn native_two_screens_share_one_session() {
         "autostart was started more than once"
     );
 
-    // 7. The very same mapped window is still on the secondary display.
+    // 7–8. The very same mapped window is still on the secondary display.
     // Unlike primary handover, losing that connector destroys the global.
     secondary_edits::verify(
         &mut queue,
         &mut client,
         &surface,
+        &toplevel,
         size,
-        &primary_connector,
-        &other_connector,
+        (&primary_connector, &other_connector),
         primary,
     );
     settle_feedback(&mut queue, &mut client);

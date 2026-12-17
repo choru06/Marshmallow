@@ -2,7 +2,10 @@
 //! Same toplevel, same unsaved input, across retirement of the *secondary*
 //! wl_output. No guest evdev keyboard or host input: both ends of this
 //! keyboard live on the Wayland connection to the private test compositor.
-use std::os::fd::OwnedFd;
+use std::{
+    os::fd::OwnedFd,
+    sync::{atomic::AtomicBool, Arc},
+};
 
 use super::*;
 use wayland_client::protocol::{
@@ -57,6 +60,76 @@ impl Dispatch<WlKeyboard, ()> for Client {
     }
 }
 
+impl Dispatch<XdgToplevel, ()> for Client {
+    fn event(
+        client: &mut Self,
+        _: &XdgToplevel,
+        event: xdg_toplevel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel::Event::Configure {
+            width,
+            height,
+            states,
+        } = event
+        {
+            client.pending_fullscreen = fullscreen_size(width, height, &states);
+        }
+    }
+}
+
+fn fullscreen_size(width: i32, height: i32, states: &[u8]) -> Option<(i32, i32)> {
+    let fullscreen = (xdg_toplevel::State::Fullscreen as u32).to_ne_bytes();
+    (width > 0 && height > 0 && states.chunks_exact(4).any(|state| state == fullscreen))
+        .then_some((width, height))
+}
+
+// This VM runs both outputs unscaled and unrotated. A different mode needs
+// a matching configure; a same-size hotplug need not send another serial.
+// Do not retry a discarded buffer or type a key to wake a stalled surface.
+fn first_fullscreen_frame(
+    queue: &mut EventQueue<Client>,
+    client: &mut Client,
+    surface: &WlSurface,
+    target: u32,
+    step: &str,
+) -> (i32, i32) {
+    let (width, height, _) = client.output_modes[&target];
+    let size = (width, height);
+    wait_until(
+        queue,
+        client,
+        "fullscreen configure matching the output",
+        |c| c.configured_fullscreen == Some(size),
+    );
+    let configure = match client.xdg_configure.take() {
+        Some((xdg, serial)) => {
+            xdg.ack_configure(serial);
+            "acked"
+        }
+        // configured_fullscreen is latched only with an xdg_surface serial.
+        // No pending serial means the same size was already acknowledged.
+        None => "unchanged",
+    };
+    let done = Arc::new(AtomicBool::new(false));
+    let _callback = surface.frame(&queue.handle(), done.clone());
+    present_on(queue, client, surface, size, 0xff_16_28_3b, target, step);
+    wait_until(queue, client, "first fullscreen frame callback", |_| {
+        done.load(Ordering::SeqCst)
+    });
+    assert_eq!(
+        client.configured_fullscreen,
+        Some(size),
+        "{step}: left fullscreen"
+    );
+    eprintln!(
+        "PASS {step}: first SHM commit, callback + presentation on output {target}, {width}x{height} configure {configure}"
+    );
+    size
+}
+
 // Keep old proxies alive while tracking advertised globals separately: a
 // same-name replacement must not reuse a retired object's presentation receipt.
 fn ready(client: &Client, surface: &WlSurface, primary: u32, target: u32) -> bool {
@@ -74,13 +147,12 @@ pub(super) fn verify(
     queue: &mut EventQueue<Client>,
     client: &mut Client,
     surface: &WlSurface,
+    toplevel: &XdgToplevel,
     size: (i32, i32),
-    primary_connector: &str,
-    secondary_connector: &str,
+    (primary_connector, secondary_connector): (&str, &str),
     primary: u32,
 ) {
     let qh = queue.handle();
-    let secondary = client.output_named(secondary_connector);
     let seat = Client::global(&client.draft.seat, "wl_seat");
     let manager = Client::global(&client.draft.manager, "zwp_virtual_keyboard_manager_v1");
     let _keyboard = seat.get_keyboard(&qh, ());
@@ -99,15 +171,33 @@ pub(super) fn verify(
     // The per-surface event history is the client's in-memory draft. Only
     // received events append to it; no keystroke is retried or refocused.
     let mut expected = Vec::new();
-    for (step, code, colour) in [
-        ("secondary", 30, 0xff_27_6a_9d),
-        ("survivor", 48, 0xff_63_b4_7c),
-        ("reconnected", 46, 0xff_af_5c_26),
+    enum Phase {
+        Start,
+        Unplug,
+        Replug,
+        Fullscreen,
+    }
+    let mut secondary = client.output_named(secondary_connector);
+    let mut fullscreen = false;
+    for (phase, step, code, colour) in [
+        (Phase::Start, "secondary", 30, 0xff_27_6a_9d),
+        (Phase::Unplug, "survivor", 48, 0xff_63_b4_7c),
+        (Phase::Replug, "reconnected", 46, 0xff_af_5c_26),
+        (Phase::Fullscreen, "fullscreen secondary", 32, 0xff_29_74_b8),
+        (Phase::Unplug, "fullscreen survivor", 18, 0xff_52_81_36),
+        (Phase::Replug, "fullscreen reconnected", 33, 0xff_df_b6_88),
     ] {
         settle_feedback(queue, client);
-        let target = match step {
-            "secondary" => secondary,
-            "survivor" => {
+        let target = match phase {
+            Phase::Start => secondary,
+            Phase::Fullscreen => {
+                assert_eq!(client.configured_fullscreen, None);
+                client.xdg_configure = None;
+                toplevel.set_fullscreen(Some(&client.outputs[&secondary]));
+                fullscreen = true;
+                secondary
+            }
+            Phase::Unplug => {
                 control(&["unplug", secondary_connector]);
                 wait_until(queue, client, "only the surviving global", |c| {
                     c.output_globals.len() == 1
@@ -116,7 +206,7 @@ pub(super) fn verify(
                 control(&["dark", secondary_connector]);
                 primary
             }
-            _ => {
+            Phase::Replug => {
                 control(&["replug", secondary_connector]);
                 wait_until(queue, client, "fresh secondary output and mode", |c| {
                     c.output_globals.len() == 2
@@ -130,7 +220,8 @@ pub(super) fn verify(
                                     .is_some_and(|&(w, h, hz)| w > 0 && h > 0 && hz > 0)
                         })
                 });
-                client.output_named(secondary_connector)
+                secondary = client.output_named(secondary_connector);
+                secondary
             }
         };
         control(&["scanout", primary_connector]);
@@ -140,6 +231,13 @@ pub(super) fn verify(
         wait_until(queue, client, "same visible focused toplevel", |c| {
             ready(c, surface, primary, target)
         });
+        // No feedback from a previous commit can satisfy the first
+        // fullscreen frame. The next key must also produce a fresh frame.
+        let size = if fullscreen {
+            first_fullscreen_frame(queue, client, surface, target, step)
+        } else {
+            size
+        };
         queue
             .roundtrip(client)
             .expect("confirm original target before typing");
@@ -166,9 +264,27 @@ pub(super) fn verify(
             "{step}: input target changed after presentation"
         );
         assert_eq!(client.draft.keys, expected);
+        if fullscreen {
+            assert_eq!(
+                client.configured_fullscreen,
+                Some(size),
+                "{step}: no longer fullscreen"
+            );
+        }
         eprintln!(
             "PASS secondary continuity: {step}; key={code}, same surface + fresh presentation"
         );
     }
     input.destroy();
+}
+
+#[test]
+fn fullscreen_requires_role_state_and_positive_size() {
+    let activated = (xdg_toplevel::State::Activated as u32).to_ne_bytes();
+    let fullscreen = (xdg_toplevel::State::Fullscreen as u32).to_ne_bytes();
+    let combined = [activated, fullscreen].concat();
+    assert_eq!(fullscreen_size(1024, 768, &combined), Some((1024, 768)));
+    assert_eq!(fullscreen_size(1024, 768, &activated), None);
+    assert_eq!(fullscreen_size(0, 768, &combined), None);
+    assert_eq!(fullscreen_size(1024, -1, &combined), None);
 }
