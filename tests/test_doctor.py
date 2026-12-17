@@ -382,6 +382,20 @@ class DoctorTests(unittest.TestCase):
                 finally:
                     path.write_bytes(contents)
 
+    def test_standalone_requires_disk_components_before_starting_shell(self):
+        for name in ("DiskSpaceCard.qml", "StorageMeter.qml"):
+            with self.subTest(file=name):
+                self.assertIn(name, self.required)
+                path = self.shell / name
+                path.unlink()
+                try:
+                    result, calls = self.start("--check", tools={"qs": 0, "busctl": 0}, MARSHMALLOW_STANDALONE="1")
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("배포 파일을 읽을 수 없습니다: " + name, result.stderr)
+                    self.assertEqual(calls, "")
+                finally:
+                    path.write_text("fixture\n", encoding="utf-8")
+
     def test_failed_background_start_notifies_and_names_the_doctor(self):
         tools = {"qs": 0, "busctl": 0, "notify-send": 0, "kdialog": 0}
         result, notified = self.start("--run", tools=tools)

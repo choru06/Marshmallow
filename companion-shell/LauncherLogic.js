@@ -589,6 +589,8 @@ var settingPages = [
     {id:"pointer", name:"마우스·터치패드 설정", keywords:["마우스","터치패드","트랙패드","포인터 속도","마우스 감도","탭 클릭","자연스러운 스크롤","mouse","pointer speed","mouse sensitivity","touchpad","trackpad","tap to click","natural scrolling"], page:"settings", hint:"설정 · 기기 · 마우스와 터치패드", feature:"pointerSettings", focusTarget:"pointerSettingsToggle"},
     {id:"file-backup", name:"파일 백업", keywords:["예약 백업","백업 예약","백업 상태","마지막 백업","file backup","scheduled backup","backup schedule"],
         page:"settings", hint:"설정 · 일반 · 파일 백업", feature:"standalone", focusTarget:"fileBackupToggle"},
+    {id:"disk-space", name:"저장 장치별 여유 공간", keywords:["디스크별 여유 공간","공간 부족","디스크 부족","디스크별 용량","여유 공간","low disk space","mounted disks"],
+        page:"settings", hint:"설정 · 일반 · 저장 장치별 여유 공간", feature:"standalone", focusTarget:"diskSpaceToggle"},
     {id:"system-updates", name:"시스템 업데이트", keywords:["업데이트","소프트웨어 업데이트","system updates","software updates"], page:"settings", hint:"설정 · 일반 · 시스템 업데이트", feature:"standalone", focusTarget:"systemUpdatesToggle"},
     {id:"input-test", name:"키보드·마우스 테스트", keywords:["키보드 테스트","마우스 테스트","입력 테스트","keyboard test","mouse test","input test"], page:"controls", hint:"제어 센터 · 기기 정보 · 입력 테스트", focusTarget:"inputCheckToggle"},
     {id:"keep-awake", name:"화면 켜 두기", keywords:["화면 켜 두기","화면 꺼짐 방지","절전 방지","keep awake","prevent sleep","keep screen on"], page:"controls", hint:"제어 센터 · 화면 켜 두기", feature:"keepAwake", focusTarget:"keepAwakeCurrent"},
@@ -719,7 +721,7 @@ function settingSuggestions(text, features, taken) {
 }
 
 // The only controls a settings result may ask the destination page to focus.
-var settingFocusTargets = ["displaySettingsHeading", "pointerSettingsToggle", "systemUpdatesToggle", "fileBackupToggle",
+var settingFocusTargets = ["displaySettingsHeading", "pointerSettingsToggle", "systemUpdatesToggle", "fileBackupToggle", "diskSpaceToggle",
     "wifiToggle", "networkInfoToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
     "fontSelector", "backupSection", "reachHandSelector", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "magnifierToggle", "autoPowerModeToggle", "autoLockToggle", "systemTimeToggle", "startupAppsToggle",
     "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle",

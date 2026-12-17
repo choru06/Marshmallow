@@ -190,6 +190,8 @@ Item {
             return [{tag: "mouse", query: "설정: 마우스", target: "pointerSettingsToggle"},
                     {tag: "touchpad", query: "설정: 터치패드", target: "pointerSettingsToggle"},
                     {tag: "backup", query: "설정: 파일 백업", target: "fileBackupToggle"},
+                    {tag: "disk", query: "설정: 공간 부족", target: "diskSpaceToggle"},
+                    {tag: "disk-en", query: "settings: low disk space", target: "diskSpaceToggle"},
                     {tag: "updates", query: "settings: system updates", target: "systemUpdatesToggle"}];
         }
         function test_standalone_settings_links(data) {
@@ -202,6 +204,10 @@ Item {
             if (data.target === "fileBackupToggle") {
                 verify(!page.fileBackupExpanded);
                 verify(!findChild(page, "fileBackupRequest")?.running, "a search must not query the timer");
+            }
+            if (data.target === "diskSpaceToggle") {
+                verify(!page.diskSpaceExpanded);
+                verify(!findChild(page, "diskSpaceRequest"), "search must not load the disk helper");
             }
             verify(!page.pointerSettingsExpanded && !page.systemUpdatesExpanded);
             compare(scene.pendingSettingTarget, "");

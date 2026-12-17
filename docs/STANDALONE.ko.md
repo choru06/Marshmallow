@@ -411,10 +411,14 @@ Rust `--helper`에 로그아웃·재시작·종료 전에 쓸 동사를 추가�
 
 ### 디스크 상태·공간·진단 도구 확인 (읽기 전용 helper)
 
-Rust 데몬의 `--helper`에 디스크 확인용 동사 세 개를 추가했습니다([disk_health.rs](../companion-shell/standalone/rust/src/disk_health.rs)). 모두 읽기 전용이며, 결과는 다른 helper와 같은 `{"ok":true,"value":{...}}` 또는 `{"ok":false,"error":코드,"message":...}` 형태입니다. 셸 연결은 남아 있습니다(제어 센터 화면과 BridgeRequestLogic.js의 요청 허용 목록은 셸 작업 몫입니다). 폴더별 사용량 분석은 기존 [디스크 사용량 분석](../apps/native/disk_scan.py)을 그대로 쓰며, 이 helper는 파일을 훑지 않습니다.
+독립 세션의 **설정 → 일반 → 저장 장치별 여유 공간 → 확인**에서 연결된 파일 시스템별로 남은 공간을 볼 수 있습니다. 설정에서 ‘공간 부족’으로 검색해도 됩니다. 검색하거나 항목을 펼치는 것만으로는 조회하지 않습니다. 수치는 **확인한 시각** 기준입니다. 파일을 옮기거나 디스크를 연결한 뒤에는 **다시 확인**을 누르세요.
+
+목록은 물리 디스크 개수가 아니라 파일 시스템 기준입니다. **공간 매우 부족**, **공간 부족** 순으로 먼저 표시합니다. ‘읽기 전용’의 남은 공간은 저장에 쓸 수 없습니다. 일부를 확인하지 못했다는 안내는 공간 부족과 별개입니다. 목록에 없는 장치가 정상이라는 뜻은 아닙니다.
+
+[설정 화면](../companion-shell/DiskSpaceCard.qml)은 [Rust 데몬](../companion-shell/standalone/rust/src/disk_health.rs)의 `--helper disk-space`만 요청합니다. 파일을 훑거나 정리하지 않고, 하드웨어 상태 확인과 진단 도구 실행은 제공하지 않습니다. 폴더별 집계는 별도 [디스크 사용량 분석](../apps/native/disk_scan.py)을 사용합니다. 아래 세 명령은 모두 읽기 전용이며, 결과는 `{"ok":true,"value":{...}}` 또는 `{"ok":false,"error":코드,"message":...}` 형태입니다.
 
 - `disk-health`: UDisks2가 이미 보관한 SMART 값만 읽습니다(`GetManagedObjects`, NVMe는 캐시된 `SmartGetAttributes`를 `auth.no_user_interaction`으로 요청). `SmartUpdate`·자가 진단·장치 명령은 실행하지 않으며 UDisks를 새로 시작하지 않습니다. `value.drives[]`마다 전체 디스크 장치 이름(`devices`, 예: `sda`, `nvme0n1`), 제조사·모델, 크기(바이트), 연결 버스, 이동식 여부, `smart`를 반환합니다. 일련번호·WWN·D-Bus 경로는 출력하지 않습니다. `smart.state`는 `ok`·`warning`·`failing`과 함께 판단할 수 없는 경우를 구분합니다. `not-reported`(UDisks가 SMART 인터페이스를 제공하지 않음, 예: USB 브리지·메모리 카드·가상 디스크), `unsupported`(장치가 SMART 미지원), `disabled`(SMART 꺼짐), `not-collected`(UDisks가 아직 읽지 않음), `unknown`(필요한 속성이 없거나 형식이 다름, `missing`에 속성 이름 표시)입니다. ATA는 SmartFailing이면 `failing`, 실패 속성이나 불량 섹터가 있으면 `warning`입니다(-1은 "모름"으로 취급). NVMe는 온도 외 위험 경고(spare·degraded·readonly 등)가 있으면 `failing`, 온도 경고·수명 100% 이상·예비 영역 임계 미만·미디어 오류가 있으면 `warning`입니다. NVMe 건강 로그의 결과는 `log`(`read`·`denied`·`unavailable`·`skipped`)로 따로 표시해 권한 부족과 값 없음을 구분합니다. 온도(°C), 사용 시간, 불량 섹터, 자가 진단 결과는 읽힌 경우에만 표시합니다. 서비스 없음은 `disk-health-no-service`, UDisks 목록 요청의 권한 거부는 `disk-health-denied`, 시스템 버스 연결 실패를 포함한 그 밖의 실패는 `disk-health-unavailable`입니다.
-- `disk-space`: `/proc/self/mountinfo`의 디스크 파일시스템(`/dev/` 장치와 ZFS 풀)만 `statvfs`로 잽니다. tmpfs·squashfs(snap)·overlay·광학 이미지·네트워크 파일시스템은 제외합니다. 같은 파일시스템의 바인드 마운트와 btrfs 하위 볼륨은 하나로 묶고(`alsoMountedAt`), ZFS는 풀마다 하나로 묶습니다. 행마다 전체·사용·여유(일반 사용자 기준, df와 같음)·root 예약 용량, 사용률, 읽기 전용 여부, `level`을 반환합니다. `level`은 여유 10% 미만 또는 2 GiB 미만이면 `low`, 5% 미만 또는 512 MiB 미만이면 `critical`, 읽기 전용이면 `read-only`입니다. 바이트 기준은 8 GiB 이상인 파일시스템에만 적용해 작은 /boot·EFI 분할 영역이 늘 경고되지 않게 합니다. 기준값은 `thresholds`로 함께 반환합니다. 공간 부족(`level`)과 부분 집계(`partial`)는 따로 표시합니다. 읽지 못한 mountinfo 줄, 표시할 수 없는 마운트 경로, 3초 안에 답하지 않은 파일시스템(멈춘 FUSE 등)이 있으면 `partial`이 참이 되고, 재지 못한 마운트 경로는 `unmeasured`에 넣습니다. 멈춘 파일시스템을 기다리던 작업 스레드는 helper 종료와 함께 버립니다.
+- `disk-space`: `/proc/self/mountinfo`의 디스크 파일시스템(`/dev/` 장치와 ZFS 풀)만 `statvfs`로 잽니다. tmpfs·squashfs(snap)·overlay·광학 이미지·네트워크 파일시스템은 제외합니다. 같은 파일시스템의 바인드 마운트와 btrfs 하위 볼륨은 하나로 묶고(`alsoMountedAt`), ZFS는 풀마다 하나로 묶습니다. 표시할 수 있는 경로 중 쓰기 가능으로 등록된 경로를 우선하고, 같은 조건이면 경로 깊이가 얕은 곳을 기준으로 실제 용량과 읽기 전용 여부를 확인합니다. 최대 64개 파일 시스템과 각 파일 시스템의 다른 경로 최대 4개를 반환합니다. 행마다 전체·사용·여유(일반 사용자 기준, df와 같음)·root 예약 용량, 사용률, 읽기 전용 여부, `level`을 반환합니다. `level`은 여유 10% 미만 또는 2 GiB 미만이면 `low`, 5% 미만 또는 512 MiB 미만이면 `critical`, 읽기 전용이면 `read-only`입니다. 바이트 기준은 8 GiB 이상인 파일시스템에만 적용해 작은 /boot·EFI 분할 영역이 늘 경고되지 않게 합니다. 기준값은 `thresholds`로 함께 반환합니다. 공간 부족(`level`)과 부분 집계(`partial`)는 따로 표시합니다. 읽지 못한 mountinfo 줄, 표시할 수 없는 마운트 경로, 모순된 용량 수치(예: 사용 가능한 블록 수가 전체 빈 블록 수보다 많음), 집계 한도 초과, 3초 안에 답하지 않은 파일시스템(멈춘 FUSE 등)이 있으면 `partial`이 참이 되고, 측정을 시도했지만 값을 구하지 못한 경로는 `unmeasured`에 넣습니다. 멈춘 파일시스템을 기다리던 작업 스레드는 helper 종료와 함께 버립니다.
 - `disk-tools`: 설치된 진단 도구와 실행 명령 목록만 반환하며 아무것도 실행하지 않습니다. 대상은 GNOME Disks, GSmartControl, smartctl, nvme-cli, KDiskMark(Flatpak 포함), KDE 파티션 관리자, GParted입니다. 행마다 `installed`, 용도(`health`·`benchmark`·`partition`), `command`(장치 없이 여는 명령), `deviceCommand`(`{device}` 자리에 `disk-health`의 장치 이름을 넣는 명령), `terminal`, `admin`을 줍니다. `admin`이 `asks`인 도구는 스스로 호스트 인증을 요청하고, `required`(smartctl, nvme-cli)는 관리자 권한이 필요합니다. 셸이 이를 실행할 때도 polkit 등 호스트 인증에 맡겨야 하며 비밀번호를 인자나 로그로 넘기면 안 됩니다. /usr/sbin 등 일반 사용자 PATH 밖의 관리 도구 위치도 확인합니다.
 
 검증 범위: 순수 함수 단위 테스트([disk_health_tests.rs](../companion-shell/standalone/rust/src/disk_health_tests.rs))로 UDisks 속성 조합별 판정, 속성 누락·형식 오류, 권한 오류 이름 구분, mountinfo 이스케이프·묶음·부분 집계, 임계값, 도구 목록을 검사합니다. 실제 UDisks2와 ATA/NVMe/USB 디스크의 SMART 값, 실제 NVMe 건강 로그의 형식과 권한 동작, 멈춘 FUSE에서의 시간 제한은 실기기에서 아직 확인하지 않았습니다.
@@ -594,17 +598,26 @@ python3 -B $F install-timer            # systemd --user 유닛 파일만 작성
 python3 -B $F remove-timer
 ```
 
-**마지막으로 온전히 백업한 파일을 찾으려면** 먼저 미리보기에서 `snapshot`(ID)과 `created`(실제 백업 시각, UTC)를 확인하세요. 아래는 문서 한 개를 원본과 다른 새 폴더에 복원하는 예입니다. 파일 경로를 생략하면 전체 폴더를 복원합니다.
+**복원 전에 파일과 여유 공간을 확인하려면** 아래처럼 원본과 다른 위치에 만들 새 폴더를 `--check-to`로 지정하세요. 아직 복원하지 않습니다. 파일 대신 폴더를 지정하면 그 안의 파일을, 경로를 생략하면 모든 원본 폴더를 계산합니다.
 
 ```sh
-python3 -B "$F" restore latest-complete "$HOME/Documents/보고서 1.txt" --preview
-python3 -B "$F" restore latest-complete "$HOME/Documents/보고서 1.txt" --to "$HOME/복원-확인"
+python3 -B "$F" restore latest-complete "$HOME/Documents/보고서 1.txt" --check-to "$HOME/복원-확인"
 ```
 
+- `selectedFiles`와 `selectedBytes`는 **선택한 파일 수와 논리 크기의 합**입니다. `snapshotFiles`와 `snapshotBytes`는 백업 전체의 기록입니다. `availableBytes`는 새 폴더의 상위 폴더(이미 있는 빈 폴더라면 해당 폴더)에서 일반 사용자가 쓸 수 있는 바이트 수입니다.
+- `--check-to`는 공간이 부족해도 조회를 마치면 종료 코드 0입니다. **`spaceStatus`를 확인하세요.** `shortfall`이면 더 작은 폴더만 선택하거나 다른 저장 장치를 지정하세요. `unknown`이면 용량을 확인하지 못한 것이며 `availableBytes`는 null입니다. `estimate`도 공간을 예약하거나 복원 성공을 보장하지 않습니다. 실제 할당 단위, 폴더 정보, 사용자별 할당량과 다른 작업에 따라 쓰기가 실패할 수 있습니다.
+- 복원 위치를 아직 정하지 않았다면 `--check-to 폴더` 대신 `--preview`를 쓰세요(`unchecked`). 두 미리보기 모두 폴더를 만들거나 파일을 복사하지 않습니다. 백업 이후 파일 내용이 손상됐는지까지 검사하지는 않습니다.
+
+**미리 본 버전으로 복원하려면** 결과의 `created`(백업 시각, UTC)를 확인하고 아래 `SNAPSHOT_ID`를 `snapshot` 값으로 바꾸세요. `latest-complete`를 다시 쓰면 그사이 만들어진 다른 성공본이 선택될 수 있습니다.
+
+```sh
+python3 -B "$F" restore SNAPSHOT_ID "$HOME/Documents/보고서 1.txt" --to "$HOME/복원-확인"
+```
+
+- `--to`는 공간을 다시 확인합니다. 선택한 파일의 논리 크기가 사용 가능 용량보다 크면 폴더 생성·복사 전에 중단합니다. 용량을 알 수 없을 때는 복원을 시도합니다. 파일 시스템이 읽기 전용이거나 복원 위치에 쓸 권한이 없으면 `--check-to`와 `--to` 모두 거절합니다.
 - `latest-complete`는 등록한 저장 장치에서 **현재 원본 폴더 목록과 일치하는 성공본**을 최신 ID부터 찾습니다. 폴더를 등록한 순서는 무관합니다. 더 최근의 불완전한 백업이나 성공 여부를 알 수 없는 구버전은 고르지 않습니다. 같은 폴더를 더 최근에 불완전하게 백업했다면 `newerPartial`에 그중 최신 ID가 표시됩니다. 해당 ID로 필요한 파일만 복원할 수도 있습니다. 선택한 성공본의 색인이나 파일이 누락되면 조용히 더 오래된 버전으로 바꾸지 않고 중단합니다.
-- `--preview`는 복원 폴더를 만들거나 파일을 복사하지 않습니다. `snapshotFiles`와 `snapshotBytes`는 한 파일을 지정해도 **스냅샷 전체**의 수치입니다. 복원할 디스크의 여유 공간이나 백업 이후의 파일 내용 손상까지 확인하지는 않습니다.
-- 두 명령은 실행할 때마다 다시 선택합니다. **미리 본 버전으로 고정**하려면 두 번째 명령의 `latest-complete`를 확인한 ID로 바꾸세요. `status`의 `snapshots[].id`로 불완전한 사본의 남은 파일이나 예전 폴더의 파일도 직접 골라 복원할 수 있습니다. 이때 `result`는 원래 백업 결과이고, `currentSources`는 지금 설정한 원본 폴더 목록과의 일치 여부입니다.
-- `--preview`와 `--to` 중 하나만 지정하세요. `latest-complete`에는 **아직 없는** 복원 폴더를 지정해야 합니다. 특정 ID로 복원할 때만 본인 소유의 빈 폴더도 허용합니다. 기존 파일은 덮어쓰지 않습니다.
+- `status`의 `snapshots[].id`로 불완전한 사본의 남은 파일이나 예전 폴더의 파일도 직접 골라 복원할 수 있습니다. 이때 `result`는 원래 백업 결과이고, `currentSources`는 지금 설정한 원본 폴더 목록과의 일치 여부입니다.
+- `--preview`, `--check-to`, `--to` 중 하나만 지정하세요. `latest-complete`에는 **아직 없는** 복원 폴더를 지정해야 합니다. 특정 ID를 지정할 때만 본인 소유의 빈 폴더도 허용합니다. 기존 파일은 덮어쓰지 않습니다.
 
 **설정과 백업 결과 읽기**
 

@@ -376,28 +376,6 @@ fn on_disk(mount: &Mount) -> bool {
     !NOT_DISKS.contains(&mount.kind.as_str()) && (mount.source.starts_with("/dev/") || mount.kind == "zfs")
 }
 
-struct Group { points: Vec<PathBuf>, kind: String, source: String, read_only: bool }
-
-/// One entry per filesystem: bind mounts and btrfs subvolumes share a device number.
-fn groups(mounts: Vec<Mount>) -> Vec<Group> {
-    let mut found: Vec<(String, Group)> = Vec::new();
-    for mount in mounts.into_iter().filter(on_disk) {
-        match found.iter().position(|(key, _)| *key == mount.key) {
-            Some(at) => {
-                let group = &mut found[at].1;
-                group.points.push(mount.point);
-                group.read_only &= mount.read_only;
-            }
-            None => found.push((mount.key, Group { points: vec![mount.point], kind: mount.kind, source: mount.source,
-                                                   read_only: mount.read_only })),
-        }
-    }
-    found.into_iter().map(|(_, mut group)| {
-        group.points.sort_by(|a, b| (a.components().count(), a).cmp(&(b.components().count(), b)));
-        group
-    }).collect()
-}
-
 fn shown(path: &Path) -> Option<&str> {
     path.to_str().filter(|text| text.len() <= 4096 && !text.chars().any(hidden))
 }
@@ -410,10 +388,10 @@ fn device_label(source: &str) -> &str {
 /// Bytes as df counts them: "available" excludes blocks reserved for root.
 fn space(fragment: u64, block: u64, blocks: u64, free: u64, available: u64) -> Option<Space> {
     let unit = if fragment != 0 { fragment } else { block };
-    if unit == 0 || blocks == 0 || free > blocks || available > blocks { return None; }
+    if unit == 0 || blocks == 0 || free > blocks || available > free { return None; }
     let bytes = |count: u64| unit.checked_mul(count).filter(|bytes| *bytes <= SAFE_INTEGER);
     Some(Space { total: bytes(blocks)?, used: bytes(blocks - free)?, available: bytes(available)?,
-                 reserved: bytes(free.saturating_sub(available))? })
+                 reserved: bytes(free - available)? })
 }
 
 fn used_percent(space: &Space) -> u64 {
@@ -470,23 +448,36 @@ fn measure_all(points: Vec<PathBuf>, limit: Duration) -> Vec<Option<(Space, bool
 /// Shortage ("level") and incomplete measurement ("partial") are reported apart.
 fn space_report(mounts: Vec<Mount>, malformed: bool, measure: impl FnOnce(Vec<PathBuf>) -> Vec<Option<(Space, bool)>>) -> Value {
     let mut partial = malformed;
-    let mut named: Vec<(PathBuf, Group)> = Vec::new();
-    for mut group in groups(mounts) {
-        // Measured and shown at its shortest mount point that can be displayed.
-        let Some(at) = group.points.iter().position(|point| shown(point).is_some()) else { partial = true; continue };
-        named.push((group.points.remove(at), group));
+    // statvfs sees only the top mount. Never attribute its bytes to a covered
+    // filesystem, including when the covering mount itself is not a disk.
+    let mut repeated = HashMap::new();
+    for mount in &mounts {
+        repeated.entry(&mount.point).and_modify(|duplicate| *duplicate = true).or_insert(false);
     }
-    named.sort_by(|a, b| a.0.cmp(&b.0));
+    // Bind mounts and btrfs subvolumes can share space but not their read-only flag.
+    let mut groups: HashMap<&str, Vec<&Mount>> = HashMap::new();
+    for mount in mounts.iter().filter(|mount| on_disk(mount)) {
+        if repeated.get(&mount.point) == Some(&true) || shown(&mount.point).is_none() { partial = true; continue; }
+        groups.entry(&mount.key).or_default().push(mount);
+    }
+    let mut named = Vec::new();
+    for mut aliases in groups.into_values() {
+        // Prefer the shortest writable path. Probe and report the same mount:
+        // statvfs on a read-only alias would hide an actionable shortage.
+        aliases.sort_by_key(|mount| (mount.read_only, mount.point.components().count(), &mount.point));
+        named.push((aliases.remove(0), aliases));
+    }
+    named.sort_by_key(|(mount, _)| (&mount.point, &mount.key));
     if named.len() > MAX_FILESYSTEMS { partial = true; named.truncate(MAX_FILESYSTEMS); }
-    let measured = measure(named.iter().map(|(point, _)| point.clone()).collect());
+    let measured = measure(named.iter().map(|(mount, _)| mount.point.clone()).collect());
     let (mut rows, mut unmeasured) = (Vec::new(), Vec::new());
-    for ((point, group), result) in named.iter().zip(measured.into_iter().chain(std::iter::repeat(None))) {
-        let mount_point = shown(point).unwrap_or_default();
+    for ((mount, aliases), result) in named.iter().zip(measured.into_iter().chain(std::iter::repeat(None))) {
+        let mount_point = shown(&mount.point).unwrap_or_default();
         let Some((space, flagged)) = result else { partial = true; unmeasured.push(mount_point); continue };
-        let read_only = group.read_only || flagged;
-        let also: Vec<&str> = group.points.iter().filter_map(|other| shown(other)).take(4).collect();
-        rows.push(json!({"mountPoint": mount_point, "alsoMountedAt": also, "device": device_label(&group.source),
-            "type": group.kind, "total": space.total, "used": space.used, "available": space.available,
+        let read_only = mount.read_only || flagged;
+        let also: Vec<&str> = aliases.iter().take(4).filter_map(|other| shown(&other.point)).collect();
+        rows.push(json!({"mountPoint": mount_point, "alsoMountedAt": also, "device": device_label(&mount.source),
+            "type": mount.kind, "total": space.total, "used": space.used, "available": space.available,
             "reserved": space.reserved, "usedPercent": used_percent(&space), "readOnly": read_only,
             "level": level(&space, read_only)}));
     }

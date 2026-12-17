@@ -1465,7 +1465,7 @@ Item {
                 verify(item.mapToItem(sheet, item.width, 0).x <= sheet.width + 1, name);
             }
             for (const name of ["audioDevicesToggle", "micVolumeSlider", "screenRecordingCard", "timerCard",
-                     "powerAndAwake", "systemTimeToggle", "systemUpdatesToggle", "fileBackupToggle", "defaultAppsToggle",
+                     "powerAndAwake", "systemTimeToggle", "systemUpdatesToggle", "fileBackupToggle", "diskSpaceToggle", "defaultAppsToggle",
                      "networkInfoToggle", "deviceInfoToggle", "recentFilesToggle", "quickAccessibilityToggle"]) {
                 verify(!get(name).visible, name + " waits for settings or activity");
             }
@@ -4219,6 +4219,150 @@ Item {
             verify(!get("NextTrigger").visible && !get("State").text.includes("예약됨"),
                 "invalid receipt must not promise the next backup");
             compare(scene.actions, []);
+        }
+        // Only Quickshell's process is a double. Exercise the real settings
+        // disclosure, focus traversal, request envelope and rendered labels.
+        function openDiskSpace(width = 320) {
+            Quickshell.testDaemon = "fixture-daemon";
+            const sheet = controlPage(true, width);
+            const get = name => findChild(sheet, "diskSpace" + name);
+            verify(sheet.focusControl("diskSpaceToggle"));
+            verify(!sheet.diskSpaceExpanded && !get("Request"));
+            keyClick(Qt.Key_Return);
+            tryVerify(() => get("Refresh")?.enabled);
+            const request = get("Request");
+            compare(request.serial, 0, "opening the card must not query mounted disks");
+            return {sheet, get, request, worker: findChild(request, "bridgeWorker")};
+        }
+        function diskVolume(mountPoint, level, available) {
+            const total = 10000000000, reserved = 1000000000, used = total - reserved - available;
+            return {mountPoint, level, readOnly: level === "read-only", available, total, used, reserved,
+                    usedPercent: Math.ceil(100 * used / (total - reserved))};
+        }
+        function diskReport(filesystems, unmeasured = []) {
+            return {filesystems, unmeasured, partial: unmeasured.length > 0};
+        }
+        function test_disk_space_readable_shortage_order_and_keyboard() {
+            const {sheet, get, request, worker} = openDiskSpace(240);
+            sheet.height = 380;
+            config.textScale = 1.3;
+            const refresh = get("Refresh"), scroll = findChild(sheet, "controlsScroller");
+            keyClick(Qt.Key_Tab);
+            tryVerify(() => {
+                const y = refresh.mapToItem(scroll, 0, 0).y;
+                return refresh.activeFocus && y >= -1 && y + refresh.height <= scroll.height + 1;
+            }, 1000, "Tab reaches a fully visible disk check");
+            verify(refresh.width >= 48 && refresh.height >= 48 && refresh.Accessible.name.includes("공간"));
+            keyClick(Qt.Key_Return);
+            tryVerify(() => request.running && !refresh.enabled);
+            compare(worker.command, ["fixture-daemon", "--helper", "disk-space"]);
+            verify(get("State").text.includes("확인 중"));
+            const path = "/media/한글 폴더/<b>사진</b>/a-very-long-mount-name-with-no-spaces";
+            finishRequest(request, diskReport([diskVolume("/", "ok", 4000000000),
+                diskVolume(path, "critical", 0), diskVolume("/사진", "read-only", 3000000000),
+                diskVolume("/백업", "low", 1000000000)], ["/unavailable"]));
+            tryVerify(() => get("Row-3")?.visible);
+            verify(get("State").text.includes("공간 부족 2개"));
+            verify(get("Partial").visible && get("Partial").text.includes("일부"));
+            const labels = ["State", "Partial"];
+            for (const [i, mount, level] of [[0, path, "공간 매우 부족"], [1, "/백업", "공간 부족"],
+                                            [2, "/", "여유 있음"], [3, "/사진", "읽기 전용"]]) {
+                compare(get("Mount-" + i).text, mount);
+                compare(get("Mount-" + i).textFormat, Text.PlainText);
+                compare(get("Level-" + i).text, level);
+                labels.push("Mount-" + i, "Level-" + i, "Usage-" + i);
+            }
+            compare(get("Usage-0").text, "여유 0\u00a0B · 총 10.0\u00a0GB");
+            compare(get("Usage-1").text, "여유 1.0\u00a0GB · 총 10.0\u00a0GB", "never include reserved bytes");
+            compare(get("Usage-3").text, "3.0\u00a0GB 남음 · 총 10.0\u00a0GB", "read-only is not writable");
+            verify(!get("Track-3").visible);
+            for (const [i, fraction] of [[0, 1], [1, 0.9], [2, 0.6]]) {
+                const track = get("Track-" + i), fill = get("UnavailableFill-" + i);
+                verify(track.visible && track.width > 0);
+                fuzzyCompare(fill.width, (track.width - 2 * track.border.width) * fraction, 0.01);
+            }
+            for (const name of labels) {
+                const label = get(name);
+                compare(label.Accessible.name, label.text);
+                verify(label.visible && !label.truncated && label.paintedHeight <= label.height + 1, name);
+                const x = label.mapToItem(sheet, 0, 0).x;
+                verify(x >= -1 && x + label.paintedWidth <= sheet.width + 1, name + " fits at 130%");
+            }
+            compare(request.serial, 1);
+            compare(scene.actions, []);
+        }
+        function test_disk_space_empty_and_malformed_data() {
+            return [{tag:"empty", value:diskReport([]), message:"표시할 디스크"},
+                    {tag:"unmeasured", value:diskReport([], ["/other"]), message:"확인된 디스크", partial:true},
+                    {tag:"missing", value:null, message:"확인 불가"},
+                    {tag:"wrong type", value:{filesystems:[], partial:"false", unmeasured:[]}, message:"확인 불가"},
+                    {tag:"too many", value:diskReport([], Array(65).fill("/other")), message:"확인 불가"}];
+        }
+        function test_disk_space_empty_and_malformed(data) {
+            const {get, request} = openDiskSpace();
+            get("Refresh").click();
+            finishRequest(request, data.value);
+            verify(get("State").text.includes(data.message));
+            compare(get("Partial").visible, data.partial === true);
+            verify(!get("Row-0") && get("Refresh").enabled);
+        }
+        function test_disk_space_invalid_rows_do_not_hide_good_rows_or_report_success() {
+            const {get, request} = openDiskSpace();
+            get("Refresh").click();
+            const good = diskVolume("/보관함", "low", 1000000000);
+            finishRequest(request, diskReport([good, null, good,
+                Object.assign({}, good, {mountPoint:"/wrong", readOnly:true}),
+                Object.assign({}, good, {mountPoint:"/bad", reserved:-1}),
+                diskVolume("/empty", "ok", 0),
+                Object.assign({}, good, {mountPoint:"/spoof\u202e"}),
+                Object.assign({}, good, {mountPoint:"/other", level:"unknown"})]));
+            tryVerify(() => get("Row-0")?.visible);
+            compare(get("Mount-0").text, good.mountPoint);
+            verify(get("Partial").visible && !get("Row-1"));
+            // Even a valid-looking response must not survive a failed exit.
+            get("Refresh").click();
+            verify(!get("Row-0")?.visible);
+            const worker = findChild(request, "bridgeWorker");
+            worker.stdout.text = JSON.stringify({ok:true, value:diskReport([good])});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(1, 0);
+            tryVerify(() => !request.running);
+            verify(get("State").text.includes("확인 불가") && !get("Row-0")?.visible);
+            compare(request.serial, 2);
+        }
+        function test_disk_space_late_reply_data() {
+            return [{tag:"reopen"}, {tag:"unlock", lock:true}];
+        }
+        function test_disk_space_late_reply(data) {
+            const {sheet, get, request} = openDiskSpace();
+            const report = diskReport([diskVolume("/private", "ok", 4000000000)]);
+            get("Refresh").click();
+            try {
+                if (data.lock) {
+                    scene.taskMonitor = {sessionLifecycle:{active:true, preparingForSleep:false, lockedHint:true}};
+                    verify(!get("Card").presented);
+                    scene.taskMonitor = null;
+                } else {
+                    sheet.diskSpaceExpanded = false;
+                    sheet.diskSpaceExpanded = true;
+                }
+                tryVerify(() => get("Card").presented);
+                finishRequest(request, report);
+                verify(!get("Row-0") && get("Refresh").enabled);
+                compare(request.serial, 1, "returning does not repeat a scan");
+                get("Refresh").click();
+                finishRequest(request, report);
+                tryVerify(() => get("Row-0")?.visible);
+                scene.taskMonitor = {sessionLifecycle:{active:false, preparingForSleep:true, lockedHint:false}};
+                tryVerify(() => !get("Row-0") && !get("Refresh").enabled);
+                scene.taskMonitor = null;
+                wait(0);
+                verify(!get("Row-0") && get("Refresh").enabled);
+                compare(request.serial, 2);
+            } finally {
+                scene.taskMonitor = null;
+            }
         }
         function openDefaultGroups() {
             Quickshell.testDaemon = "fixture-daemon";

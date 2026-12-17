@@ -787,6 +787,182 @@ class FileBackupTests(unittest.TestCase):
         self.assertEqual(call.stderr, '')
         return json.loads(call.stdout)
 
+    @staticmethod
+    def _space(available, *, fragment=4096, block=65536, flags=0, total=128, free=96):
+        # Keep reserved blocks and the preferred I/O size distinct from usable space.
+        return os.statvfs_result((block, fragment, total, free, available, 0, 0, 0, flags, 255))
+
+    def test_restore_preview_counts_only_the_selected_snapshot_entries(self):
+        self.configure()
+        (self.docs / 'sub/빈 폴더').mkdir()
+        (self.docs / 'sub/zero').touch()
+        (self.docs / 'sub2').mkdir()
+        (self.docs / 'sub2/c.txt').write_bytes(b'outside')
+        full = fb.run_backup(self.paths, now=at(1))[1]
+        (self.docs / 'sub/b.txt').unlink()
+        (self.docs / 'a.txt').write_text('changed since backup')
+        key = fb.source_key(str(self.docs))
+        with patch('os.fstatvfs') as probe:
+            for item, count, size in ((None, 5, 4112), (str(self.docs / 'a.txt'), 1, 5),
+                                      (key + '/sub', 2, 4), (key + '/sub/빈 폴더', 0, 0)):
+                with self.subTest(item=item):
+                    plan = fb.restore(self.paths, 'latest-complete', item, preview=True)
+                    self.assertEqual((plan['selectedFiles'], plan['selectedBytes']), (count, size))
+                    self.assertEqual((plan['snapshotFiles'], plan['snapshotBytes']), (full['files'], full['bytes']))
+                    self.assertEqual((plan['spaceStatus'], plan['availableBytes']), ('unchecked', None))
+            probe.assert_not_called()
+
+    def test_restore_check_to_is_read_only_and_exclusive(self):
+        self.configure()
+        name = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        dest = self.root / '복원 후보'
+        path = self.docs / 'sub'
+        before = {p: p.lstat().st_ctime_ns for p in self.root.rglob('*')}
+        plan = self._restore_cli('latest-complete', path, '--check-to', dest)
+        self.assertEqual((plan['snapshot'], plan['selectedFiles'], plan['selectedBytes']), (name, 1, 4))
+        self.assertIs(plan['preview'], True)
+        self.assertNotIn('restoredTo', plan)
+        self.assertNotIn('items', plan)
+        self._restore_cli(name, '--check-to', dest, '--preview', code=2)
+        self._restore_cli(name, '--check-to', dest, '--to', dest, code=2)
+        for unsafe in (self.docs / 'out', self.snapshots_dir() / 'out', self.root / 'missing/out'):
+            self._restore_cli(name, '--check-to', unsafe, code=1)
+        self.assertEqual({p: p.lstat().st_ctime_ns for p in self.root.rglob('*')}, before)
+
+    def test_restore_rechecks_available_bytes_before_creating_a_destination(self):
+        self.configure()
+        name = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        dest = str(self.root / 'new')
+        with patch('os.fstatvfs', return_value=self._space(2)):
+            plan = fb.restore(self.paths, 'latest-complete', None, preview=True, check_to=dest)
+            self.assertEqual((plan['spaceStatus'], plan['availableBytes']), ('estimate', 8192))
+
+        def less_space(fd):
+            self.assertTrue(os.path.samestat(os.fstat(fd), self.root.stat()))
+            return self._space(1)
+
+        # The inspected disk has since filled up. A check reports the shortage;
+        # neither an exact nor an automatic restore may write even an empty folder.
+        with patch('os.fstatvfs', side_effect=less_space), patch('os.mkdir') as mkdir:
+            code, out, err = self._cli('restore', name, '--check-to', dest)
+            self.assertEqual((code, err), (0, ''))
+            plan = json.loads(out)
+            self.assertEqual((plan['spaceStatus'], plan['selectedBytes'], plan['availableBytes']),
+                             ('shortfall', 4105, 4096))
+            for snapshot in (name, 'latest-complete'):
+                code, out, err = self._cli('restore', snapshot, '--to', dest)
+                self.assertEqual((code, out), (1, ''))
+                self.assertIn('insufficient restore space', err)
+                self.assertIn('4105', err)
+                self.assertIn('4096', err)
+            mkdir.assert_not_called()
+        self.assertFalse(Path(dest).exists())
+
+    def test_restore_exact_empty_folder_measures_itself_and_allows_smaller_selection(self):
+        self.configure()
+        name = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        dest = self.root / 'empty'
+        dest.mkdir()
+
+        def space(fd):
+            self.assertTrue(os.path.samestat(os.fstat(fd), dest.stat()))
+            return self._space(1, fragment=0, block=4096)
+
+        with patch('os.fstatvfs', side_effect=space):
+            with self.assertRaisesRegex(fb.BackupError, 'insufficient restore space'):
+                fb.restore(self.paths, name, None, str(dest))
+            self.assertEqual(list(dest.iterdir()), [])
+            item = str(self.pics / 'p.raw')
+            plan = fb.restore(self.paths, name, item, preview=True, check_to=str(dest))
+            self.assertEqual((plan['spaceStatus'], plan['availableBytes'], plan['selectedBytes']),
+                             ('estimate', 4096, 4096))
+            result = fb.restore(self.paths, name, item, str(dest))
+        self.assertEqual((result['files'], result['bytes']), (1, 4096))
+        self.assertEqual((dest / 'p.raw').read_bytes(), Path(item).read_bytes())
+        self._restore_cli(name, '--check-to', dest, code=1)
+
+    def test_restore_unavailable_or_invalid_counters_do_not_claim_capacity(self):
+        self.configure()
+        name = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        dest = str(self.root / 'result')
+        for invalid in (self._space(-1), self._space(97), self._space(1, free=129),
+                        self._space(0, total=0, free=0), self._space(1, fragment=0, block=0),
+                        self._space(2, fragment=1 << 63)):
+            with self.subTest(stat=invalid), patch('os.fstatvfs', return_value=invalid):
+                plan = fb.restore(self.paths, name, None, preview=True, check_to=dest)
+                self.assertEqual((plan['spaceStatus'], plan['availableBytes']), ('unknown', None))
+        with patch('os.fstatvfs', return_value=self._space(0)):
+            plan = fb.restore(self.paths, name, None, preview=True, check_to=dest)
+            self.assertEqual((plan['spaceStatus'], plan['availableBytes']), ('shortfall', 0))
+        with patch('os.fstatvfs', side_effect=OSError(errno.EIO, 'no measurement')):
+            result = fb.restore(self.paths, name, str(self.docs / 'a.txt'), dest)
+            self.assertEqual((result['spaceStatus'], result['availableBytes']), ('unknown', None))
+        self.assertEqual((Path(dest) / 'a.txt').read_text(), 'alpha')
+
+    def test_restore_read_only_destination_is_not_just_unknown(self):
+        self.configure()
+        name = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        dest = self.root / 'never'
+        with patch('os.fstatvfs', return_value=self._space(2, flags=os.ST_RDONLY)):
+            for mode in ('--check-to', '--to'):
+                code, out, err = self._cli('restore', name, mode, str(dest))
+                self.assertEqual((code, out), (1, ''))
+                self.assertIn('read-only', err)
+        self.assertFalse(dest.exists())
+
+    def test_restore_rejects_unwritable_parent_or_empty_folder_before_copy(self):
+        self.configure()
+        name = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        for snapshot in ('latest-complete', name):
+            with self.subTest(snapshot=snapshot):
+                locked = self.root / snapshot
+                locked.mkdir()
+                dest = locked / 'new' if snapshot == 'latest-complete' else locked
+                locked.chmod(0o500)
+                try:
+                    for mode in ('--check-to', '--to'):
+                        code, out, err = self._cli('restore', snapshot, mode, str(dest))
+                        self.assertEqual((code, out), (1, ''))
+                        self.assertIn('restore destination is not writable', err)
+                    self.assertEqual(list(locked.iterdir()), [])
+                finally:
+                    locked.chmod(0o700)
+
+    def test_restore_exact_rescue_uses_actual_bytes_not_stale_snapshot_totals(self):
+        self.configure()
+        name = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        self.copy_of(name, self.docs, 'a.txt').write_bytes(b'x' * 4097)
+        dest = str(self.root / 'never')
+        path = str(self.docs / 'a.txt')
+        with patch('os.fstatvfs', return_value=self._space(1)):
+            plan = fb.restore(self.paths, name, path, preview=True, check_to=dest)
+            self.assertEqual((plan['selectedBytes'], plan['spaceStatus']), (4097, 'shortfall'))
+            with self.assertRaisesRegex(fb.BackupError, 'insufficient restore space'):
+                fb.restore(self.paths, name, path, dest)
+            with self.assertRaises(fb.BackupError):
+                fb.restore(self.paths, 'latest-complete', path, preview=True, check_to=dest)
+        self.assertFalse(Path(dest).exists())
+
+    def test_restore_rejects_destination_replaced_during_space_check(self):
+        self.configure()
+        name = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        for existing in (True, False):
+            with self.subTest(existing=existing):
+                checked = self.root / ('empty' if existing else 'parent')
+                moved = checked.with_suffix('.moved')
+                checked.mkdir()
+                dest = checked if existing else checked / 'new'
+
+                def replace(fd):
+                    checked.rename(moved)
+                    checked.mkdir()
+                    return self._space(2)
+
+                with patch('os.fstatvfs', side_effect=replace), self.assertRaises(fb.BackupError):
+                    fb.restore(self.paths, name, None, str(dest))
+                self.assertEqual(list(checked.iterdir()), [])
+                self.assertEqual(list(moved.iterdir()), [])
+
     def test_latest_complete_preview_and_restore_after_clock_reset_and_partial(self):
         self.configure()
         fb.run_backup(self.paths, now=at(3))
@@ -848,6 +1024,9 @@ class FileBackupTests(unittest.TestCase):
         self.assertFalse((self.root / 'never').exists())
         for name, expected in ((full, 'unknown'), (partial, 'partial'), (other, 'success')):
             dest = self.root / expected
+            plan = self._restore_cli(name, self.docs / 'sub/b.txt', '--check-to', dest)
+            self.assertEqual((plan['result'], plan['selectedFiles'], plan['selectedBytes']), (expected, 1, 4))
+            self.assertFalse(dest.exists())
             receipt = self._restore_cli(name, self.docs / 'sub/b.txt', '--to', dest)
             self.assertEqual((receipt['selection'], receipt['result']), ('exact', expected))
             self.assertEqual((dest / 'b.txt').read_text(), 'beta')
@@ -867,6 +1046,7 @@ class FileBackupTests(unittest.TestCase):
         alias = self.root / 'link'
         alias.symlink_to(empty)
         for dest in (empty, alias, self.docs / 'out', self.snapshots_dir() / 'out'):
+            self._restore_cli(latest, '--check-to', dest, code=1)
             self._restore_cli(latest, '--to', dest, code=1)
         self.assertEqual(list(empty.iterdir()), [])
         self.assertFalse((self.docs / 'out').exists())
@@ -905,6 +1085,7 @@ class FileBackupTests(unittest.TestCase):
         lock = repo / '.lock'
         lock.unlink()
         self._restore_cli('latest-complete', '--preview', code=1)
+        self._restore_cli('latest-complete', '--check-to', self.root / 'never', code=1)
         self.assertFalse(lock.exists())
         lock.touch(mode=0o600)
         (repo / fb.REPO_ID).write_text('f' * 32)

@@ -211,6 +211,104 @@ fn space_is_grouped_per_filesystem_and_partial_results_are_marked() {
 }
 
 #[test]
+fn impossible_user_space_is_unmeasured_not_spendable() {
+    let (mounts, malformed) = parse_mounts("11 1 8:1 / /data rw - ext4 /dev/sda1 rw\n");
+    let value = space_report(mounts, malformed, |_| {
+        vec![space(4096, 4096, 100, 3, 40).map(|space| (space, false))]
+    });
+    assert_eq!(value["filesystems"], json!([]));
+    assert_eq!(value["partial"], true);
+    assert_eq!(value["unmeasured"], json!(["/data"]));
+}
+
+#[test]
+fn writable_alias_wins_over_a_short_read_only_mount() {
+    let (mounts, malformed) = parse_mounts("\
+11 1 8:1 / /archive ro - ext4 /dev/sda1 rw
+12 1 8:1 /data /home/data rw - ext4 /dev/sda1 rw
+13 1 8:2 / /media rw - ext4 /dev/sda2 rw
+14 1 8:3 / /backup ro - ext4 /dev/sda3 rw
+15 1 8:4 / /other rw - ext4 /dev/sda4 rw
+");
+    let value = space_report(mounts, malformed, |points| {
+        points.iter().map(|point| {
+            let (available, read_only) = match point.to_str().unwrap() {
+                "/archive" => (0, true),
+                "/home/data" => (0, false),
+                "/media" => (GIB, false),
+                "/backup" => (0, false),
+                "/other" => (GIB, true),
+                _ => unreachable!(),
+            };
+            Some((space(1, 1, 16 * GIB, available + GIB, available).unwrap(), read_only))
+        }).collect()
+    });
+    assert_eq!(value["partial"], false);
+    let rows = value["filesystems"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["level"], "read-only");
+    assert_eq!(rows[1]["mountPoint"], "/home/data");
+    assert_eq!(rows[1]["alsoMountedAt"], json!(["/archive"]));
+    assert_eq!(rows[1]["level"], "critical");
+    assert_eq!(rows[2]["level"], "low");
+    assert_eq!(rows[3]["level"], "read-only");
+}
+
+#[test]
+fn hidden_writable_alias_does_not_make_the_displayed_mount_writable() {
+    let (mounts, malformed) = parse_mounts("\
+11 1 8:1 / /archive ro - ext4 /dev/sda1 rw
+12 1 8:1 /data /home/hidden\u{202e} rw - ext4 /dev/sda1 rw
+");
+    let value = space_report(mounts, malformed, |points| {
+        assert_eq!(points, [Path::new("/archive")]);
+        vec![Some((space(1, 1, 100, 0, 0).unwrap(), false))]
+    });
+    assert_eq!(value["partial"], true);
+    assert_eq!(value["filesystems"][0]["level"], "read-only");
+    assert_eq!(value["filesystems"][0]["alsoMountedAt"], json!([]));
+}
+
+#[test]
+fn shadowed_mounts_are_not_probed_or_mislabeled_but_other_aliases_survive() {
+    let (mounts, malformed) = parse_mounts("\
+11 1 8:1 / /data rw - ext4 /dev/sda1 rw
+12 1 8:1 / /safe/data rw - ext4 /dev/sda1 rw
+13 1 0:5 / /data rw - tmpfs tmpfs rw
+14 1 8:2 / /other ro - ext4 /dev/sda2 rw
+15 1 8:3 / /other rw - ext4 /dev/sda3 rw
+");
+    let value = space_report(mounts, malformed, |points| {
+        assert_eq!(points, [Path::new("/safe/data")]);
+        vec![Some((space(1, 1, 100, 0, 0).unwrap(), false))]
+    });
+    assert_eq!(value["partial"], true);
+    assert_eq!(value["filesystems"][0]["device"], "sda1");
+    assert_eq!(value["filesystems"][0]["level"], "critical");
+    assert_eq!(value["filesystems"][0]["alsoMountedAt"], json!([]));
+}
+
+#[test]
+fn the_probe_limit_applies_to_filesystems_not_bind_mounts() {
+    let mut table = String::new();
+    for at in 0..=MAX_FILESYSTEMS {
+        table.push_str(&format!("{} 1 8:{at} / /disk{at:03} rw - ext4 /dev/disk{at} rw\n", at + 1));
+    }
+    for at in 0..10 {
+        table.push_str(&format!("{} 1 8:0 / /long/bind{at} rw - ext4 /dev/disk0 rw\n", at + 100));
+    }
+    let (mounts, malformed) = parse_mounts(&table);
+    let value = space_report(mounts, malformed, |points| {
+        assert_eq!(points.len(), MAX_FILESYSTEMS);
+        assert_eq!(points[0], Path::new("/disk000"));
+        vec![Some((space(1, 1, 100, 80, 80).unwrap(), false)); points.len()]
+    });
+    assert_eq!(value["partial"], true);
+    assert_eq!(value["filesystems"].as_array().unwrap().len(), MAX_FILESYSTEMS);
+    assert_eq!(value["filesystems"][0]["alsoMountedAt"].as_array().unwrap().len(), 4);
+}
+
+#[test]
 fn levels_separate_shortage_from_small_filesystems() {
     const MIB: u64 = 1 << 20;
     let level_of = |total: u64, available: u64| level(&space(1, 1, total, available, available).unwrap(), false);
