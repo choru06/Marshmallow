@@ -11,12 +11,32 @@ MallowWindow {
     title: qsTr("마시멜로 파일")
     width: 840
     height: 620
-    // Five navigation rows must leave space for the active file, actions,
-    // status and footer. Collapse the rows, not the controls or their drafts.
+    // Budget against the natural controls, not the live listing height: the
+    // latter changes when the header folds, a file is selected or tools open.
     readonly property real navigationHeight: Math.max(theme.target, pathField.implicitHeight,
         searchField.implicitHeight)
+    readonly property real commandHeight: Math.max(navigationHeight, filterButton.implicitHeight)
+    // Two lines, a target-sized face, and a gap between adjacent cells.
+    readonly property real rowHeight: Math.max(theme.target + theme.spacing[2],
+        2 * theme.body + 2 * theme.spacing[2]) + theme.spacing[0]
+    readonly property real thumbnailHeight: theme.target + theme.spacing[4]
+    readonly property real preferredCellHeight: gridMode
+        ? rowHeight + thumbnailHeight + 2 * theme.spacing[1] : rowHeight
+    readonly property real fileChrome: resultRow.implicitHeight + toolsRow.implicitHeight
+        + 2 * theme.spacing[0] + fileDetails.implicitHeight
+    // Five navigation rows, the file pane and a one-line footer. Keep the
+    // existing short-window policy and fold earlier if a full tile won't fit.
+    readonly property real expandedSpace: height - 2 * theme.spacing[2] - 5 * commandHeight
+        - 6 * theme.spacing[1] - 2 * theme.spacing[1] - fileChrome
     readonly property bool compactHeader: height < 2 * theme.spacing[2]
         + 5 * navigationHeight + 4 * theme.spacing[1] + 6 * (theme.target + theme.spacing[0])
+        || expandedSpace < preferredCellHeight
+            + (toolPanel === "filter" ? filterButton.implicitHeight + theme.spacing[1] : 0)
+    // Reset shares the filter band. Offer spare space in whole rows after
+    // reserving one result, and never shrink an interactive filter target.
+    readonly property real filterBudget: Math.max(filterButton.implicitHeight, (compactHeader
+        ? height - commandHeight - 7 * theme.spacing[0] - fileChrome
+        : expandedSpace - theme.spacing[1]) - preferredCellHeight)
     readonly property real navigationInset: compactHeader ? navigation.width + theme.spacing[0] : 0
     property Item navigationRow: homeRow
     onActiveFocusItemChanged: {
@@ -293,6 +313,8 @@ MallowWindow {
     }
     function activateCurrent(previewFile) {
         if (!listing.currentItem || host.busy) return
+        // Re-selecting the same row after scrolling does not change currentIndex.
+        if (!previewFile) listing.followSelection = true
         if (host.copySelectionMode) { host.toggleCopySelection(selectedPath); return }
         if (listing.currentItem.modelData.kind === "directory")
             host.activateEntry(listing.currentItem.modelData.path)
@@ -307,6 +329,7 @@ MallowWindow {
         host.setGridMode(!previous)
         if (gridMode === previous || index < 0 || index >= listing.count) return
         listing.forceLayout()
+        listing.followSelection = false
         listing.positionViewAtIndex(index, GridView.Beginning)
     }
     function restoreSelection(path) {
@@ -346,6 +369,7 @@ MallowWindow {
         listing.cancelFlick()
         listing.currentIndex = index
         listing.positionViewAtIndex(index, GridView.Contain)
+        listing.followSelection = true
         listing.forceActiveFocus(Qt.TabFocusReason)
         event.accepted = true
         return true
@@ -1071,13 +1095,19 @@ MallowWindow {
             visible: !root.compactHeader || root.navigationRow === filterRow
             Layout.leftMargin: root.navigationInset
             Layout.fillWidth: true
-            spacing: 4
+            spacing: root.theme.spacing[0]
             MallowSwitch {
                 id: hiddenSwitch
                 objectName: "filesHidden"
                 theme: root.theme
-                text: root.compactHeader ? qsTr("숨김") : qsTr("숨김 파일 표시")
-                Accessible.name: qsTr("숨김 파일 표시")
+                readonly property string fullLabel: qsTr("숨김 파일 표시")
+                // Measure the unwrapped label, not the resulting row height:
+                // wrapping must not itself switch the header mode.
+                readonly property real fullWidth: Math.ceil(filterMetrics.advanceWidth(fullLabel))
+                    + indicator.width + spacing + leftPadding + rightPadding
+                text: !root.compactHeader && filterRow.width >= fullWidth + filterRow.spacing + filterButton.implicitWidth
+                    ? fullLabel : qsTr("숨김")
+                Accessible.name: fullLabel
                 Layout.fillWidth: true
                 enabled: !root.host.tabRestoreBusy && !searchField.inputMethodComposing
                 onToggled: root.applyFilters(searchField.text, checked, root.host.filterCategory)
@@ -1091,87 +1121,121 @@ MallowWindow {
                 primary: root.toolPanel === "filter" || root.host.filterCategory !== "all"
                 enabled: !root.host.tabRestoreBusy && !searchField.inputMethodComposing && !root.showingCompactPlaces
                 Accessible.name: qsTr("파일 유형 필터, 현재 %1").arg(root.filterLabel)
-                onClicked: root.toggleTools("filter")
+                onClicked: {
+                    root.navigationRow = filterRow
+                    root.toggleTools("filter")
+                }
             }
         }
-        ScrollView {
-            id: filterScroll
-            objectName: "filesFilterScroll"
+        RowLayout {
+            id: filterToolsRow
+            objectName: "filesFilterToolsRow"
             visible: root.toolPanel === "filter" && !root.showingCompactPlaces
             Layout.fillWidth: true
-            readonly property real panelHeight: Math.min(filterGrid.implicitHeight,
-                Math.max(root.theme.target, Math.floor(root.height * 0.24)))
-            Layout.minimumHeight: Math.min(root.theme.target, panelHeight)
-            Layout.preferredHeight: panelHeight
-            Layout.maximumHeight: panelHeight
-            contentWidth: availableWidth
-            contentHeight: filterGrid.implicitHeight
-            clip: true
-            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-            GridLayout {
-                id: filterGrid
-                objectName: "filesFilterGrid"
-                width: filterScroll.availableWidth
-                height: implicitHeight
-                columnSpacing: 4
-                rowSpacing: 4
-                FontMetrics {
-                    id: filterMetrics
-                    font: filterButton.font
+            spacing: root.theme.spacing[0]
+            ScrollView {
+                id: filterScroll
+                objectName: "filesFilterScroll"
+                Layout.fillWidth: true
+                // Whole rows only. The reset action shares this band so a
+                // query never costs another row of the results viewport.
+                readonly property real panelHeight: {
+                    const row = filterButton.implicitHeight
+                    const gap = filterGrid.rowSpacing
+                    const budget = Math.min(root.filterBudget, root.height * 0.24)
+                    const rows = Math.max(1, Math.floor((budget + gap) / (row + gap)))
+                    return Math.max(row, Math.min(filterGrid.implicitHeight, rows * (row + gap) - gap))
                 }
-                readonly property real choiceWidth: {
-                    let widest = 0
-                    for (const choice of root.filterChoices)
-                        widest = Math.max(widest, filterMetrics.advanceWidth(choice.label))
-                    return Math.max(root.theme.target, Math.ceil(widest)
-                        + filterButton.leftPadding + filterButton.rightPadding)
+                Layout.minimumHeight: panelHeight
+                Layout.preferredHeight: panelHeight
+                Layout.maximumHeight: panelHeight
+                contentWidth: availableWidth
+                contentHeight: filterGrid.implicitHeight
+                clip: true
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                // A single visible row still advertises the remaining choices.
+                rightPadding: ScrollBar.vertical.implicitWidth
+                ScrollBar.vertical.policy: contentHeight > availableHeight ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                // Reflow changes both the column count and the viewport.
+                // Reveal the focused control after layout without stealing focus.
+                function revealChoice() {
+                    const item = root.activeFocusItem
+                    const view = contentItem
+                    if (!visible || !view || !item || item.parent !== filterGrid) return
+                    if (item.y < view.contentY) view.contentY = item.y
+                    else if (item.y + item.height > view.contentY + view.height)
+                        view.contentY = Math.max(0, item.y + item.height - view.height)
                 }
-                columns: width >= 3 * choiceWidth + 2 * columnSpacing ? 3
-                    : width >= 2 * choiceWidth + columnSpacing ? 2 : 1
-                Repeater {
-                    model: root.filterChoices
-                    MallowButton {
-                        id: choiceButton
-                        required property var modelData
-                        objectName: "filesFilter_" + modelData.category
-                        theme: root.theme
-                        Layout.fillWidth: true
-                        enabled: !root.host.tabRestoreBusy && !searchField.inputMethodComposing
-                        primary: root.host.filterCategory === modelData.category
-                        text: modelData.label
-                        Accessible.name: qsTr("%1 항목 필터").arg(modelData.label)
-                        Accessible.description: modelData.category === "preview"
-                            ? qsTr("지원 확장자 기준 미리보기 후보. 실제 파일 내용은 열 때 검증합니다.") : ""
-                        Accessible.role: Accessible.RadioButton
-                        Accessible.checkable: true
-                        Accessible.checked: primary
-                        Accessible.onToggleAction: if (enabled) choose()
-                        onClicked: choose()
-                        function choose() {
-                            root.applyFilters(searchField.text, hiddenSwitch.checked, modelData.category)
-                            root.closeTools()
-                            filterButton.forceActiveFocus()
-                        }
-                        onActiveFocusChanged: {
-                            if (!activeFocus || !filterScroll.visible) return
-                            const view = filterScroll.contentItem
-                            if (!view) return
-                            if (y < view.contentY) view.contentY = y
-                            else if (y + height > view.contentY + view.height)
-                                view.contentY = Math.max(0, y + height - view.height)
+                onHeightChanged: Qt.callLater(revealChoice)
+                onContentHeightChanged: Qt.callLater(revealChoice)
+                GridLayout {
+                    id: filterGrid
+                    objectName: "filesFilterGrid"
+                    width: filterScroll.availableWidth
+                    height: implicitHeight
+                    columnSpacing: root.theme.spacing[0]
+                    rowSpacing: root.theme.spacing[0]
+                    FontMetrics {
+                        id: filterMetrics
+                        font: filterButton.font
+                    }
+                    readonly property real choicePadding: root.compactHeader ? root.theme.spacing[0] : filterButton.horizontalPadding
+                    readonly property real choiceWidth: {
+                        let widest = 0
+                        for (const choice of root.filterChoices)
+                            widest = Math.max(widest, filterMetrics.advanceWidth(choice.label))
+                        return Math.max(root.theme.target, Math.ceil(widest) + 2 * choicePadding)
+                    }
+                    readonly property int maxColumns: Math.ceil(Math.sqrt(root.filterChoices.length))
+                    readonly property real fullWidth: maxColumns * choiceWidth + (maxColumns - 1) * columnSpacing
+                    columns: Math.max(1, Math.min(maxColumns, Math.floor((width + columnSpacing) / (choiceWidth + columnSpacing))))
+                    Repeater {
+                        model: root.filterChoices
+                        MallowButton {
+                            id: choiceButton
+                            required property var modelData
+                            objectName: "filesFilter_" + modelData.category
+                            theme: root.theme
+                            horizontalPadding: filterGrid.choicePadding
+                            Layout.fillWidth: true
+                            enabled: !root.host.tabRestoreBusy && !searchField.inputMethodComposing
+                            primary: root.host.filterCategory === modelData.category
+                            text: modelData.label
+                            Accessible.name: qsTr("%1 항목 필터").arg(modelData.label)
+                            Accessible.description: modelData.category === "preview"
+                                ? qsTr("지원 확장자 기준 미리보기 후보. 실제 파일 내용은 열 때 검증합니다.") : ""
+                            Accessible.role: Accessible.RadioButton
+                            Accessible.checkable: true
+                            Accessible.checked: primary
+                            Accessible.onToggleAction: if (enabled) choose()
+                            onClicked: choose()
+                            function choose() {
+                                root.applyFilters(searchField.text, hiddenSwitch.checked, modelData.category)
+                                root.closeTools()
+                                root.navigationRow = filterRow
+                                filterButton.forceActiveFocus()
+                            }
+                            onActiveFocusChanged: if (activeFocus) filterScroll.revealChoice()
                         }
                     }
                 }
             }
-        }
-        MallowButton {
-            objectName: "filesResetFilters"
-            theme: root.theme
-            Layout.fillWidth: true
-            visible: root.filtersActive && root.toolPanel === "filter"
-            enabled: !root.host.tabRestoreBusy && !searchField.inputMethodComposing
-            text: qsTr("검색·유형 초기화")
-            onClicked: root.resetFilters()
+            MallowButton {
+                objectName: "filesResetFilters"
+                theme: root.theme
+                horizontalPadding: filterGrid.choicePadding
+                Layout.alignment: Qt.AlignTop
+                Layout.minimumWidth: implicitWidth
+                visible: root.filtersActive
+                enabled: !root.host.tabRestoreBusy && !searchField.inputMethodComposing
+                readonly property string fullLabel: qsTr("검색·유형 초기화")
+                readonly property real fullWidth: Math.ceil(filterMetrics.advanceWidth(fullLabel))
+                    + leftPadding + rightPadding
+                text: filterToolsRow.width >= filterGrid.fullWidth + filterScroll.rightPadding
+                    + filterToolsRow.spacing + fullWidth ? fullLabel : qsTr("초기화")
+                Accessible.name: fullLabel
+                onClicked: root.resetFilters()
+            }
         }
         MallowLabel {
             theme: root.theme
@@ -1350,6 +1414,7 @@ MallowWindow {
                     anchors.margins: root.compactHeader ? root.theme.spacing[0] : root.theme.spacing[1]
                     spacing: root.theme.spacing[0]
                     RowLayout {
+                        id: resultRow
                         Layout.fillWidth: true
                         spacing: root.theme.spacing[0]
                         MallowLabel {
@@ -1386,6 +1451,7 @@ MallowWindow {
                             + (root.host.skipped ? qsTr("%1개 항목을 표시하지 못했습니다.").arg(root.host.skipped) : "")
                     }
                     RowLayout {
+                        id: toolsRow
                         Layout.fillWidth: true
                         spacing: 4
                         MallowButton {
@@ -1758,7 +1824,7 @@ MallowWindow {
                     GridView {
                         id: listing
                         objectName: "filesListing"
-                        Layout.preferredHeight: fileStack.constrained && count ? cellHeight : 0
+                        Layout.preferredHeight: fileStack.constrained && count ? root.preferredCellHeight : 0
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
@@ -1767,26 +1833,56 @@ MallowWindow {
                         keyNavigationEnabled: true
                         model: root.host.rows
                         cellWidth: root.gridMode ? Math.max(1, Math.floor(width / Math.max(1, Math.floor(width / 136)))) : width
-                        cellHeight: root.gridMode ? Math.max(148, root.theme.body * 3 + 106) : Math.max(64, root.theme.body * 2 + 28)
+                        cellHeight: Math.max(root.rowHeight, Math.min(root.preferredCellHeight, Math.floor(height)))
                         onMovingChanged: {
                             if (moving) root.host.pauseThumbnailRequests()
                             root.scheduleThumbnails()
                         }
-                        onContentYChanged: root.scheduleThumbnails()
+                        // A resize can move a focused row without changing its index.
+                        // Coalesce nested layouts, but never undo intentional browsing.
+                        property bool followSelection: false
+                        property bool reflowPending: false
+                        onCurrentIndexChanged: followSelection = currentIndex >= 0
+                        function scheduleReflow() {
+                            root.scheduleThumbnails()
+                            if (!followSelection || !currentItem) return
+                            reflowPending = true
+                            Qt.callLater(revealSelection, root.selectedPath)
+                        }
+                        function revealSelection(path) {
+                            reflowPending = false
+                            if (!followSelection || !visible || !enabled || moving || fileScroll.pressed
+                                    || !path || path !== root.selectedPath || height <= 0) return
+                            forceLayout()
+                            if (path === root.selectedPath) positionViewAtIndex(currentIndex, GridView.Contain)
+                        }
+                        function checkAnchor(path) {
+                            // Arrow-key tracking can pass through several off-screen
+                            // positions while Qt animates the new row into view.
+                            if (!reflowPending && !moving && !fileScroll.pressed
+                                    && path === root.selectedPath && currentItem)
+                                followSelection = currentItem.y < contentY + height
+                                    && currentItem.y + currentItem.height > contentY
+                        }
+                        onContentYChanged: {
+                            root.scheduleThumbnails()
+                            if (moving || (fileScroll && fileScroll.pressed)) followSelection = false
+                            else if (currentItem && !reflowPending) Qt.callLater(checkAnchor, root.selectedPath)
+                        }
                         onOriginYChanged: root.scheduleThumbnails()
                         onAtYBeginningChanged: root.scheduleThumbnails()
                         onAtYEndChanged: root.scheduleThumbnails()
                         onContentHeightChanged: root.scheduleThumbnails()
-                        onWidthChanged: root.scheduleThumbnails()
-                        onHeightChanged: root.scheduleThumbnails()
-                        onCellWidthChanged: root.scheduleThumbnails()
-                        onCellHeightChanged: root.scheduleThumbnails()
+                        onWidthChanged: scheduleReflow()
+                        onHeightChanged: scheduleReflow()
+                        onCellWidthChanged: scheduleReflow()
+                        onCellHeightChanged: scheduleReflow()
                         onCountChanged: root.scheduleThumbnails()
                         Accessible.name: qsTr("파일 및 폴더")
                         Accessible.description: root.host.copySelectionMode
                             ? qsTr("방향키, Home, End, Page Up, Page Down으로 이동하고 Enter 또는 Space로 선택합니다. 일반 파일 최대 100개 또는 폴더 하나를 선택하세요.")
                             : qsTr("방향키, Home, End, Page Up, Page Down으로 이동하고 Enter 또는 Space로 폴더를 열거나 지원 파일을 미리 봅니다. 필터가 활성화된 상태에서 Esc로 검색창에 돌아갑니다.")
-                        ScrollBar.vertical: ScrollBar {}
+                        ScrollBar.vertical: ScrollBar { id: fileScroll }
                         function handlePageNavigation(event) {
                             if (count === 0) return false
                             let target = currentIndex
@@ -1801,6 +1897,7 @@ MallowWindow {
                             cancelFlick()
                             currentIndex = target
                             positionViewAtIndex(target, GridView.Contain)
+                            followSelection = true
                             event.accepted = true
                             return true
                         }
@@ -1825,8 +1922,16 @@ MallowWindow {
                             required property int index
                             objectName: "fileEntry" + index
                             theme: root.theme
-                            width: listing.cellWidth - 4
-                            height: listing.cellHeight - 4
+                            // The viewport owns each cell, not its wrapping content.
+                            implicitWidth: listing.cellWidth - root.theme.spacing[0]
+                            implicitHeight: listing.cellHeight - root.theme.spacing[0]
+                            // Shrink the image first. If even its fallback mark cannot
+                            // stack above both lines, keep the grid but place it beside them.
+                            readonly property bool stacked: root.gridMode && height >=
+                                labels.implicitHeight + marker.height + 3 * root.theme.spacing[0]
+                            verticalPadding: Math.min(padding, Math.max(root.theme.spacing[0],
+                                Math.floor((height - labels.implicitHeight
+                                    - (stacked ? marker.height + root.theme.spacing[0] : 0)) / 2)))
                             focusPolicy: Qt.NoFocus
                             Keys.onPressed: event => listing.handleListingKey(event)
                             text: modelData.name
@@ -1852,14 +1957,18 @@ MallowWindow {
                                 root.activateCurrent(false)
                             }
                             contentItem: GridLayout {
-                                columns: root.gridMode ? 1 : 2
-                                rowSpacing: 3
+                                columns: entry.stacked ? 1 : 2
+                                rowSpacing: root.theme.spacing[0]
                                 columnSpacing: 10
                                 transform: Translate { y: entry.paintedY }
                                 Item {
-                                    Layout.preferredWidth: root.gridMode ? Math.min(96, Math.max(36, entry.width - 24)) : 36
-                                    Layout.preferredHeight: root.gridMode ? 76 : 32
-                                    Layout.alignment: root.gridMode ? Qt.AlignHCenter : Qt.AlignVCenter
+                                    Layout.preferredWidth: entry.stacked
+                                        ? Math.max(marker.width, Math.min(2 * root.theme.target, entry.availableWidth))
+                                        : marker.width
+                                    Layout.preferredHeight: entry.stacked
+                                        ? Math.max(marker.height, Math.min(root.thumbnailHeight, entry.availableHeight
+                                            - labels.implicitHeight - root.theme.spacing[0])) : marker.height
+                                    Layout.alignment: entry.stacked ? Qt.AlignHCenter : Qt.AlignVCenter
                                     Accessible.ignored: true
                                     Image {
                                         id: thumbnail
@@ -1878,6 +1987,7 @@ MallowWindow {
                                         }
                                     }
                                     Item {
+                                        id: marker
                                         anchors.centerIn: parent
                                         width: 36
                                         height: 32
@@ -1915,6 +2025,7 @@ MallowWindow {
                                     }
                                 }
                                 ColumnLayout {
+                                    id: labels
                                     Layout.fillWidth: true
                                     spacing: 2
                                     Text {
@@ -1925,7 +2036,7 @@ MallowWindow {
                                         color: entry.ink
                                         font: entry.font
                                         elide: Text.ElideRight
-                                        horizontalAlignment: root.gridMode ? Text.AlignHCenter : Text.AlignLeft
+                                        horizontalAlignment: entry.stacked ? Text.AlignHCenter : Text.AlignLeft
                                     }
                                     Text {
                                         Layout.fillWidth: true
@@ -1935,7 +2046,7 @@ MallowWindow {
                                         font.family: entry.font.family
                                         font.pixelSize: root.theme.caption
                                         elide: Text.ElideRight
-                                        horizontalAlignment: root.gridMode ? Text.AlignHCenter : Text.AlignLeft
+                                        horizontalAlignment: entry.stacked ? Text.AlignHCenter : Text.AlignLeft
                                     }
                                 }
                             }
@@ -2001,10 +2112,14 @@ MallowWindow {
         // Reserve each label's natural width; scrolling must follow keyboard focus too.
         Flickable {
             id: footer
-            // Use the actual space below the header, not a breakpoint in pixels.
-            // Allow for the path, tools, receipt, two command rows and margins.
-            readonly property bool compact: root.compactHeader || (receipt.visible
-                && root.height - filePanes.y < listing.cellHeight + 6 * root.theme.target)
+            // Collapse the second command row before sacrificing a result.
+            // Both coordinates are relative to the inset layout. filePanes.y
+            // includes any open filter band and header messages.
+            readonly property bool compact: root.compactHeader
+                || parent.height - filePanes.y < root.preferredCellHeight + root.fileChrome
+                    + 3 * root.theme.spacing[1]
+                    + footerRows.rowSpacing + fileDetails.implicitHeight
+                || (receipt.visible && root.height - filePanes.y < root.preferredCellHeight + 6 * root.theme.target)
             visible: !root.showingCompactPlaces
             Layout.fillWidth: true
             Layout.preferredHeight: footerRows.implicitHeight

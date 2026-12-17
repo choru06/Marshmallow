@@ -6166,6 +6166,145 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(self.item("fileEntry0").width(), 48)
             self.assertFalse(self.warnings, self.warnings)
 
+    def render_files_filter(self):
+        from PySide6.QtTest import QSignalSpy
+        # Geometry and its deferred reveal can land in separate frames.
+        for _ in range(2):
+            frame = QSignalSpy(self.window.frameSwapped)
+            self.window.update()
+            self.files_until(lambda: frame.count() > 0)
+
+    def click_files_filter(self, name):
+        from PySide6.QtTest import QSignalSpy
+        self.render_files_filter()
+        target = self.item(name)
+        self.assert_files_exposed(target)
+        clicks = QSignalSpy(target.clicked)
+        self.click(name)
+        self.assertEqual(clicks.count(), 1, name)
+
+    def commit_files_query(self, text):
+        from PySide6.QtGui import QInputMethodEvent
+        search = self.item("filesSearch")
+        self.assertTrue(search.hasActiveFocus())
+        event = QInputMethodEvent()
+        event.setCommitString(text)
+        self.app.sendEvent(search, event)
+
+    def test_files_short_filter_keeps_preedit_result_and_reset_reachable(self):
+        from PySide6.QtGui import QInputMethodEvent
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for n in range(18):
+                (folder / f"자료 {n:02}.gif").touch()
+            (folder / "자막.gif").touch()
+            (folder / "자료.txt").touch()
+            self.load("files", files_home=folder, appearance_settings={"textScale": 1.3})
+            self.files_until(lambda: not self.host.busy and len(self.host.rows) == 20)
+            self.window.resize(840, 760)
+            search = self.item("filesSearch")
+            listing = self.item("filesListing")
+            self.click_files_filter("filesFilterTools")
+            self.click_files_filter("filesFilter_image")
+            self.assertEqual(self.host.filterCategory, "image")
+            self.shortcut(Qt.Key.Key_F)
+            self.commit_files_query("자")
+            self.files_until(lambda: listing.property("count") == 19)
+            self.app.sendEvent(search, QInputMethodEvent("료", []))
+            self.window.resize(320, 360)
+            self.render_files_filter()
+            self.shortcut(Qt.Key.Key_L)
+            QTest.keyClick(self.window, Qt.Key.Key_Down)
+            self.assert_files_exposed(search)
+            self.assertTrue(search.hasActiveFocus() and search.property("inputMethodComposing"))
+            self.assertEqual(search.property("preeditText"), "료")
+            self.assertEqual(self.host.searchQuery, "자")
+            self.assertEqual(listing.property("count"), 19)
+            self.assertFalse(self.item("filesNavigation").isEnabled())
+            self.commit_files_query("료")
+            self.files_until(lambda: listing.property("count") == 18)
+            QTest.keyClick(self.window, Qt.Key.Key_Down)
+            self.files_until(listing.hasActiveFocus)
+            QTest.keyClick(self.window, Qt.Key.Key_End)
+            selected = str(folder / "자료 17.gif")
+            self.assertEqual(self.window.property("selectedPath"), selected)
+
+            # The type picker and reset action must leave room for the result,
+            # not only preserve its index invisibly behind the viewport clip.
+            self.click_files_filter("filesNavigation")
+            self.click_files_filter("filesNavigationFilter")
+            self.click_files_filter("filesFilterTools")
+            for height in (360, 608, 360):
+                with self.subTest(height=height):
+                    self.window.resize(320, height)
+                    self.render_files_filter()
+                    self.assertEqual((self.window.width(), self.window.height()), (320, height))
+                    self.assertEqual((self.host.searchQuery, self.host.filterCategory), ("자료", "image"))
+                    self.assert_files_exposed(self.item("filesFilter_all"))
+                    self.assert_files_exposed(self.item("filesResetFilters"))
+                    self.assertEqual(self.window.property("selectedPath"), selected)
+                    self.assert_files_exposed(listing.property("currentItem"))
+
+            self.click_files_filter("filesResetFilters")
+            self.files_until(search.hasActiveFocus)
+            self.render_files_filter()
+            self.assert_files_exposed(search)
+            self.assertFalse(self.item("filesFilterScroll").isVisible())
+            self.assertEqual((self.host.searchQuery, self.host.filterCategory), ("", "all"))
+            self.assertEqual(listing.property("count"), 20)
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.assert_files_exposed(listing.property("currentItem"))
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_short_empty_filter_and_keyboard_type_choice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "자료.txt").touch()
+            (folder / ".숨김.txt").touch()
+            (folder / "자료.bin").touch()
+            self.load("files", files_home=folder, appearance_settings={"textScale": 1.3})
+            self.files_until(lambda: not self.host.busy and len(self.host.rows) == 2)
+            self.window.resize(320, 360)
+            search = self.item("filesSearch")
+            listing = self.item("filesListing")
+            self.click_files_filter("filesNavigation")
+            self.click_files_filter("filesNavigationFilter")
+            self.click_files_filter("filesHidden")
+            self.files_until(lambda: listing.property("count") == 3)
+            self.click_files_filter("filesFilterTools")
+            preview = self.item("filesFilter_preview")
+            for _ in range(12):
+                QTest.keyClick(self.window, Qt.Key.Key_Tab)
+                if preview.hasActiveFocus():
+                    break
+            for size in ((320, 360), (720, 480), (320, 360)):
+                with self.subTest(size=size):
+                    self.window.resize(*size)
+                    self.render_files_filter()
+                    self.assertEqual((self.window.width(), self.window.height()), size)
+                    self.assertTrue(preview.hasActiveFocus())
+                    self.assert_files_exposed(preview)
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
+            self.files_until(lambda: self.host.filterCategory == "preview")
+            self.assertTrue(self.item("filesFilterTools").hasActiveFocus())
+            self.shortcut(Qt.Key.Key_F)
+            self.commit_files_query("없음")
+            self.files_until(lambda: listing.property("count") == 0)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            self.files_until(lambda: listing.property("count") == 2)
+            self.assertEqual((self.host.searchQuery, self.host.filterCategory), ("", "preview"))
+            self.commit_files_query("없음")
+            self.files_until(lambda: listing.property("count") == 0)
+            self.click_files_filter("filesEmptyResetFilters")
+            self.files_until(search.hasActiveFocus)
+            self.render_files_filter()
+            self.assert_files_exposed(search)
+            self.assertEqual((self.host.searchQuery, self.host.filterCategory), ("", "all"))
+            self.assertEqual(listing.property("count"), 3)
+            self.assertTrue(self.item("filesHidden").property("checked"))
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_asset_filter_controls_and_search_selection(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -6361,6 +6500,105 @@ class QmlTests(unittest.TestCase):
             self.assertTrue(self.host.selectTab(0))
             self.assertEqual(self.host.visibleRowIndex(str(path / "a.txt")), 0)
             self.assertEqual(self.host.visibleRowIndex(str(path / ".hidden")), -1)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_focused_selection_survives_resize(self):
+        self.check_files_selection_resize(1.0)
+
+    def test_files_focused_selection_survives_resize_with_large_text(self):
+        self.check_files_selection_resize(1.3)
+
+    def check_files_selection_resize(self, scale):
+        from time import monotonic_ns
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtTest import QSignalSpy
+
+        def rendered():
+            # Cover both the layout pass and any deferred repositioning.
+            for _ in range(2):
+                frame = QSignalSpy(self.window.frameSwapped)
+                self.window.update()
+                self.files_until(lambda: frame.count() > 0)
+
+        def resize(width, height):
+            self.window.resize(width, height)
+            rendered()
+            self.assertEqual((self.window.width(), self.window.height()), (width, height))
+
+        def assert_selection():
+            self.assertTrue(listing.hasActiveFocus())
+            self.assertEqual(self.window.property("selectedPath"), str(last))
+            self.assertEqual(listing.property("currentIndex"), len(self.host.rows) - 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for index in range(64):
+                last = Path(tmp) / f"자료 {index:02d}.txt"
+                last.touch()
+            self.load("files", files_home=Path(tmp), appearance_settings={"textScale": scale})
+            self.files_until(lambda: not self.host.busy and len(self.host.rows) == 64)
+            listing = self.item("filesListing")
+            for grid in (False, True):
+                resize(840, 760)
+                if grid:
+                    self.click("filesViewMode")
+                    rendered()
+                self.assertEqual(self.host.gridMode, grid)
+                listing.forceActiveFocus()
+                QTest.keyClick(self.window, Qt.Key.Key_Home)
+                QTest.keyClick(self.window, Qt.Key.Key_End)
+                rendered()
+                assert_selection()
+                self.assert_files_exposed(listing.property("currentItem"))
+
+                # A deliberate wheel scroll is not a lost selection. A height
+                # change must not jump back, even while the list has focus.
+                center = listing.mapToScene(listing.boundingRect().center())
+                before = listing.property("contentY")
+                wheel = QWheelEvent(center, center, QPoint(), QPoint(0, 12 * 120),
+                                    Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                                    Qt.ScrollPhase.NoScrollPhase, False)
+                wheel.setTimestamp(monotonic_ns() // 1_000_000)
+                self.app.sendEvent(self.window, wheel)
+                self.files_until(lambda: not listing.property("moving")
+                                 and listing.property("contentY") < before - listing.height())
+                browsed = listing.property("contentY")
+                resize(840, 700)
+                assert_selection()
+                self.assertAlmostEqual(listing.property("contentY"), browsed, delta=1)
+
+                # End must reveal the same index again. No further key press
+                # should be needed after resizing or changing column count.
+                QTest.keyClick(self.window, Qt.Key.Key_End)
+                rendered()
+                assert_selection()
+                self.assert_files_exposed(listing.property("currentItem"))
+                for size in ((720, 360), (320, 608), (390, 640), (320, 360), (840, 760)):
+                    with self.subTest(grid=grid, size=size):
+                        resize(*size)
+                        assert_selection()
+                        self.assert_files_exposed(listing.property("currentItem"))
+
+                # Arrow navigation animates contentY without setting moving.
+                # Let the intermediate row come fully into view before resize.
+                QTest.keyClick(self.window, Qt.Key.Key_Home)
+                for _ in range(7):
+                    QTest.keyClick(self.window, Qt.Key.Key_Down)
+                index = listing.property("currentIndex")
+                self.assertGreater(index, 0)
+                self.assertLess(index, len(self.host.rows) - 1)
+                selected = str(Path(tmp) / f"자료 {index:02d}.txt")
+                entry = listing.property("currentItem")
+                self.files_until(lambda: listing.clipRect().contains(
+                    entry.mapRectToItem(listing, entry.boundingRect())))
+                rendered()
+                self.assert_files_exposed(entry)
+                for size in ((840, 680), (320, 720), (840, 760)):
+                    with self.subTest(grid=grid, size=size, index=index):
+                        resize(*size)
+                        self.assertTrue(listing.hasActiveFocus())
+                        self.assertEqual(self.window.property("selectedPath"), selected)
+                        self.assertEqual(listing.property("currentIndex"), index)
+                        self.assert_files_exposed(listing.property("currentItem"))
             self.assertFalse(self.warnings, self.warnings)
 
     def test_files_view_mode_preserves_visible_row_and_selection(self):
