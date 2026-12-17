@@ -18,7 +18,7 @@ except ModuleNotFoundError as error:
 
 
 @unittest.skipIf(FilesHost is None, 'requires PySide6 native Qt environment')
-class FilesHostWorkflowTests(unittest.TestCase):
+class FilesHostTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from PySide6.QtQuickControls2 import QQuickStyle
@@ -57,6 +57,8 @@ class FilesHostWorkflowTests(unittest.TestCase):
                 self.fail('host work did not finish')
             time.sleep(.001)
 
+
+class FilesHostWorkflowTests(FilesHostTestCase):
     def test_properties_are_delivered_and_cancelled_without_polling(self):
         self.assertTrue(self.host.requestProperties(str(self.source)))
         self.wait_idle()

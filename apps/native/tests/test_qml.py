@@ -1921,12 +1921,7 @@ class QmlTests(unittest.TestCase):
                 self.click("filesActionTools")
                 self.click("filesPasteFile")
                 self.click("confirmButton")
-                QTest.qWait(100)
-                self.assertEqual(self.host.copyPercent, 50)
-                self.assertIn("50%", self.item("filesOperationStatus").property("text"))
-                progress = self.item("filesCopyProgress")
-                self.assertTrue(progress.property("visible"))
-                self.assertEqual(progress.property("value"), 50)
+                self.assert_files_copy_progress(50)
                 self.click("filesActionTools")
                 settled()
             self.assertIn("취소", self.host.copyMessage)
@@ -3173,8 +3168,23 @@ class QmlTests(unittest.TestCase):
         self.assertTrue(predicate(), self.warnings)
 
     def test_files_split_search_sort_and_fresh_tab_reopen(self):
+        from PySide6.QtCore import QPointF
+
+        def click_field(name):
+            field = self.item(name)
+            self.assertGreaterEqual(field.width(), 48)
+            self.assertGreaterEqual(field.height(), 48)
+            # TextInput.boundingRect() includes scrolled text. Its center can
+            # land on the parent-folder button instead of the visible field.
+            center = field.mapToScene(QPointF(field.width() / 2, field.height() / 2))
+            QTest.mouseClick(self.window, Qt.MouseButton.LeftButton,
+                             Qt.KeyboardModifier.NoModifier, center.toPoint())
+            self.files_until(field.hasActiveFocus)
+            return field
+
         with tempfile.TemporaryDirectory() as tmp:
-            left = Path(tmp)
+            left = Path(tmp) / ("long-folder-" * 8)
+            left.mkdir()
             right = left / "other"
             right.mkdir()
             (left / "keep.png").write_bytes(b"x")
@@ -3192,13 +3202,11 @@ class QmlTests(unittest.TestCase):
             selected.setProperty("currentIndex", 0)
             self.click("filesSplit")
             self.files_until(lambda: not self.host.busy)
-            folder = self.item("filesSplitPath")
-            self.click("filesSplitPath")
+            folder = click_field("filesSplitPath")
             folder.setProperty("text", str(right))
             QTest.keyClick(self.window, Qt.Key.Key_Return)
             self.files_until(lambda: not self.host.busy and self.host.splitPath == str(right))
-            search = self.item("filesSplitSearch")
-            self.click("filesSplitSearch")
+            search = click_field("filesSplitSearch")
             for key in (Qt.Key.Key_M, Qt.Key.Key_A, Qt.Key.Key_T, Qt.Key.Key_C, Qt.Key.Key_H):
                 QTest.keyClick(self.window, key)
             self.assertEqual([row["name"] for row in self.host.splitRows], ["match-a.txt", "match-b.txt"])
@@ -4998,6 +5006,208 @@ class QmlTests(unittest.TestCase):
             self.click("filesClearCopy")
             self.assertEqual(self.host.copiedName, "")
             self.assertFalse(self.item("filesPasteFile").property("enabled"))
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_clear_transfer_by_tab_or_click_returns_to_list_without_pasting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Folder").mkdir()
+            (root / "a.txt").write_bytes(b"a")
+            (root / "b.txt").write_bytes(b"b")
+            self.load("files", files_home=root, appearance_settings={"textScale": 1.3})
+            self.files_until(lambda: not self.host.busy and len(self.host.rows) == 3)
+            listing = self.item("filesListing")
+            for kind, expected in (("file", "a.txt"), ("folder", "Folder"),
+                                   ("batch", "2개 파일"), ("cut", "a.txt")):
+                with self.subTest(kind=kind):
+                    if kind == "cut":
+                        self.window.resize(840, 620)
+                    listing.setProperty("currentIndex", 0 if kind == "folder" else 1)
+                    listing.forceActiveFocus()
+                    if kind == "batch":
+                        self.shortcut(Qt.Key.Key_A)
+                    self.shortcut(Qt.Key.Key_X if kind == "cut" else Qt.Key.Key_C)
+                    self.assertEqual(self.host.copiedName, expected)
+                    self.assertEqual(self.host.cutMode, kind == "cut")
+                    self.click("filesActionTools")
+                    clear = self.item("filesClearCopy")
+                    self.assertTrue(clear.isVisible() and clear.isEnabled())
+                    bounds = clear.mapRectToScene(clear.boundingRect())
+                    self.assertTrue(self.window.contentItem().boundingRect().contains(bounds), bounds)
+                    parent = clear.parentItem()
+                    while parent is not None:
+                        if parent.clip():
+                            self.assertTrue(parent.mapRectToScene(parent.boundingRect()).contains(bounds), bounds)
+                        parent = parent.parentItem()
+                    if kind in ("file", "cut"):
+                        self.click("filesClearCopy")
+                    else:
+                        self.item("filesPasteFile").forceActiveFocus()
+                        QTest.keyClick(self.window, Qt.Key.Key_Tab)
+                        self.assertTrue(clear.hasActiveFocus())
+                        QTest.keyClick(self.window, Qt.Key.Key_Return)
+                    self.files_until(listing.hasActiveFocus)
+                    self.assertEqual(self.host.copiedName, "")
+                    self.assertFalse(self.host.cutMode)
+                    self.assertFalse(self.item("filesPasteFile").isEnabled())
+                    self.shortcut(Qt.Key.Key_V)
+                    self.assertFalse(self.window.property("automaticRefreshBlocked"))
+                    self.assertFalse(self.host.busy)
+            self.assertEqual((root / "a.txt").read_bytes(), b"a")
+            self.assertEqual((root / "b.txt").read_bytes(), b"b")
+            self.assertEqual(list((root / "Folder").iterdir()), [])
+            self.assertFalse(self.warnings, self.warnings)
+
+    def assert_files_copy_progress(self, percent):
+        self.files_until(lambda: self.host.copying and self.host.copyPercent == percent)
+        bar = self.item("filesCopyProgress")
+        self.assertTrue(bar.isVisible() and bar.width() > 0 and bar.height() > 0)
+        self.assertEqual(bar.property("value"), max(0, percent))
+        status = self.item("filesOperationStatus")
+        self.assertTrue(status.isVisible())
+        self.assertIn("항목 조사 중" if percent < 0 else f"{percent}%", status.property("text"))
+        for item in (status, bar):
+            bounds = item.mapRectToScene(item.boundingRect())
+            self.assertTrue(self.window.contentItem().boundingRect().contains(bounds), bounds)
+
+    def test_files_folder_scan_progress_then_cancel_from_compact_list(self):
+        from threading import Event
+        from unittest.mock import patch
+        from apps.native.files_copy import CopyCancelled
+        scanned = Event()
+
+        def pause_folder(source, expected, dest, dest_id, cancel, progress):
+            if not scanned.wait(6):
+                raise AssertionError("folder scan not released")
+            progress(4, 8)
+            if not cancel.wait(6):
+                raise AssertionError("cancel not requested")
+            raise CopyCancelled()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder, dest = root / "Folder", root / "Target"
+            folder.mkdir()
+            dest.mkdir()
+            (folder / "a.txt").write_bytes(b"original")
+            self.load("files", files_home=root)
+            self.files_until(lambda: not self.host.busy)
+            self.assertTrue(self.host.copyEntry(str(folder)))
+            self.host.openDirectory(str(dest))
+            self.files_until(lambda: not self.host.busy and self.host.currentPath == str(dest))
+            self.item("filesListing").forceActiveFocus()
+            with patch("apps.native.files_host.copy_folder", side_effect=pause_folder):
+                self.shortcut(Qt.Key.Key_V)
+                try:
+                    self.assert_files_copy_progress(-1)
+                finally:
+                    scanned.set()
+                self.assert_files_copy_progress(50)
+                self.click("filesActionTools")
+                self.files_until(lambda: not self.host.busy)
+            self.assertFalse(self.item("filesCopyProgress").isVisible())
+            self.assertIn("취소", self.item("filesOperationStatus").property("text"))
+            self.assertEqual((folder / "a.txt").read_bytes(), b"original")
+            self.assertEqual(list(dest.iterdir()), [])
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_batch_progress_then_space_error_keeps_partial_receipt(self):
+        import errno
+        from threading import Event
+        from unittest.mock import patch
+        from apps.native.files_copy import copy_file
+        release = Event()
+
+        def stop_second(source, *args, **kwargs):
+            if Path(source).name == "b.txt":
+                if not release.wait(6):
+                    raise AssertionError("second file not released")
+                raise OSError(errno.ENOSPC, "test")
+            return copy_file(source, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "Target"
+            dest.mkdir()
+            for name, content in (("a.txt", b"1234"), ("b.txt", b"56"), ("c.txt", b"78")):
+                (root / name).write_bytes(content)
+            self.load("files", files_home=root)
+            self.files_until(lambda: not self.host.busy)
+            self.item("filesListing").forceActiveFocus()
+            self.shortcut(Qt.Key.Key_A)
+            self.shortcut(Qt.Key.Key_C)
+            self.host.openDirectory(str(dest))
+            self.files_until(lambda: not self.host.busy and self.host.currentPath == str(dest))
+            with patch("apps.native.files_batch_copy.copy_file", side_effect=stop_second):
+                self.click("filesActionTools")
+                self.click("filesPasteFile")
+                try:
+                    self.assert_files_copy_progress(50)
+                finally:
+                    release.set()
+                self.files_until(lambda: not self.host.busy)
+            self.assertFalse(self.item("filesCopyProgress").isVisible())
+            receipt = self.item("filesOperationStatus")
+            self.assertTrue(receipt.isVisible())
+            for detail in ("저장 공간", "완료 1개", "중단 항목 1개", "미시도 1개"):
+                self.assertIn(detail, receipt.property("text"))
+            self.assertEqual(self.host.copiedName, "")
+            self.assertEqual(list(dest.iterdir()), [dest / "a.txt"])
+            self.assertEqual((dest / "a.txt").read_bytes(), b"1234")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_split_progress_follows_operation_not_staged_copy(self):
+        from unittest.mock import patch
+        from apps.native.files_copy import CopyCancelled
+
+        def pause_copy(source, expected, dest, dest_id, cancel, progress, **kwargs):
+            progress(4)
+            if not cancel.wait(6):
+                raise AssertionError("copy cancel not requested")
+            raise CopyCancelled()
+
+        def pause_move(source, entry, parent, dest, dest_id, cancel):
+            if not cancel.wait(6):
+                raise AssertionError("move cancel not requested")
+            raise CopyCancelled()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "Target"
+            dest.mkdir()
+            (root / "a.txt").write_bytes(b"original")
+            (root / "b.txt").write_bytes(b"other")
+            self.load("files", files_home=root)
+            self.window.resize(720, 720)
+            self.files_until(lambda: not self.host.busy and self.item("filesSplit").isVisible())
+            self.click("filesSplit")
+            self.files_until(lambda: not self.host.busy)
+            self.host.openSplit(str(dest))
+            self.files_until(lambda: not self.host.busy and self.host.splitPath == str(dest))
+            self.assertEqual(self.host.copiedName, "")
+            for action, worker, pause in (("filesCopyToRight", "copy_file", pause_copy),
+                                          ("filesMoveToRight", "move_file", pause_move)):
+                moving = action == "filesMoveToRight"
+                if moving:
+                    self.assertTrue(self.host.copyEntry(str(root / "b.txt")))
+                self.click("fileEntry1")
+                with patch("apps.native.files_host." + worker, side_effect=pause):
+                    self.click(action)
+                    self.click("confirmButton")
+                    self.files_until(lambda: self.host.copying)
+                    self.assertEqual(self.host.moving, moving)
+                    if moving:
+                        self.assertFalse(self.item("filesCopyProgress").isVisible())
+                        self.assertNotIn("%", self.item("filesOperationStatus").property("text"))
+                    else:
+                        self.assert_files_copy_progress(50)
+                    self.click("filesActionTools")
+                    self.files_until(lambda: not self.host.busy)
+                self.assertIn("취소", self.item("filesOperationStatus").property("text"))
+                self.assertFalse(self.item("filesCopyProgress").isVisible())
+            self.assertEqual(self.host.copiedName, "b.txt")
+            self.assertEqual((root / "a.txt").read_bytes(), b"original")
+            self.assertEqual(list(dest.iterdir()), [])
             self.assertFalse(self.warnings, self.warnings)
 
     def test_files_copy_approval_rejects_stale_snapshot_and_different_paths(self):
