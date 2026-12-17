@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -336,6 +337,94 @@ class FileBackupTests(unittest.TestCase):
             fb.remove_timer(self.paths)
         self.assertEqual(foreign.read_text(), '[Service]\nExecStart=/bin/true\n')
 
+    def _units(self):
+        self.configure()
+        return fb.install_timer(self.paths)
+
+    def _show(self, **timer):
+        def show(argv, **kwargs):
+            self.assertEqual(argv[:4], ['/usr/bin/systemctl', '--user', '--no-pager', 'show'])
+            self.assertLessEqual(kwargs['timeout'], 3)
+            self.assertEqual(kwargs['env']['TZ'], 'UTC')
+            self.assertEqual(kwargs['env']['LC_ALL'], 'C')
+            unit = argv[-1]
+            self.assertIn(unit, (fb.UNIT + '.service', fb.UNIT + '.timer'))
+            fields = dict(Id=unit, LoadState='loaded', NeedDaemonReload='no',
+                          DropInPaths='', FragmentPath=str(self.paths.units / unit))
+            if unit.endswith('.timer'):
+                fields.update(UnitFileState='enabled', ActiveState='active', SubState='waiting',
+                              NextElapseUSecRealtime='Thu 2026-12-03 03:00:00 UTC')
+                fields.update(timer)
+            return subprocess.CompletedProcess(argv, 0, ''.join(f'{k}={v}\n' for k, v in fields.items()))
+        return patch('subprocess.run', side_effect=show)
+
+    def test_timer_files_versus_actual_schedule(self):
+        self._units()
+        fb.run_backup(self.paths, now=at(1))
+        with patch('subprocess.run') as run:
+            status = fb.status(self.paths, now=at(2))
+            run.assert_not_called()
+        self.assertTrue(status['timerInstalled'])
+        self.assertEqual(status['timer']['state'], 'not-checked')
+        self.assertIsNone(status['timer']['nextTrigger'])
+        before = {p: p.read_bytes() for p in (self.paths.config, self.paths.state, *self.paths.units.iterdir())}
+        with self._show():
+            status = fb.status(self.paths, now=at(2), check_timer=True)
+        self.assertEqual(status['nextDue'], '2026-12-02T03:00:00Z')
+        self.assertEqual(status['timer']['state'], 'scheduled')
+        self.assertEqual(status['timer']['nextTrigger'], '2026-12-03T03:00:00Z')
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+
+    def test_timer_stale_install_or_schedule_never_executes_stored_command(self):
+        self.configure()
+        old = self.root / 'old space % $/file_backup.py'
+        old.parent.mkdir()
+        old.write_text('raise AssertionError')
+        fb.install_timer(self.paths, script=old)
+        old.rename(self.root / 'moved.py')
+        with patch('subprocess.run') as run:
+            self.assertEqual(fb.status(self.paths, check_timer=True)['timer']['state'], 'service-mismatch')
+            files = self._units()
+            self.configure(schedule='weekly')
+            self.assertEqual(fb.status(self.paths, check_timer=True)['timer']['state'], 'timer-mismatch')
+            Path(files['service']).unlink()
+            self.assertEqual(fb.status(self.paths, check_timer=True)['timer']['state'], 'service-missing')
+            Path(files['service']).symlink_to(self.secret)
+            self.assertEqual(fb.status(self.paths, check_timer=True)['timer']['state'], 'unit-unreadable')
+            run.assert_not_called()
+
+    def test_timer_disabled_inactive_or_no_trigger(self):
+        self._units()
+        for changes, state in [({'UnitFileState': 'disabled'}, 'disabled'),
+                               ({'ActiveState': 'inactive', 'SubState': 'dead'}, 'inactive'),
+                               ({'NeedDaemonReload': 'yes'}, 'reload-needed'),
+                               ({'DropInPaths': '/etc/user/override.conf'}, 'unit-override'),
+                               ({'NextElapseUSecRealtime': ''}, 'unknown'),
+                               ({'NextElapseUSecRealtime': 'n/a'}, 'unknown'),
+                               ({'NextElapseUSecRealtime': 'Tue 2026-12-01 03:00:00 UTC'}, 'unknown')]:
+            with self.subTest(changes=changes), self._show(**changes):
+                report = fb.status(self.paths, now=at(2), check_timer=True)['timer']
+                self.assertEqual(report['state'], state)
+                self.assertIsNone(report['nextTrigger'])
+
+    def test_manager_unavailable_is_not_disabled_or_a_backup_failure(self):
+        self._units()
+        for error in (FileNotFoundError(), subprocess.TimeoutExpired('systemctl', 2),
+                      subprocess.CalledProcessError(1, 'systemctl')):
+            with patch('subprocess.run', side_effect=error):
+                report = fb.status(self.paths, check_timer=True)
+                self.assertEqual(report['alert'], 'never-run')
+                self.assertEqual(report['timer']['state'], 'unknown')
+                self.assertIsNone(report['timer']['nextTrigger'])
+
+    def test_no_timer_or_manual_schedule_never_probes_manager(self):
+        with patch('subprocess.run') as run:
+            self.configure()
+            self.assertEqual(fb.status(self.paths, check_timer=True)['timer']['state'], 'timer-missing')
+            self.configure(schedule='manual')
+            self.assertEqual(fb.status(self.paths, check_timer=True)['timer']['state'], 'manual')
+            run.assert_not_called()
+
     # -- command line ------------------------------------------------------
 
     def test_cli_json_and_exit_codes(self):
@@ -361,6 +450,14 @@ class FileBackupTests(unittest.TestCase):
         self.assertEqual(code, 0)
         code, out, _ = call('status')
         self.assertEqual(json.loads(out)['snapshots'][0]['id'], snapshot)
+        with patch('subprocess.run') as run:
+            self.assertEqual(call('install-timer')[0], 0)
+            self.assertEqual(json.loads(call('status')[1])['timer']['state'], 'not-checked')
+            run.assert_not_called()
+        with patch('subprocess.run', side_effect=FileNotFoundError()) as run:
+            code, out, _ = call('status', '--check-timer')
+            self.assertEqual((code, json.loads(out)['timer']['state']), (0, 'unknown'))
+            run.assert_called_once()
         code, out, _ = call('restore', snapshot, str(self.docs / 'a.txt'), '--to', str(self.root / 'out'))
         self.assertEqual((code, json.loads(out)['items'][0]['diff']['unchangedFiles']), (0, 1))
         code, out, err = call('restore', snapshot, '--to', str(self.docs / 'x'))
