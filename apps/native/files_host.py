@@ -68,6 +68,26 @@ def _trash_move_problem(number):
     return _TRASH_STORAGE_ERRORS.get(number)
 
 
+class _IntactTrashCollision(FileExistsError):
+    """The same complete trash record was observed after a name collision."""
+
+
+def _restore_trash(store, record):
+    try:
+        return store.restore(record)
+    except FileExistsError as error:
+        # EEXIST can also arrive after publication. Only keep the retry
+        # available if the worker can still verify the original identities.
+        try:
+            rows, _ = store.list()
+            intact = record in rows
+        except (OSError, ValueError, RuntimeError, TypeError, OverflowError):
+            intact = False
+        if intact:
+            raise _IntactTrashCollision from error
+        raise
+
+
 def _transfer_problem(error, fallback, *, move=False):
     # A storage error can surface during final verification, after publication.
     # Report the cause, not whether the original or target still exists.
@@ -1553,7 +1573,7 @@ class FilesHost(AppHost):
         if record is None or not any(row is record for row in self._trash_records):
             return False
         self._trash_restore_id = key
-        self._start_trash('trash-restore', self._trash.restore, record)
+        self._start_trash('trash-restore', _restore_trash, self._trash, record)
         return True
 
     def _trash_path_supported(self, path):
@@ -1633,13 +1653,17 @@ class FilesHost(AppHost):
             self._trash_message += '\n' + result.check_path
 
     def _finish_trash(self, future, action):
-        restored_id, self._trash_restore_id = self._trash_restore_id, ''
+        retire_id, self._trash_restore_id = self._trash_restore_id, ''
         try:
             result = future.result()
         except WorkerStartError:
+            retire_id = ''
             self._trash_message = '휴지통 작업을 시작하지 못했습니다. 다시 시도하세요.'
+        except _IntactTrashCollision:
+            retire_id = ''
+            self._trash_message = '원래 위치에 같은 이름이 있습니다. ' + _TRASH_CHECK_LOCATIONS
         except FileExistsError:
-            self._trash_message = ('원래 위치에 같은 이름이 있습니다. ' + _TRASH_CHECK_LOCATIONS
+            self._trash_message = ('같은 이름 충돌로 복원 여부를 확인하지 못했습니다. ' + _TRASH_CHECK_LOCATIONS
                                    if action == 'trash-restore' else '휴지통 저장 이름이 충돌했습니다.')
         except OSError as error:
             # Even a storage error may be reported after the payload moved.
@@ -1650,8 +1674,9 @@ class FilesHost(AppHost):
             else:
                 reason = _trash_move_problem(error.errno) or '휴지통 작업 결과를 확인하지 못했습니다.'
                 self._trash_message = reason + ' ' + _TRASH_CHECK_LOCATIONS
-        except (ValueError, RuntimeError):
-            self._trash_message = '파일이나 복구 기록이 변경됐거나 휴지통 한도에 도달했습니다.'
+        except (ValueError, RuntimeError, OverflowError):
+            self._trash_message = ('파일이나 복구 기록이 변경됐을 수 있습니다. ' + _TRASH_CHECK_LOCATIONS
+                                   if action == 'trash-restore' else '파일이나 복구 기록이 변경됐거나 휴지통 한도에 도달했습니다.')
         else:
             if action == 'trash-list':
                 self._trash_records, skipped = result
@@ -1660,15 +1685,17 @@ class FilesHost(AppHost):
             elif action == 'trash-batch':
                 self._finish_trash_batch(result)
             else:
-                if restored_id:
-                    self._trash_records = [row for row in self._trash_records if row['id'] != restored_id]
                 if result.endswith('-unconfirmed'):
                     self._trash_message = '이동 후 파일 상태를 확인하지 못했습니다. ' + _TRASH_CHECK_LOCATIONS
                 else:
-                    self._trash_message = ('원래 위치에 복원했습니다.' if restored_id
+                    self._trash_message = ('원래 위치에 복원했습니다.' if action == 'trash-restore'
                                            else '휴지통으로 이동했습니다.')
                     if result.endswith('-unsynced'):
                         self._trash_message += ' 저장 또는 복구 기록 정리를 확인하지 못했습니다.'
+        if retire_id:
+            # A successful or uncertain restore invalidates only the attempted
+            # row. A manual re-list allows a new approval, never an automatic retry.
+            self._trash_records = [row for row in self._trash_records if row['id'] != retire_id]
         if action == 'trash-list':
             self.busyChanged.emit()
         else:

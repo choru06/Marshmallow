@@ -4576,6 +4576,157 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(trash.exists())
             self.assertFalse(self.warnings, self.warnings)
 
+    def open_files_trash(self, *, store="private", scale=1.0, wide=False):
+        from PySide6.QtCore import QObject
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        home = root / "home"
+        home.mkdir()
+        source = home / "원고 한 장.txt"
+        source.write_bytes(b"draft")
+        self.load("files", files_home=home, trash_root=root / "private", standard_trash_data_home=home / ".data",
+                  appearance_settings={"textScale": scale, "highContrast": scale > 1})
+        self.files_until(lambda: not self.host.busy and len(self.host.rows) == 1)
+        self.assertTrue(self.host.selectTrashStore(store))
+        path = str(source)
+        self.assertTrue(self.host.confirmTrashEntry(self.host.prepareTrashEntry(path), path))
+        self.files_until(lambda: not self.host.busy and not source.exists())
+        if wide:
+            self.window.resize(1120, 900)
+            self.files_until(lambda: self.item("filesShowTrash").isVisible())
+        else:
+            self.click("filesPlaces")
+        self.assert_files_exposed(self.item("filesShowTrash"))
+        self.click("filesShowTrash")
+        self.files_until(lambda: not self.host.busy and len(self.host.trashRows) == 1)
+        dialog = self.window.findChild(QObject, "filesTrashDialog")
+        self.assertIsNotNone(dialog)
+        self.assertTrue(dialog.property("visible"))
+        self.assertEqual(self.host.trashRows[0]["path"], path)
+        return source, dialog
+
+    def test_files_trash_refresh_retires_selection_and_approval_even_for_same_id(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QKeyEvent
+
+        source, dialog = self.open_files_trash()
+        key = self.host.trashRows[0]["id"]
+        restore = self.item("filesRestoreTrash")
+        store = self.host._trash
+        for trigger in ("F5", "click", "Escape"):
+            with self.subTest(trigger=trigger), patch.object(store, "list", wraps=store.list) as read:
+                self.click("filesTrashRow0")
+                self.assertTrue(restore.isEnabled())
+                token = self.host.prepareTrashRestore(key)
+                self.assertTrue(token)
+                if trigger == "F5":
+                    self.shortcut(Qt.Key.Key_F5)
+                    self.app.sendEvent(self.window, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_F5,
+                                                              Qt.KeyboardModifier.NoModifier, "", True))
+                    self.assertTrue(restore.isEnabled())
+                    read.assert_not_called()
+                    QTest.keyClick(self.window, Qt.Key.Key_F5)
+                elif trigger == "click":
+                    self.assert_files_exposed(self.item("filesTrashRefresh"))
+                    self.click("filesTrashRefresh")
+                else:
+                    QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                    self.files_until(lambda: not dialog.property("visible"))
+                    self.assertTrue(self.item("filesShowTrash").hasActiveFocus())
+                    read.assert_not_called()
+                if trigger != "Escape":
+                    self.files_until(lambda: not self.host.busy and read.called)
+                    read.assert_called_once_with()
+                    self.assertEqual(self.host.trashRows[0]["id"], key)
+                    self.assertEqual(dialog.property("selectedId"), "")
+                    self.assertFalse(restore.isEnabled())
+                    self.assertTrue(self.item("cancelButton").hasActiveFocus())
+                self.assertFalse(self.host.confirmTrashRestore(token, key))
+                self.assertFalse(source.exists())
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_trash_short_window_keyboard_and_pointer_restore(self):
+        from PySide6.QtTest import QSignalSpy
+
+        source, dialog = self.open_files_trash(store="standard", scale=1.3, wide=True)
+        for width in (320, 720):
+            frame = QSignalSpy(self.window.frameSwapped)
+            self.window.resize(width, 360)
+            self.files_until(lambda: frame.count() > 0)
+            self.assertEqual((self.window.width(), self.window.height()), (width, 360))
+            self.assert_files_exposed(self.item("filesTrashRow0"))
+            self.click("filesTrashRow0")
+            self.assertEqual(dialog.property("selectedId"), self.host.trashRows[0]["id"])
+            if width == 320:
+                source.write_bytes(b"collision")
+                self.click("filesRestoreTrash")
+                self.files_until(lambda: not self.host.busy and "같은 이름" in self.host.trashMessage)
+                self.assertEqual(source.read_bytes(), b"collision")
+                self.assertEqual(self.item("filesTrashStatus").property("text"), self.host.trashMessage)
+                self.assert_files_exposed(self.item("filesTrashStatusView"), control=False)
+                self.assert_files_exposed(self.item("filesTrashRow0"))
+                source.rename(source.with_suffix(".other"))
+            for name in ("filesPrivateTrashStore", "filesStandardTrashStore", "filesRestoreTrash",
+                         "filesTrashRefresh", "cancelButton"):
+                button = self.item(name)
+                self.assert_files_exposed(button)
+                self.assertFalse(button.property("contentItem").property("truncated"), name)
+            self.click("filesTrashRefresh")
+            self.files_until(lambda: not self.host.busy and len(self.host.trashRows) == 1)
+            self.assertEqual(self.host.trashStore, "standard")
+            self.assertFalse(self.item("filesRestoreTrash").isEnabled())
+            self.assertTrue(self.item("cancelButton").hasActiveFocus())
+
+        def tab_to(name):
+            for _ in range(10):
+                QTest.keyClick(self.window, Qt.Key.Key_Tab)
+                if self.item(name).hasActiveFocus():
+                    self.assert_files_exposed(self.item(name))
+                    return
+            self.fail("Tab did not reach " + name)
+
+        tab_to("filesTrashRow0")
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        tab_to("filesRestoreTrash")
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.files_until(lambda: not self.host.busy and not self.host.trashRows)
+        self.assertEqual(source.read_bytes(), b"draft")
+        self.assertEqual(source.with_suffix(".other").read_bytes(), b"collision")
+        # The opener belongs to the wide sidebar, now hidden after resizing.
+        self.assertFalse(self.item("filesShowTrash").isVisible())
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.files_until(lambda: self.item("filesListing").hasActiveFocus())
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_trash_uncertain_restore_drops_row_before_manual_reread(self):
+        import errno
+        from unittest.mock import patch
+
+        source, dialog = self.open_files_trash()
+        restore = self.host._trash.restore
+
+        def interrupted(row):
+            restore(row)
+            raise OSError(errno.EIO, "after move")
+
+        self.click("filesTrashRow0")
+        self.assertTrue(self.item("filesRestoreTrash").isEnabled())
+        with patch.object(self.host._trash, "restore", side_effect=interrupted) as attempt:
+            self.click("filesRestoreTrash")
+            self.files_until(lambda: not self.host.busy)
+            self.assertIn("원래 위치와 휴지통", self.host.trashMessage)
+            self.assertEqual(source.read_bytes(), b"draft")
+            self.assertFalse(self.host.trashRows)
+            self.assertEqual(dialog.property("selectedId"), "")
+            self.assertFalse(self.item("filesRestoreTrash").isEnabled())
+            self.click("filesTrashRefresh")
+            self.files_until(lambda: not self.host.busy and "비어" in self.host.trashMessage)
+            attempt.assert_called_once()
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_files_trash_confirm_cancel_conflict_and_exact_restore(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -421,7 +421,12 @@ MallowWindow {
         parent: Overlay.overlay
         theme: root.theme
         host: root.host
-        onClosed: if (root.visible && placesTrash.visible) placesTrash.forceActiveFocus()
+        onClosed: {
+            if (!root.visible || root.automaticRefreshBlocked) return
+            // Resizing can hide Places while the dialog is open.
+            if (placesTrash.visible && placesTrash.enabled) placesTrash.forceActiveFocus()
+            else if (listing.visible && listing.enabled) listing.forceActiveFocus(Qt.TabFocusReason)
+        }
     }
     FilesOpenWithDialog {
         id: openWithDialog
