@@ -7,6 +7,7 @@ from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
 from .host import AppHost
 from .future_delivery import FutureDelivery
 from .archive_catalog import capture, inspect_zip, verify_zip, output_name
+from .archive_errors import ARCHIVE_MESSAGES, archive_failure, unsupported_format, with_open_with
 from .archive_fs import CopyCancelled
 from .archive_zip import create_zip, extract_zip
 
@@ -31,6 +32,8 @@ class ArchiveHost(AppHost):
         self._catalog = {}
         self._verified = False
         self._status = ''
+        self._failure = None
+        self._output = ''
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-archive')
         self._future = None
         self._kind = ''
@@ -59,6 +62,21 @@ class ArchiveHost(AppHost):
     def archiveCatalog(self):
         return self._catalog
 
+    @Property(str, notify=archiveChanged)
+    def archiveErrorCode(self):
+        """Stable failure code of the last job or selection; empty otherwise."""
+        return self._failure['code'] if self._failure else ''
+
+    @Property(str, notify=archiveChanged)
+    def archiveLeftover(self):
+        """A path a failed job left behind (staging folder), or empty."""
+        return self._failure['leftover'] if self._failure else ''
+
+    @Property('QVariantMap', notify=archiveChanged)
+    def archiveOpenWith(self):
+        """Installed apps for the source's MIME type; nothing is launched here."""
+        return self._failure['openWith'] if self._failure else {'mime': '', 'apps': []}
+
     @Property(bool, notify=archiveChanged)
     def archiveVerified(self):
         return self._verified
@@ -69,7 +87,8 @@ class ArchiveHost(AppHost):
             return False
         source, expected = self._source, self._expected
         self._verified = False
-        return self._start('verify', lambda: verify_zip(source, expected, self._cancel, self._report))
+        return self._start('verify', with_open_with(
+            lambda: verify_zip(source, expected, self._cancel, self._report), source))
 
     @Property(str, notify=archiveChanged)
     def archiveStatus(self):
@@ -95,9 +114,10 @@ class ArchiveHost(AppHost):
         with self._lock:
             return self._progress[1] > 0
 
-    def _message(self, value, *, catalog_changed=False):
+    def _message(self, value, *, catalog_changed=False, failure=None):
         # Commit state before either synchronous observer can start a new job.
         self._status = value
+        self._failure = failure
         if catalog_changed:
             self.archiveCatalogChanged.emit()
         if not self._closed:
@@ -126,18 +146,22 @@ class ArchiveHost(AppHost):
         try:
             source = local(url)
             expected = capture(source, False if self._mode == 'extract' else None)
-            if self._mode == 'extract' and Path(source).suffix.lower() != '.zip':
-                raise ValueError('ZIP required')
         except (OSError, ValueError):
             self._message('지원하는 로컬 파일 또는 폴더를 선택하세요.', catalog_changed=catalog_changed)
+            return False
+        if self._mode == 'extract' and Path(source).suffix.lower() != '.zip':
+            # A readable non-ZIP file: say so and list installed alternatives.
+            failure = unsupported_format(source)
+            self._message(failure['message'], catalog_changed=catalog_changed, failure=failure)
             return False
         self._source = source
         if self._mode == 'create':
             self._expected = expected
             self._message('', catalog_changed=catalog_changed)
             return True
-        return self._start('inspect', lambda: (expected, inspect_zip(source, expected, self._cancel)),
-                           catalog_changed=catalog_changed)
+        return self._start('inspect', with_open_with(
+            lambda: (expected, inspect_zip(source, expected, self._cancel)), source),
+            catalog_changed=catalog_changed)
 
     @Slot(QUrl, result=bool)
     def chooseArchiveDestination(self, url):
@@ -194,8 +218,11 @@ class ArchiveHost(AppHost):
         source, expected = self._source, self._expected
         destination, dest_id = self._destination, self._destination_id
         args = (source, expected, destination, dest_id, name, self._cancel, self._report)
-        return self._start('operation', lambda: create_zip(*args, compression=zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED)
-                           if create else extract_zip(*args))
+        self._output = str(Path(destination) / name)
+        if create:
+            return self._start('operation', lambda: create_zip(
+                *args, compression=zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED))
+        return self._start('operation', with_open_with(lambda: extract_zip(*args), source))
 
     @Slot()
     def cancelArchive(self):
@@ -225,14 +252,18 @@ class ArchiveHost(AppHost):
             elif kind == 'verify':
                 self._verified = True
                 self._message(f'{value}개 항목 검사 완료 · 파일을 추출하지 않았습니다.')
+            elif value:
+                self._message('작업 완료')
             else:
-                self._message('작업 완료' if value else '결과는 공개됐지만 동기화 또는 정리를 확인하지 못했습니다. 자동 재시도하지 마세요.')
-        except CopyCancelled:
-            self._message('작업을 중단했습니다.')
-        except FileExistsError:
-            self._message('같은 이름의 대상이 있습니다. 기존 파일은 덮어쓰지 않았습니다.')
-        except Exception:
-            self._message('작업 실패 · 경로, 권한, 원본 변경, ZIP 형식 및 용량 한도를 확인하세요. 자동 재시도하지 마세요.')
+                # Published but unconfirmed: the complete output stays in place.
+                self._message(ARCHIVE_MESSAGES['unverified'], failure={
+                    'code': 'unverified', 'message': ARCHIVE_MESSAGES['unverified'],
+                    'leftover': self._output, 'openWith': {'mime': '', 'apps': []}})
+        except Exception as error:
+            # Cancellation and an existing target keep their historical text.
+            job = 'read' if kind in ('inspect', 'verify') else 'extract' if self._mode == 'extract' else ''
+            failure = archive_failure(error, job=job)
+            self._message(failure['message'], failure=failure)
 
     def close_archive(self):
         if self._closed:
