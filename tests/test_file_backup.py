@@ -53,6 +53,35 @@ class FileBackupTests(unittest.TestCase):
     def copy_of(self, snapshot, source, rel):
         return self.snapshots_dir() / snapshot / fb.source_key(str(source)) / rel
 
+    def test_repository_lock_survives_lock_file_replacement(self):
+        repo = os.open(self.disk, fb.DIR_FLAGS)
+        try:
+            with fb._repo_lock(repo):
+                os.unlink('.lock', dir_fd=repo)
+                with self.assertRaisesRegex(fb.BackupError, 'another backup or restore'):
+                    with fb._repo_lock(repo):
+                        self.fail('entered a locked repository')
+            with fb._repo_lock(repo):
+                pass
+        finally:
+            os.close(repo)
+
+    def test_repository_lock_respects_legacy_holder(self):
+        repo = os.open(self.disk, fb.DIR_FLAGS)
+        try:
+            fd = os.open('.lock', os.O_RDWR | os.O_CREAT, 0o600, dir_fd=repo)
+            try:
+                fb.fcntl.flock(fd, fb.fcntl.LOCK_EX | fb.fcntl.LOCK_NB)
+                with self.assertRaisesRegex(fb.BackupError, 'another backup or restore'):
+                    with fb._repo_lock(repo):
+                        self.fail('entered a legacy-locked repository')
+            finally:
+                os.close(fd)
+            with fb._repo_lock(repo):
+                pass
+        finally:
+            os.close(repo)
+
     # -- configuration -----------------------------------------------------
 
     def test_configuration_is_private_atomic_and_validated(self):
