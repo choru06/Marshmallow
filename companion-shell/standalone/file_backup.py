@@ -620,17 +620,17 @@ def _snapshot_name(snapshots_fd, now):
     raise BackupError('too many snapshots in the same second')
 
 
-def _remove_partials(snapshots_fd, snapshots_path):
+def _remove_partials(snapshots_fd):
     for name in os.listdir(snapshots_fd):
         if name.startswith(PARTIAL_PREFIX):
-            shutil.rmtree(os.path.join(snapshots_path, name))
+            shutil.rmtree(name, dir_fd=snapshots_fd)
 
 
-def _prune(snapshots_fd, snapshots_path, keep):
+def _prune(snapshots_fd, keep):
     names = _complete_snapshots(snapshots_fd)
     removed = names[:-keep] if len(names) > keep else []
     for name in removed:
-        shutil.rmtree(os.path.join(snapshots_path, name))
+        shutil.rmtree(name, dir_fd=snapshots_fd)
     if removed:
         os.fsync(snapshots_fd)
     return removed
@@ -687,12 +687,10 @@ def _backup_into_target(paths, config, now):
             raise BackupError('source folder is missing: ' + source)
     repo = _open_repo(paths, config)
     try:
-        repo_path = os.path.join(config['target'], REPO)
-        snapshots_path = os.path.join(repo_path, SNAPSHOTS)
         with _repo_lock(repo):
             snapshots_fd = os.open(SNAPSHOTS, DIR_FLAGS, dir_fd=repo)
             try:
-                _remove_partials(snapshots_fd, snapshots_path)
+                _remove_partials(snapshots_fd)
                 complete = _complete_snapshots(snapshots_fd)
                 previous_name = complete[-1] if complete else None
                 previous_index = _load_index(snapshots_fd, previous_name) if previous_name else {}
@@ -703,7 +701,7 @@ def _backup_into_target(paths, config, now):
                 # Only a complete, synced folder ever carries a snapshot name.
                 os.rename(partial, name, src_dir_fd=snapshots_fd, dst_dir_fd=snapshots_fd)
                 os.fsync(snapshots_fd)
-                pruned = _prune(snapshots_fd, snapshots_path, config['keep'])
+                pruned = _prune(snapshots_fd, config['keep'])
             finally:
                 os.close(snapshots_fd)
     finally:

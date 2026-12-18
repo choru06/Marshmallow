@@ -87,6 +87,38 @@ class FileBackupTests(unittest.TestCase):
 
     # -- run ---------------------------------------------------------------
 
+    def test_partial_cleanup_stays_in_open_snapshots_directory(self):
+        self._assert_cleanup_pinned(prune=False)
+
+    def test_prune_stays_in_open_snapshots_directory(self):
+        self._assert_cleanup_pinned(prune=True)
+
+    def _assert_cleanup_pinned(self, *, prune):
+        snapshots = self.root / 'snapshots'
+        snapshots.mkdir()
+        name = '20261201T030000Z' if prune else fb.PARTIAL_PREFIX + 'test'
+        (snapshots / name).mkdir()
+        if prune:
+            (snapshots / '20261202T030000Z').mkdir()
+        fd = os.open(snapshots, fb.DIR_FLAGS)
+        try:
+            original = snapshots.with_name('original-snapshots')
+            snapshots.rename(original)
+            snapshots.mkdir()
+            (snapshots / name).mkdir()
+            sentinel = snapshots / name / 'keep.txt'
+            sentinel.write_text('replacement data')
+            if prune:
+                self.assertEqual(fb._prune(fd, 1), [name])
+                self.assertTrue((original / '20261202T030000Z').is_dir())
+            else:
+                fb._remove_partials(fd)
+            self.assertFalse((original / name).exists())
+            self.assertEqual(sentinel.read_text(), 'replacement data')
+        finally:
+            os.close(fd)
+
+
     def test_missing_target_is_recorded_without_writing(self):
         self.configure(target=str(self.root / 'media/unplugged'))
         code, result = fb.run_backup(self.paths, now=at(2))
