@@ -156,6 +156,46 @@ class FileBackupTests(unittest.TestCase):
         self.assertEqual(self.copy_of(first, self.docs, 'a.txt').read_text(), 'alpha')
         self.assertEqual(self.copy_of(second, self.docs, 'a.txt').read_text(), 'alpha changed')
 
+    def test_same_size_rewrite_with_preserved_mtime_is_not_linked(self):
+        self.configure()
+        source = self.docs / 'a.txt'
+        first = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        before = source.stat()
+        source.write_text('omega')
+        os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(source.stat().st_mtime_ns, before.st_mtime_ns)
+        second = fb.run_backup(self.paths, now=at(2))[1]['snapshot']
+        self.assertEqual(self.copy_of(first, self.docs, 'a.txt').read_text(), 'alpha')
+        self.assertEqual(self.copy_of(second, self.docs, 'a.txt').read_text(), 'omega')
+
+    def test_changed_during_copy_preserves_previous_snapshot(self):
+        self.configure(keep=1)
+        source = self.docs / 'a.txt'
+        first = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
+        source.write_text('AAAA')
+        original_read = os.read
+        identity = source.stat()
+        changed = []
+
+        def read_and_change(fd, size):
+            data = original_read(fd, size)
+            info = os.fstat(fd)
+            if data and not changed and (info.st_dev, info.st_ino) == (identity.st_dev, identity.st_ino):
+                source.write_text('BBBB')
+                changed.append(True)
+            return data
+
+        with patch.object(fb.os, 'read', read_and_change):
+            with self.assertRaisesRegex(fb.BackupError, 'source changed while copying'):
+                fb.run_backup(self.paths, now=at(2))
+        self.assertTrue(changed)
+        self.assertEqual(self.copy_of(first, self.docs, 'a.txt').read_text(), 'alpha')
+        status = fb.status(self.paths, now=at(2, 4))
+        self.assertEqual(status['alert'], 'failed')
+        self.assertEqual([row['id'] for row in status['snapshots']], [first])
+        second = fb.run_backup(self.paths, now=at(3))[1]['snapshot']
+        self.assertEqual(self.copy_of(second, self.docs, 'a.txt').read_text(), 'BBBB')
+
     def test_same_second_runs_get_distinct_names(self):
         self.configure()
         names = [fb.run_backup(self.paths, now=at(1))[1]['snapshot'] for _ in range(2)]

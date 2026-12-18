@@ -519,11 +519,12 @@ def _copy_file(src_dir, dst_dir, name, rel, run, index):
             run.error(rel, failure.error)
             return
         after = os.fstat(src)
-        stable = (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+        stable = _source_signature(after) == _source_signature(before)
         if not stable:
-            run.changed += 1
-        # A file that changed while copying is never reused by a later link.
-        index[rel] = [before.st_size, before.st_mtime_ns if stable else 0, stat.S_IMODE(before.st_mode)]
+            # Do not publish a mixed-version snapshot or prune the last good one.
+            # The partial snapshot is recovered by the next backup run.
+            raise BackupError('source changed while copying: ' + rel)
+        index[rel] = _source_signature(before)
         run.files += 1
         run.copied += 1
         run.bytes += before.st_size
@@ -531,10 +532,16 @@ def _copy_file(src_dir, dst_dir, name, rel, run, index):
         os.close(src)
 
 
+def _source_signature(info):
+    # Legacy three-field entries intentionally miss once and are recopied.
+    return [info.st_size, info.st_mtime_ns, stat.S_IMODE(info.st_mode),
+            info.st_ctime_ns, info.st_dev, info.st_ino]
+
+
 def _try_link(prev_dir, dst_dir, name, rel, info, previous, run, index):
     if prev_dir is None:
         return False
-    entry = [info.st_size, info.st_mtime_ns, stat.S_IMODE(info.st_mode)]
+    entry = _source_signature(info)
     if info.st_mtime_ns == 0 or previous.get(rel) != entry:
         return False
     try:
@@ -920,7 +927,7 @@ def _restore_tree(src_dir, dst_dir, rel, files, dirs, counts, depth=0):
                 os.close(sub_src)
         elif stat.S_ISREG(info.st_mode):
             entry_meta = files.get(child)
-            mode, mtime = (entry_meta[2], entry_meta[1]) if isinstance(entry_meta, list) and len(entry_meta) == 3 \
+            mode, mtime = (entry_meta[2], entry_meta[1]) if isinstance(entry_meta, list) and len(entry_meta) in (3, 6) \
                 else (info.st_mode, info.st_mtime_ns)
             _restore_file(src_dir, dst_dir, entry.name, int(mode), int(mtime))
             counts['files'] += 1
@@ -1118,7 +1125,7 @@ def _restore_items(snap, index, items, destination, snapshot):
                             os.close(src)
                 elif stat.S_ISREG(info.st_mode):
                     entry = files.get(rel)
-                    mode, mtime = (entry[2], entry[1]) if isinstance(entry, list) and len(entry) == 3 \
+                    mode, mtime = (entry[2], entry[1]) if isinstance(entry, list) and len(entry) in (3, 6) \
                         else (info.st_mode, info.st_mtime_ns)
                     _restore_file(parent, out, leaf, int(mode), int(mtime))
                     counts['files'] += 1
