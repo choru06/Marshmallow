@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -292,6 +293,33 @@ class FileBackupTests(unittest.TestCase):
         os.rename(self.disk, self.root / 'media/away')
         with self.assertRaisesRegex(fb.BackupError, 'not connected'):
             fb.restore(self.paths, name, None, str(self.root / 'r'))
+
+    def test_restore_file_rejects_fifo_without_blocking(self):
+        src = self.root / 'restore-source'
+        dst = self.root / 'restore-destination'
+        src.mkdir()
+        dst.mkdir()
+        os.mkfifo(src / 'file')
+        script = """
+import os
+import sys
+import file_backup as fb
+src = os.open(sys.argv[1], fb.DIR_FLAGS)
+dst = os.open(sys.argv[2], fb.DIR_FLAGS)
+try:
+    try:
+        fb._restore_file(src, dst, 'file', 0o600, 0)
+    except fb.BackupError as exc:
+        assert 'unexpected file type' in str(exc)
+    else:
+        raise AssertionError('FIFO accepted')
+finally:
+    os.close(dst)
+    os.close(src)
+"""
+        subprocess.run([sys.executable, '-B', '-c', script, str(src), str(dst)],
+                       cwd=Path(fb.__file__).resolve().parent, check=True, timeout=5)
+        self.assertEqual(list(dst.iterdir()), [])
 
     # -- timer -------------------------------------------------------------
 
