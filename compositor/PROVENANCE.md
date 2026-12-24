@@ -48,6 +48,7 @@
 | `src/drm_probe.rs`의 `offered_modes`·`VkmsOutput::switch_mode`, `src/backend/headless.rs`의 `switch_native_mode`, `src/backend/mod.rs`의 `switch_output_mode`·`set_output_enabled`, `src/handlers/output_management.rs`의 native 모드 변경·끄기 | wlr-output-management-unstable-v1 프로토콜 XML, Linux DRM KMS UAPI 문서, Smithay 0.7 `Output` API 문서와 마시멜로의 기존 `drm_probe.rs`·KMS 복구 경로를 바탕으로 독자 작성. 외부 compositor 코드를 읽거나 복사하지 않음. |
 | `src/drm_probe/plan.rs`의 `fallback_mode`·`unowned_connected`, `src/drm_probe.rs`의 `reprobe_native_connector`, `src/backend/headless.rs`의 `refit_native_mode`, `src/backend/mod.rs`의 `refit_output_mode`, `src/native_session.rs`의 재연결 시 모드 대체 | Linux DRM KMS UAPI 문서(connector probe, mode 목록과 `DRM_MODE_TYPE_PREFERRED`)와 마시멜로의 기존 `switch_mode`·KMS 복구 경로를 바탕으로 독자 작성. 외부 compositor 코드를 읽거나 복사하지 않음. |
 | `src/frame_stats.rs`, `src/backend/mod.rs`의 프레임 시간 기록, `src/ipc.rs`·`src/state.rs`의 `stats` 요청 | Linux DRM page-flip 이벤트(첫 vblank에서 완료)와 wp-presentation-time XML의 표시 시각 정의, 마시멜로의 기존 렌더·IPC 경로를 바탕으로 독자 작성. 외부 compositor 코드를 읽거나 복사하지 않음. |
+| `src/handlers/drm_lease_server.rs`, `src/drm_probe.rs`의 `connector_is_non_desktop`과 `auto` 선택의 non-desktop 건너뛰기 | Smithay 0.7 `wayland::drm_lease` 모듈 문서의 예제(MIT), drm-lease-v1 프로토콜 설명, Linux DRM 커넥터 속성 `non-desktop` UAPI 문서 | `DrmLeaseHandler` 구성 순서(요청마다 `DrmLeaseBuilder`에 커넥터·CRTC·primary plane 추가, 활성 lease 보관과 종료 시 제거) | 헤드셋 판별·요청 검사·CRTC/plane 배정을 순수 함수로 분리, 출력과 기존 lease가 쓰는 CRTC·plane 제외, `is_trusted` 필터, 출력과 같은 DRM 파일을 쓰는 `DrmDevice`의 수명 관리, VT 일시 정지·복귀와 커넥터 연결 변화 처리 |
 
 ## 입력·수명·설정 개선의 근거
 

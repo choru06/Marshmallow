@@ -8,6 +8,8 @@
 // Handler wiring follows Smithay's anvil `state.rs` (MIT); see PROVENANCE.md.
 
 mod compositor;
+#[cfg(feature = "native-session")]
+pub(crate) mod drm_lease_server;
 mod drm_syncobj;
 pub(crate) mod background_effect;
 mod activation;

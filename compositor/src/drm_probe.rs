@@ -40,12 +40,16 @@ use self::plan::{assign_crtcs, choose_mode, refresh_millihertz, ModeCandidate};
 pub(crate) struct ConnectorInventory {
     observed: std::collections::BTreeMap<String, connector::State>,
     incomplete: bool,
+    /// Connectors with the kernel's `non-desktop` property set, such as a
+    /// head-mounted display. They are never adopted as desktop outputs; the
+    /// DRM lease server offers them to VR runtimes instead.
+    non_desktop: std::collections::BTreeSet<String>,
 }
 
 #[cfg(feature = "native-session")]
 impl ConnectorInventory {
     pub(crate) fn connected_names(&self) -> Vec<String> {
-        self.observed.iter().filter(|(_, state)| **state == connector::State::Connected)
+        self.observed.iter().filter(|(name, state)| **state == connector::State::Connected && !self.non_desktop.contains(*name))
             .map(|(name, _)| name.clone()).collect()
     }
 
@@ -122,7 +126,7 @@ impl ProbeDevice {
     }
 }
 
-fn connector_name(info: &connector::Info) -> String {
+pub(crate) fn connector_name(info: &connector::Info) -> String {
     format!("{}-{}", info.interface().as_str(), info.interface_id())
 }
 
@@ -292,13 +296,24 @@ fn find_dpms_property<D: drm::control::Device>(
     None
 }
 
-fn is_primary(device: &ProbeDevice, handle: plane::Handle) -> io::Result<bool> {
+pub(crate) fn is_primary<D: ControlDevice>(device: &D, handle: plane::Handle) -> io::Result<bool> {
     for (&id, &value) in device.get_properties(handle)?.iter() {
         if device.get_property(id)?.name().to_bytes() == b"type" {
             return Ok(value == PlaneType::Primary as u64);
         }
     }
     Ok(false)
+}
+
+/// The kernel marks displays that must not be part of the desktop, such as
+/// VR headsets, with the connector property `non-desktop` set to 1. A
+/// connector whose properties cannot be read counts as a desktop display,
+/// which keeps the previous behaviour.
+pub(crate) fn connector_is_non_desktop<D: ControlDevice>(device: &D, handle: connector::Handle) -> bool {
+    let Ok(properties) = device.get_properties(handle) else { return false };
+    let non_desktop = properties.iter().any(|(&id, &value)| value == 1
+        && device.get_property(id).is_ok_and(|info| info.name().to_bytes() == b"non-desktop"));
+    non_desktop
 }
 
 fn is_virtual_test_driver(name: &OsStr) -> bool {
@@ -492,6 +507,9 @@ fn select_output(device: &ProbeDevice, name: &str, verify: bool, connector_id: O
         }
     }
     let mut target = None;
+    // `auto` skips non-desktop displays (VR headsets) and takes the first of
+    // them only when no desktop display is connected at all.
+    let mut skipped_non_desktop = None;
     let mut occupied = Vec::new();
     let mut other_crtcs = Vec::new();
     for &handle in resources.connectors() {
@@ -506,10 +524,12 @@ fn select_output(device: &ProbeDevice, name: &str, verify: bool, connector_id: O
             }
             occupied.push(crtc);
         }
+        let auto_candidate = connector_id.is_none() && name == "auto" && info.state() == connector::State::Connected;
+        let non_desktop = auto_candidate && connector_is_non_desktop(device, handle);
         let matched = connector_id.map_or_else(
             || {
                 if name == "auto" {
-                    target.is_none() && info.state() == connector::State::Connected
+                    target.is_none() && auto_candidate && !non_desktop
                 } else {
                     format!("{}-{}", info.interface().as_str(), info.interface_id()) == name
                 }
@@ -518,11 +538,25 @@ fn select_output(device: &ProbeDevice, name: &str, verify: bool, connector_id: O
         );
         if matched {
             target = Some((info, current));
+        } else if non_desktop && skipped_non_desktop.is_none() {
+            skipped_non_desktop = Some((info, current));
         } else if let Some(crtc) = current {
             other_crtcs.push(crtc);
         }
     }
-    let (info, current) = target.ok_or_else(|| invalid(format!("unknown connector {name}")))?;
+    let (info, current) = match (target, skipped_non_desktop) {
+        (Some(target), skipped) => {
+            if let Some((_, Some(crtc))) = skipped {
+                other_crtcs.push(crtc);
+            }
+            target
+        }
+        (None, Some(skipped)) => {
+            tracing::info!(connector = %connector_name(&skipped.0), "only a non-desktop display is connected; using it as the desktop output");
+            skipped
+        }
+        (None, None) => return Err(invalid(format!("unknown connector {name}"))),
+    };
     if info.state() != connector::State::Connected {
         return Err(invalid("connector is not connected"));
     }
@@ -595,7 +629,7 @@ fn select_output(device: &ProbeDevice, name: &str, verify: bool, connector_id: O
 /// The split CRTC vertex prevents two connectors from sharing one CRTC,
 /// even if they could use different planes. Residual paths can reassign
 /// both flexible connectors and planes; independent greedy matching cannot.
-fn assign_output_paths(
+pub(crate) fn assign_output_paths(
     connector_crtcs: &[Vec<usize>], crtc_planes: &[Vec<usize>], plane_count: usize,
 ) -> Option<Vec<(usize, usize)>> {
     let nc = connector_crtcs.len();
@@ -1632,7 +1666,13 @@ impl VkmsOutput {
         let mut inventory = ConnectorInventory::default();
         for &handle in resources.connectors() {
             match self.device.get_connector(handle, true) {
-                Ok(info) => { inventory.observed.insert(connector_name(&info), info.state()); }
+                Ok(info) => {
+                    let name = connector_name(&info);
+                    if connector_is_non_desktop(&self.device, handle) {
+                        inventory.non_desktop.insert(name.clone());
+                    }
+                    inventory.observed.insert(name, info.state());
+                }
                 Err(err) => {
                     inventory.incomplete = true;
                     tracing::warn!(?handle, %err, "could not read connector during hotplug scan");
@@ -2065,6 +2105,7 @@ mod tests {
         let mut scan = ConnectorInventory {
             observed: [("DP-1".into(), Unknown), ("DP-2".into(), Connected), ("DP-3".into(), Disconnected)].into(),
             incomplete: true,
+            non_desktop: Default::default(),
         };
         let mut rejected = ["DP-1", "DP-3", "DP-4"].map(str::to_owned).into();
         plan::forget_unplugged(&mut rejected, |name| scan.disconnected(name));
@@ -2077,6 +2118,20 @@ mod tests {
         plan::forget_unplugged(&mut rejected, |name| scan.disconnected(name));
         assert!(!rejected.contains("DP-4"), "connector removed from a complete inventory");
         assert!(rejected.contains("DP-1"), "unknown status is not a confirmed unplug");
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn non_desktop_connectors_are_never_adopted_but_still_report_unplug() {
+        use connector::State::{Connected, Disconnected};
+        let scan = ConnectorInventory {
+            observed: [("DP-1".into(), Connected), ("DP-2".into(), Connected), ("HDMI-A-1".into(), Disconnected)].into(),
+            incomplete: false,
+            non_desktop: ["DP-2".to_owned(), "HDMI-A-1".to_owned()].into(),
+        };
+        assert_eq!(scan.connected_names(), ["DP-1"]);
+        assert!(scan.disconnected("HDMI-A-1"));
+        assert!(!scan.disconnected("DP-2"));
     }
 
     #[test]

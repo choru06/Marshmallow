@@ -359,6 +359,10 @@ pub struct State {
     /// Explicit sync; only when a GLES renderer's render node supports
     /// timeline syncobjs (`handlers/drm_syncobj.rs`).
     pub drm_syncobj_state: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
+    /// drm-lease-v1 server for non-desktop displays; native KMS only, and
+    /// only once such a display was connected (`handlers/drm_lease_server.rs`).
+    #[cfg(feature = "native-session")]
+    pub(crate) drm_lease: Option<crate::handlers::drm_lease_server::DrmLeaseServer>,
     pub seat_state: SeatState<State>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
@@ -736,6 +740,8 @@ impl State {
             dmabuf_global: None,
             scanout_feedback: None,
             drm_syncobj_state: None,
+            #[cfg(feature = "native-session")]
+            drm_lease: None,
             seat_state,
             data_device_state,
             primary_selection_state,
