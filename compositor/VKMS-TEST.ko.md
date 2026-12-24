@@ -270,6 +270,27 @@ sudo "$bin" --ignored --exact drm_probe::client_scanout::vkms::client_buffer_rea
 
 이 시험도 실기기를 대신하지 않습니다. 컴포지터 전체가 VKMS에서 직접 스캔아웃을 하는 것이 아닙니다. 직접 스캔아웃은 libseat와 EGL render node가 있는 네이티브 출력에서만 켜지는데, 러너의 VKMS에는 짝이 되는 render node가 없습니다. 그래서 실제 Wayland 클라이언트의 버퍼가 판정을 거쳐 plane까지 가는 전체 경로, scanout 형식 피드백을 받은 클라이언트가 버퍼를 다시 할당하는 것, 전환 순간의 화면 깨짐은 보지 않습니다. 버퍼도 CPU가 그린 linear XRGB8888 dumb buffer뿐입니다. GPU가 할당한 타일·압축 modifier, 다른 GPU에서 온 버퍼 가져오기, 실제 드라이버의 TEST_ONLY 판정(대역폭·스케일링 제약)은 실기기에서 확인해야 합니다.
 
+## CI: VKMS에서 감마 램프 시험
+
+같은 단계가 `gamma_ramp_changes_the_pixels_on_screen_and_identity_restores_them`도 이어서 실행합니다. 두 시험이 VKMS 화면 하나를 쓰므로 `--test-threads=1`로 차례로 돕니다. Night Light의 감마 램프를 컴포지터가 KMS에 넘기는 코드(`VkmsOutput::set_gamma`)를 실제 KMS 드라이버에 대고 부르고, 화면에 나가는 픽셀이 램프대로 바뀌는지 CRC로 봅니다. 프로토콜 처리(`zwlr_gamma_control_manager_v1`)의 단위 테스트는 램프를 받아들이는지만 보고, 가상 감마(`MARSHMALLOW_VIRTUAL_GAMMA`)는 받은 램프를 화면에 내보내지 않기 때문에 따로 둔 시험입니다.
+
+- 기준: 따뜻한 램프(빨강 그대로, 초록 3/4, 파랑 1/2)와 같은 변환을 픽셀에 직접 넣은 그림을 identity 램프로 내고, 그 CRC를 기준으로 삼습니다.
+- 적용: 원래 그림을 낸 채 따뜻한 램프만 넘기면 새 프레임 없이도 CRC가 기준과 같아야 합니다. 그 뒤에 낸 새 프레임도 같은 램프를 거칩니다.
+- 거절: 길이가 맞지 않는 램프는 거절되고 화면은 그대로입니다.
+- 복원: Night Light가 끝날 때 컴포지터가 보내는 identity 램프(`GammaRamp::identity`)를 넘기면 원래 그림의 CRC로 돌아옵니다.
+
+시험 그림의 초록·파랑은 4의 배수로 둡니다. VKMS는 픽셀 값을 이웃한 두 램프 항목 사이에서 찾는데, 그 값들에서는 따뜻한 램프와 identity 램프가 모두 앞 항목보다 커서, 커널이 그 사이를 내림하든 반올림하든 두 CRC가 같습니다. CI 러너의 커널(7.0)에서는 이렇게 제한하지 않은 그림도 같았습니다.
+
+CRC를 읽는 방법도 이 시험 때문에 바뀌었습니다. 감마 램프가 걸려 있으면 VKMS가 프레임 하나를 합성하는 데 vblank 여러 번이 걸리고(러너에서 6~22번), 그 사이의 vblank마다 같은 CRC를 남깁니다. 그래서 flip이 끝난 직후에 CRC 파일을 열면 이전 그림을 합성하던 결과가 먼저 읽힙니다. `Crc::read`는 읽기 시작할 때의 vblank 번호를 묻고, 그보다 뒤 번호의 프레임 둘이 같을 때만 그 값을 씁니다. 감마 시험이 끝나면 identity 램프가 CRTC에 남아 합성이 계속 느리므로, 같은 부팅에서 직접 스캔아웃 시험을 다시 돌릴 때도 이 방법이 필요합니다.
+
+```sh
+sudo "$bin" --ignored --exact --test-threads=1 \
+  drm_probe::client_scanout::vkms::client_buffer_reaches_the_plane_and_is_held_until_replaced \
+  drm_probe::client_scanout::vkms::gamma_ramp_changes_the_pixels_on_screen_and_identity_restores_them
+```
+
+이 시험이 보지 않는 것: Wayland 클라이언트가 보낸 램프가 컴포지터 전체를 거쳐 CRTC까지 가는 경로(시험은 KMS에 넘기는 함수만 부릅니다), VT 전환·절전 복귀 뒤 램프를 다시 적용하는 것, 256칸이 아닌 램프 크기, 실제 패널에서 보이는 색.
+
 ## 멀티 출력 KMS 토폴로지 및 동시 출력 검증
 
 아직 Wayland compositor는 하나의 wl_output만 관리합니다. 이 진단은 멀티 모니터 실행 엔진을 구현하기 전 공유 DRM 리소스를 검증하는 단계입니다.

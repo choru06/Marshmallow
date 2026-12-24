@@ -10,6 +10,10 @@
 //! later flip has replaced it, and leaves the output usable when KMS
 //! refuses a buffer.
 //!
+//! The same CRC also shows whether a gamma ramp (Night Light) reaches the
+//! screen, so that check lives here too: the ramp `VkmsOutput::set_gamma`
+//! hands to KMS must change the pixels exactly as the ramp says.
+//!
 //! Needs root (DRM master and debugfs) and a VKMS device no other DRM
 //! master uses. The kernel console may be on it; the test takes the screen
 //! over as a native session does, and the console gets it back afterwards.
@@ -43,7 +47,7 @@ use smithay::{
         Fourcc, Modifier,
     },
     reexports::{
-        drm::{buffer::Buffer as _, control::Device as _, Device as _},
+        drm::{buffer::Buffer as _, control::Device as _, Device as _, VblankWaitFlags, VblankWaitTarget},
         rustix::fs::OFlags,
     },
 };
@@ -144,6 +148,8 @@ fn client_buffer(client: &ProbeDevice, size: (u32, u32), declared: Fourcc, pixel
 /// VKMS's CRC of the frames it composes, read from debugfs as IGT does.
 struct Crc {
     data: PathBuf,
+    /// The CRTC's index, which is also how a vblank query names it.
+    pipe: u32,
 }
 
 impl Crc {
@@ -162,44 +168,64 @@ impl Crc {
             let name = fs::read_to_string(dir.join("name")).unwrap_or_default();
             let data = dir.join(format!("crtc-{index}/crc/data"));
             if name.starts_with("vkms") && data.exists() {
-                return Self { data };
+                return Self { data, pipe: u32::try_from(index).expect("CRTC index") };
             }
         }
         panic!("no VKMS CRC file under {}", root.display());
     }
 
     /// The CRC of what the CRTC shows now. Opening the file starts the
-    /// capture; the first frame is dropped, then two frames in a row have
-    /// to agree.
-    fn read(&self) -> u32 {
+    /// capture.
+    ///
+    /// With a gamma ramp set, VKMS takes several vblanks to compose one
+    /// frame (6 to 22 on the CI runners) and reports the same CRC for each
+    /// of them. A composition of the previous picture can then still be
+    /// running when a flip completes, and its CRCs are the first ones a new
+    /// capture gets. So only frames numbered after the vblank at which this
+    /// call began count, and two of them have to agree.
+    fn read(&self, output: &VkmsOutput) -> u32 {
+        let now = output
+            .device
+            .wait_vblank(VblankWaitTarget::Relative(0), VblankWaitFlags::empty(), self.pipe, 0)
+            .expect("the current vblank count")
+            .frame();
         let mut file = File::options()
             .read(true)
             .custom_flags(OFlags::NONBLOCK.bits() as i32)
             .open(&self.data)
             .unwrap_or_else(|err| panic!("{}: {err}", self.data.display()));
         let deadline = Instant::now() + Duration::from_secs(5);
-        let mut frames: Vec<u32> = Vec::new();
+        let mut earlier = 0;
+        let mut last: Option<u32> = None;
         let mut line = [0u8; 64];
         loop {
             match file.read(&mut line) {
                 Ok(0) => panic!("{}: no CRC source is set", self.data.display()),
                 Ok(len) => {
-                    // "<frame> 0x<crc>\n"
+                    // "0x<frame> 0x<crc>\n"
                     let text = String::from_utf8_lossy(&line[..len]).into_owned();
-                    let value = text
+                    let mut fields = text
                         .split_whitespace()
-                        .nth(1)
-                        .and_then(|value| u32::from_str_radix(value.trim_start_matches("0x"), 16).ok())
-                        .unwrap_or_else(|| panic!("unexpected CRC line {text:?}"));
-                    if frames.len() >= 2 && frames.last() == Some(&value) {
+                        .map(|field| u32::from_str_radix(field.trim_start_matches("0x"), 16).ok());
+                    let (Some(Some(frame)), Some(Some(value))) = (fields.next(), fields.next()) else {
+                        panic!("unexpected CRC line {text:?}");
+                    };
+                    // The counter is 32 bits wide and may wrap.
+                    if frame.wrapping_sub(now) as i32 <= 0 {
+                        earlier += 1;
+                    } else if last == Some(value) {
                         return value;
+                    } else {
+                        last = Some(value);
                     }
-                    frames.push(value);
                 }
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => sleep(Duration::from_millis(4)),
                 Err(err) => panic!("{}: {err}", self.data.display()),
             }
-            assert!(Instant::now() < deadline, "no steady CRC within 5 s: {frames:x?}");
+            assert!(
+                Instant::now() < deadline,
+                "no steady CRC within 5 s after vblank {now}: {earlier} earlier frames, last {last:x?}"
+            );
         }
     }
 }
@@ -254,10 +280,10 @@ fn client_buffer_reaches_the_plane_and_is_held_until_replaced() {
     let second = picture(size, 0x5a);
     output.present(&first).expect("composited frame");
     finish_flip(&mut output);
-    let crc_first = crc.read();
+    let crc_first = crc.read(&output);
     output.present(&second).expect("composited frame");
     finish_flip(&mut output);
-    let crc_second = crc.read();
+    let crc_second = crc.read(&output);
     assert_ne!(crc_first, crc_second, "the CRC must tell the two pictures apart");
     assert!(plane_shows_composited_frame(&output));
 
@@ -272,7 +298,7 @@ fn client_buffer_reaches_the_plane_and_is_held_until_replaced() {
     assert!(released(&released_busy), "a buffer that was not queued is not kept");
     assert!(!output.is_poisoned());
     finish_flip(&mut output);
-    assert_eq!(crc.read(), crc_first, "the plane must show the client's pixels");
+    assert_eq!(crc.read(&output), crc_first, "the plane must show the client's pixels");
     assert!(plane_shows_client_frame(&output));
     assert_eq!(framebuffers(&output), own_framebuffers + 1);
     assert!(!released(&released_one), "KMS still reads the client buffer");
@@ -291,7 +317,7 @@ fn client_buffer_reaches_the_plane_and_is_held_until_replaced() {
     assert_eq!(output.present_client(&buffer_two, 2, hold_two).expect("client flip"), ClientScanout::Queued);
     assert!(!released(&released_one), "the first buffer is on screen until the flip completes");
     finish_flip(&mut output);
-    assert_eq!(crc.read(), crc_second, "the plane must show the second client buffer");
+    assert_eq!(crc.read(&output), crc_second, "the plane must show the second client buffer");
     assert!(plane_shows_client_frame(&output));
     assert!(released(&released_one), "a replaced buffer goes back to the client");
     assert!(!released(&released_two));
@@ -301,7 +327,7 @@ fn client_buffer_reaches_the_plane_and_is_held_until_replaced() {
     output.present(&first).expect("composited frame after direct scanout");
     assert!(!released(&released_two), "the client buffer is on screen until the flip completes");
     finish_flip(&mut output);
-    assert_eq!(crc.read(), crc_first, "the composited frame must be on screen again");
+    assert_eq!(crc.read(&output), crc_first, "the composited frame must be on screen again");
     assert!(plane_shows_composited_frame(&output));
     assert!(released(&released_two));
     assert_eq!(framebuffers(&output), own_framebuffers, "client framebuffers must not pile up");
@@ -325,11 +351,104 @@ fn client_buffer_reaches_the_plane_and_is_held_until_replaced() {
     assert!(!output.busy() && !output.is_poisoned());
     assert!(!output.plane_formats().contains(&xrgb_linear), "a format KMS refused is not offered again");
     assert_eq!(framebuffers(&output), own_framebuffers, "a refused framebuffer is removed");
-    assert_eq!(crc.read(), crc_first, "a refused buffer must not reach the screen");
+    assert_eq!(crc.read(&output), crc_first, "a refused buffer must not reach the screen");
     assert!(plane_shows_composited_frame(&output));
 
     // The output keeps working after both refusals.
     output.present(&second).expect("composited frame after a refusal");
     finish_flip(&mut output);
-    assert_eq!(crc.read(), crc_second);
+    assert_eq!(crc.read(&output), crc_second);
+}
+
+/// One channel of a ramp: entry `i` is `map(i)` widened from 8 to 16 bits,
+/// the same widening VKMS applies to an 8-bit pixel. With 256 entries the
+/// ramp then sends pixel value `i` to exactly `map(i)`.
+fn channel(map: impl Fn(u8) -> u8) -> Vec<u16> {
+    (0..=u8::MAX).map(|value| u16::from(map(value)) * 257).collect()
+}
+
+/// A warm ramp like Night Light's: red untouched, green dimmed, blue halved.
+fn warm_green(value: u8) -> u8 {
+    (u16::from(value) * 3 / 4) as u8
+}
+
+fn warm_blue(value: u8) -> u8 {
+    value / 2
+}
+
+#[test]
+#[ignore = "needs root and a VKMS device: sudo modprobe vkms, then run the test binary as root with --ignored"]
+fn gamma_ramp_changes_the_pixels_on_screen_and_identity_restores_them() {
+    use crate::handlers::gamma_control::GammaRamp;
+
+    let (_card, mut output) = open_vkms();
+    let ((width, height), _) = output.mode();
+    let size = (u32::try_from(width).expect("mode width"), u32::try_from(height).expect("mode height"));
+    // VKMS has a 256-entry ramp. The exact comparison below relies on it:
+    // every 8-bit pixel value then has an entry of its own.
+    assert_eq!(output.gamma_length(), Some(256), "the VKMS CRTC must offer a 256-entry gamma ramp");
+    let crc = Crc::locate(&output);
+    let identity = GammaRamp::identity(256);
+    assert_eq!(identity.red, channel(|value| value), "the compositor's identity ramp must be the exact identity");
+
+    // Start from the identity ramp, whatever an earlier run left behind:
+    // the picture as it is. Green and blue are kept to multiples of four.
+    // VKMS looks a pixel up between two neighbouring ramp entries, and at
+    // those values both the warm ramp and the identity ramp rise from one
+    // entry to the next, so the comparison below holds whether a kernel
+    // rounds that step down or to nearest.
+    output.set_gamma(&identity.red, &identity.green, &identity.blue).expect("set the identity ramp");
+    let mut plain = picture(size, 0x00);
+    for pixel in plain.chunks_exact_mut(4) {
+        pixel[0] &= 0xfc;
+        pixel[1] &= 0xfc;
+    }
+    output.present(&plain).expect("composited frame");
+    finish_flip(&mut output);
+    let crc_plain = crc.read(&output);
+
+    // The same picture with the warm ramp worked into its pixels by hand
+    // (bytes are blue, green, red, unused), shown through the identity
+    // ramp: the reference for what the warm ramp must do.
+    let mut warmed = plain.clone();
+    for pixel in warmed.chunks_exact_mut(4) {
+        pixel[0] = warm_blue(pixel[0]);
+        pixel[1] = warm_green(pixel[1]);
+    }
+    output.present(&warmed).expect("composited frame");
+    finish_flip(&mut output);
+    let crc_warmed = crc.read(&output);
+    assert_ne!(crc_plain, crc_warmed, "the CRC must tell the warm picture from the plain one");
+
+    // Back to the plain picture, then the warm ramp through the path the
+    // compositor uses. No new frame is submitted: the ramp alone has to
+    // change what the CRTC shows, to exactly the reference.
+    output.present(&plain).expect("composited frame");
+    finish_flip(&mut output);
+    assert_eq!(crc.read(&output), crc_plain);
+    output
+        .set_gamma(&identity.red, &channel(warm_green), &channel(warm_blue))
+        .expect("set the warm ramp");
+    assert_eq!(crc.read(&output), crc_warmed, "the ramp must change the pixels on screen exactly as it says");
+    assert!(!output.busy() && !output.is_poisoned());
+
+    // The ramp stays in force for later frames.
+    output.present(&plain).expect("composited frame under the ramp");
+    finish_flip(&mut output);
+    assert_eq!(crc.read(&output), crc_warmed, "a new frame must be shown through the ramp too");
+
+    // A ramp of the wrong length is refused and changes nothing.
+    let short = channel(|value| value)[..128].to_vec();
+    output.set_gamma(&short, &short, &short).expect_err("a ramp of the wrong length is refused");
+    assert_eq!(crc.read(&output), crc_warmed, "a refused ramp must leave the screen as it was");
+
+    // The identity ramp, as the compositor sends it when Night Light ends,
+    // brings the plain picture back.
+    output.set_gamma(&identity.red, &identity.green, &identity.blue).expect("set the identity ramp");
+    assert_eq!(crc.read(&output), crc_plain, "the identity ramp must restore the picture");
+
+    // The output keeps working.
+    output.present(&warmed).expect("composited frame after the ramps");
+    finish_flip(&mut output);
+    assert_eq!(crc.read(&output), crc_warmed);
 }
