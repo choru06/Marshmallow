@@ -363,6 +363,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             }), hotplug.clone())?);
         // `auto` drives every connected display, not only the first one.
         native_session::adopt_connected_displays(&mut state, &hotplug);
+        // VR headsets were skipped above; offer them for DRM leasing.
+        state.refresh_drm_lease();
     }
 
     if let Some(after) = options.exit_after {

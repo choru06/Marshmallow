@@ -736,6 +736,9 @@ impl State {
     /// [`Self::refit_output_mode`].
     #[cfg(feature = "native-session")]
     pub(crate) fn reconcile_primary_connector(&mut self) {
+        // Every connector change and every resume passes here first: offer
+        // newly connected VR headsets for leasing and withdraw unplugged ones.
+        self.refresh_drm_lease();
         let Backend::Headless(backend) = &mut self.backend else { return };
         // Coalesce hotplug bursts during backoff. The timer takes a fresh
         // probe, not a snapshot of the original connection.
@@ -985,6 +988,7 @@ impl State {
     /// An output that cannot be suspended cleanly is removed instead.
     #[cfg(feature = "native-session")]
     pub(crate) fn suspend_native_extras(&mut self) {
+        self.suspend_drm_lease();
         let handle = self.loop_handle.clone();
         let mut broken = Vec::new();
         for extra in &mut self.extra_outputs {

@@ -59,7 +59,7 @@ compositor/
 - 키보드 포커스 우선순위: 잠금 중에는 잠금 화면만 → top·overlay의 `exclusive` 레이어(위쪽 층·최근 것 우선) → 사용자가 누른 `on_demand` 레이어 → 사용자가 고른 전면 창 가족의 창(없으면 맨 위 창). bottom·background의 exclusive는 포커스를 빼앗지 않습니다.
 - 잠금: `ext-session-lock`을 받으면 다음 프레임부터 잠금 화면(없으면 검은 화면)만 그린 뒤 `locked`를 보냅니다. 잠금 클라이언트가 죽어도 잠금은 유지됩니다. 잠금 중에는 일반 로그아웃 확인을 열지 않습니다. 비상 종료(`quit`)는 사용할 수 있습니다.
 - 잠금은 한 번에 잠금 객체 하나만 가집니다. 그 객체의 클라이언트가 살아 있는 동안 들어온 두 번째 잠금은 `finished`로 거절하고, 거절된 객체가 만든 잠금 표면은 그리지도 포커스를 주지도 않습니다. 잠금 해제(`unlock_and_destroy`)는 잠금을 가진 객체가 `locked`를 받은 뒤에만 받으며, 그 밖의 해제 요청은 `invalid_unlock` 오류로 끊고 잠금을 유지합니다. 원래 잠금 클라이언트가 끝난 뒤에만 새 잠금 클라이언트가 이어받을 수 있습니다.
-- 샌드박스(security-context) 클라이언트는 layer-shell·session-lock·데이터 제어·입력기·가상 키보드·외부 창 목록 전역을 볼 수 없습니다.
+- 샌드박스(security-context) 클라이언트는 layer-shell·session-lock·데이터 제어·입력기·가상 키보드·외부 창 목록·DRM lease 전역을 볼 수 없습니다.
 
 ## 실제로 광고하는 프로토콜
 
@@ -78,7 +78,7 @@ compositor/
 | 작업 공간 | `ext_workspace_manager_v1` 1, `marshmallow_window_workspace_manager_v1` 1, `marshmallow_group_control_v1` 5(`snap_group_session`·`snap_group_control`을 켜고 `--config` 없이 실행했을 때만) |
 | 세션 | `ext_session_lock_manager_v1` 1, `ext_idle_notifier_v1` 2, `zwp_idle_inhibit_manager_v1` 1, `ext_foreign_toplevel_list_v1` 1, `wp_security_context_manager_v1` 1 |
 | 입력 장치 | `zwp_pointer_gestures_v1` 3(스와이프·핀치·홀드, [`client_gestures.rs`](../compositor/src/client_gestures.rs)), `zwp_tablet_manager_v2` 1 |
-| 화면·출력 | `ext_background_effect_manager_v1` 1(`[appearance] blur_enabled`가 켜져 있을 때만), `zwlr_screencopy_manager_v1` 3(SHM, GLES 렌더러에서는 dmabuf도, 회전 출력 포함, `copy_with_damage`는 변경이 생길 때까지 대기, [동작 범위](research/SCREENCOPY-DAMAGE-TRANSFORM.ko.md)), `ext_output_image_capture_source_manager_v1` 1·`ext_foreign_toplevel_image_capture_source_manager_v1` 1·`ext_image_copy_capture_manager_v1` 1(출력 단위와 창 단위, SHM과 GLES 렌더러의 dmabuf, 변경이 생길 때까지 대기, 잠금 중 대기, 신뢰된 클라이언트만, [동작 범위](research/SCREENCOPY-DAMAGE-TRANSFORM.ko.md#ext-image-copy-capture-후속)), `zwlr_gamma_control_manager_v1` 1(Night Light), `zwlr_output_manager_v1` 4(모드·배율·변환·위치·VRR `adaptive_sync`), `zwlr_output_power_manager_v1` 1(DPMS 전환을 지원하는 KMS 스캔아웃 출력에서만, winit에는 없음), `zwlr_foreign_toplevel_manager_v1` 3 |
+| 화면·출력 | `ext_background_effect_manager_v1` 1(`[appearance] blur_enabled`가 켜져 있을 때만), `zwlr_screencopy_manager_v1` 3(SHM, GLES 렌더러에서는 dmabuf도, 회전 출력 포함, `copy_with_damage`는 변경이 생길 때까지 대기, [동작 범위](research/SCREENCOPY-DAMAGE-TRANSFORM.ko.md)), `ext_output_image_capture_source_manager_v1` 1·`ext_foreign_toplevel_image_capture_source_manager_v1` 1·`ext_image_copy_capture_manager_v1` 1(출력 단위와 창 단위, SHM과 GLES 렌더러의 dmabuf, 변경이 생길 때까지 대기, 잠금 중 대기, 신뢰된 클라이언트만, [동작 범위](research/SCREENCOPY-DAMAGE-TRANSFORM.ko.md#ext-image-copy-capture-후속)), `zwlr_gamma_control_manager_v1` 1(Night Light), `zwlr_output_manager_v1` 4(모드·배율·변환·위치·VRR `adaptive_sync`), `zwlr_output_power_manager_v1` 1(DPMS 전환을 지원하는 KMS 스캔아웃 출력에서만, winit에는 없음), `zwlr_foreign_toplevel_manager_v1` 3, `wp_drm_lease_device_v1` 1(네이티브 KMS에서 non-desktop 커넥터가 처음 연결됐을 때부터, 신뢰된 클라이언트만, [VR 헤드셋 DRM lease 서버](#vr-헤드셋-drm-lease-서버) 참고) |
 
 **광고하지 않는 것:** `linux-drm-syncobj`(Pixman headless·Mesa 소프트웨어 EGL처럼 DRM 렌더 노드가 없거나 지원하지 않을 때). XWayland는 컴포지터 내장이 아니라 선택 사항인 외부 `xwayland-satellite` 프로세스를 감독하는 방식이며(`--xwayland-satellite` 또는 `[xwayland]` 설정, 기본 꺼짐), X11 클라이언트는 이 프로세스가 일반 Wayland 클라이언트로 접속해 제공합니다.
 
@@ -317,6 +317,30 @@ NVIDIA 독점 드라이버처럼 dmabuf에 implicit fence를 달지 않는 드�
   현재 Smithay main도 같음). 앱이 버퍼를 다시 쓰는 시점은 다음 버퍼가 커밋된 뒤이므로 보통 문제가 없지만,
   실기기에서 확인하지 않았습니다. 직접 스캔아웃은 KMS가 버퍼를 놓을 때까지 `Buffer` 참조를 쥐고 있어서
   같은 release 경로를 씁니다.
+
+### VR 헤드셋 DRM lease 서버
+
+Monado·SteamVR 같은 VR 런타임은 헤드셋 화면을 데스크톱 출력으로 쓰지 않고 `wp_drm_lease_device_v1`(drm-lease-v1)로
+그 커넥터를 빌려 직접 그립니다. 컴포지터가 다른 컴포지터에서 커넥터를 빌리는 반대 방향(`--lease-output`)은
+[`drm_lease.rs`](../compositor/src/drm_lease.rs)이고, 이 절은 서버 쪽([`handlers/drm_lease_server.rs`](../compositor/src/handlers/drm_lease_server.rs))입니다.
+
+- **헤드셋 판별:** 커널이 커넥터 속성 `non-desktop`을 1로 둔 화면만 헤드셋으로 봅니다. `--native-output auto`는
+  이런 커넥터를 건너뛰고 데스크톱 화면을 고르며, 연결된 화면이 헤드셋뿐일 때만 그 헤드셋을 주 출력으로 씁니다.
+  실행 중 연결된 헤드셋은 추가 출력으로 켜지 않습니다. 이름으로 직접 고른 커넥터는 헤드셋이어도 데스크톱 출력입니다.
+- **광고 조건:** 네이티브 KMS 세션에서 출력이 쓰지 않는 헤드셋이 처음 연결되면 그 GPU의 전역을 하나 만들고
+  세션이 끝날 때까지 유지합니다. winit·headless·VKMS 시험 백엔드에는 없습니다. 화면을 넘겨주는 권한이므로
+  security-context로 실행한 샌드박스 클라이언트에는 보이지 않습니다(`is_trusted` 필터).
+- **임대:** 요청한 커넥터가 모두 제공 중이고 아직 임대되지 않았는지 확인한 뒤, 커넥터마다 컴포지터 출력과
+  기존 임대가 쓰지 않고 다른 커넥터에 켜져 있지 않은 CRTC와 그 CRTC의 primary plane을 하나씩 골라 커널 lease를
+  만듭니다. 고를 수 없으면 요청을 거절합니다. 임대 중인 커넥터는 다른 클라이언트에게서 거두고, 클라이언트가
+  임대를 끝내면 다시 제공합니다. 컴포지터는 lease 객체를 임대가 끝날 때까지 쥐고 있다가 놓으면서 커널 lease를 회수합니다.
+- **연결 변화:** udev 커넥터 변경과 VT 복귀 때마다 다시 확인해서 새 헤드셋을 제공하고, 분리된 헤드셋은 거두며
+  그 헤드셋의 임대도 끝냅니다. 읽지 못한 커넥터는 분리로 보지 않습니다. VT를 떠날 때는 모든 제공과 임대를 끝내고,
+  돌아오면 새 DRM 파일로 다시 제공합니다.
+- **한계:** 주 GPU 하나만 다룹니다. 클라이언트가 아직 화면을 켜지 않은 임대 CRTC는 그사이 연결된 데스크톱 화면이
+  가져갈 수 있습니다. 헤드셋이 주 출력이 된 경우에는 나중에 데스크톱 화면이 연결돼도 헤드셋을 임대용으로 돌려주지
+  않습니다. Smithay의 `DrmDevice`를 출력과 같은 DRM 파일에 만들어 두며, 종료 때 이 장치를 놓으면 DRM master를
+  먼저 놓게 되므로 놓지 않고 프로세스 종료에 맡깁니다. 실제 헤드셋과 VR 런타임으로는 확인하지 않았습니다.
 
 ### fifo와 commit-timing
 

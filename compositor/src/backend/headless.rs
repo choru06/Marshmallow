@@ -476,6 +476,14 @@ impl HeadlessBackend {
         self.vkms.as_ref().ok_or("missing KMS output")?.connector_inventory()
     }
 
+    /// A duplicate of the native output's DRM file (the same open file
+    /// description, so it shares DRM master). `None` unless this is a live
+    /// native KMS output.
+    #[cfg(feature = "native-session")]
+    pub(crate) fn native_kms_file(&self) -> Option<std::io::Result<std::fs::File>> {
+        self.vkms.as_ref().filter(|kms| kms.is_native()).map(VkmsOutput::event_file)
+    }
+
     #[cfg(feature = "native-session")]
     pub fn pause_native(&mut self) {
         if let Some(output) = &mut self.vkms {
