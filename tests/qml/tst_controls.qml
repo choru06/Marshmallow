@@ -64,6 +64,10 @@ Item {
             executable: "fixture-daemon"
         }
     }
+    Component {
+        id: displayMemoryFactory
+        Standalone.DisplayMemoryState { theme: config; settleMs: 10; command: ["fixture-daemon", "--outputctl"] }
+    }
     Component { id: nightLightComponent; Standalone.NightLightState { theme: config; standalone: true; compositor: "niri" } }
     QtObject { id: clock; property date date: new Date(2026, 11, 2, 18, 30) }
     Shell.DisplayIdentifyState {
@@ -105,6 +109,7 @@ Item {
         property bool screenIdleReady: false
         property var standaloneDisplays: []
         property var standaloneScreens: []
+        property var displayMemory: null
         property var targetScreen: ({name:"DP-1"})
         property bool displayIdentificationAvailable: identifyFixture.allowed && identifyFixture.rows.length > 1
         property bool displayIdentificationActive: identifyFixture.active && identifyFixture.owner === targetScreen.name
@@ -5772,6 +5777,91 @@ Item {
             compare(controls.editableOutput.name, "DP-2");
             verify(!arrange.visible);
             verify(!controls.stageDisplay("--place", "left:eDP-1"));
+            controls.selectedDisplayName = "";
+        }
+        function test_display_memory_remembers_on_keep_restores_with_notice_and_forgets() {
+            tryCompare(config, "settingsLoaded", true);
+            const store = findChild(config, "settingsStore");
+            config.applyOptions(config.normalized({animationsEnabled: false, displayMemory: []}));
+            const memory = createTemporaryObject(displayMemoryFactory, root, {screenNames: []});
+            verify(memory !== null);
+            const preview = findChild(controls, "displayPreview");
+            // A reading left from an earlier case belongs to a closed panel.
+            if (preview.running) finishRequest(preview, null);
+            scene.displayMemory = memory;
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            tryVerify(() => preview.running && preview.epoch === controls.displayPreviewEpoch);
+            const modes = ["3840x2160@59.997002", "1920x1080@60.000000"];
+            const dell = {name: "DP-2", rotation: "normal", scale: 1, make: "Dell Inc.", model: "DELL U2720Q", serial: "ABC123",
+                mode: modes[1], modes: modes};
+            const ready = {canApply: true, canChangeMode: true, expectedState: "d".repeat(64), outputs: [dell]};
+            finishRequest(preview, ready);
+            compare(controls.editableOutput.name, "DP-2");
+            const toggle = button("displayMemoryToggle");
+            verify(toggle.visible);
+            verify(toggle.Accessible.checked);
+            const forget = findChild(controls, "displayMemoryForget");
+            verify(!forget.visible);
+            // "변경 유지" remembers the monitor's confirmed settings, read afresh.
+            verify(controls.stageDisplay("--mode", modes[0]));
+            verify(controls.applyDisplayDraft());
+            const worker = findChild(controls, "displayApply");
+            worker.stdout.read(JSON.stringify({event: "pending", seconds: 15, output: "DP-2", transform: "normal", scale: 1, mode: modes[0]}));
+            verify(controls.answerDisplay(true));
+            const probe = findChild(memory, "displayMemoryProbe");
+            verify(!probe.running);
+            worker.stdout.read(JSON.stringify({event: "kept"}));
+            tryVerify(() => probe.running);
+            const changed = Object.assign({}, dell, {mode: modes[0]});
+            finishRequest(probe, {canApply: true, canChangeMode: true, expectedState: "e".repeat(64), outputs: [changed]});
+            tryVerify(() => config.pendingOptions !== null);
+            store.finishSave();
+            tryVerify(() => config.displayMemory.length === 1);
+            compare(config.displayMemory[0].mode, modes[0]);
+            verify(controls.displayMemoryMessage.includes("기억했습니다"), controls.displayMemoryMessage);
+            compare(controls.displayMessage, "변경을 유지했습니다.");
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => preview.running);
+            finishRequest(preview, Object.assign({}, ready, {outputs: [changed]}));
+            tryVerify(() => forget.visible);
+            // The monitor comes back at its default mode: the remembered mode is
+            // applied without the 15-second question, with "되돌리기" offered.
+            memory.screenNames = ["DP-2"];
+            tryVerify(() => probe.running);
+            finishRequest(probe, ready);
+            const restore = findChild(memory, "displayMemoryApply");
+            tryVerify(() => restore.running);
+            compare(restore.command.slice(-9), ["--expected-state", "d".repeat(64), "--apply", "--gui-confirm", "--restore", "--output", "DP-2", "--mode", modes[0]]);
+            verify(!controls.displayDraftEditable);
+            restore.stdout.read(JSON.stringify({event: "pending", seconds: 15, restore: true, output: "DP-2", transform: "normal",
+                scale: 1, mode: modes[0]}));
+            compare(controls.remainingSeconds, 0);
+            const notice = findChild(controls, "displayMemoryNotice");
+            tryVerify(() => notice.visible);
+            activate("displayMemoryRevert");
+            compare(restore.writes.slice(-1), ["REVERT\n"]);
+            tryVerify(() => !notice.visible);
+            restore.stdout.read(JSON.stringify({event: "reverted"}));
+            restore.running = false;
+            restore.exited(0, 0);
+            tryVerify(() => preview.running);
+            finishRequest(preview, ready);
+            // "이 모니터 설정 잊기" removes it; the toggle turns the feature off.
+            tryVerify(() => forget.visible && forget.enabled);
+            activate("displayMemoryForget");
+            tryVerify(() => config.pendingOptions !== null);
+            store.finishSave();
+            tryVerify(() => config.displayMemory.length === 0);
+            tryVerify(() => !forget.visible);
+            verify(controls.displayMemoryMessage.includes("지웠습니다"));
+            activate("displayMemoryToggle");
+            tryVerify(() => config.pendingOptions !== null);
+            store.finishSave();
+            tryCompare(config, "displayMemoryEnabled", false);
+            verify(!toggle.Accessible.checked);
+            scene.displayMemory = null;
             controls.selectedDisplayName = "";
         }
         function test_suspend_requires_fresh_confirmation_and_capability() {

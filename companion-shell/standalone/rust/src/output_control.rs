@@ -10,6 +10,10 @@
 //! place it beside another output (left, right, above or below, edge-aligned).
 //! No enable/disable, mirroring, primary-output choice, arbitrary compositor
 //! commands or config edits.
+//!
+//! `--restore` (Marshmallow compositor, never in safe mode) re-applies
+//! settings the user already confirmed for the same monitor: the same checked
+//! transaction, but kept unless `REVERT` arrives within the 15 seconds.
 use crate::auto_lock::{boottime, managed_ready};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Number, Value};
@@ -40,7 +44,7 @@ const CONFIRM_SECONDS: f64 = 15.0;
 const FAILED: &str = "Output control failed; check the current state and use your recovery TTY if needed: ";
 const USAGE: &str = "usage: marshmallow-daemon --outputctl [-h] [--output OUTPUT] [--scale SCALE] \
 [--rotation {normal,90,180,270}] [--mode WIDTHxHEIGHT@REFRESH] [--place {left,right,above,below}:OUTPUT] \
-[--apply] [--gui-confirm] [--expected-state EXPECTED_STATE] [--preview]";
+[--apply] [--gui-confirm] [--restore] [--expected-state EXPECTED_STATE] [--preview]";
 /// Bounds what an EDID string or a mode list may add to a preview.
 const TEXT_LIMIT: usize = 128;
 const MODE_LIMIT: usize = 256;
@@ -66,6 +70,8 @@ pub(crate) struct Output {
     /// wlr-randr backends: monitor identity, when the compositor reports it.
     pub make: Option<String>,
     pub model: Option<String>,
+    /// wlr-randr backends: the EDID serial, when the monitor reports one.
+    pub serial: Option<String>,
     /// wlr-randr backends: every advertised mode, in the compositor's order.
     /// Empty unless exactly one advertised mode is current.
     pub modes: Vec<String>,
@@ -91,6 +97,9 @@ impl Output {
         }
         if let Some(model) = &self.model {
             map.insert("model".into(), Value::String(model.clone()));
+        }
+        if let Some(serial) = &self.serial {
+            map.insert("serial".into(), Value::String(serial.clone()));
         }
         if !self.modes.is_empty() {
             map.insert("modes".into(), Value::Array(self.modes.iter().cloned().map(Value::String).collect()));
@@ -154,6 +163,7 @@ pub(crate) fn row(name: &str, scale: Option<f64>, rotation_name: Option<&str>) -
             position: None,
             make: None,
             model: None,
+            serial: None,
             modes: Vec::new(),
         }),
         _ => Err(bad("unsupported output name, scale or rotation")),
@@ -321,6 +331,7 @@ pub(crate) fn parse_wlr(text: &str) -> Outcome<Vec<Output>> {
         rotation: Option<String>,
         make: Option<Option<String>>,
         model: Option<Option<String>>,
+        serial: Option<Option<String>>,
         position: Option<Option<String>>,
         in_modes: bool,
         modes: Vec<(String, bool)>,
@@ -335,6 +346,7 @@ pub(crate) fn parse_wlr(text: &str) -> Outcome<Vec<Output>> {
                 let mut output = row(&head.name, head.scale.flatten(), head.rotation.as_deref())?;
                 output.make = head.make.flatten();
                 output.model = head.model.flatten();
+                output.serial = head.serial.flatten();
                 output.position = head.position.flatten();
                 // Offer modes only from a list that names one current mode:
                 // a rollback must be able to return to it exactly.
@@ -401,6 +413,8 @@ pub(crate) fn parse_wlr(text: &str) -> Outcome<Vec<Output>> {
                 once(&mut head.make, display_text(make))?;
             } else if let Some(model) = value.strip_prefix("Model:") {
                 once(&mut head.model, display_text(model))?;
+            } else if let Some(serial) = value.strip_prefix("Serial:") {
+                once(&mut head.serial, display_text(serial))?;
             } else if value == "Modes:" {
                 if !head.modes.is_empty() || head.malformed_mode {
                     return Err(bad("duplicate wlr output field"));
@@ -1019,9 +1033,9 @@ fn check_identity(backend: &str, original: &Output, state: &Output) -> Outcome<(
     if state.name != original.name || (backend == "kwin" && state.id != original.id) {
         return Err(bad("output identity changed; manual recovery required"));
     }
-    // A different monitor on the same connector reports another make, model
-    // or mode list. Its settings were never observed, so never write them.
-    if state.make != original.make || state.model != original.model || state.modes != original.modes {
+    // A different monitor on the same connector reports another make, model,
+    // serial or mode list. Its settings were never observed, so never write them.
+    if state.make != original.make || state.model != original.model || state.serial != original.serial || state.modes != original.modes {
         return Err(bad("output identity changed; manual recovery required"));
     }
     if backend == "hyprland" && (state.mode != original.mode || state.position != original.position) {
@@ -1421,6 +1435,62 @@ pub(crate) fn confirm_gui_change(
     read_confirmation(wait, fd, CONFIRM_SECONDS, interrupted)
 }
 
+/// `--restore`: settings the user confirmed earlier for this monitor stay
+/// unless `REVERT` arrives before the deadline. The deadline keeps them; a
+/// closed pipe (the shell that offered "되돌리기" is gone) or any other line
+/// than `KEEP` restores the previous settings, as the normal confirmation does.
+pub(crate) fn read_restore_answer(wait: &mut dyn Wait, fd: RawFd, timeout: f64, interrupted: &dyn Fn() -> bool) -> Outcome<bool> {
+    let expires = wait.clock() + timeout;
+    let mut data = Vec::new();
+    while data.len() < 32 {
+        let remaining = expires - wait.clock();
+        if remaining <= 0.0 {
+            return Ok(true);
+        }
+        let ready = wait.ready(fd, remaining.min(0.25));
+        if interrupted() {
+            return Err(Fail::Interrupted);
+        }
+        if !ready {
+            continue;
+        }
+        // Input that arrives after the deadline cannot undo the kept state.
+        if wait.clock() >= expires {
+            return Ok(true);
+        }
+        let chunk = wait.read(fd, 32 - data.len()).map_err(|error| bad(error.to_string()))?;
+        if chunk.is_empty() {
+            return Ok(false);
+        }
+        data.extend_from_slice(&chunk);
+        if data.contains(&b'\n') {
+            return Ok(data == b"KEEP\n" || data == b"KEEP\r\n");
+        }
+    }
+    Ok(false)
+}
+
+/// The pending event of `--restore`: the shell shows a notice with
+/// "되돌리기" instead of asking to keep.
+pub(crate) fn confirm_gui_restore(
+    out: &mut dyn Write,
+    wait: &mut dyn Wait,
+    fd: RawFd,
+    output: &str,
+    change: &Change<'_>,
+    interrupted: &dyn Fn() -> bool,
+) -> Outcome<bool> {
+    let mut pending = json!({"event": "pending", "seconds": 15, "restore": true, "output": output, "transform": change.rotation, "scale": change.scale});
+    if let Some(mode) = change.mode {
+        pending["mode"] = Value::String(mode.into());
+    }
+    if let Some(place) = change.place {
+        pending["place"] = Value::String(place.text());
+    }
+    event(out, &pending)?;
+    read_restore_answer(wait, fd, CONFIRM_SECONDS, interrupted)
+}
+
 /// Bind a GUI gesture to the exact read-only state it displayed.
 pub(crate) fn state_fingerprint(backend: &str, state: &Output) -> String {
     let payload = Value::Array(vec![Value::String(backend.into()), state.to_json()]).to_string();
@@ -1530,6 +1600,9 @@ pub(crate) struct Args {
     pub place: Option<(Side, String)>,
     pub apply: bool,
     pub gui_confirm: bool,
+    /// Re-apply remembered, already confirmed settings (see
+    /// [`read_restore_answer`]).
+    pub restore: bool,
     pub expected_state: Option<String>,
     pub preview: bool,
     pub help: bool,
@@ -1554,11 +1627,12 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
         };
         match flag {
             "-h" | "--help" => args.help = true,
-            "--apply" | "--gui-confirm" | "--preview" if inline.is_some() => {
+            "--apply" | "--gui-confirm" | "--restore" | "--preview" if inline.is_some() => {
                 return Err(format!("argument {flag}: ignored explicit argument '{}'", inline.as_deref().unwrap_or_default()));
             }
             "--apply" => args.apply = true,
             "--gui-confirm" => args.gui_confirm = true,
+            "--restore" => args.restore = true,
             "--preview" => args.preview = true,
             "--output" => args.output = Some(value("--output")?),
             "--expected-state" => args.expected_state = Some(value("--expected-state")?),
@@ -1599,6 +1673,9 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
     if args.gui_confirm && !args.apply {
         return Err("--gui-confirm requires --apply".into());
     }
+    if args.restore && !args.gui_confirm {
+        return Err("--restore requires --gui-confirm".into());
+    }
     if args.gui_confirm && args.expected_state.is_none() {
         return Err("--gui-confirm requires --expected-state from --preview".into());
     }
@@ -1618,6 +1695,8 @@ pub(crate) struct Session {
     pub backend: String,
     pub wayland: bool,
     pub hypr_format: String,
+    /// `MARSHMALLOW_SESSION_SAFE_MODE=1`: remembered settings stay unapplied.
+    pub safe_mode: bool,
 }
 
 impl Session {
@@ -1628,6 +1707,7 @@ impl Session {
             backend: get("MARSHMALLOW_COMPOSITOR"),
             wayland: !get("WAYLAND_DISPLAY").is_empty(),
             hypr_format: get("MARSHMALLOW_HYPRLAND_FORMAT"),
+            safe_mode: get("MARSHMALLOW_SESSION_SAFE_MODE") == "1",
         }
     }
 }
@@ -1749,6 +1829,21 @@ fn execute(args: &Args, session: &Session, host: &mut dyn Host, io: &mut Io<'_>)
     if !multi_output(backend) && states.len() != 1 {
         return Err(bad(SINGLE));
     }
+    if args.restore && !multi_output(backend) {
+        return Err(bad("remembered display settings apply only on the Marshmallow compositor"));
+    }
+    if args.restore && session.safe_mode {
+        return Err(bad("remembered display settings are not applied in safe mode"));
+    }
+    // A remembered size kept where the screen is now must still give a
+    // valid layout; a placement was already checked by `arrange`.
+    if args.restore && place.is_none() && !others.is_empty() {
+        let rects: Option<Vec<Rect>> = std::iter::once(&target).chain(&placed).map(logical_rect).collect();
+        let rects = rects.ok_or_else(|| bad("arrangement needs the mode and position of every active output"))?;
+        if let Some(problem) = layout_problem(&rects) {
+            return Err(bad(problem));
+        }
+    }
     if !args.gui_confirm && !io.stdin_tty {
         return Err(bad("interactive terminal required for safe confirmation"));
     }
@@ -1775,10 +1870,13 @@ fn execute(args: &Args, session: &Session, host: &mut dyn Host, io: &mut Io<'_>)
     (io.signals)(true);
     let kept = {
         let interrupted = io.interrupted;
-        let (stdin, gui) = (io.stdin, args.gui_confirm);
+        let (stdin, gui, restore) = (io.stdin, args.gui_confirm, args.restore);
         let out = &mut *io.out;
         let wait = &mut *io.wait;
         let mut confirm = || -> Outcome<bool> {
+            if restore {
+                return confirm_gui_restore(out, wait, stdin, output, &change, interrupted);
+            }
             if gui {
                 return confirm_gui_change(out, wait, stdin, output, &change, interrupted);
             }

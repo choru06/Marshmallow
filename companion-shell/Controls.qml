@@ -736,7 +736,31 @@ Item {
     onEditableOutputChanged: resetDisplayDraft()
     readonly property var displayDraftChange: Standalone.displayChange(editableOutput,draftDisplayScale,draftDisplayRotation,draftDisplayMode,draftDisplayPlace,displayOutputs)
     readonly property bool displayDraftEditable: displayOpen && !!editableOutput && !!displayExpectedState
-        && !displayPreview.running && !displayApply.running && displayRequest === null
+        && !displayPreview.running && !displayApply.running && displayRequest === null && !displayMemoryBusy
+    // Marshmallow compositor: confirmed settings remembered per monitor
+    // (standalone/DisplayMemoryState.qml), else null. Its restore holds the
+    // output lock, so no change starts here meanwhile.
+    readonly property var displayMemory: stateModel.displayMemory || null
+    readonly property bool displayMemoryBusy: !!displayMemory && displayMemory.restoring === true
+    readonly property bool displayRemembered: !!displayMemory && !!editableOutput && displayMemory.remembered(editableOutput)
+    // What remembering or forgetting did, beside the change's own message.
+    property string displayMemoryMessage: ""
+    function forgetDisplay() {
+        if (!displayMemory || !editableOutput || !displayMemory.forget(editableOutput)) return false;
+        displayMemoryMessage = qsTr("이 모니터의 기억한 화면 설정을 지웠습니다.");
+        return true;
+    }
+    Connections {
+        target: controls.displayMemory
+        ignoreUnknownSignals: true
+        function onRememberFinished(output, ok, message) {
+            if (controls.displayOpen) controls.displayMemoryMessage = message;
+        }
+        // A remembered setting was applied or put back: read the screens again.
+        function onRestoreEnded(output, kept) {
+            if (controls.displayOpen && controls.displayRequest === null) Qt.callLater(controls.refreshDisplay);
+        }
+    }
     readonly property var displayModeChoices: Standalone.displayModeChoices(editableOutput)
     // Placement beside each other screen, for the draft size of this one.
     readonly property var displayArrangeChoices: editableOutput ? Standalone.displayArrangeChoices(displayOutputs,editableOutput.name,
@@ -824,6 +848,7 @@ Item {
     onDisplayOpenChanged: {
         displayPreviewEpoch++;
         displayMessage = "";
+        displayMemoryMessage = "";
         if (!displayOpen) {
             displayReturnFocus = false;
             stopDisplayIdentification();
@@ -870,6 +895,7 @@ Item {
         if (!change) return false;
         stopDisplayIdentification();
         displayMessage = "";
+        displayMemoryMessage = "";
         displayStale = false;
         displayDecisionSent = false;
         confirmationEnd = 0;
@@ -944,6 +970,9 @@ Item {
                     controls.dismissDisplayDecision();
                     controls.displayDecisionSent = true;
                     controls.displayMessage = event.event === "kept" ? qsTr("변경을 유지했습니다.") : qsTr("이전 설정으로 되돌렸습니다.");
+                    // A confirmed change is what this monitor comes back with.
+                    if (event.event === "kept" && controls.displayMemory)
+                        controls.displayMemory.remember(controls.displayRequest.output);
                 }
             }
         }
@@ -6830,6 +6859,52 @@ Item {
                                 }
                             }
                         }
+                        // A remembered setting was just applied to a monitor
+                        // that appeared: the same "되돌리기" as its notice.
+                        ColumnLayout {
+                            objectName: "displayMemoryNotice"
+                            Layout.fillWidth: true
+                            visible: !!controls.displayMemory && controls.displayMemory.noticeActive === true
+                            Text {
+                                Layout.fillWidth: true
+                                text: qsTr("이전에 쓰던 화면 설정을 %1에 적용했습니다").arg(controls.displayMemory ? controls.displayMemory.noticeOutput : "")
+                                font.family: controls.theme.fontFamily
+                                color: controls.theme.ink
+                                wrapMode: Text.Wrap
+                                Accessible.role: Accessible.AlertMessage
+                            }
+                            ActionButton {
+                                objectName: "displayMemoryRevert"
+                                Layout.fillWidth: true
+                                text: qsTr("되돌리기")
+                                label: qsTr("이전에 쓰던 화면 설정 되돌리기")
+                                onClicked: if (controls.displayMemory) controls.displayMemory.revert()
+                            }
+                        }
+                        ActionButton {
+                            objectName: "displayMemoryToggle"
+                            Layout.fillWidth: true
+                            visible: !!controls.displayMemory
+                            readonly property bool memoryOn: controls.theme.displayMemoryEnabled !== false
+                            text: memoryOn ? qsTr("모니터별 설정 기억 · 켬") : qsTr("모니터별 설정 기억 · 끔")
+                            label: qsTr("모니터별 설정 기억: 유지한 화면 설정을 같은 모니터를 다시 연결할 때 적용")
+                            plain: !memoryOn
+                            accent: memoryOn
+                            Accessible.role: Accessible.CheckBox
+                            Accessible.checkable: true
+                            Accessible.checked: memoryOn
+                            onClicked: if (controls.displayMemory) controls.displayMemory.setEnabled(!memoryOn)
+                        }
+                        ActionButton {
+                            objectName: "displayMemoryForget"
+                            Layout.fillWidth: true
+                            visible: controls.displayRemembered
+                            enabled: !controls.displayMemoryBusy
+                            text: qsTr("이 모니터 설정 잊기")
+                            label: qsTr("%1에 기억한 화면 설정 잊기").arg(controls.selectedDisplayName)
+                            plain: true
+                            onClicked: controls.forgetDisplay()
+                        }
                         Text {
                             font.family: controls.theme.fontFamily
                             Layout.fillWidth: true
@@ -6837,6 +6912,16 @@ Item {
                             text: controls.displayMessage
                             color: controls.theme.secondary
                             wrapMode: Text.Wrap
+                        }
+                        Text {
+                            objectName: "displayMemoryMessage"
+                            font.family: controls.theme.fontFamily
+                            Layout.fillWidth: true
+                            visible: !!text
+                            text: controls.displayMemoryMessage
+                            color: controls.theme.secondary
+                            wrapMode: Text.Wrap
+                            Accessible.role: Accessible.StaticText
                         }
                     }
 

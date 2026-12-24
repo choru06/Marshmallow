@@ -487,7 +487,7 @@ DockState {
     // island is open to read it.
     Timer {
         id: noticeRest
-        interval: scene.islandNoticeAction ? 6000 : 2600
+        interval: scene.islandNoticeAction ? (scene.islandNoticeAction.seconds > 0 ? scene.islandNoticeAction.seconds * 1000 : 6000) : 2600
         onTriggered: {
             if (scene.islandNoticeAction && island.expanded) restart();
             // "‘앱’ 여는 중…" stays until the app opens or its wait ends.
@@ -626,6 +626,31 @@ DockState {
     readonly property var standaloneScreens: standaloneMode ? Quickshell.screens.map(screen=>({
         name:screen.name,x:screen.x,y:screen.y,width:screen.width,height:screen.height})) : []
     property var displayIdentification: null
+    // Marshmallow compositor: display settings remembered per monitor
+    // (standalone/DisplayMemoryState.qml), or null.
+    property var displayMemory: null
+    // The notice of a re-applied setting shows on that monitor itself, or on
+    // the first screen when the shell has no screen of that name.
+    function ownsDisplayNotice(output) {
+        return output === targetScreen.name
+            || (firstScreen && !Quickshell.screens.some(screen => screen.name === output));
+    }
+    Connections {
+        target: scene.displayMemory
+        ignoreUnknownSignals: true
+        function onRestored(output) {
+            if (!scene.ownsDisplayNotice(output)) return;
+            const memory = scene.displayMemory;
+            scene.showNotice(qsTr("이전에 쓰던 화면 설정을 적용했습니다"), {
+                kind: "display-memory", label: qsTr("되돌리기"), name: qsTr("이전에 쓰던 화면 설정 되돌리기"), seconds: 15,
+                run: () => { if (memory) memory.revert(); }
+            });
+        }
+        function onRestoreEnded(output, kept) {
+            if (scene.islandNoticeAction && scene.islandNoticeAction.kind === "display-memory") scene.islandNotice = "";
+            if (!kept && scene.ownsDisplayNotice(output)) scene.showNotice(qsTr("화면 설정을 되돌렸습니다."));
+        }
+    }
     readonly property bool displayIdentificationAvailable: standaloneMode && !!displayIdentification
         && displayIdentification.allowed && displayIdentification.rows.length > 1
     readonly property bool displayIdentificationActive: !!displayIdentification && displayIdentification.active

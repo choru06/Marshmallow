@@ -258,6 +258,19 @@ ShellRoot {
         source: Quickshell.shellPath("standalone/NightLightState.qml")
         Binding { target: nightLightChoice.item; property: "theme"; value: palette; when: nightLightChoice.item !== null }
     }
+    // Marshmallow compositor only: display settings the user confirmed come
+    // back when the same monitor does. Never in safe mode.
+    Loader {
+        id: displayMemoryChoice
+        active: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") === "marshmallow"
+            && Quickshell.env("MARSHMALLOW_SESSION_SAFE_MODE") !== "1"
+        source: Quickshell.shellPath("standalone/DisplayMemoryState.qml")
+        Binding { target: displayMemoryChoice.item; property: "theme"; value: palette; when: displayMemoryChoice.item !== null }
+        Binding {
+            target: displayMemoryChoice.item; property: "screenNames"; when: displayMemoryChoice.item !== null
+            value: Quickshell.screens.map(screen => screen.name)
+        }
+    }
     // Rotation lock for a tablet's own panel, standalone managed sessions only.
     // The daemon helper reads the accelerometer and turns the panel; the
     // tile appears only on a device that reports one.
@@ -699,6 +712,7 @@ ShellRoot {
             imeOutput: root.imeOutput
             lockRouter: lockRouter
             displayIdentification: displayIdentifyState
+            displayMemory: displayMemoryChoice.item
         }
     }
 }

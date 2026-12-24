@@ -883,7 +883,7 @@ test("display preview keeps every output only when every row is usable",()=>{
     const monitor={name:"DP-2",scale:1,rotation:"90"};
     const ready={canApply:true,canChangeMode:true,expectedState:"a".repeat(64),outputs:[panel,monitor]};
     assert.deepEqual(plain(context.displayPreviewRows(ready)),[
-        {...panel,position:null},{name:"DP-2",scale:1,rotation:"90",make:"",model:"",mode:null,modes:[],position:null}]);
+        {...panel,serial:"",position:null},{name:"DP-2",scale:1,rotation:"90",make:"",model:"",serial:"",mode:null,modes:[],position:null}]);
     // Without the backend capability no mode is offered.
     assert.deepEqual(plain(context.displayPreviewRows({...ready,canChangeMode:false}))[0].modes,[]);
     for (const bad of [{...ready,canApply:false},{...ready,expectedState:"A".repeat(64)},{...ready,outputs:[]},
