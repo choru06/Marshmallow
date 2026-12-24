@@ -4658,7 +4658,7 @@ Item {
                 verify(!sheet[prefix + "Expanded"] && !findChild(sheet, prefix + "Card"), "focusing builds and reads nothing");
                 verify(findChild(sheet, prefix + "Toggle").height >= 48);
                 keyClick(Qt.Key_Return);
-                tryVerify(() => findChild(sheet, prefix + "Request")?.running, prefix);
+                tryVerify(() => findChild(sheet, prefix + "Request")?.running, 5000, prefix);
                 const card = findChild(sheet, prefix + "Card");
                 const requests = prefix === "accounts" ? ["accountsRequest", "accountToolsRequest"] : ["keyringRequest"];
                 compare(requests.map(name => findChild(findChild(card, name), "bridgeWorker").command[2]), verbs);
