@@ -5,7 +5,11 @@
 // Display settings remembered per monitor (Marshmallow compositor only).
 //
 // A monitor is known by what its EDID reports: make, model and serial; when
-// it reports no serial, make, model and the connector it was confirmed on.
+// it reports no serial, make, model, the connector it was confirmed on and a
+// digest of the modes it advertises (another monitor on the same connector
+// almost always advertises another list). The Marshmallow compositor does not
+// pass EDID make, model or serial on yet (it names its backend instead and
+// sends an empty serial), so today the connector and the mode list decide.
 // Two connected monitors with the same identity are told apart by nothing,
 // so their settings are neither remembered nor restored. Each entry keeps
 // what the user confirmed with "변경 유지": mode, scale, rotation and the
@@ -22,13 +26,25 @@ function text(value) {
     return Standalone.displayLabelText(value);
 }
 
-// {make, model, serial} or {make, model, connector}, or null when the
+// FNV-1a over the advertised modes, in the order they were advertised.
+function modesDigest(modes) {
+    const textValue = Array.isArray(modes) ? modes.filter(mode => typeof mode === "string").join(",") : "";
+    let hash = 0x811c9dc5;
+    for (let index = 0; index < textValue.length; index++) {
+        hash ^= textValue.charCodeAt(index);
+        hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return ("0000000" + hash.toString(16)).slice(-8);
+}
+
+// {make, model, serial} or {make, model, connector, modes}, or null when the
 // monitor does not say what it is.
 function identity(row) {
     if (!row || typeof row.name !== "string" || !connectorPattern.test(row.name)) return null;
     const make = text(row.make), model = text(row.model), serial = text(row.serial);
     if (!make || !model) return null;
-    return serial ? {make: make, model: model, serial: serial} : {make: make, model: model, connector: row.name};
+    return serial ? {make: make, model: model, serial: serial}
+        : {make: make, model: model, connector: row.name, modes: modesDigest(row.modes)};
 }
 
 // One string per identity; entries and rows compare by it.
@@ -39,7 +55,8 @@ function identityKey(value) {
     const serial = text(value.serial);
     if (serial) return JSON.stringify(["serial", make, model, serial]);
     const connector = typeof value.connector === "string" && connectorPattern.test(value.connector) ? value.connector : "";
-    return connector ? JSON.stringify(["connector", make, model, connector]) : "";
+    const modes = typeof value.modes === "string" && /^[0-9a-f]{8}$/.test(value.modes) ? value.modes : "";
+    return connector && modes ? JSON.stringify(["connector", make, model, connector, modes]) : "";
 }
 
 function rowKey(row) {
@@ -66,15 +83,19 @@ function normalizeEntry(value) {
             ? value.place.anchor : "";
         let parsed = null;
         try { parsed = JSON.parse(anchor); } catch (_) { parsed = null; }
-        const anchorKey = Array.isArray(parsed) && parsed.length === 4
-            ? identityKey(parsed[0] === "serial" ? {make: parsed[1], model: parsed[2], serial: parsed[3]}
-                : parsed[0] === "connector" ? {make: parsed[1], model: parsed[2], connector: parsed[3]} : null) : "";
+        const anchorKey = !Array.isArray(parsed) ? ""
+            : parsed.length === 4 && parsed[0] === "serial" ? identityKey({make: parsed[1], model: parsed[2], serial: parsed[3]})
+            : parsed.length === 5 && parsed[0] === "connector"
+            ? identityKey({make: parsed[1], model: parsed[2], connector: parsed[3], modes: parsed[4]}) : "";
         if (!value.place || !sides.includes(value.place.side) || !anchorKey || anchorKey !== anchor || anchorKey === key) return null;
         place = {side: value.place.side, anchor: anchorKey};
     }
     const entry = {make: text(value.make), model: text(value.model)};
     if (text(value.serial)) entry.serial = text(value.serial);
-    else entry.connector = value.connector;
+    else {
+        entry.connector = value.connector;
+        entry.modes = value.modes;
+    }
     entry.mode = mode;
     entry.scale = scale;
     entry.rotation = value.rotation;

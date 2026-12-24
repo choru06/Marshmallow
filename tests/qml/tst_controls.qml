@@ -5819,7 +5819,8 @@ Item {
             store.finishSave();
             tryVerify(() => config.displayMemory.length === 1);
             compare(config.displayMemory[0].mode, modes[0]);
-            verify(controls.displayMessage.includes("기억했습니다"), controls.displayMessage);
+            verify(controls.displayMemoryMessage.includes("기억했습니다"), controls.displayMemoryMessage);
+            compare(controls.displayMessage, "변경을 유지했습니다.");
             worker.running = false;
             worker.exited(0, 0);
             tryVerify(() => preview.running);
@@ -5854,7 +5855,7 @@ Item {
             store.finishSave();
             tryVerify(() => config.displayMemory.length === 0);
             tryVerify(() => !forget.visible);
-            verify(controls.displayMessage.includes("지웠습니다"));
+            verify(controls.displayMemoryMessage.includes("지웠습니다"));
             activate("displayMemoryToggle");
             tryVerify(() => config.pendingOptions !== null);
             store.finishSave();

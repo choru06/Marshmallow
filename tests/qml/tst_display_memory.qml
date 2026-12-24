@@ -23,7 +23,7 @@ Item {
     // Confirmed earlier: 4K at 200 %, to the right of the laptop panel.
     readonly property var dellEntry: ({make: "Dell Inc.", model: "DELL U2720Q", serial: "ABC123",
         mode: "3840x2160@59.997002", scale: 2, rotation: "normal",
-        place: {side: "right", anchor: JSON.stringify(["connector", "BOE", "0x0BCA", "eDP-1"])}})
+        place: {side: "right", anchor: JSON.stringify(["connector", "BOE", "0x0BCA", "eDP-1", "1e1750b4"])}})
 
     TestCase {
         name: "DisplayMemory"

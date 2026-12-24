@@ -741,18 +741,20 @@ Item {
     // (standalone/DisplayMemoryState.qml), else null. Its restore holds the
     // output lock, so no change starts here meanwhile.
     readonly property var displayMemory: stateModel.displayMemory || null
-    readonly property bool displayMemoryBusy: !!displayMemory && displayMemory.busy === true
+    readonly property bool displayMemoryBusy: !!displayMemory && displayMemory.restoring === true
     readonly property bool displayRemembered: !!displayMemory && !!editableOutput && displayMemory.remembered(editableOutput)
+    // What remembering or forgetting did, beside the change's own message.
+    property string displayMemoryMessage: ""
     function forgetDisplay() {
         if (!displayMemory || !editableOutput || !displayMemory.forget(editableOutput)) return false;
-        displayMessage = qsTr("이 모니터의 기억한 화면 설정을 지웠습니다.");
+        displayMemoryMessage = qsTr("이 모니터의 기억한 화면 설정을 지웠습니다.");
         return true;
     }
     Connections {
         target: controls.displayMemory
         ignoreUnknownSignals: true
         function onRememberFinished(output, ok, message) {
-            if (controls.displayOpen && message) controls.displayMessage = qsTr("변경을 유지했습니다.") + " " + message;
+            if (controls.displayOpen) controls.displayMemoryMessage = message;
         }
         // A remembered setting was applied or put back: read the screens again.
         function onRestoreEnded(output, kept) {
@@ -846,6 +848,7 @@ Item {
     onDisplayOpenChanged: {
         displayPreviewEpoch++;
         displayMessage = "";
+        displayMemoryMessage = "";
         if (!displayOpen) {
             displayReturnFocus = false;
             stopDisplayIdentification();
@@ -892,6 +895,7 @@ Item {
         if (!change) return false;
         stopDisplayIdentification();
         displayMessage = "";
+        displayMemoryMessage = "";
         displayStale = false;
         displayDecisionSent = false;
         confirmationEnd = 0;
@@ -6908,6 +6912,16 @@ Item {
                             text: controls.displayMessage
                             color: controls.theme.secondary
                             wrapMode: Text.Wrap
+                        }
+                        Text {
+                            objectName: "displayMemoryMessage"
+                            font.family: controls.theme.fontFamily
+                            Layout.fillWidth: true
+                            visible: !!text
+                            text: controls.displayMemoryMessage
+                            color: controls.theme.secondary
+                            wrapMode: Text.Wrap
+                            Accessible.role: Accessible.StaticText
                         }
                     }
 

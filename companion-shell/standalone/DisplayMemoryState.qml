@@ -43,6 +43,8 @@ Scope {
     readonly property bool noticeActive: request !== null && noticeEnd > 0 && !decisionSent
     readonly property string noticeOutput: noticeActive ? request.output : ""
     readonly property bool busy: probe.running || worker.running || request !== null
+    // A restore holds the output lock until it is kept or put back.
+    readonly property bool restoring: worker.running || request !== null
     property bool started: false
 
     signal restored(string output)

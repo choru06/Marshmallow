@@ -16,14 +16,19 @@ const panel = {name: "eDP-1", scale: 1.5, rotation: "normal", make: "BOE", model
 const dell = {name: "DP-2", scale: 1, rotation: "normal", make: "Dell Inc.", model: "DELL U2720Q", serial: "ABC123",
     mode: "1920x1080@60.000000", modes: ["3840x2160@59.997002", "1920x1080@60.000000"], position: "1504x0"};
 
-test("a monitor is known by make, model and serial, else by its connector", () => {
+test("a monitor is known by make, model and serial, else by its connector and modes", () => {
     const [laptop, monitor] = preview([panel, dell]);
     assert.deepEqual(plain(memory.identity(monitor)), {make: "Dell Inc.", model: "DELL U2720Q", serial: "ABC123"});
-    assert.deepEqual(plain(memory.identity(laptop)), {make: "BOE", model: "0x0BCA", connector: "eDP-1"});
+    assert.deepEqual(plain(memory.identity(laptop)), {make: "BOE", model: "0x0BCA", connector: "eDP-1", modes: "4117aec3"});
     // The same serial on another connector is the same monitor.
     assert.equal(memory.rowKey({...monitor, name: "HDMI-A-1"}), memory.rowKey(monitor));
-    // Without a serial, the connector is part of the identity.
+    // Without a serial, the connector and the advertised modes are part of it:
+    // another monitor on the same connector (the Marshmallow compositor names
+    // its backend, not the EDID, as make and model) is not mistaken for it.
     assert.notEqual(memory.rowKey({...laptop, name: "eDP-2"}), memory.rowKey(laptop));
+    const placeholder = {...monitor, serial: "", make: "Marshmallow", model: "Native KMS GBM"};
+    assert.notEqual(memory.rowKey({...placeholder, modes: ["2560x1440@59.951000"]}), memory.rowKey(placeholder));
+    assert.equal(memory.rowKey({...placeholder}), memory.rowKey(placeholder));
     // A monitor that does not report make and model has no identity.
     for (const row of [{...monitor, make: ""}, {...monitor, model: ""}, {...monitor, make: "A\u202eB"}, null])
         assert.equal(memory.rowKey(row), "");
