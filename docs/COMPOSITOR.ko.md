@@ -73,7 +73,7 @@ compositor/
 | 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(앱이 요청한 모드를 따름, 요청이 없으면 `decoration_mode` 기본값인 클라이언트 장식, [창 장식](#창-장식-모드-협상) 참고), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1(Overview·Alt+Tab 창 아이콘에 사용), `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1, `xdg_wm_dialog_v1` 1([모달 대화상자](#모달-대화상자-xdg-dialog-v1) 참고) |
 | 클립보드 | `wl_data_device_manager` 3, `zwp_primary_selection_device_manager_v1` 1, `zwlr_data_control_manager_v1` 2, `ext_data_control_manager_v1` 1 |
 | 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_fifo_manager_v1` 1·`wp_commit_timing_manager_v1` 1([프레임 장벽](#fifo와-commit-timing) 참고), `wp_cursor_shape_manager_v1` 2, `wp_linux_drm_syncobj_manager_v1` 1(GLES 렌더러의 DRM 렌더 노드가 timeline syncobj와 syncobj eventfd를 지원할 때만, [explicit sync](#explicit-sync-linux-drm-syncobj-v1) 참고) |
-| 포인터 | `zwp_relative_pointer_manager_v1` 1, `zwp_pointer_constraints_v1` 1(위치 잠금·영역 제한, [동작·검증 범위](archive/COMPOSITOR-RUNTIME-QUALITY.ko.md)) |
+| 포인터 | `zwp_relative_pointer_manager_v1` 1, `zwp_pointer_constraints_v1` 1(위치 잠금·영역 제한, [동작·검증 범위](archive/COMPOSITOR-RUNTIME-QUALITY.ko.md)), `wp_pointer_warp_v1` 1(포인터 포커스를 가진 표면 안에서만, 아래 참고) |
 | 입력기 | `zwp_text_input_manager_v3` 1, `zwp_text_input_manager_v1` 1([Chrome·Electron용 연결](compositor/COMPOSITOR-TEXT-INPUT-V1.ko.md)), `zwp_input_method_manager_v2` 1, `zwp_virtual_keyboard_manager_v1` 1, `zwp_keyboard_shortcuts_inhibit_manager_v1` 1 |
 | 작업 공간 | `ext_workspace_manager_v1` 1, `marshmallow_window_workspace_manager_v1` 1, `marshmallow_group_control_v1` 5(`snap_group_session`·`snap_group_control`을 켜고 `--config` 없이 실행했을 때만) |
 | 세션 | `ext_session_lock_manager_v1` 1, `ext_idle_notifier_v1` 2, `zwp_idle_inhibit_manager_v1` 1, `ext_foreign_toplevel_list_v1` 1, `wp_security_context_manager_v1` 1 |
@@ -90,6 +90,18 @@ compositor/
 적용하지 않으며, headless에서는 초점·입력 영역·출력 경계를 검증한 힌트만 적용합니다.
 입력 영역과 제약 영역을 합쳐 사각형 연산이 1,024개를 넘으면 제약을 활성화하지 않거나
 해제합니다.
+`wp_pointer_warp_v1`의 포인터 이동 요청은 다음 조건을 모두 만족할 때만 따릅니다.
+요청한 `wl_pointer`가 이 seat의 포인터이고, 대상 표면이 지금 포인터 포커스를 가지고
+있으며(앱 안의 버튼 누름으로 생긴 암묵적 grab 포함), serial이 가장 최근 포인터
+`enter`의 serial과 같아야 합니다. 목표 위치는 표면 크기 안에 있어야 하고, 그 위치를
+다시 검사했을 때 같은 표면이 맞아야 합니다. 그래서 다른 창이나 SSD 제목 표시줄에
+가려진 곳, 입력 영역 밖, 출력 밖으로는 옮기지 않습니다. 조건이 맞지 않으면 오류 없이
+무시합니다. 잠금 중, Overview·Alt+Tab 전환기·스냅 도우미가 열려 있을 때, 창 이동·크기
+조절 같은 컴포지터 grab, 팝업 grab, 끌어서 놓기, 포인터 잠금 중에도 무시합니다. 영역
+제한 중에는 일반 포인터 이동과 같은 경로를 거치므로 제한 영역 안으로 잘립니다. 이동은
+일반 절대 위치 이동과 같은 경로로 처리해 포커스와 커서가 그대로 맞춰지며, 핫 코너는
+작동시키지 않습니다. 중첩 winit에서는 컴포지터 안의 포인터만 옮기고 호스트 커서는 옮기지
+않으므로, 다음 호스트 이동에서 포인터가 호스트 위치로 돌아갑니다.
 다른 컴포지터와의 기능 차이 및 기존 미병합 PR 계열은
 [실행 품질과 호환성 개선 기록](archive/COMPOSITOR-RUNTIME-QUALITY.ko.md)을 확인하세요.
 

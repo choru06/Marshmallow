@@ -508,6 +508,7 @@ impl State {
         CursorShapeManagerState::new::<Self>(&dh);
         RelativePointerManagerState::new::<Self>(&dh);
         PointerConstraintsState::new::<Self>(&dh);
+        crate::handlers::pointer_warp::register(&dh);
         PointerGesturesState::new::<Self>(&dh);
         TabletManagerState::new::<Self>(&dh);
         TextInputManagerState::new::<Self>(&dh);
