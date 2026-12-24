@@ -12,6 +12,7 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -32,6 +33,7 @@ PROGRAMS = ("marshmallow-compositor", "marshmallow-daemon")
 DATA = Path.home() / ".local/share/marshmallow-laptop"
 INSTALLED = DATA / ts.STANDALONE_PRODUCT / ts.VERSION
 SESSION = Path("companion-shell/standalone/marshmallow-session.sh")
+LOCK_COMMANDS = (("swaylock", "화면 잠금"), ("swayidle", "유휴·절전 전 잠금 요청"))
 
 
 def verify_prebuilt(directory):
@@ -170,7 +172,7 @@ def requirements(native, source):
         if row["required"] or not row["ok"] or row["name"].startswith("/dev/dri"):
             label = "확인" if row["ok"] else ("필수 누락" if row["required"] else "선택 누락")
             print(f"[{label}] {row['name']} {row['detail']}")
-    for command, purpose in (("swaylock", "화면 잠금"), ("swayidle", "유휴·절전 전 잠금 요청")):
+    for command, purpose in LOCK_COMMANDS:
         if not shutil.which(command):
             print(f"[선택 누락] {command} 일반 로그인에서 {purpose}에 필요합니다.")
     check_hangul()
@@ -376,6 +378,297 @@ def rollback(token=None, details=False):
         raise ValueError("복구 도구의 결과를 확인할 수 없습니다.")
 
 
+# The optional system login entry. session-entry only ever installs or removes
+# these two files, in this order, and never changes the default session.
+SYSTEM_ROOT = Path("/")
+SESSION_ENTRY = (
+    ("companion-shell/standalone/marshmallow-laptop-session", "/usr/local/bin/marshmallow-laptop-session", 0o755),
+    ("companion-shell/standalone/marshmallow-laptop.desktop",
+     "/usr/share/wayland-sessions/marshmallow-laptop.desktop", 0o644),
+)
+SESSION_DIRS = (("wayland", "/usr/share/wayland-sessions"), ("x11", "/usr/share/xsessions"))
+# Unit name: (label, whether it lists /usr/share/wayland-sessions; None: depends on its greeter).
+DISPLAY_MANAGERS = {
+    "gdm": ("GDM", True), "gdm3": ("GDM", True), "sddm": ("SDDM", True), "lightdm": ("LightDM", True),
+    "plasmalogin": ("Plasma Login Manager", True), "cosmic-greeter": ("COSMIC Greeter", True),
+    "ly": ("Ly", True), "greetd": ("greetd", None), "lxdm": ("LXDM", False), "xdm": ("XDM", False),
+}
+ENTRY_STATES = {"absent": "없음", "same": "설치됨·같음", "mode": "설치됨·권한만 다름",
+                "different": "설치됨·다름", "unexpected": "확인 필요"}
+SYSTEM_TOOLS = "/usr/bin:/bin"
+
+
+def system_path(path):
+    return SYSTEM_ROOT / path.lstrip("/")
+
+
+def read_limited(path, limit=65536):
+    # Only regular files: a FIFO or device in a session folder must not block.
+    if not path.is_file():
+        raise OSError(f"일반 파일이 아닙니다. {path}")
+    with path.open("rb") as stream:
+        return stream.read(limit)
+
+
+def desktop_fields(text):
+    """Unlocalized keys of the [Desktop Entry] group, first value wins."""
+    fields, inside = {}, False
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            inside = line == "[Desktop Entry]"
+        elif inside and "=" in line and not line.startswith("#"):
+            key, value = line.split("=", 1)
+            fields.setdefault(key.strip(), value.strip())
+    return fields
+
+
+def entry_state(path, data, mode):
+    try:
+        info = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return "absent", ""
+    except OSError as error:
+        return "unexpected", f"확인할 수 없음 {error}"
+    if stat.S_ISLNK(info.st_mode):
+        return "different", "심볼릭 링크입니다"
+    if not stat.S_ISREG(info.st_mode):
+        return "unexpected", "일반 파일이 아닙니다"
+    try:
+        current = read_limited(path, len(data) + 1)
+    except OSError as error:
+        return "unexpected", f"읽을 수 없음 {error}"
+    if current != data:
+        return "different", "배포본과 내용이 다릅니다 (직접 고쳤거나 이전 버전)"
+    if stat.S_IMODE(info.st_mode) != mode:
+        return "mode", f"권한 {stat.S_IMODE(info.st_mode):04o}, 필요한 권한 {mode:04o}"
+    return "same", ""
+
+
+def launcher_status(fields):
+    try:
+        words = shlex.split(fields.get("Exec", ""))
+    except ValueError:
+        words = []
+    program = words[0] if words else ""
+    if not program.startswith("/"):
+        return {"path": program or None, "ok": False, "detail": "Exec가 절대 경로가 아닙니다"}
+    path = system_path(program)
+    ok = path.is_file() and os.access(path, os.X_OK)
+    return {"path": program, "ok": ok, "detail": "" if ok else "실행 파일이 없거나 실행 권한이 없습니다"}
+
+
+def other_sessions():
+    ours = {Path(target).name for _, target, _ in SESSION_ENTRY if target.endswith(".desktop")}
+    found = []
+    for kind, directory in SESSION_DIRS:
+        try:
+            entries = sorted(system_path(directory).iterdir())
+        except OSError:
+            continue
+        for path in entries:
+            if path.suffix != ".desktop" or (kind == "wayland" and path.name in ours):
+                continue
+            try:
+                fields = desktop_fields(read_limited(path).decode("utf-8", "replace"))
+            except OSError:
+                continue
+            hidden = any(fields.get(key, "").lower() == "true" for key in ("Hidden", "NoDisplay"))
+            names = [name.strip().lower() for name in fields.get("DesktopNames", "").split(";")]
+            found.append({"path": f"{directory}/{path.name}", "name": fields.get("Name") or path.stem,
+                          "kind": kind, "hidden": hidden, "marshmallow": "marshmallow" in names})
+    return found
+
+
+def display_manager():
+    unit = None
+    try:
+        unit = Path(os.readlink(system_path("/etc/systemd/system/display-manager.service"))).name
+    except OSError:
+        try:
+            # Debian and Ubuntu also record the choice here.
+            program = read_limited(system_path("/etc/X11/default-display-manager"), 4096)
+            unit = Path(program.decode("utf-8", "replace").strip()).name + ".service"
+        except OSError:
+            pass
+    if not unit or unit == ".service":
+        return {"unit": None, "name": None, "reads_session_files": None}
+    key = unit[:-len(".service")] if unit.endswith(".service") else unit
+    name, reads = DISPLAY_MANAGERS.get(key, (key, None))
+    return {"unit": unit, "name": name, "reads_session_files": reads}
+
+
+def session_requirements():
+    """Reuse the installer's runtime probes: what a first login on this account still lacks."""
+    _, runtime = ic.collect_report(native=True, runtime_only=True)
+    required = [row for row in runtime if row["required"] and not row["ok"]]
+    optional = [row for row in runtime if not row["required"] and not row["ok"]]
+    optional += [ic.item(command, False, False, purpose + "에 필요") for command, purpose in LOCK_COMMANDS
+                 if not shutil.which(command)]
+    def names(rows):
+        return [{"name": row["name"], "detail": row["detail"]} for row in rows]
+
+    return {"ok": not required, "missing_required": names(required), "missing_optional": names(optional),
+            "install_hints": ic.install_hints(required), "optional_hints": ic.install_hints(optional)}
+
+
+def session_entry_status():
+    files = []
+    for source, target, mode in SESSION_ENTRY:
+        state, detail = entry_state(system_path(target), (ROOT / source).read_bytes(), mode)
+        files.append({"path": target, "source": str(ROOT / source), "mode": f"{mode:04o}",
+                      "state": state, "detail": detail})
+    bundled = desktop_fields((ROOT / SESSION_ENTRY[1][0]).read_text(encoding="utf-8"))
+    fields = bundled
+    if files[1]["state"] in ("same", "mode", "different"):
+        try:
+            fields = desktop_fields(read_limited(system_path(SESSION_ENTRY[1][1])).decode("utf-8", "replace"))
+        except OSError:
+            pass
+    sessions = other_sessions()
+    return {
+        "schema_version": 1,
+        "name": bundled.get("Name", ""),
+        "registered": all(row["state"] == "same" for row in files),
+        "files": files,
+        "launcher": launcher_status(fields),
+        "user_install": {"path": str(INSTALLED / SESSION), "ok": (INSTALLED / SESSION).is_file()},
+        "other_sessions": sessions,
+        "fallback_available": any(not row["hidden"] and not row["marshmallow"] for row in sessions),
+        "display_manager": display_manager(),
+        "default_session_changed": False,
+        "requirements": session_requirements(),
+    }
+
+
+def session_entry_plan(status, remove=False, replace=False):
+    """Commands without the sudo/pkexec prefix, and the files that need --replace or a look first."""
+    commands, refused = [], []
+    rows = list(zip(SESSION_ENTRY, status["files"]))
+    for (_, target, mode), row in reversed(rows) if remove else rows:
+        state, path = row["state"], str(system_path(target))
+        if state == "unexpected" or (state == "different" and not replace):
+            refused.append(row)
+        elif remove and state != "absent":
+            commands.append(["rm", "-f", "--", path])
+        elif not remove and state != "same":
+            commands.append(["install", "-D", "-m", f"{mode:04o}", "-T", "--", row["source"], path])
+    return commands, refused
+
+
+def describe_display_manager(manager):
+    if manager["unit"] is None:
+        return ["[확인 필요] 디스플레이 관리자를 찾지 못했습니다. 로그인 메뉴 없이 TTY에서 "
+                "python3 -B laptop.py native로 시작할 수 있습니다."]
+    line = f"[확인] 디스플레이 관리자 {manager['name']} ({manager['unit']})"
+    if manager["reads_session_files"] is False:
+        return [line, f"[확인 필요] {manager['name']}은 Wayland 세션 파일을 읽지 않아 로그인 메뉴에 나타나지 않을 수 있습니다."]
+    if manager["reads_session_files"] is None:
+        return [line, "[확인 필요] 세션 목록은 greeter 설정에 따라 다릅니다. "
+                      "greeter가 /usr/share/wayland-sessions를 읽는지 확인하세요."]
+    return [line]
+
+
+def print_session_entry(status, plan=None):
+    print("로그인 메뉴 항목", status["name"])
+    for row in status["files"]:
+        print(f"[{ENTRY_STATES[row['state']]}] {row['path']}" + (f" · {row['detail']}" if row["detail"] else ""))
+    launcher = status["launcher"]
+    if launcher["ok"]:
+        print("[확인] 로그인 항목이 실행할 파일", launcher["path"])
+    else:
+        print("[확인 필요] 로그인 항목이 실행할 파일", launcher["path"] or "", "·", launcher["detail"])
+    if status["user_install"]["ok"]:
+        print("[확인] 이 계정의 설치본", status["user_install"]["path"])
+    else:
+        print("[확인 필요] 이 계정에는 설치본이 없어 이 항목으로 로그인하면 실패합니다. "
+              "배포 폴더에서 python3 -B laptop.py install을 실행하세요. 다른 계정도 각자 설치해야 합니다.")
+    for line in describe_display_manager(status["display_manager"]):
+        print(line)
+    print("기존 데스크톱 세션 (로그인 메뉴에서 선택해 돌아갈 수 있음)")
+    for row in status["other_sessions"]:
+        note = " · 숨김" if row["hidden"] else (" · Marshmallow" if row["marshmallow"] else "")
+        print(f"  {row['name']} ({'Wayland' if row['kind'] == 'wayland' else 'X11'}) {row['path']}{note}")
+    if not status["fallback_available"]:
+        print("[확인 필요] 다른 데스크톱 세션 파일을 찾지 못했습니다. 등록 전에 TTY 로그인으로 돌아가는 방법을 확인하세요.")
+    need = status["requirements"]
+    print("첫 로그인 전 필요한 패키지")
+    for row in need["missing_required"]:
+        print(f"[필수 누락] {row['name']} {row['detail']}".rstrip())
+    for row in need["missing_optional"]:
+        print(f"[선택 누락] {row['name']} {row['detail']}".rstrip())
+    if need["ok"] and not need["missing_optional"]:
+        print("[확인] 세션 실행에 필요한 도구를 모두 찾았습니다.")
+    for label, hints in (("필수", need["install_hints"]), ("선택", need["optional_hints"])):
+        for family, command in hints.items():
+            print(f"  {label} {'CachyOS/Arch' if family == 'arch' else family}: {command}")
+    print("기본 로그인 세션은 바꾸지 않습니다.")
+    if plan is None:
+        action = "갱신" if any(row["state"] != "absent" for row in status["files"]) else "등록"
+        if not status["registered"]:
+            print(f"{action}할 명령은 python3 -B laptop.py session-entry --plan으로 확인하세요.")
+        return
+    commands, refused = plan
+    for row in refused:
+        print(f"[건너뜀] {row['path']} · {row['detail']}. 확인 후 덮어쓰거나 지우려면 --replace를 함께 사용하세요."
+              if row["state"] == "different" else f"[중단] {row['path']} · {row['detail']}. 직접 확인하세요.")
+    if not commands:
+        print("실행할 명령이 없습니다.")
+    for command in commands:
+        print(shlex.join(["sudo", *command]))
+
+
+def session_entry(plan=False, apply=False, remove=False, replace=False, as_json=False):
+    status = session_entry_status()
+    commands, refused = session_entry_plan(status, remove, replace)
+    if not apply:
+        if as_json:
+            if plan:
+                status["plan"] = [shlex.join(["sudo", *command]) for command in commands]
+                status["refused"] = [row["path"] for row in refused]
+            print(json.dumps(status, ensure_ascii=False, indent=2))
+        else:
+            print_session_entry(status, (commands, refused) if plan else None)
+        return
+    if refused:
+        print_session_entry(status, (commands, refused))
+        raise ValueError("기존 파일을 확인해야 해서 아무것도 바꾸지 않았습니다.")
+    expected = "absent" if remove else "same"
+    if commands:
+        pkexec = shutil.which("pkexec")
+        if not pkexec:
+            for command in commands:
+                print(shlex.join(["sudo", *command]))
+            raise ValueError("pkexec이 없어 아무것도 바꾸지 않았습니다. 위 명령을 직접 확인하고 sudo로 실행하세요.")
+        done = []
+        for command in commands:
+            program = shutil.which(command[0], path=SYSTEM_TOOLS)
+            if not program:
+                raise ValueError(f"{command[0]} 명령을 /usr/bin, /bin에서 찾을 수 없습니다.")
+            print("관리자 인증 요청", shlex.join([program, *command[1:]]))
+            if subprocess.run([pkexec, program, *command[1:]]).returncode:
+                raise ValueError("관리자 인증이 취소되었거나 명령이 실패해 멈췄습니다. "
+                                 + ("이미 바뀐 파일: " + ", ".join(done) if done else "아무것도 바꾸지 않았습니다."))
+            done.append(command[-1])
+        status = session_entry_status()
+    wrong = [row["path"] for row in status["files"] if row["state"] != expected]
+    if wrong:
+        raise ValueError("다시 읽어 확인한 결과가 예상과 다릅니다. python3 -B laptop.py session-entry로 확인하세요. "
+                         + ", ".join(wrong))
+    if not commands:
+        print("이미 " + ("제거되어" if remove else "배포본과 같아") + " 바꿀 것이 없습니다.")
+    elif remove:
+        print("로그인 메뉴 항목을 제거했습니다. 사용자 설치본은 그대로 둡니다.")
+    else:
+        print(f"로그인 메뉴에 {status['name']} 항목을 등록하고 다시 읽어 확인했습니다.")
+        for line in describe_display_manager(status["display_manager"]):
+            print(line)
+        if not status["user_install"]["ok"]:
+            print("[확인 필요] 이 계정에는 아직 설치본이 없습니다. python3 -B laptop.py install을 먼저 실행하세요.")
+        print("로그아웃한 뒤 로그인 화면의 세션 선택에서 이 항목을 고르세요. 기존 데스크톱은 같은 곳에서 다시 고를 수 있습니다.")
+    print("기본 로그인 세션은 바꾸지 않았습니다.")
+
+
 def benchmark(duration):
     from source import benchmark_compositors as bench
 
@@ -435,10 +728,27 @@ def main(argv=None):
              "주소, 비밀값을 가리고 어디에도 업로드하지 않습니다.")
     report = actions.add_parser("report", help=about, description=about, allow_abbrev=False)
     report.add_argument("--output", type=Path, help="새 파일(권한 0600)로 저장. 기존 파일은 덮어쓰지 않음")
+    about = ("시스템 로그인 메뉴 항목의 상태, 다른 데스크톱 세션, 디스플레이 관리자와 "
+             "첫 로그인 전 필요한 패키지를 보여 줍니다. 기본은 읽기 전용이며 기본 로그인 세션은 바꾸지 않습니다.")
+    entry = actions.add_parser("session-entry", help=about, description=about, allow_abbrev=False)
+    mode = entry.add_mutually_exclusive_group()
+    mode.add_argument("--plan", action="store_true", help="등록·갱신(또는 --remove로 제거)에 필요한 명령만 출력")
+    mode.add_argument("--apply", action="store_true", help="pkexec 관리자 인증으로 정해진 두 파일만 설치·제거하고 다시 확인")
+    entry.add_argument("--remove", action="store_true", help="등록 대신 제거 (--plan 또는 --apply와 함께)")
+    entry.add_argument("--replace", action="store_true", help="배포본과 내용이 다른 기존 파일도 덮어쓰거나 제거")
+    entry.add_argument("--json", action="store_true", help="상태(--plan이면 명령 포함)를 JSON으로 출력")
     args = parser.parse_args(argv)
     action = args.action
+    if action == "session-entry":
+        if (args.remove or args.replace) and not (args.plan or args.apply):
+            entry.error("--remove와 --replace는 --plan 또는 --apply와 함께 사용하세요.")
+        if args.json and args.apply:
+            entry.error("--json은 상태와 --plan에서 사용하세요.")
     if action != "check" and os.geteuid() == 0:
         raise ValueError("sudo 없이 일반 사용자 계정에서 실행하세요.")
+    if action == "session-entry":
+        session_entry(args.plan, args.apply, args.remove, args.replace, args.json)
+        return
     if action == "benchmark":
         if not 1 <= args.duration <= 300:
             measure.error("--duration은 1~300초 사이여야 합니다.")
@@ -507,6 +817,7 @@ def main(argv=None):
     report_apps()
     print("중첩 실행", shlex.join(["python3", str(INSTALLED / "laptop.py"), "nested"]))
     print("기본 로그인 세션은 변경하지 않았습니다. 로그인 메뉴에 등록했다면 Marshmallow (Laptop Beta)를 선택하세요.")
+    print("로그인 메뉴 등록 상태와 등록 명령은 python3 -B laptop.py session-entry로 확인하세요.")
     print("기존 데스크톱으로 돌아가려면 로그아웃 후 로그인 메뉴에서 원래 세션을 선택하세요.")
     if action == "update" and checkpoint_path().is_dir():
         print("업데이트 뒤 시작하지 못하면 TTY에서 아래 명령으로 업데이트 전 설치본을 미리 보고 되돌릴 수 있습니다.")
