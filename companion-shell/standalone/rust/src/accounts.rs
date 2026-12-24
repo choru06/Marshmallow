@@ -2,14 +2,19 @@
 //! `--helper accounts`: the people who can sign in here, read from
 //! AccountsService, with their running sessions from logind.
 //! `--helper account-tools`: which host tools change a password or manage
-//! users. Nothing here changes a password or creates, deletes, demotes or
-//! switches a user: that stays with the host's own tools, AccountsService and
-//! polkit, which ask for authentication themselves.
-use super::{shell_helpers::{hidden, on_bus, refusal, which, Refusal, Reply}, unique_owner, BUS, LOGIN, LOGIN_MANAGER, LOGIN_PATH, LOGIN_SESSION};
+//! users. `--helper account-password-open --confirm` opens the first windowed
+//! one for the caller's own password, and `--helper account-admin USER
+//! grant|revoke --confirm` asks AccountsService, through polkit, to change
+//! one person's administrator rights. The daemon never takes, reads or passes
+//! on a password (argument, stdin or environment), never changes another
+//! person's password and never creates, deletes or switches a user: the host's
+//! tools, PAM, AccountsService and polkit ask for authentication themselves.
+use super::{shell_helpers::{hidden, on_bus, refusal, runtime_lock, which, Refusal, Reply}, unique_owner, BUS, LOGIN, LOGIN_MANAGER, LOGIN_PATH, LOGIN_SESSION};
+use crate::capture::hand_off;
 use serde_json::{json, Value};
-use std::{collections::{HashMap, HashSet}, fs, time::Duration};
-use tokio::time::timeout;
-use zbus::{Connection, Proxy, zvariant::{OwnedObjectPath, OwnedValue}};
+use std::{collections::{HashMap, HashSet}, fs, path::PathBuf, time::Duration};
+use tokio::time::{sleep, timeout};
+use zbus::{Connection, Proxy, proxy::MethodFlags, zvariant::{OwnedObjectPath, OwnedValue}};
 
 const ACCOUNTS: &str = "org.freedesktop.Accounts";
 const ACCOUNTS_PATH: &str = "/org/freedesktop/Accounts";
@@ -19,6 +24,26 @@ const MAX_USERS: usize = 256;
 const MAX_SESSIONS: usize = 256;
 const NO_ACCOUNTS: Refusal = refusal("accounts-unavailable", "계정 서비스(AccountsService)가 실행 중이 아닙니다.");
 const UNCONFIRMED: Refusal = refusal("accounts-unconfirmed", "계정 목록을 확인하지 못했습니다. 다시 확인하세요.");
+/// Login users, as session_end.rs counts them; root, system and dynamic accounts are never a target.
+const FIRST_USER: u64 = 1000;
+const LAST_USER: u64 = 60000;
+/// Long enough for a person to authenticate in the session's polkit agent.
+const PROMPT: Duration = Duration::from_secs(120);
+const READ: Duration = Duration::from_secs(8);
+const ADMIN_LIMIT: Duration = Duration::from_secs(150);
+/// One administrator change at a time from this user.
+const ADMIN_LOCK: &str = "marshmallow-account-admin.lock";
+const ADMIN_CHOICE: Refusal = refusal("account-admin-invalid", "관리자 권한은 grant(부여) 또는 revoke(회수)로만 바꿉니다.");
+const ADMIN_NAME: Refusal = refusal("account-admin-invalid", "사용자 이름이 올바르지 않습니다.");
+const ADMIN_BUSY: Refusal = refusal("account-admin-busy", "다른 관리자 권한 변경이 진행 중이거나 확인하지 못했습니다. 잠시 후 다시 시도하세요.");
+const UNKNOWN_USER: Refusal = refusal("account-unknown", "이 사용자를 찾지 못했습니다. 계정 목록을 새로 고치세요.");
+const NOT_PERSON: Refusal = refusal("account-admin-system", "루트와 시스템 계정의 권한은 여기서 바꾸지 않습니다.");
+const LAST_ADMIN: Refusal = refusal("last-admin", "로그인할 수 있는 마지막 관리자의 권한은 회수하지 않습니다. 다른 관리자를 먼저 지정하세요.");
+const ADMIN_DENIED: Refusal = refusal("account-admin-denied", "인증이 거절되었거나 취소되어 관리자 권한을 바꾸지 않았습니다.");
+const ADMIN_FAILED: Refusal = refusal("account-admin-failed", "계정 서비스가 관리자 권한 변경을 거절했습니다.");
+const ADMIN_UNCONFIRMED: Refusal = refusal("account-admin-unconfirmed", "관리자 권한 변경을 확인하지 못했습니다. 계정 목록을 새로 고치세요.");
+const NO_PASSWORD_TOOL: Refusal = refusal("password-tool-unavailable", "암호를 바꿀 계정 설정 도구가 없습니다. 직접 연 터미널에서 passwd를 실행하세요.");
+const PASSWORD_TOOL_FAILED: Refusal = refusal("password-tool-open-failed", "계정 설정 도구를 열지 못했습니다. 배포판 설정에서 직접 여세요.");
 
 type Fields = HashMap<String, OwnedValue>;
 
@@ -73,19 +98,31 @@ fn count_sessions(sessions: &[(u32, String, String)]) -> HashMap<u64, usize> {
     counts
 }
 
+/// No two records claim one name or uid.
+fn unique(users: &[User]) -> bool {
+    let (mut names, mut uids) = (HashSet::new(), HashSet::new());
+    users.iter().all(|user| names.insert(user.name.as_str()) && uids.insert(user.uid))
+}
+
+/// Removing, demoting or locking this one would leave no administrator who can
+/// sign in. System accounts never count as a spare.
+fn last_admin(users: &[User], uid: u64) -> bool {
+    let people = || users.iter().filter(|user| !user.system);
+    let admins = people().filter(|user| user.admin).count();
+    let usable = people().filter(|user| user.admin && !user.locked).count();
+    people().any(|user| user.uid == uid && user.admin && (admins == 1 || (!user.locked && usable == 1)))
+}
+
 /// The reply; None if two records claim one name or uid.
 fn listing(mut users: Vec<User>, current: u64, sessions: Option<&HashMap<u64, usize>>) -> Option<Value> {
     users.retain(|user| !user.system);
     users.sort_by(|a, b| a.name.cmp(&b.name));
-    let (mut names, mut uids) = (HashSet::new(), HashSet::new());
-    if !users.iter().all(|user| names.insert(user.name.as_str()) && uids.insert(user.uid)) { return None; }
+    if !unique(&users) { return None; }
     let admins = users.iter().filter(|user| user.admin).count();
-    let usable = users.iter().filter(|user| user.admin && !user.locked).count();
     let rows: Vec<Value> = users.iter().map(|user| json!({
         "uid": user.uid, "name": user.name, "realName": user.real_name, "icon": user.icon,
         "admin": user.admin, "locked": user.locked, "current": user.uid == current,
-        // Removing, demoting or locking this one would leave no administrator who can sign in.
-        "lastAdmin": user.admin && (admins == 1 || (!user.locked && usable == 1)),
+        "lastAdmin": last_admin(&users, user.uid),
         // Unknown (null) is not zero: the shell must then assume a session may be running.
         "sessions": sessions.map(|counts| counts.get(&user.uid).copied().unwrap_or(0)),
     })).collect();
@@ -185,6 +222,146 @@ fn host_tools(installed: impl Fn(&str) -> bool) -> Value {
 }
 
 pub(super) fn account_tools() -> Value { host_tools(|name| which(name).is_some()) }
+
+/// The first windowed host tool that changes one's own password, as a fixed
+/// argument list. The terminal `passwd` is never started on the user's behalf.
+fn password_tool(installed: impl Fn(&str) -> Option<PathBuf>) -> Option<(&'static str, Vec<String>)> {
+    HOST_TOOLS.iter().filter(|tool| !tool.terminal && tool.tasks.contains(&"password")).find_map(|tool| {
+        let path = installed(tool.command[0]).filter(|path| path.is_absolute())?;
+        let argv = std::iter::once(path.to_string_lossy().into_owned()).chain(tool.command[1..].iter().map(|arg| (*arg).to_owned()));
+        Some((tool.id, argv.collect()))
+    })
+}
+
+/// `account-password-open --confirm`: the tool asks for the old and new password
+/// itself, through PAM; nothing is passed to it and nothing comes back.
+pub(super) fn password_open() -> Reply<Value> {
+    let Some((id, argv)) = password_tool(which) else {
+        let terminal = which("passwd").is_some();
+        return Err(Refusal { value: Some(json!({"terminal": terminal, "command": ["passwd"]})), ..NO_PASSWORD_TOOL });
+    };
+    hand_off(&argv).map_err(|_| PASSWORD_TOOL_FAILED)?;
+    // Only the tool and PAM know whether a password was changed.
+    Ok(json!({"requested": true, "tool": id, "outcome": "unverified"}))
+}
+
+// ---- administrator rights ------------------------------------------------------
+
+/// The fresh record of the target in place of any listed one; None when the
+/// list and the record disagree about who has its name or uid.
+fn with_target(mut users: Vec<User>, target: &User) -> Option<Vec<User>> {
+    if users.iter().any(|user| (user.uid == target.uid) != (user.name == target.name)) { return None; }
+    users.retain(|user| user.uid != target.uid);
+    users.push(target.clone());
+    unique(&users).then_some(users)
+}
+
+/// Whether the change must be requested (false: already so), decided on the
+/// accounts read just before it.
+fn admin_change(users: &[User], target: &User, admin: bool) -> Reply<bool> {
+    if target.system || !(FIRST_USER..=LAST_USER).contains(&target.uid) { return Err(NOT_PERSON); }
+    if target.admin == admin { return Ok(false); }
+    // The caller's own rights are no exception.
+    if !admin && last_admin(users, target.uid) { return Err(LAST_ADMIN); }
+    Ok(true)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Written { Done, Denied, Failed, Unknown }
+
+/// polkit's refusal, the user's cancel included, as opposed to a failed write.
+fn denied_name(name: &str) -> bool {
+    matches!(name, "org.freedesktop.Accounts.Error.PermissionDenied" | "org.freedesktop.DBus.Error.AccessDenied"
+        | "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired")
+}
+
+/// A timed-out call is unknown: the prompt may still be open.
+fn outcome<T, E>(result: Result<zbus::Result<T>, E>) -> Written {
+    match result {
+        Ok(Ok(_)) => Written::Done,
+        Ok(Err(zbus::Error::MethodError(name, _, _))) if denied_name(name.as_str()) => Written::Denied,
+        Ok(Err(_)) => Written::Failed,
+        Err(_) => Written::Unknown,
+    }
+}
+
+fn admin_value(user: &User, changed: bool) -> Value {
+    // Group membership applies to sessions started after the change.
+    json!({"name": user.name, "uid": user.uid, "admin": user.admin, "changed": changed})
+}
+
+/// A change counts only when the record read back shows it.
+fn admin_result(written: Written, after: Option<&User>, admin: bool) -> Reply<Value> {
+    match (written, after) {
+        (Written::Done | Written::Unknown, Some(user)) if user.admin == admin => Ok(admin_value(user, true)),
+        (written, after) => {
+            let failure = match written { Written::Denied => ADMIN_DENIED, Written::Failed => ADMIN_FAILED, _ => ADMIN_UNCONFIRMED };
+            Err(Refusal { value: after.map(|user| admin_value(user, false)), ..failure })
+        }
+    }
+}
+
+/// One account by its exact name; Ok(None) when AccountsService knows no such user.
+async fn lookup(conn: &Connection, owner: &str, name: &str) -> zbus::Result<Option<(OwnedObjectPath, Option<User>)>> {
+    let accounts = Proxy::new(conn, owner, ACCOUNTS_PATH, ACCOUNTS).await?;
+    let path: OwnedObjectPath = match accounts.call("FindUserByName", &(name,)).await {
+        Ok(path) => path,
+        // AccountsService answers an unknown name with an error of its own.
+        Err(zbus::Error::MethodError(..)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let user = parse_user(&properties(conn, owner, path.as_str()).await?);
+    Ok(Some((path, user)))
+}
+
+async fn target(conn: &Connection, owner: &str, name: &str) -> Reply<(OwnedObjectPath, User)> {
+    match timeout(READ, lookup(conn, owner, name)).await {
+        Ok(Ok(Some((path, Some(user))))) if user.name == name => Ok((path, user)),
+        Ok(Ok(None)) => Err(UNKNOWN_USER),
+        _ => Err(ADMIN_UNCONFIRMED),
+    }
+}
+
+async fn change_admin(conn: &Connection, owner: &str, name: &str, admin: bool, current: u32) -> Reply<Value> {
+    // Everything is read again here: never decide on the list the shell showed.
+    let (path, before) = target(conn, owner, name).await?;
+    let listed = match timeout(READ, users(conn, owner, current)).await {
+        Ok(Ok(Some(users))) => users,
+        _ => return Err(ADMIN_UNCONFIRMED),
+    };
+    let everyone = with_target(listed, &before).ok_or(ADMIN_UNCONFIRMED)?;
+    if !admin_change(&everyone, &before, admin)? { return Ok(admin_value(&before, false)); }
+    let user = Proxy::new(conn, owner, path.as_str(), USER).await.map_err(|_| ADMIN_UNCONFIRMED)?;
+    // AccountsService checks polkit for every account type change; the flag lets its agent ask.
+    // 0 is a standard user and 1 an administrator. The argument outlives the call future, which borrows it.
+    let kind = (i32::from(admin),);
+    let call = user.call_with_flags::<_, _, ()>("SetAccountType", MethodFlags::AllowInteractiveAuth.into(), &kind);
+    let written = outcome(timeout(PROMPT, call).await);
+    let attempts = if matches!(written, Written::Done | Written::Unknown) { 6 } else { 1 };
+    let mut after = None;
+    for attempt in 0..attempts {
+        if attempt > 0 { sleep(Duration::from_millis(500)).await; }
+        // The same object, so a record that changed hands is not mistaken for the target.
+        after = target(conn, owner, name).await.ok().filter(|(again, user)| *again == path && user.uid == before.uid).map(|(_, user)| user);
+        if after.as_ref().is_some_and(|user| user.admin == admin) { break; }
+    }
+    admin_result(written, after.as_ref(), admin)
+}
+
+/// `account-admin USER grant|revoke --confirm`.
+pub(super) fn account_admin(name: &str, change: &str) -> Reply<Value> {
+    let admin = match change { "grant" => true, "revoke" => false, _ => return Err(ADMIN_CHOICE) };
+    if !login_name(name) { return Err(ADMIN_NAME); }
+    let _lock = runtime_lock(ADMIN_LOCK).ok_or(ADMIN_BUSY)?;
+    // SAFETY: no arguments.
+    let current = unsafe { libc::getuid() };
+    on_bus(ADMIN_LIMIT, async {
+        let conn = Connection::system().await?;
+        // Never started just to change something.
+        let Some(owner) = unique_owner(&conn, ACCOUNTS).await? else { return Ok(Err(NO_ACCOUNTS)) };
+        Ok(change_admin(&conn, &owner, name, admin, current).await)
+    }).unwrap_or(Err(ADMIN_UNCONFIRMED))
+}
 
 #[cfg(test)]
 #[path = "accounts_tests.rs"]

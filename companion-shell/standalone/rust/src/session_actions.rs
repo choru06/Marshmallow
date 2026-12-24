@@ -3,6 +3,7 @@
 //! power off, and what the control center may offer. KWin keeps bridge.py.
 //! Suspend requires a fresh lock confirmation and a bounded final eligibility check.
 //! Inhibitors, the confirmed unmanaged logout and `--check` are in session_end.rs.
+//! Switching user (lock, then the display manager's login screen) is in session_switch.rs.
 use super::{add_session_blocked, capability, shell_helpers::{on_bus, refusal, which, Refusal, Reply}, LOGIN_MANAGER, LOGIN_PATH};
 use crate::{auto_lock::{boottime, configured_locker_plan, local_session, managed_endpoint, managed_ready, managed_request, swaylock, timed, Context, Plan}, capture};
 use crate::session_lifecycle::boolean;
@@ -16,6 +17,8 @@ use zbus::{Connection, MatchRule, Message, MessageStream, Proxy, message::Type,
 #[path = "session_end.rs"]
 mod session_end;
 use session_end::Action;
+#[path = "session_switch.rs"]
+mod session_switch;
 
 const NO_LOCKER: Refusal = refusal("lock-unavailable", "이 세션에서 사용할 수 있는 잠금 도구를 찾지 못했습니다.");
 const NO_LOCK: Refusal = refusal("lock-unconfirmed", "잠금 요청을 확인하지 못했습니다. 컴포지터 및 잠금 도구를 확인하세요.");
@@ -289,6 +292,21 @@ fn suspend_locked(shell: &Path) -> Reply<Value> {
             || confirm(refusal("suspend-unconfirmed", "절전 직전에 잠금 상태를 확인하지 못했습니다.")))
 }
 
+/// Lock with the locker, then hand the seat to the display manager's login screen.
+fn switch_user(background: &str, ring: &str) -> Reply<Value> {
+    let locker = locker().ok_or(NO_LOCKER)?;
+    let child = std::cell::RefCell::new(None);
+    session_switch::switch(|| {
+        *child.borrow_mut() = Some(start_locker(&locker, background, ring, Duration::from_secs(8))?);
+        Ok(())
+    }, || child.borrow_mut().as_mut().is_some_and(alive))
+}
+
+/// After the shell locked itself (LockRouter.qml): only a compositor-confirmed lock counts.
+fn switch_user_locked(shell: &Path) -> Reply<Value> {
+    session_switch::switch(|| if shell_locked(shell) { Ok(()) } else { Err(session_switch::LOCK_UNCONFIRMED) }, || shell_locked(shell))
+}
+
 /// What can be offered now; every action checks again when chosen.
 fn capabilities() -> Value {
     let (managed, capture, powers) = thread::scope(|scope| {
@@ -329,6 +347,9 @@ pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {
         ["session", "suspend"] => lock_and_suspend(PAPER, BERRY),
         ["session", "suspend", background, ring] => lock_and_suspend(background, ring),
         ["session", "suspend-locked", shell] => suspend_locked(Path::new(shell)),
+        ["session", "switch-user", "--check"] => session_switch::check(locker().is_some()),
+        ["session", "switch-user", "--confirm"] => switch_user(PAPER, BERRY),
+        ["session", "switch-user-locked", shell, "--confirm"] => switch_user_locked(Path::new(shell)),
         ["session", "logout"] => logout(),
         ["session", "logout", "--confirm"] => session_end::confirmed_logout(),
         ["session", "reboot"] => power("Reboot"),

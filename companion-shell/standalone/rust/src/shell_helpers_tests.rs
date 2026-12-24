@@ -158,7 +158,12 @@ fn only_exact_requests_are_dispatched() {
                 &["wifi-hotspot", "start", "--confirm", "--password", "secret123"], &["wifi-hotspot", "start", "--confirm", "--ssid"],
                 &["wifi-hotspot", "start", "--confirm", "--confirm"], &["wifi-hotspot", "start", "--ssid", "Cafe"],
                 &["accounts", "x"], &["account-tools", "passwd"], &["keyring-status", "login"], &["keyring-lock", "login"],
-                &["keyring-lock", "login", "--yes"], &["keyring-unlock", "login", "--confirm"]] {
+                &["keyring-lock", "login", "--yes"], &["keyring-unlock", "login", "--confirm"],
+                // Changes only with --confirm, and never a password, a new user, a deletion or another person's password.
+                &["account-password-open"], &["account-password-open", "hong", "--confirm"], &["account-password-open", "--confirm", "--stdin"],
+                &["account-admin", "hong", "grant"], &["account-admin", "hong", "revoke", "--yes"], &["account-admin", "hong", "--confirm"],
+                &["account-admin", "hong", "revoke", "--confirm", "--force"], &["account-password", "hong", "--confirm"],
+                &["account-delete", "hong", "--confirm"], &["account-create", "hong", "--confirm"]] {
         assert!(dispatch(&bad.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()).is_none(), "{bad:?}");
     }
 }
