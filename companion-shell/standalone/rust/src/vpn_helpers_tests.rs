@@ -104,7 +104,8 @@ fn activation_errors_are_mapped_by_name() {
                  "dependency-failed", "rejected", "secrets-required", "no-secret-agent", "login-failed", "timeout",
                  "service-missing", "service-failed", "ip-config-failed", "cancelled", "device-failed", "disconnect-failed",
                  "invalid-uuid", "not-vpn", "unavailable", "import-kind", "import-path", "import-file-name",
-                 "import-invalid", "import-failed", "import-unconfirmed", "nmcli-missing"] {
+                 "import-invalid", "import-failed", "import-unconfirmed", "nmcli-missing", "import-too-large",
+                 "import-not-file", "picker-unavailable", "picker-failed"] {
         assert_ne!(message(code), message("?"), "{code} needs its own message");
     }
 }
@@ -163,6 +164,32 @@ fn import_files_are_named_for_their_kind() {
     for path in ["", "relative/office.ovpn", "-o.ovpn", "/a\nb.ovpn", long.as_str()] {
         assert!(!import_path_text(path), "{path:?}");
     }
+}
+
+#[test]
+fn an_import_refuses_a_folder_a_large_file_and_a_missing_one_before_nmcli() {
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("mm-vpn-import-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("folder.ovpn")).unwrap();
+    fs::write(dir.join("big.ovpn"), vec![b'#'; (MAX_IMPORT + 1) as usize]).unwrap();
+    let code = |kind: &str, name: &str| import(kind, dir.join(name).to_str().unwrap()).err().map(|refusal| refusal.code);
+    assert_eq!(code("openvpn", "folder.ovpn"), Some("import-not-file"));
+    assert_eq!(code("openvpn", "big.ovpn"), Some("import-too-large"));
+    assert_eq!(code("openvpn", "missing.ovpn"), Some("import-path"));
+    assert_eq!(code("wireguard", "big.ovpn"), Some("import-too-large"), "the size is checked before the name");
+    assert_eq!(import("openvpn", "relative.ovpn").err().map(|refusal| refusal.code), Some("import-path"));
+    assert_eq!(import("vpnc", "/tmp/a.conf").err().map(|refusal| refusal.code), Some("import-kind"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_picker_offers_only_what_an_import_accepts() {
+    let patterns = import_patterns();
+    assert_eq!(patterns.len(), 32);
+    for glob in ["*.ovpn", "*.OVPN", "*.conf", "*.CoNf"] { assert!(patterns.iter().any(|known| known == glob), "{glob}"); }
+    assert!(patterns.iter().all(|glob| glob.starts_with("*.") && ["ovpn", "conf"].contains(&glob[2..].to_ascii_lowercase().as_str())));
+    let check = import_check().ok().unwrap();
+    assert_eq!((check["schemaVersion"].as_u64(), check["nmcli"].is_boolean()), (Some(1), true));
 }
 
 #[test]

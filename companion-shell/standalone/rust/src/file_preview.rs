@@ -4,7 +4,7 @@
 //! leave this module: never the source's EXIF, ICC profile or comments.
 use super::{cam16::{luminance, Cam, Rgb}, file_search::{extension, fold, unsafe_char}, shell_helpers::{home, refusal, run_tool, which, Refusal, Reply},
             snap_zones::{stamp, Stamp}};
-use crate::capture::{base64, image_patterns, local_uri, request_image, Fail, PORTAL_TIMEOUT};
+use crate::capture::{base64, image_patterns, local_uri, request_file, request_image, Fail, PORTAL_TIMEOUT};
 use image::{imageops::{self, FilterType}, metadata::Orientation, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 use serde_json::{json, Value};
 use std::{collections::HashMap, env, fs::{self, File, OpenOptions}, io::{self, BufReader, Cursor, Read}, os::{fd::AsRawFd,
@@ -265,17 +265,32 @@ pub(super) fn palette_file(uri: &str) -> Reply<Value> {
 /// One picture chosen by the user: the portal, or Zenity where no portal runs.
 /// Never a second window after a refusal or timeout.
 pub(super) fn pick_image(title: &str, svg: bool) -> io::Result<PathBuf> {
+    pick(title, "Images", &image_patterns(svg), |address| request_image(address, title, svg, PORTAL_TIMEOUT))
+}
+
+/// One file matching `patterns`, chosen the same way as a picture.
+pub(super) fn pick_file(title: &str, label: &str, patterns: &[String]) -> io::Result<PathBuf> {
+    pick(title, label, patterns, |address| request_file(address, title, label, patterns, PORTAL_TIMEOUT))
+}
+
+/// NotFound when nothing can ask, Interrupted when the user cancelled.
+fn pick(title: &str, label: &str, patterns: &[String], portal: impl FnOnce(Option<&str>) -> Result<PathBuf, Fail>) -> io::Result<PathBuf> {
     let address = env::var("DBUS_SESSION_BUS_ADDRESS").ok();
-    match request_image(address.as_deref(), title, svg, PORTAL_TIMEOUT) {
+    match portal(address.as_deref()) {
         Ok(path) => return Ok(path),
         Err(Fail::Refused("unavailable", _)) => (),
+        Err(Fail::Cancelled) => return Err(io::ErrorKind::Interrupted.into()),
         Err(_) => return Err(io::ErrorKind::Other.into()),
     }
     let mut command = Command::new(which("zenity").ok_or(io::ErrorKind::NotFound)?);
     command.args(["--file-selection", &format!("--title={title}"), &format!("--filename={}/", home().unwrap_or_default().display()),
-                  &format!("--file-filter=Images | {}", image_patterns(svg).join(" "))]).stdin(Stdio::null());
-    let chosen = run_tool(command, Duration::from_secs(100), 8192).filter(|(code, _)| *code == 0)
-        .and_then(|(_, raw)| String::from_utf8(raw).ok());
+                  &format!("--file-filter={label} | {}", patterns.join(" "))]).stdin(Stdio::null());
+    let chosen = match run_tool(command, Duration::from_secs(100), 8192) {
+        Some((0, raw)) => String::from_utf8(raw).ok(),
+        // Zenity exits 1 when its window is closed or cancelled.
+        Some((1, _)) => return Err(io::ErrorKind::Interrupted.into()),
+        _ => None,
+    };
     let path = chosen.as_deref().map(|text| text.strip_suffix('\n').unwrap_or(text)).filter(|text| !text.chars().any(|c| c.is_ascii_control()));
     path.map(PathBuf::from).filter(|path| path.is_absolute()).ok_or_else(|| io::ErrorKind::Other.into())
 }

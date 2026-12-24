@@ -519,7 +519,9 @@ Rust 데몬의 [`--helper vpn-*`](../companion-shell/standalone/rust/src/vpn_hel
 
 - `vpn-profiles`: UUID, 이름, 종류(`openvpn`·`wireguard` 등), 플러그인 설치 여부(`installed`·`missing`·`unknown`, WireGuard는 `builtin`), 자동 연결, 활성 상태(`activating`·`activated`·`deactivating`·`inactive`), VPN 단계(`need-auth` 등), 연결된 경우 기본 경로 소유 여부(`defaultRoute.ipv4/ipv6`)를 반환합니다. `secretAgent`는 알려진 암호 도우미(nm-applet, GNOME Shell, Plasma kded, nm-tray)가 같은 사용자로 실행 중인지 나타내는 추정값입니다.
 - `vpn-connect UUID` / `vpn-disconnect UUID`: VPN·WireGuard 프로필만 활성화·해제합니다. 활성화는 최대 90초, 해제는 15초 동안 실제 상태를 다시 읽어 확인합니다. 실패 사유는 NetworkManager의 상태 변경 신호에서 읽어 `secrets-required`, `no-secret-agent`, `login-failed`, `plugin-missing`, `service-missing`, `service-failed`, `timeout`, `permission-denied`, `ip-config-failed`, `no-network` 등 고정 코드로 바꿉니다. 시간 초과는 연결 실패가 아니며 NetworkManager가 계속 연결 중일 수 있습니다.
-- `vpn-import openvpn|wireguard 절대경로`: 셸을 거치지 않고 `nmcli connection import`를 고정 인자로 실행합니다. 1 MiB 이하의 일반 파일만 받으며 WireGuard는 `인터페이스이름.conf`(15자 이하)여야 합니다. 가져온 프로필은 자동 연결을 끄고, NetworkManager가 그 사이 연결을 시작했다면 해제한 뒤 `stoppedActivation`으로 알립니다.
+- `vpn-import openvpn|wireguard 절대경로`: 셸을 거치지 않고 `nmcli connection import`를 고정 인자로 실행합니다. 1 MiB 이하의 일반 파일만 받으며 WireGuard는 `인터페이스이름.conf`(15자 이하)여야 합니다. 일반 파일이 아니면 `import-not-file`, 1 MiB를 넘으면 `import-too-large`, 읽을 수 없으면 `import-path`입니다. 가져온 프로필은 자동 연결을 끄고, NetworkManager가 그 사이 연결을 시작했다면 해제한 뒤 `stoppedActivation`으로 알립니다.
+- `vpn-import-check`: 아무것도 묻지 않고 `nmcli` 설치 여부(`nmcli: true|false`)만 알립니다. 제어 센터는 이 값이 참일 때만 가져오기 행을 보여 줍니다.
+- `vpn-pick-file`: XDG FileChooser 포털(없으면 Zenity)로 `*.ovpn`·`*.conf` 파일 하나를 고르게 하고 `path`만 돌려줍니다. 취소하면 `cancelled: true`, 선택 창을 열 수 없으면 `picker-unavailable`입니다. 파일은 읽지 않으며 가져오기는 `vpn-import`가 다시 검사합니다.
 - 암호는 데몬을 거치지 않습니다. 인증이 필요하면 NetworkManager가 등록된 비밀 에이전트에 묻고, 데몬은 GetSecrets를 호출하지 않습니다. 프로필 이름은 사용자 데이터로 응답에만 담고 기록하지 않습니다.
 - 검증: [`vpn_helpers_tests.rs`](../companion-shell/standalone/rust/src/vpn_helpers_tests.rs)가 프로필 판별, 이름 정리, 플러그인 파일, 상태·실패 사유·D-Bus 오류 매핑, 가져오기 파일 이름과 nmcli 출력 해석을 확인합니다. 실제 NetworkManager·VPN 서버·비밀 에이전트와의 동작은 미검증입니다.
 

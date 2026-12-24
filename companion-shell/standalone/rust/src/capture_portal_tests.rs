@@ -236,6 +236,8 @@ fn owner_loss_wrong_handle_and_malformed_response_fail_and_close() {
 struct FakeChooser {
     results: Vec<&'static str>,
     filters: Arc<Mutex<Vec<String>>>,
+    /// The filters' labels and globs, as debug text.
+    offered: Arc<Mutex<Vec<String>>>,
 }
 
 #[zbus::interface(name = "org.freedesktop.portal.FileChooser")]
@@ -252,6 +254,7 @@ impl FakeChooser {
         let sender = header.sender().map(|sender| sender.to_string()).unwrap_or_default();
         let path = format!("{DESKTOP}/request/{}/{token}", sender.trim_start_matches(':').replace('.', "_"));
         self.filters.lock().unwrap().push(format!("{parent}|{title}|{}", options["filters"].value_signature()));
+        self.offered.lock().unwrap().push(format!("{:?}", options["filters"]));
         let results = HashMap::from([("uris", Variant::from(self.results.clone()))]);
         conn.emit_signal(Some(sender.as_str()), path.as_str(), REQUEST, "Response", &(0u32, results)).await?;
         Ok(OwnedObjectPath::try_from(path).map_err(zbus::Error::from)?)
@@ -270,7 +273,7 @@ fn exactly_one_local_picture_can_be_chosen() {
     for (results, expected) in [(vec!["file:///a%20b.png"], "/a b.png"), (vec![], "capture-failed"),
                                 (vec!["file:///a", "file:///b"], "capture-failed"), (vec!["https://a/b.png"], "capture-failed")] {
         let filters = Arc::new(Mutex::new(Vec::new()));
-        let fake = FakeChooser { results, filters: filters.clone() };
+        let fake = FakeChooser { results, filters: filters.clone(), offered: Arc::default() };
         let address = bus.address.clone();
         let (ready, started) = mpsc::channel();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -292,6 +295,36 @@ fn exactly_one_local_picture_can_be_chosen() {
     let patterns = image_patterns(false);
     assert!(["*.png", "*.PNG", "*.JpEg", "*.webp"].iter().all(|glob| patterns.iter().any(|known| known == glob)));
     assert_eq!((patterns.len(), image_patterns(true).len()), (64, 72));
+}
+
+#[test]
+fn one_file_of_the_named_kinds_can_be_chosen() {
+    let Some(bus) = private_bus() else { return };
+    let patterns = case_patterns(&["ovpn", "conf"]);
+    assert_eq!(patterns.len(), 32);
+    assert_eq!(outcome(request_file(Some(&bus.address), "VPN", "VPN 프로필", &patterns, NOW)), "unavailable");
+    let (filters, offered) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+    let fake = FakeChooser { results: vec!["file:///home/u/office.ovpn"], filters: filters.clone(), offered: offered.clone() };
+    let address = bus.address.clone();
+    let (ready, started) = mpsc::channel();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let thread = thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
+            let conn = zbus::connection::Builder::address(address.as_str()).unwrap()
+                .name(PORTAL).unwrap().serve_at(DESKTOP, fake).unwrap().build().await.unwrap();
+            ready.send(()).unwrap();
+            let _ = stopped.await;
+            drop(conn);
+        });
+    });
+    started.recv_timeout(Duration::from_secs(5)).expect("fake portal started");
+    assert_eq!(request_file(Some(&bus.address), "VPN", "VPN 프로필", &patterns, NOW).ok(), Some(PathBuf::from("/home/u/office.ovpn")));
+    assert_eq!(*filters.lock().unwrap(), ["|VPN|a(sa(us))"]);
+    let offered = offered.lock().unwrap().join("");
+    for part in ["VPN 프로필", "*.ovpn", "*.OVPN", "*.conf"] { assert!(offered.contains(part), "{part} in {offered}"); }
+    assert!(!offered.contains("Images") && !offered.contains("*.png"));
+    let _ = stop.send(());
+    thread.join().unwrap();
 }
 
 #[test]
