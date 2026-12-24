@@ -24,10 +24,10 @@ use zbus::{proxy::{CacheProperties, MethodFlags}, zvariant::{OwnedObjectPath, Ow
 
 const NM: &str = "org.freedesktop.NetworkManager";
 const NM_PATH: &str = "/org/freedesktop/NetworkManager";
-const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
+pub(crate) const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
 const WIRED: &str = "org.freedesktop.NetworkManager.Device.Wired";
-const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
-const PROFILE: &str = "org.freedesktop.NetworkManager.Settings.Connection";
+pub(crate) const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
+pub(crate) const PROFILE: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 const IP4: &str = "org.freedesktop.NetworkManager.IP4Config";
 const IP6: &str = "org.freedesktop.NetworkManager.IP6Config";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
@@ -35,16 +35,16 @@ const BUS: &str = "org.freedesktop.DBus";
 const BUS_PATH: &str = "/org/freedesktop/DBus";
 const ETHERNET: &str = "802-3-ethernet";
 const DEVICE_ETHERNET: u32 = 1;
-const DEVICE_ACTIVATED: u32 = 100;
-const DEVICE_FAILED: u32 = 120;
-const ACTIVE_ACTIVATED: u32 = 2;
+pub(crate) const DEVICE_ACTIVATED: u32 = 100;
+pub(crate) const DEVICE_FAILED: u32 = 120;
+pub(crate) const ACTIVE_ACTIVATED: u32 = 2;
 // NMSettingsUpdate2Flags.
 pub(crate) const UPDATE_TO_DISK: u32 = 0x1;
 pub(crate) const UPDATE_IN_MEMORY: u32 = 0x2;
 pub(crate) const MAX_DNS: usize = 3;
 const MAX_ROWS: usize = 32;
-const READ_LIMIT: Duration = Duration::from_secs(4);
-const REQUEST_LIMIT: usize = 4096;
+pub(crate) const READ_LIMIT: Duration = Duration::from_secs(4);
+pub(crate) const REQUEST_LIMIT: usize = 4096;
 
 pub(crate) type Properties = HashMap<String, OwnedValue>;
 pub(crate) type Settings = HashMap<String, Properties>;
@@ -141,12 +141,12 @@ pub(crate) fn check_dns(dns: &[Ipv4Addr], required: bool) -> Result<(), &'static
     Ok(())
 }
 
-fn valid_interface(name: &str) -> bool {
+pub(crate) fn valid_interface(name: &str) -> bool {
     !name.is_empty() && name.len() <= 15 && name != "." && name != ".."
         && name.bytes().all(|b| b.is_ascii_graphic() && b != b'/' && b != b':')
 }
 
-fn valid_uuid(text: &str) -> bool {
+pub(crate) fn valid_uuid(text: &str) -> bool {
     text.len() == 36 && text.bytes().enumerate().all(|(i, b)|
         if [8, 13, 18, 23].contains(&i) { b == b'-' } else { b.is_ascii_hexdigit() })
 }
@@ -207,16 +207,16 @@ impl WiredRequest {
 // ---- settings values -------------------------------------------------------------
 
 /// A nested variant ("v" inside a container) reads as its content.
-fn plain<'r, 'v>(value: &'r Variant<'v>) -> &'r Variant<'v> {
+pub(crate) fn plain<'r, 'v>(value: &'r Variant<'v>) -> &'r Variant<'v> {
     match value { Variant::Value(inner) => plain(&**inner), other => other }
 }
-fn text_of(value: &Variant<'_>) -> Option<String> {
+pub(crate) fn text_of(value: &Variant<'_>) -> Option<String> {
     match plain(value) { Variant::Str(text) => Some(text.as_str().to_owned()), _ => None }
 }
 fn u32_of(value: &Variant<'_>) -> Option<u32> {
     match plain(value) { Variant::U32(number) => Some(*number), _ => None }
 }
-fn bool_of(value: &Variant<'_>) -> Option<bool> {
+pub(crate) fn bool_of(value: &Variant<'_>) -> Option<bool> {
     match plain(value) { Variant::Bool(flag) => Some(*flag), _ => None }
 }
 
@@ -252,7 +252,7 @@ pub(crate) fn read_ipv4(settings: &Settings) -> Ipv4Config {
     Ipv4Config { method, addresses, gateway, dns, ignore_auto_dns }
 }
 
-fn owned(value: Variant<'_>) -> Result<OwnedValue, &'static str> { OwnedValue::try_from(value).map_err(|_| "unavailable") }
+pub(crate) fn owned(value: Variant<'_>) -> Result<OwnedValue, &'static str> { OwnedValue::try_from(value).map_err(|_| "unavailable") }
 
 /// Replace exactly the keys this helper owns; routes, DHCP options and
 /// everything else in the group stay as they were.
@@ -278,7 +278,7 @@ pub(crate) fn write_ipv4(group: &mut Properties, config: &Ipv4Config) -> Result<
     Ok(())
 }
 
-fn connection_text(settings: &Settings, key: &str) -> Option<String> {
+pub(crate) fn connection_text(settings: &Settings, key: &str) -> Option<String> {
     settings.get("connection").and_then(|group| group.get(key)).and_then(|v| text_of(v))
 }
 
@@ -333,13 +333,13 @@ async fn get(conn: &Connection, owner: &str, path: &str, interface: &str, name: 
     timeout(READ_LIMIT, proxy.call::<_, _, OwnedValue>("Get", &(interface, name))).await
         .map_err(|_| "unavailable")?.map_err(|_| "unavailable")
 }
-async fn get_u32(conn: &Connection, owner: &str, path: &str, interface: &str, name: &str) -> Result<u32, &'static str> {
+pub(crate) async fn get_u32(conn: &Connection, owner: &str, path: &str, interface: &str, name: &str) -> Result<u32, &'static str> {
     u32::try_from(get(conn, owner, path, interface, name).await?).map_err(|_| "unavailable")
 }
 async fn get_text(conn: &Connection, owner: &str, path: &str, interface: &str, name: &str) -> Result<String, &'static str> {
     String::try_from(get(conn, owner, path, interface, name).await?).map_err(|_| "unavailable")
 }
-async fn get_path(conn: &Connection, owner: &str, path: &str, interface: &str, name: &str) -> Result<OwnedObjectPath, &'static str> {
+pub(crate) async fn get_path(conn: &Connection, owner: &str, path: &str, interface: &str, name: &str) -> Result<OwnedObjectPath, &'static str> {
     OwnedObjectPath::try_from(get(conn, owner, path, interface, name).await?).map_err(|_| "unavailable")
 }
 
@@ -353,11 +353,16 @@ pub(crate) async fn owner(conn: &Connection) -> Result<Option<String>, &'static 
     }
 }
 
-struct Device { path: OwnedObjectPath, interface: String, state: u32, active: Option<OwnedObjectPath> }
+pub(crate) struct Device {
+    pub(crate) path: OwnedObjectPath,
+    pub(crate) interface: String,
+    pub(crate) state: u32,
+    pub(crate) active: Option<OwnedObjectPath>,
+}
 
 /// Wired devices in NetworkManager's order; the first one with an active
 /// connection is the one shown, else the first wired device.
-async fn wired_device(conn: &Connection, owner: &str) -> Result<Option<Device>, &'static str> {
+pub(crate) async fn wired_device(conn: &Connection, owner: &str) -> Result<Option<Device>, &'static str> {
     let nm = proxy(conn, owner, NM_PATH, NM).await.map_err(|_| "unavailable")?;
     let devices: Vec<OwnedObjectPath> = timeout(READ_LIMIT, nm.call("GetDevices", &())).await
         .map_err(|_| "unavailable")?.map_err(|_| "unavailable")?;
@@ -374,7 +379,7 @@ async fn wired_device(conn: &Connection, owner: &str) -> Result<Option<Device>, 
     Ok(first)
 }
 
-async fn profile_settings(conn: &Connection, owner: &str, profile: &OwnedObjectPath) -> Result<Settings, &'static str> {
+pub(crate) async fn profile_settings(conn: &Connection, owner: &str, profile: &OwnedObjectPath) -> Result<Settings, &'static str> {
     let proxy = proxy(conn, owner, profile.as_str(), PROFILE).await.map_err(|_| "unavailable")?;
     // GetSettings never includes secrets; GetSecrets is never called.
     timeout(READ_LIMIT, proxy.call("GetSettings", &())).await.map_err(|_| "unavailable")?.map_err(|_| "unavailable")
@@ -451,7 +456,7 @@ pub(crate) fn refusal(error: &zbus::Error) -> &'static str {
     if name.ends_with(".Cancelled") || detail.contains("cancel") || detail.contains("dismiss") { "cancelled" } else { "denied" }
 }
 
-async fn interactive<B, R>(conn: &Connection, owner: &str, path: &str, interface: &str, method: &str, body: &B, limit: Duration)
+pub(crate) async fn interactive<B, R>(conn: &Connection, owner: &str, path: &str, interface: &str, method: &str, body: &B, limit: Duration)
     -> Result<R, &'static str>
 where
     B: serde::Serialize + zbus::zvariant::DynamicType,
@@ -466,7 +471,7 @@ where
     }
 }
 
-async fn update(conn: &Connection, owner: &str, profile: &OwnedObjectPath, settings: &Settings, flags: u32, limit: Duration)
+pub(crate) async fn update(conn: &Connection, owner: &str, profile: &OwnedObjectPath, settings: &Settings, flags: u32, limit: Duration)
     -> Result<(), &'static str> {
     let arguments: HashMap<String, OwnedValue> = HashMap::new();
     let _: HashMap<String, OwnedValue> = interactive(conn, owner, profile.as_str(), PROFILE, "Update2",
@@ -474,7 +479,7 @@ async fn update(conn: &Connection, owner: &str, profile: &OwnedObjectPath, setti
     Ok(())
 }
 
-async fn activate(conn: &Connection, owner: &str, profile: &OwnedObjectPath, device: &OwnedObjectPath, limit: Duration)
+pub(crate) async fn activate(conn: &Connection, owner: &str, profile: &OwnedObjectPath, device: &OwnedObjectPath, limit: Duration)
     -> Result<OwnedObjectPath, &'static str> {
     let any = OwnedObjectPath::try_from("/").map_err(|_| "unavailable")?;
     interactive(conn, owner, NM_PATH, NM, "ActivateConnection", &(profile, device, any), limit).await
@@ -509,16 +514,22 @@ async fn verify(conn: &Connection, owner: &str, device: &OwnedObjectPath, active
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Decision { Keep, Revert, Closed }
 
-struct Target { device: OwnedObjectPath, profile: OwnedObjectPath, previous: Settings, unsaved: bool }
+pub(crate) struct Target {
+    pub(crate) device: OwnedObjectPath,
+    pub(crate) profile: OwnedObjectPath,
+    pub(crate) previous: Settings,
+    pub(crate) unsaved: bool,
+}
 
-async fn locate(conn: &Connection, owner: &str, request: &WiredRequest) -> Result<Target, &'static str> {
+/// The connected wired profile `uuid` on `interface`, with its settings as they are now.
+pub(crate) async fn locate(conn: &Connection, owner: &str, interface: &str, uuid: &str) -> Result<Target, &'static str> {
     let device = wired_device(conn, owner).await?.ok_or("no-wired-device")?;
-    if device.interface != request.interface { return Err("profile-changed"); }
+    if device.interface != interface { return Err("profile-changed"); }
     let active = device.active.as_ref().ok_or("not-connected")?;
     if device.state != DEVICE_ACTIVATED { return Err("not-connected"); }
     let profile = get_path(conn, owner, active.as_str(), ACTIVE, "Connection").await?;
     let previous = profile_settings(conn, owner, &profile).await?;
-    if connection_text(&previous, "uuid").map(|u| u.to_ascii_lowercase()).as_deref() != Some(request.uuid.as_str()) {
+    if connection_text(&previous, "uuid").map(|u| u.to_ascii_lowercase()).as_deref() != Some(uuid) {
         return Err("profile-changed");
     }
     if let Some(reason) = profile_refusal(&previous) { return Err(reason); }
@@ -543,11 +554,11 @@ async fn restore(conn: &Connection, owner: &str, target: &Target, limits: &Limit
     }
 }
 
-fn line(phase: &str, ok: bool, result: &str, error: &str, value: Option<Value>) -> Value {
+pub(crate) fn line(phase: &str, ok: bool, result: &str, error: &str, value: Option<Value>) -> Value {
     json!({"phase": phase, "ok": ok, "result": result, "error": error, "value": value})
 }
 
-fn done(report: &mut dyn FnMut(&Value), ok: bool, result: &str, error: &str, value: Option<Value>) -> Value {
+pub(crate) fn done(report: &mut dyn FnMut(&Value), ok: bool, result: &str, error: &str, value: Option<Value>) -> Value {
     let last = line("done", ok, result, error, value);
     report(&last);
     last
@@ -562,7 +573,7 @@ pub(crate) async fn apply(conn: &Connection, request: &WiredRequest, limits: &Li
         Ok(None) => return done(report, false, "unchanged", "no-network-manager", None),
         Err(error) => return done(report, false, "unchanged", error, None),
     };
-    let target = match locate(conn, &owner, request).await {
+    let target = match locate(conn, &owner, &request.interface, &request.uuid).await {
         Ok(target) => target,
         Err(error) => return done(report, false, "unchanged", error, read(conn).await.ok()),
     };
@@ -632,12 +643,12 @@ pub(crate) async fn apply(conn: &Connection, request: &WiredRequest, limits: &Li
 
 // ---- process entry ---------------------------------------------------------------
 
-fn runtime_for_helper() -> io::Result<tokio::runtime::Runtime> {
+pub(crate) fn runtime_for_helper() -> io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread().enable_all().build()
 }
 
 /// Each stdin line is one answer; only `keep` and `revert` mean anything.
-fn watch_stdin(sender: mpsc::Sender<Decision>) {
+pub(crate) fn watch_stdin(sender: mpsc::Sender<Decision>) {
     std::thread::spawn(move || {
         let mut input = io::stdin().lock();
         loop {

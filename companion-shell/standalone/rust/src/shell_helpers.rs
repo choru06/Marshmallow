@@ -6,7 +6,7 @@ use super::{accounts, app_icons, app_permissions, default_apps, desktop_apps, de
             favorite_folders, file_preview, hangul_input, hotspot, keyring, locale_time, media_privacy,
             power_thermal, printer_control, recent_files, session_actions, session_diagnostics, snap_zones,
             storage, system_update_details, system_updates, unique_owner, vpn_helpers, wifi_hotspot,
-            wifi_nearby, wifi_portal, wired, wired_settings, NM, NM_PATH};
+            wifi_nearby, wifi_portal, wired, wired_proxy, wired_settings, NM, NM_PATH};
 use crate::{auto_lock::boottime, capture::{file_uri, hand_off, resolve, wait_child, which_in, Waited}};
 use serde_json::{json, Value};
 use std::{collections::{BTreeSet, HashMap}, env, fs::{self, File, OpenOptions}, future::Future, io::{self, Read},
@@ -971,6 +971,8 @@ pub fn run(args: &[String], emit: fn(&Value) -> io::Result<()>) -> io::Result<u8
         ["which", ref names @ ..] => return emit(&names.iter().map(|name| which(name).is_some()).collect()).map(|()| 0),
         // One read, or one change that prints progress lines and waits for keep/revert on stdin.
         ["wired-settings", ref rest @ ..] => return wired_settings::run(rest, emit),
+        // The wired profile's NetworkManager proxy: read, or one confirmed change as above.
+        ["wired-proxy", ref rest @ ..] => return wired_proxy::run(rest, emit),
         _ => (),
     }
     // The wallpaper picker reads a bare path; 127 means that nothing can ask.
