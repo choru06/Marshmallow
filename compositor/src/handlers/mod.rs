@@ -91,6 +91,10 @@ impl SeatHandler for State {
         set_data_device_focus(dh, seat, client.clone());
         set_primary_focus(dh, seat, client);
         self.text_input_v1_focus_changed(focused);
+        // Smithay holds the keyboard here; this only takes a note.
+        if let Some(surface) = focused {
+            self.zoom_note_focus(surface);
+        }
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {

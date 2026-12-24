@@ -37,7 +37,9 @@ autostart = [
 # Super+Ctrl+C centers a floating window without resizing it.
 # Super+Alt+= / Super+Alt+- / Super+Alt+0: zoom the screen in/out (25% steps, 100%..400%) or reset.
 #   The view follows the pointer, the lock screen is never magnified, and the
-#   hardware cursor plane and direct scanout stay off while zoomed.
+#   hardware cursor plane and direct scanout stay off while zoomed. After a
+#   key press, and until the pointer is used again, the view also goes to a
+#   window that takes the keyboard focus out of sight.
 # Super+Alt+S: start or stop the screen reader (see [accessibility] below).
 # Super+Shift+H/J/K/L moves a floating window left/down/up/right by 32 logical px.
 # Add Ctrl for fine movement (8 logical px).

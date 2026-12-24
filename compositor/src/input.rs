@@ -534,6 +534,7 @@ impl State {
                     // output mapping as pen and touch, not the rotated size
                     // alone. Relative mouse motion remains unchanged.
                     let location = self.map_direct_input::<B, _>(&event);
+                    self.zoom_pointer_used();
                     self.on_pointer_motion(location, event.time_msec());
                 }
             }
@@ -587,6 +588,7 @@ impl State {
             InputEvent::TabletToolAxis { event } => self.tablet_axis::<B>(&event),
             InputEvent::TabletToolTip { event } => {
                 self.super_tap_armed = None;
+                self.zoom_touched();
                 self.tablet_tip::<B>(&event);
             }
             InputEvent::TabletToolButton { event } => {
@@ -617,6 +619,7 @@ impl State {
             }
             InputEvent::TouchDown { event } => {
                 self.super_tap_armed = None;
+                self.zoom_touched();
                 self.cancel_client_gesture(event.time_msec());
                 self.abort_viewport_swipe();
                 let device = event.device().id();
@@ -840,6 +843,7 @@ impl State {
             && self.client_gesture.is_none() && !self.tablet_contact_active();
         if key_state == KeyState::Pressed {
             self.super_tap_armed = None;
+            self.zoom_key_pressed();
         }
         let mut super_tap_spawn: Option<Vec<String>> = None;
         let mut switcher_command: Option<crate::switcher::SwitcherKey> = None;
@@ -1364,6 +1368,7 @@ impl State {
     /// These deltas remain limited by the host window and its acceleration.
     fn on_host_pointer_motion(&mut self, location: Point<f64, Logical>, time: u32, utime: u64) {
         if !location.x.is_finite() || !location.y.is_finite() { return; }
+        self.zoom_pointer_used();
         let previous = self.pointer_constraint_state.last_host_position.replace(location);
         if self.pointer_locked() {
             if let Some(previous) = previous {
@@ -1385,6 +1390,8 @@ impl State {
         {
             return;
         }
+        // A magnified view that followed the keyboard is the pointer's again.
+        self.zoom_pointer_used();
         if let Some(pointer) = self.seat.get_pointer() {
             self.dispatch_pointer_motion(pointer.current_location() + event.delta, time, Some(event));
         }
@@ -1524,6 +1531,8 @@ impl State {
         }
         if button_state == ButtonState::Pressed {
             self.super_tap_armed = None;
+            // Before the click moves the focus: that is the pointer's doing.
+            self.zoom_pointer_used();
         }
         let Some(pointer) = self.seat.get_pointer() else {
             return;

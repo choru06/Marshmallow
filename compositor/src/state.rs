@@ -315,6 +315,10 @@ pub struct State {
     pub(crate) buttons_down: Vec<u32>,
     /// Accessibility magnification, `1.0..=4.0`; runtime-only, bypassed while locked.
     pub zoom_factor: f64,
+    /// Where the magnified view looks while the keyboard leads (`zoom.rs`).
+    pub(crate) zoom_follow: crate::zoom_follow::Follow,
+    /// A surface that took the keyboard focus and has yet to be looked at.
+    pub(crate) zoom_follow_pending: Option<WlSurface>,
     pub overview: Option<crate::overview::Overview<Window>>,
     /// The output the Overview opened on (the one under the pointer). Only
     /// it draws the Overview and its exit transition; it stays set after a
@@ -705,6 +709,8 @@ impl State {
             hot_corner: crate::hot_corner::HotCorner::default(),
             buttons_down: Vec::new(),
             zoom_factor: 1.0,
+            zoom_follow: crate::zoom_follow::Follow::default(),
+            zoom_follow_pending: None,
             overview: None,
             overview_output: None,
             overview_input_epoch: 0,
@@ -890,6 +896,8 @@ impl State {
         self.apply_pending_gamma();
         self.refresh_adaptive_sync();
         crate::handlers::output_management::poll_outputs(self);
+        // After everything above that can move the keyboard focus or a window.
+        self.zoom_settle_focus();
         self.sync_ipc_events();
         if let Err(err) = self.display_handle.flush_clients() {
             warn!(%err, "cannot flush clients");
