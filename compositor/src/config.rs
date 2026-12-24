@@ -321,6 +321,9 @@ pub struct Binding {
     pub allow_when_locked: bool,
 }
 
+/// The xkb option `[keyboard] right_alt_hangul` stands for.
+pub const RIGHT_ALT_HANGUL: &str = "korean:ralt_hangul";
+
 /// xkb keymap settings; empty strings mean the libxkbcommon defaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -330,6 +333,9 @@ pub struct KeyboardConfig {
     pub layout: String,
     pub variant: String,
     pub options: Option<String>,
+    /// Makes Right Alt the Hangul key by adding [`RIGHT_ALT_HANGUL`] to the
+    /// xkb options, for keyboards whose 한/영 key is a Right Alt.
+    pub right_alt_hangul: bool,
     pub repeat_delay: Option<i32>,
     pub repeat_rate: Option<i32>,
 }
@@ -340,6 +346,20 @@ impl KeyboardConfig {
         self.rules == other.rules && self.model == other.model
             && self.layout == other.layout && self.variant == other.variant
             && self.options == other.options
+            && self.right_alt_hangul == other.right_alt_hangul
+    }
+
+    /// `options` as xkb gets them: the user's own, with [`RIGHT_ALT_HANGUL`]
+    /// added once at the end while `right_alt_hangul` is set.
+    pub fn xkb_options(&self) -> Option<String> {
+        if !self.right_alt_hangul {
+            return self.options.clone();
+        }
+        match self.options.as_deref() {
+            Some(options) if options.split(',').any(|option| option.trim() == RIGHT_ALT_HANGUL) => Some(options.to_owned()),
+            Some(options) if !options.trim().is_empty() => Some(format!("{options},{RIGHT_ALT_HANGUL}")),
+            _ => Some(RIGHT_ALT_HANGUL.to_owned()),
+        }
     }
 
     pub fn xkb_config(&self) -> smithay::input::keyboard::XkbConfig<'_> {
@@ -348,7 +368,7 @@ impl KeyboardConfig {
             model: &self.model,
             layout: &self.layout,
             variant: &self.variant,
-            options: self.options.clone(),
+            options: self.xkb_options(),
         }
     }
 
@@ -603,6 +623,10 @@ struct RawAccessibilityConfig {
     sticky_keys: bool,
     #[serde(default)]
     bounce_keys_ms: u32,
+    #[serde(default)]
+    slow_keys_ms: u32,
+    #[serde(default)]
+    mouse_keys: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -745,6 +769,9 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     let defaults = if raw.default_bindings { default_bindings() } else { Vec::new() };
     // Validate every declaration, even if a later binding overrides it.
     let user = raw.binding.iter().map(|entry| {
+        if entry.action == UNBIND_ACTION {
+            return parse_unbind(entry).map(Declaration::Unbind);
+        }
         let binding = parse_binding(entry, &zones)?;
         if let Action::SnapGroupSaveProfile(name) | Action::SnapGroupRestoreProfile(name)
             | Action::SnapGroupLaunchProfile(name) = &binding.action {
@@ -755,9 +782,9 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
                 });
             }
         }
-        Ok(binding)
+        Ok(Declaration::Bind(binding))
     }).collect::<Result<Vec<_>, ConfigError>>()?;
-    let bindings = merge_bindings(defaults.into_iter().chain(user));
+    let bindings = merge_bindings(defaults.into_iter().map(Declaration::from).chain(user));
     let autostart: Vec<_> = raw.autostart.into_iter().filter(|argv| !argv.is_empty()).collect();
     if autostart.len() > MAX_AUTOSTART_COMMANDS {
         return Err(ConfigError::Toml(format!("at most {MAX_AUTOSTART_COMMANDS} autostart commands are supported")));
@@ -920,27 +947,66 @@ fn parse_accessibility(raw: RawAccessibilityConfig) -> Result<crate::a11y_keyboa
         return Err(ConfigError::Toml(format!(
             "accessibility.bounce_keys_ms must be 0..={} milliseconds", crate::a11y_keys::MAX_BOUNCE_MS)));
     }
+    if raw.slow_keys_ms > crate::a11y_slow_keys::MAX_SLOW_MS {
+        return Err(ConfigError::Toml(format!(
+            "accessibility.slow_keys_ms must be 0..={} milliseconds", crate::a11y_slow_keys::MAX_SLOW_MS)));
+    }
     Ok(crate::a11y_keyboard::AccessibilityConfig {
         keyboard_monitor,
         screen_reader,
         screen_reader_autostart: raw.screen_reader_autostart,
         keys: crate::a11y_keys::Settings { sticky: raw.sticky_keys, bounce_ms: raw.bounce_keys_ms },
+        slow_keys_ms: raw.slow_keys_ms,
+        mouse_keys: raw.mouse_keys,
     })
+}
+
+/// The `action` of a `[[binding]]` that binds nothing. It is not an action the
+/// compositor can run, so `parse_action_name` (and with it IPC) never accepts it.
+const UNBIND_ACTION: &str = "none";
+
+/// One declaration of a key: a binding, or `action = "none"`, which only takes
+/// the key away from whatever was declared for it before, built-in or not.
+enum Declaration {
+    Bind(Binding),
+    Unbind(KeyCombo),
+}
+
+impl Declaration {
+    fn combo(&self) -> &KeyCombo {
+        match self {
+            Declaration::Bind(binding) => &binding.combo,
+            Declaration::Unbind(combo) => combo,
+        }
+    }
+}
+
+impl From<Binding> for Declaration {
+    fn from(binding: Binding) -> Self {
+        Declaration::Bind(binding)
+    }
 }
 
 // Use the canonical modifier/keysym identity, not the user's spelling.
 // Last declaration wins and moves to the end, exactly as retain+push did.
 // O(n log n) merge instead of scanning the growing vector for every binding.
-fn merge_bindings(bindings: impl IntoIterator<Item = Binding>) -> Vec<Binding> {
+// A key whose last declaration unbinds it is left out: nothing matches it, so
+// it reaches applications and no report or IPC reply lists it.
+fn merge_bindings<D: Into<Declaration>>(declarations: impl IntoIterator<Item = D>) -> Vec<Binding> {
     let mut latest = BTreeMap::new();
-    for (index, binding) in bindings.into_iter().enumerate() {
-        let m = binding.combo.modifiers;
-        let key = (m.logo, m.ctrl, m.alt, m.shift, binding.combo.keysym.raw());
-        latest.insert(key, (index, binding));
+    for (index, declaration) in declarations.into_iter().enumerate() {
+        let declaration = declaration.into();
+        let combo = declaration.combo();
+        let m = combo.modifiers;
+        let key = (m.logo, m.ctrl, m.alt, m.shift, combo.keysym.raw());
+        latest.insert(key, (index, declaration));
     }
     let mut ordered: Vec<_> = latest.into_values().collect();
     ordered.sort_unstable_by_key(|(index, _)| *index);
-    ordered.into_iter().map(|(_, binding)| binding).collect()
+    ordered.into_iter().filter_map(|(_, declaration)| match declaration {
+        Declaration::Bind(binding) => Some(binding),
+        Declaration::Unbind(_) => None,
+    }).collect()
 }
 
 // An empty argument after argv[0] is legitimate; never interpret argv as a
@@ -1220,6 +1286,21 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         parse_action_name(&raw.action, zones).map_err(|reason| error(&reason))?
     };
     Ok(Binding { combo, action, allow_when_locked: raw.allow_when_locked })
+}
+
+/// The key of a `[[binding]]` whose action is `none`. Whether it would have
+/// run while locked means nothing for a key that runs nothing, so
+/// `allow_when_locked` is read and ignored.
+fn parse_unbind(raw: &RawBinding) -> Result<KeyCombo, ConfigError> {
+    let error = |reason: &str| ConfigError::Binding {
+        keys: raw.keys.clone(),
+        reason: reason.to_owned(),
+    };
+    let combo = parse_combo(&raw.keys).map_err(|reason| error(&reason))?;
+    if !raw.command.is_empty() {
+        return Err(error("only spawn takes a command"));
+    }
+    Ok(combo)
 }
 
 /// Parses `"Super+Shift+Return"` style key combinations.
@@ -2673,6 +2754,84 @@ action = "snap-group-move-to-workspace-3""#,
     }
 
     #[test]
+    fn none_unbinds_a_built_in_key() {
+        let defaults = parse("").unwrap();
+        assert_eq!(action_for(&defaults, "Super+Q"), Some(Action::CloseWindow));
+        let config = parse(r#"
+            [[binding]]
+            keys = "Super+Q"
+            action = "none"
+        "#).unwrap();
+        assert_eq!(action_for(&config, "Super+Q"), None);
+        // Only that key went: nothing else moved, and no report lists it.
+        assert_eq!(action_for(&config, "Super+Shift+E"), Some(Action::ConfirmQuit));
+        assert_eq!(config.bindings.len(), defaults.bindings.len() - 1);
+        assert!(binding_report(&defaults).lines().any(|line| line.starts_with("Super+Q\t")));
+        assert!(!binding_report(&config).lines().any(|line| line.starts_with("Super+Q\t")));
+        assert!(!binding_report(&config).contains("none"));
+    }
+
+    #[test]
+    fn the_last_declaration_of_a_key_decides_between_none_and_a_binding() {
+        // However the key is spelled, a later declaration binds it again.
+        let rebound = parse(r#"
+            [[binding]]
+            keys = "Super+Q"
+            action = "none"
+            [[binding]]
+            keys = "Win+q"
+            action = "minimize"
+        "#).unwrap();
+        assert_eq!(action_for(&rebound, "Super+Q"), Some(Action::Minimize));
+        assert_eq!(rebound.bindings.last().map(|binding| binding.action.clone()), Some(Action::Minimize));
+        let unbound = parse(r#"
+            [[binding]]
+            keys = "Super+Q"
+            action = "minimize"
+            [[binding]]
+            keys = "Logo+q"
+            action = "none"
+        "#).unwrap();
+        assert_eq!(action_for(&unbound, "Super+Q"), None);
+        // A user binding is taken away the same way as a built-in one.
+        let own = parse(r#"
+            default_bindings = false
+            [[binding]]
+            keys = "Super+T"
+            action = "close"
+            [[binding]]
+            keys = "Super+T"
+            action = "none"
+        "#).unwrap();
+        assert!(own.bindings.is_empty());
+    }
+
+    #[test]
+    fn none_takes_no_command_and_is_not_an_action() {
+        let result = parse(
+            r#"
+            [[binding]]
+            keys = "Super+Q"
+            action = "none"
+            command = ["x"]
+            "#,
+        );
+        assert!(matches!(result, Err(ConfigError::Binding { .. })));
+        // The key is still checked, though nothing is bound to it.
+        let result = parse("[[binding]]\nkeys = \"Hyper+Q\"\naction = \"none\"\n");
+        assert!(matches!(result, Err(ConfigError::Binding { .. })));
+        // Unbinding a key nothing uses changes nothing.
+        let unused = parse("[[binding]]\nkeys = \"Super+Ctrl+Alt+F12\"\naction = \"none\"\nallow_when_locked = true\n").unwrap();
+        assert_eq!(unused.bindings, parse("").unwrap().bindings);
+        // It exists only in the file: nothing can be asked to run it.
+        assert!(parse_action_name("none", &BTreeMap::new()).is_err());
+        // Each one still counts as a user binding.
+        let row = "[[binding]]\nkeys = \"Super+Q\"\naction = \"none\"\n";
+        assert!(parse(&row.repeat(MAX_USER_BINDINGS)).is_ok());
+        assert!(parse(&row.repeat(MAX_USER_BINDINGS + 1)).is_err());
+    }
+
+    #[test]
     fn unknown_keys_are_rejected() {
         assert!(matches!(parse("bogus = 1"), Err(ConfigError::Toml(_))));
     }
@@ -2782,6 +2941,56 @@ action = "snap-group-move-to-workspace-3""#,
     }
 
     #[test]
+    fn right_alt_hangul_adds_the_xkb_option_once() {
+        assert!(!Config::default().keyboard.right_alt_hangul);
+        assert_eq!(Config::default().keyboard.xkb_options(), None);
+        let on = parse("[keyboard]\nright_alt_hangul = true\n").unwrap().keyboard;
+        assert!(on.right_alt_hangul);
+        assert_eq!(on.xkb_options().as_deref(), Some("korean:ralt_hangul"));
+        // After the user's own options, which stay as they were written.
+        let with = parse("[keyboard]\noptions = \"ctrl:nocaps\"\nright_alt_hangul = true\n").unwrap().keyboard;
+        assert_eq!(with.xkb_options().as_deref(), Some("ctrl:nocaps,korean:ralt_hangul"));
+        assert_eq!(with.options.as_deref(), Some("ctrl:nocaps"));
+        // Never twice, and an empty list is no list.
+        let already = parse("[keyboard]\noptions = \"korean:ralt_hangul, korean:rctrl_hanja\"\nright_alt_hangul = true\n")
+            .unwrap().keyboard;
+        assert_eq!(already.xkb_options().as_deref(), Some("korean:ralt_hangul, korean:rctrl_hanja"));
+        let empty = parse("[keyboard]\noptions = \"\"\nright_alt_hangul = true\n").unwrap().keyboard;
+        assert_eq!(empty.xkb_options().as_deref(), Some("korean:ralt_hangul"));
+        // Off, the options are the user's own and nothing else.
+        let off = parse("[keyboard]\noptions = \"ctrl:nocaps\"\nright_alt_hangul = false\n").unwrap().keyboard;
+        assert_eq!(off.xkb_options().as_deref(), Some("ctrl:nocaps"));
+        assert_eq!(off.xkb_config().options.as_deref(), Some("ctrl:nocaps"));
+        assert_eq!(with.xkb_config().options.as_deref(), Some("ctrl:nocaps,korean:ralt_hangul"));
+        // Switching it is a new keymap; a repeat-only change still is not.
+        assert!(!on.same_keymap(&KeyboardConfig::default()));
+        assert!(on.same_keymap(&KeyboardConfig { repeat_rate: Some(30), ..on.clone() }));
+        for bad in ["right_alt_hangul = 1", "right_alt_hangul = \"yes\"", "right_alt_hangul = [true]", "rightalt_hangul = true"] {
+            assert!(parse(&format!("[keyboard]\n{bad}")).is_err(), "{bad}");
+        }
+        // The shipped example lists the key at its default.
+        assert!(!parse(include_str!("../compositor.example.toml")).unwrap().keyboard.right_alt_hangul);
+    }
+
+    #[test]
+    fn right_alt_is_the_hangul_key_in_the_keymap_only_when_asked() {
+        // The kernel's KEY_RIGHTALT (100) as an xkb keycode.
+        let right_alt = xkb::Keycode::new(108);
+        let name_of = |keyboard: &KeyboardConfig| {
+            let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+            let keymap = xkb::Keymap::new_from_names(&context, &keyboard.rules, &keyboard.model, &keyboard.layout,
+                &keyboard.variant, keyboard.xkb_options(), xkb::KEYMAP_COMPILE_NO_FLAGS).expect("a keymap");
+            xkb::keysym_get_name(xkb::State::new(&keymap).key_get_one_sym(right_alt))
+        };
+        let on = parse("[keyboard]\nright_alt_hangul = true\n").unwrap().keyboard;
+        assert_eq!(name_of(&on), "Hangul");
+        // Beside the user's own options too.
+        let with = parse("[keyboard]\noptions = \"ctrl:nocaps\"\nright_alt_hangul = true\n").unwrap().keyboard;
+        assert_eq!(name_of(&with), "Hangul");
+        assert_ne!(name_of(&KeyboardConfig::default()), "Hangul", "off, Right Alt stays what the layout makes it");
+    }
+
+    #[test]
     fn input_section_is_parsed_and_rejects_bad_methods() {
         use crate::input_config::{ClickMethod, ScrollMethod, TapButtonMap};
         let config = parse(
@@ -2851,6 +3060,43 @@ action = "snap-group-move-to-workspace-3""#,
         let error = parse("[accessibility]\nbounce_keys_ms = 2001").unwrap_err();
         assert!(error.to_string().contains("accessibility.bounce_keys_ms must be 0..=2000 milliseconds"), "{error}");
         for bad in ["bounce_keys_ms = -1", "bounce_keys_ms = 1.5", "bounce_keys_ms = \"fast\"", "sticky_keys = 1"] {
+            assert!(parse(&format!("[accessibility]\n{bad}")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn slow_keys_are_off_by_default_and_bounded() {
+        use crate::a11y_slow_keys::MAX_SLOW_MS;
+        assert_eq!(parse("").unwrap().accessibility.slow_keys_ms, 0);
+        assert_eq!(parse("[accessibility]\n").unwrap().accessibility.slow_keys_ms, 0);
+        // The shipped example lists the key at its default.
+        assert_eq!(parse(include_str!("../compositor.example.toml")).unwrap().accessibility.slow_keys_ms, 0);
+
+        let config = parse("[accessibility]\nslow_keys_ms = 300\nsticky_keys = true\n").unwrap();
+        assert_eq!(config.accessibility.slow_keys_ms, 300);
+        assert!(config.accessibility.keys.sticky, "the other keyboard help is untouched");
+        let limit = parse(&format!("[accessibility]\nslow_keys_ms = {MAX_SLOW_MS}")).unwrap();
+        assert_eq!(limit.accessibility.slow_keys_ms, 2000);
+
+        let error = parse("[accessibility]\nslow_keys_ms = 2001").unwrap_err();
+        assert!(error.to_string().contains("accessibility.slow_keys_ms must be 0..=2000 milliseconds"), "{error}");
+        for bad in ["slow_keys_ms = -1", "slow_keys_ms = 1.5", "slow_keys_ms = \"slow\"", "slow_keys_ms = true"] {
+            assert!(parse(&format!("[accessibility]\n{bad}")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn mouse_keys_are_off_by_default_and_a_plain_switch() {
+        assert!(!parse("").unwrap().accessibility.mouse_keys);
+        assert!(!parse("[accessibility]\n").unwrap().accessibility.mouse_keys);
+        // The shipped example lists the key at its default.
+        assert!(!parse(include_str!("../compositor.example.toml")).unwrap().accessibility.mouse_keys);
+
+        let config = parse("[accessibility]\nmouse_keys = true\nslow_keys_ms = 300\n").unwrap();
+        assert!(config.accessibility.mouse_keys);
+        assert_eq!(config.accessibility.slow_keys_ms, 300, "the other keyboard help is untouched");
+        assert!(!config.accessibility.keys.sticky);
+        for bad in ["mouse_keys = 1", "mouse_keys = \"on\"", "mouse_keys = [true]", "mousekeys = true"] {
             assert!(parse(&format!("[accessibility]\n{bad}")).is_err(), "{bad}");
         }
     }

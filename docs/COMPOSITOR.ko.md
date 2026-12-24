@@ -112,6 +112,13 @@ compositor/
 적용 결과와 오류는 기존 컴포지터 로그에 남습니다. `repeat_rate` 범위는 0~1000 Hz
 (0은 반복 없음), `repeat_delay`는 0~60000 ms이며 NUL이 포함된 XKB 문자열은 거절합니다.
 
+`[keyboard] right_alt_hangul = true`(기본 `false`)이면 XKB 옵션 `korean:ralt_hangul`을
+`options` 끝에 한 번 덧붙여 오른쪽 Alt를 한/영 키로 만듭니다. 한/영 키가 오른쪽 Alt로
+동작하는 키보드에서 입력기(Fcitx5)가 한/영 키를 받게 하려는 설정입니다. 사용자가 적은
+`options`는 그대로 두고, 이미 같은 옵션이 있으면 더하지 않습니다. 켜져 있는 동안 오른쪽
+Alt는 Alt(또는 AltGr)로 동작하지 않습니다. 셸의 설정 > 기기 > 키보드 접근성에 있는
+‘오른쪽 Alt를 한/영 키로 쓰기’가 이 키를 바꾸고, 다시 읽을 때 키맵이 교체됩니다.
+
 활성화 토큰, 패널 매핑과 리사이즈 응답의 개선·비교 근거·검증 범위는
 [입력·상태 품질 개선 기록](archive/COMPOSITOR-INTERACTION-QUALITY.ko.md)을 확인하세요.
 
@@ -248,7 +255,9 @@ Smithay 0.7의 `xwayland` 기능(`XWayland` 실행, `X11Wm`)과 anvil `shell/x11
 - **제스처:** 터치패드 3·4손가락 스와이프(오버뷰 열기·닫기, 다음·이전 작업 공간; 보기 전환 레이아웃의 3손가락 가로 스와이프는 뷰포트 이동), 클라이언트에는 `pointer-gestures`로 스와이프·핀치·홀드 전달, 터치·태블릿 입력.
 - **핫 코너·화면 확대:** 아래 절.
 - **화면 낭독기 키보드 연동:** Orca가 Wayland에서 쓰는 `org.freedesktop.a11y.KeyboardMonitor`를 네이티브 세션에서 제공하고, Super+Alt+S(`toggle-screen-reader`)로 낭독기를 켜고 끕니다. 기본으로 컴포지터가 실행한 낭독기만 키를 받고, 잠금 중에는 아무 키도 넘기지 않습니다. 보안 모델과 한계는 [COMPOSITOR-SCREEN-READER.ko.md](compositor/COMPOSITOR-SCREEN-READER.ko.md).
-- **고정 키·바운스 키:** 둘 다 기본으로 꺼져 있고 `[accessibility]`에서 켭니다. `sticky_keys = true`이면 Shift·Ctrl·Alt·Super·AltGr를 누른 채로 있지 않아도 됩니다. 한 번 눌렀다 떼면 다음 키 하나(또는 마우스 클릭 한 번)까지 눌린 것으로 유지되고, 두 번 누르면 잠기며, 세 번째에 풀립니다. 여러 조합 키를 차례로 눌러 함께 걸 수 있고, 조합 키를 누른 채 다른 키를 누르면 평소대로 동작합니다. Caps Lock·Num Lock은 그대로입니다. 켜져 있는 동안 Super만 눌렀다 떼면 `super_tap_command`를 실행하지 않고 Super가 걸립니다. `bounce_keys_ms`(0~2000, 0은 끔)는 같은 키를 뗀 뒤 그 시간 안에 다시 눌린 입력을 무시합니다(키 반복은 그대로). 걸리거나 잠긴 조합 키는 화면 잠금·잠금 해제·설정 다시 읽기 때 모두 풀립니다. 컴포지터 단축키와 VT 전환에도 그대로 적용되며, 가상 키보드 입력에는 적용하지 않습니다. 걸림·잠김 상태를 알려 주는 화면 표시는 아직 없습니다.
+- **고정 키·바운스 키:** 둘 다 기본으로 꺼져 있고 `[accessibility]`에서 켭니다. `sticky_keys = true`이면 Shift·Ctrl·Alt·Super·AltGr를 누른 채로 있지 않아도 됩니다. 한 번 눌렀다 떼면 다음 키 하나(또는 마우스 클릭 한 번)까지 눌린 것으로 유지되고, 두 번 누르면 잠기며, 세 번째에 풀립니다. 여러 조합 키를 차례로 눌러 함께 걸 수 있고, 조합 키를 누른 채 다른 키를 누르면 평소대로 동작합니다. Caps Lock·Num Lock은 그대로입니다. 켜져 있는 동안 Super만 눌렀다 떼면 `super_tap_command`를 실행하지 않고 Super가 걸립니다. `bounce_keys_ms`(0~2000, 0은 끔)는 같은 키를 뗀 뒤 그 시간 안에 다시 눌린 입력을 무시합니다(키 반복은 그대로). 걸리거나 잠긴 조합 키는 화면 잠금·잠금 해제·설정 다시 읽기 때 모두 풀립니다. 컴포지터 단축키와 VT 전환에도 그대로 적용되며, 가상 키보드 입력에는 적용하지 않습니다. 걸리거나 잠긴 조합 키는 셸이 화면 위쪽에 작게 보여 주고(아래 고정 키 IPC), 두 설정은 제어 센터의 기기 정보 › 키보드 접근성에서 켜고 끌 수 있습니다.
+- **느린 키:** `[accessibility] slow_keys_ms`(0~2000, 기본 0은 끔)를 주면 키를 그 시간만큼 누르고 있어야 입력됩니다. 그 전에 뗀 키는 눌림도 뗌도 어디에도 전달하지 않습니다. 시간이 차면 그 순간 눌린 것으로 전달하고, 그 뒤로는 보통 키와 같아서 키 반복과 뗌이 그대로 갑니다. 조합 키를 포함한 모든 실제 키에 적용하므로 단축키도 키마다 그 시간만큼 눌러야 합니다. 바운스 키와 고정 키보다 먼저 걸러서, 받아들인 키만 그 둘과 컴포지터 단축키·VT 전환·화면 읽기·앱에 보입니다. 기다리던 키는 화면 잠금·잠금 해제·설정 다시 읽기·키보드 제거 때 버리고, 다시 눌러야 합니다. 가상 키보드 입력(화면 자판)은 기다리지 않습니다. 같은 제어 센터 화면에서 0.05초 단위로 1초까지 정합니다. 키가 받아들여졌다는 소리나 화면 표시는 아직 없습니다.
+- **마우스 키:** `[accessibility] mouse_keys = true`(기본 `false`)이면 숫자 키패드가 숫자를 입력하지 않고 포인터를 움직입니다. Num Lock 상태와 자판 배열에 상관없이 실제 키패드 키로 판단합니다. 5 둘레의 여덟 키(7·8·9·4·6·1·2·3)가 방향이고, 한 번 누르면 1픽셀, 0.25초 넘게 누르고 있으면 계속 움직이며 1.5초에 걸쳐 초당 40픽셀에서 800픽셀까지 빨라집니다. 방향 키 둘을 함께 누르면 합쳐지고 반대 방향은 상쇄됩니다. 5는 누르는 동안 버튼을 누르고(클릭), +는 두 번 클릭, 0은 버튼을 누른 채로 두어 끌기를 시작하고, .은 눌린 버튼을 모두 놓습니다. /·*·-로 5·0·+가 쓸 버튼을 왼쪽·가운데·오른쪽으로 고릅니다. 키패드 Enter와 숫자 줄은 평소대로 입력됩니다. 움직임과 클릭은 마우스와 같은 경로로 들어가므로 고정 키로 걸어 둔 조합 키는 클릭에 쓰이고(포인터를 옮기는 키는 걸린 조합 키를 쓰지 않음), 포인터 잠금·가두기와 화면 잠금도 마우스와 같게 적용됩니다. 느린 키 다음, 바운스 키·고정 키보다 먼저 걸러서, 마우스 키가 가져간 키는 컴포지터 단축키·화면 읽기·앱에 보이지 않고 바운스 키도 적용되지 않습니다. 따라서 켜 둔 동안에는 키패드를 쓰는 단축키와 화면 읽기(Orca 데스크톱 배열)의 키패드 명령을 쓸 수 없습니다. 0으로 눌러 둔 버튼과 진행 중인 움직임은 화면 잠금·잠금 해제·설정 다시 읽기·키보드 제거 때 끝납니다. 가상 키보드 입력은 포인터를 움직이지 않습니다. 같은 제어 센터 화면에서 켜고 끕니다. 속도와 가속 시간은 아직 설정으로 바꿀 수 없습니다.
 - **Night Light:** `zwlr_gamma_control_manager_v1`로 출력별 감마 램프를 받아 적용하고 VT 전환·재개 뒤 다시 적용합니다.
 
 ### 출력·세션·제어
@@ -264,8 +273,25 @@ Smithay 0.7의 `xwayland` 기능(`XWayland` 실행, `X11Wm`)과 anvil `shell/x11
 - **Explicit sync:** 아래 [explicit sync](#explicit-sync-linux-drm-syncobj-v1) 절 참고.
 - **IPC:** 사용자 런타임 디렉터리의 JSON 요청/응답 소켓(`status`·`outputs`·`windows`·`workspaces`·`reload`·`action`)과 줄 단위 JSON(NDJSON) `subscribe` 스트림.
 - **입력 상태 IPC:** `status` 응답 끝에 `tablet_mode`(태블릿 모드 스위치가 켜짐), `touch_present`(터치 화면이 하나 이상 연결됨), `pointing`(마지막으로 가리킨 장치: `"pointer"`·`"touch"`·`"pen"`), `text_input_active`(키보드 포커스를 가진 앱이 글자 입력을 켜 둠)가 있습니다. 넷 중 하나라도 바뀌면 `subscribe` 스트림에 네 값을 모두 담은 `{"event":"input",...}` 한 줄이 나옵니다. 셸이 화면 키보드를 띄울 때를 정하는 데 씁니다. 입력한 글자, 주변 글, 커서 위치는 내보내지 않으며, 화면이 잠겨 있으면 `text_input_active`는 항상 `false`입니다. 한계: `tablet_mode`는 스위치가 처음 바뀔 때까지 `false`이고, text-input v3 앱(GTK·Qt)은 fcitx5 같은 입력기가 연결되어 있을 때만 `text_input_active`에 잡힙니다(text-input v1 앱은 입력기 없이도 잡힘). 키보드 입력과 컴포지터가 스스로 옮긴 포인터는 `pointing`을 바꾸지 않습니다.
+- **고정 키 IPC:** `status` 응답에 `"sticky_keys":{"enabled":…,"latched":[…],"locked":[…]}`가 있고, 셋 중 하나라도 바뀌면 `subscribe` 스트림에 세 값을 모두 담은 `{"event":"sticky_keys",...}` 한 줄이 나옵니다. `enabled`는 `sticky_keys` 설정이고, `latched`는 다음 키 하나까지 걸린 조합 키, `locked`는 다시 누를 때까지 잠긴 조합 키입니다. 이름은 `shift`·`ctrl`·`alt`·`super`·`altgr`·`meta`·`hyper`이며 항상 이 순서입니다. 누르고 있을 뿐인 조합 키와 일반 키는 내보내지 않습니다. 화면이 잠겨 있는 동안에는 두 목록이 항상 비어 있어, 암호와 함께 누른 조합 키가 밖으로 나가지 않습니다. 설정이 꺼져 있으면 `enabled`가 `false`이고 두 목록이 비어 있습니다.
+- **마우스 키 IPC:** `status` 응답에 `"mouse_keys":{"enabled":…,"button":"…","held":[…]}`가 있고, 셋 중 하나라도 바뀌면 `subscribe` 스트림에 세 값을 모두 담은 `{"event":"mouse_keys",...}` 한 줄이 나옵니다. `enabled`는 `mouse_keys` 설정이고, `button`은 키패드가 누르는 버튼(`/`·`*`·`-`로 고른 것), `held`는 `0`으로 눌러 둔 뒤 `.`으로 놓을 때까지 눌려 있는 버튼입니다. 이름은 `left`·`middle`·`right`이며 항상 이 순서입니다. 포인터 이동과 `5`·`+`의 클릭은 내보내지 않습니다. 설정이 꺼져 있으면 `enabled`가 `false`, `button`이 `left`이고 `held`가 비어 있습니다. 셸은 이 값으로 고정 키 표시에 눌러 둔 버튼("왼쪽 버튼 고정")과 왼쪽이 아닌 선택 버튼("오른쪽 버튼")을 함께 보여 줍니다.
 - **프레임 시간 계측:** IPC `stats`가 출력별 렌더 시간, 표시 지연, 표시된 프레임 사이 간격의 p50·p95·p99·최댓값과 놓친 vblank 수를 돌려주고 `stats reset`이 새 측정 구간을 시작합니다. 출력마다 최근 8192개 표본만 고정 크기로 보관합니다. 사용법과 한계는 [COMPOSITOR-EVALUATION.ko.md](compositor/COMPOSITOR-EVALUATION.ko.md#전용-컴포지터-프레임-시간)에 있습니다.
 - **현재 단축키 조회:** IPC `binds`(`marshmallow-compositor msg binds`)가 지금 적용된 키 바인딩을 JSON 한 줄로 돌려줍니다. 기본 바인딩과 `[[binding]]`을 합친 실제 목록이라 `reload` 뒤에는 새 설정을 따르고, `status`처럼 잠금 중에도 응답합니다. 형식은 `{"ok":true,"binds":[{"keys":"Super+Q","action":"close","default":true}, …],"super_tap":null}`이며 순서는 설정이 합쳐진 순서(기본 바인딩, 그다음 사용자 바인딩)입니다. `keys`와 `action`은 설정 파일에 그대로 다시 쓸 수 있는 표기로 `--list-bindings`와 같습니다(키 이름은 xkbcommon 표기라 Page Up은 `Prior`, Page Down은 `Next`). `default`는 기본 바인딩과 같은지를 뜻합니다. 명령을 실행하는 바인딩은 `"action":"spawn"`만 알려 주고 명령줄은 내보내지 않습니다. 명령이 정확히 마시멜로 셸 호출(`qs ipc [--path 파일] call marshmallow 함수 [인자]`)일 때만 함수 이름과 짧은 인자 하나를 `shell`(예: `"toggleApps"`, `"capture region"`)로 덧붙입니다. `super_tap`은 `super_tap_command`가 없으면 `null`, 있으면 `{"action":"spawn"}`이고 셸 호출이면 `shell`이 붙습니다. 셸의 [단축키 안내](../companion-shell/ShortcutGuide.qml)가 이 응답으로 실제 키를 보여 줍니다.
+- **키 떼기와 단축키 편집:** `[[binding]]`에 `action = "none"`을 쓰면 그 키에는 아무 동작도 묶이지 않습니다. 기본 바인딩과 사용자 바인딩을 합친 뒤(같은 키는 마지막 선언이 이김) 마지막 선언이 `none`인 키를 목록에서 빼므로, 기본 키도 뗄 수 있고 그 키는 앱으로 그대로 전달되며 `binds`와 `--list-bindings`에도 나오지 않습니다. `none` 뒤에 같은 키를 다시 선언하면 그 선언이 이깁니다. `none`에 `command`를 쓰면 다른 동작처럼 설정 오류이고, `none`은 IPC `action`으로 실행할 수 있는 동작 이름이 아닙니다. `none` 항목도 `[[binding]]` 1024개 한도에 포함됩니다. 셸의 단축키 안내에서 키를 바꾸면 [`shortcut_settings.py`](../companion-shell/standalone/shortcut_settings.py)가 설정 파일 **맨 끝**의 아래 구역 하나만 고칩니다.
+
+  ```toml
+  # >>> marshmallow shortcut editor (managed block; put your own bindings above)
+  [[binding]]
+  keys = "Super+W"
+  action = "close"
+  [[binding]]
+  keys = "Super+Q"
+  action = "none"
+  # <<< marshmallow shortcut editor
+  ```
+
+  구역 밖의 내용은 바이트 단위로 그대로 둡니다(마지막 줄에 줄바꿈이 없으면 한 번 붙입니다). 구역이 파일에서 마지막 바인딩 선언이라 구역의 내용이 이깁니다. 직접 쓰는 `[[binding]]`은 구역 위에 두세요. 구역 아래에 `[[binding]]`이 있거나, 표시 줄이 하나만 남았거나 둘 이상이거나, 구역 안을 손으로 고쳐 읽을 수 없으면 도우미는 파일을 건드리지 않고 이유(`block-not-last`·`markers-damaged`·`block-damaged`)만 알립니다. 바인딩이 아닌 표(`[input]` 등)가 구역 아래에 생기면 다음 변경 때 구역을 다시 맨 끝으로 옮깁니다. 키를 옮기면 구역에 새 키 항목과, 원래 키를 떼는 `none` 항목이 함께 들어갑니다. `spawn` 바인딩의 명령은 이 파일에 적힌 것만 그대로 복사하며 어떤 응답에도 넣지 않습니다. 명령을 파일에서 읽을 수 없는 `spawn` 키(기본 Super+Return 등)는 옮기지 않습니다. 글자·숫자·Tab·Enter·방향키처럼 입력에 쓰는 키는 Super·Ctrl·Alt 중 하나와 함께일 때만 새 키로 받습니다. 변경은 [포인터 설정](../companion-shell/standalone/pointer_settings.py)과 같은 절차를 따릅니다: 임시 파일에 쓰고 `--check-config`로 확인한 뒤 이름을 바꿔 넣고 `reload`를 요청하며, 적용에 실패하면 이전 파일로 되돌립니다. 그 사이 파일이 바뀌었으면(`--expected` 리비전 불일치) 아무것도 쓰지 않습니다. 안전 모드에서는 바꾸지 않습니다. 명령줄: `shortcut_settings.py get`, `move --from "Super+Q" --to "Super+W" [--take-over]`, `unbind --keys "Super+Q"`, `reset --keys "Super+W"`, `reset-all`. 응답은 JSON 한 줄이며 실패 이유는 `key-in-use`·`not-editable`·`unsafe-keys`·`too-many-bindings`·`conflict`·`config-rejected`·`reload-failed` 같은 고정된 코드입니다. `--take-over` 없이 이미 다른 동작에 쓰이는 키로 옮기려 하면 `key-in-use`로 거절하고, 주면 그 동작은 그 키를 잃습니다. 구역을 통째로 지우거나 `reset-all`을 실행하면 편집 전 상태로 돌아갑니다. 한계: 실제 세션에서 사람이 눌러 확인하지 않았습니다.
+- **연결된 입력 장치 조회:** IPC `input-devices`(`marshmallow-compositor msg input-devices`)가 네이티브 세션에 연결된 libinput 장치를 이름별로 JSON 한 줄로 돌려줍니다. 형식은 `{"ok":true,"devices":[{"name":"ELAN0001:00 04F3:3140 Touchpad","kind":"touchpad","supports":["tap_to_click","natural_scroll","disable_while_typing","left_handed","accel_speed","accel_profile"],"configured":false}]}`이고 이름순입니다. 이름이 같은 장치 여러 대는 한 줄로 합칩니다(설정 항목도 이름 하나를 같이 씁니다). `kind`는 `touchpad`·`mouse`·`touchscreen`·`tablet`·`keyboard`·`other` 가운데 하나로 libinput capability에서 정합니다(포인터이면서 탭을 지원하면 `touchpad`, 그 밖의 포인터는 트랙포인트·트랙볼도 `mouse`). `supports`는 여섯 가지 포인터 설정 가운데 그 장치가 받을 수 있는 것만 담고(`accel_profile`은 두 프로필을 모두 지원할 때만), `configured`는 그 이름의 `[[input_device]]` 항목에 포인터 설정이 하나라도 있는지입니다. 이름 말고는 장치에 대해 아무것도 내보내지 않으며(경로·일련번호·제조사 번호 없음), 이름은 `[[input_device]]`의 `name`으로 쓸 수 있는 것만 최대 64개까지 나옵니다. `status`처럼 잠금 중에도 응답하고, 중첩(winit)·headless 세션처럼 libinput 장치가 없으면 `devices`는 빈 배열입니다. VT를 떠난 동안에는 목록이 비고 돌아오면 다시 채워집니다. 셸의 [마우스·터치패드 설정](../companion-shell/PointerSettingsCard.qml)이 이 응답으로 기기 목록을 보여 줍니다. 설정 항목은 아래 [장치별 포인터 설정](#장치별-포인터-설정)을 참고하세요.
 - **입력기:** `text-input-v3`·`input-method-v2`·가상 키보드와 세션 검증. Chrome·Electron이 쓰는 `text-input-v1`은 `input-method-v2`(fcitx5)에 연결합니다([동작과 확인 방법](compositor/COMPOSITOR-TEXT-INPUT-V1.ko.md)).
 
 ### 핫 코너와 화면 확대
@@ -1019,6 +1045,56 @@ map_to_output = "eDP-1"          # DRM 커넥터 이름 또는 IPC outputs에 �
 그 밖에는 켜진 첫 외부 화면을 따릅니다. 특정 화면에 연결하려면 `map_to_output`을
 지정합니다. 보정 행렬과 출력 일부 영역에만 매핑하는 기능은
 없습니다. 실제 내장 터치·펜 장비에서의 확인은 아직 하지 않았습니다.
+
+## 장치별 포인터 설정
+
+`[input]` 표의 포인터 설정은 연결된 모든 libinput 장치에 같이 적용됩니다. 한 장치만
+다르게 하려면 그 장치의 정확한 이름으로 `[[input_device]]` 항목을 두고 아래 여섯 키
+가운데 필요한 것만 적습니다. 값의 종류와 범위는 `[input]`과 같습니다.
+
+| 키 | 값 |
+| --- | --- |
+| `natural_scroll` | `true`·`false` |
+| `tap_to_click` | `true`·`false` |
+| `disable_while_typing` | `true`·`false` |
+| `left_handed` | `true`·`false` |
+| `accel_speed` | `-1.0`~`1.0` |
+| `accel_profile` | `"adaptive"`·`"flat"` |
+
+```toml
+[input]
+natural_scroll = true            # 모든 장치
+
+[[input_device]]
+name = "Logitech USB Optical Mouse"   # libinput list-devices의 Device 이름, IPC input-devices의 name
+natural_scroll = false           # 이 마우스만 휠 방향을 그대로
+accel_speed = -0.3
+```
+
+- 장치에 실제로 쓰는 값은 키마다 정합니다. 그 장치 이름의 항목이 키를 적었으면 그 값,
+  아니면 `[input]`의 값입니다. 장치가 추가될 때와 설정을 다시 읽을 때마다 이 값을 다시
+  적용합니다. 이름은 대소문자까지 정확히 같아야 하고, 이름이 같은 장치 여러 대는 한
+  항목을 같이 씁니다.
+- **어디에도 적지 않은 키는 장치를 건드리지 않습니다.** libinput 기본값으로 되돌리지
+  않고 장치가 지금 가진 값을 그대로 둡니다(`[input]`만 있던 때와 같은 규칙). 그래서
+  항목에서 키를 지웠는데 `[input]`에도 그 키가 없으면, 장치는 다시 연결되거나 세션을
+  새로 시작할 때까지 지우기 전 값으로 남습니다. `[input]`에 그 키가 있으면 다시 읽는
+  즉시 그 값을 따릅니다. 셸의 설정 도우미는 이 때문에 키를 지우기 전에 지운 뒤 쓰일
+  값을 한 번 적어 적용하고, 그다음에 지웁니다.
+- `name = "*"` 항목에는 이 키들을 쓸 수 없습니다(설정 오류로 거부). 모든 장치에 줄 값은
+  `[input]`에 적습니다. `*`는 `map_to_output`에만 씁니다.
+- `map_to_output`은 그대로 선택 사항이고 같은 항목에 함께 적을 수 있습니다. 포인터
+  설정이 없는 기존 설정 파일은 전과 똑같이 읽습니다.
+- 장치가 지원하지 않는 키(마우스의 `tap_to_click` 등)는 적어도 무시합니다. 장치가 무엇을
+  받는지는 IPC `input-devices`의 `supports`로 볼 수 있습니다.
+- 여러 손가락 제스처(`touchpad_gestures`)와 `[input]`의 그 밖의 키는 장치별로 나누지
+  않습니다.
+
+셸의 [마우스·터치패드 설정](../companion-shell/PointerSettingsCard.qml)은
+[도우미](../companion-shell/standalone/pointer_settings.py)의 `--device 이름`으로 이 항목의
+여섯 키만 읽고 고칩니다. 항목이 없으면 파일 끝에 만들고, `map_to_output`과 다른 항목은
+건드리지 않으며, 키가 하나도 남지 않고 이름만 남으면 항목을 지웁니다. 실제 터치패드와
+마우스를 함께 연결한 장비에서의 확인은 아직 하지 않았습니다.
 
 ## 창이 숨겨질 때 터치 스트림 취소
 

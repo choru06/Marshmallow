@@ -7,6 +7,8 @@
 mod a11y_dbus;
 mod a11y_keyboard;
 mod a11y_keys;
+mod a11y_mouse_keys;
+mod a11y_slow_keys;
 mod activation;
 mod app_icons;
 mod backend;
@@ -30,6 +32,7 @@ mod grabs;
 mod handlers;
 mod input;
 mod input_config;
+mod input_devices;
 mod input_mapping;
 mod input_state;
 mod ipc;

@@ -19,8 +19,9 @@ fn running(ids: &[&str], available: Option<bool>) -> Seen {
 fn code(reply: Option<Reply<Request>>) -> &'static str { reply.unwrap().unwrap_err().code }
 
 #[test]
-fn a_request_is_exactly_one_of_three() {
+fn a_request_is_exactly_one_of_four() {
     assert_eq!(parse(&["hangul-input", "status"]).unwrap().unwrap(), Request::Status);
+    assert_eq!(parse(&["hangul-input", "start"]).unwrap().unwrap(), Request::Start);
     let raw = r#"{"group":"기본","ids":["keyboard-us","mozc"]}"#;
     assert_eq!(parse(&["hangul-input", "add", raw]).unwrap().unwrap(), Request::Add(shown(&["keyboard-us", "mozc"])));
     assert_eq!(parse(&["hangul-input", "restore", raw]).unwrap().unwrap(), Request::Restore(shown(&["keyboard-us", "mozc"])));
@@ -28,6 +29,7 @@ fn a_request_is_exactly_one_of_three() {
                Request::Add(Expected { group: "Default".into(), ids: vec![] }));
     // Anything else is not a request at all: no reply, exit status 2.
     for args in [&["hangul-input"][..], &["hangul-input", "status", "now"], &["hangul-input", "add"], &["hangul-input", "restore"],
+        &["hangul-input", "start", "fcitx5"], &["hangul-input", "start", raw], &["hangul-input", "stop"],
         &["hangul-input", "add", raw, raw], &["hangul-input", "remove", raw], &["hangul", "status"], &[]] {
         assert!(parse(args).is_none(), "{args:?}");
     }
@@ -101,6 +103,8 @@ async fn without_a_bus_the_state_is_unknown_and_changes_are_refused() {
     assert_eq!(serve(None, &Request::Status, &local).await.unwrap()["state"], "unknown");
     assert_eq!(serve(None, &Request::Add(shown(&["keyboard-us"])), &local).await.unwrap_err().code, "hangul-bus");
     assert_eq!(serve(None, &Request::Restore(shown(&["keyboard-us"])), &local).await.unwrap_err().code, "hangul-bus");
+    // Nothing is started for a session that cannot be seen.
+    assert_eq!(serve(None, &Request::Start, &local).await.unwrap_err().code, "hangul-bus");
 }
 
 // ---- a stand-in controller -------------------------------------------------------
@@ -296,4 +300,63 @@ async fn private_bus_hangul_refuses_what_it_cannot_stand_behind() {
     assert_eq!(add(shown(&["keyboard-us", "hangul"])).await.unwrap_err().code, "hangul-framework");
     assert_eq!(serve(Some(&client), &Request::Restore(tapped), &local).await.unwrap_err().code, "hangul-framework");
     assert_eq!(world.lock().unwrap().writes.len(), writes);
+}
+
+/// A stand-in fcitx5 that takes its name a moment after it was run, as the real one does.
+async fn comes_up(bus: &PrivateBus, world: &Arc<Mutex<World>>, after: Duration) -> Connection {
+    sleep(after).await;
+    fcitx(bus, world).await
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires private dbus-daemon"]
+async fn private_bus_hangul_start_runs_an_installed_fcitx_only_when_nothing_else_is_in_charge() {
+    let bus = PrivateBus::start();
+    let client = bus.client().await;
+    let local = local();
+    let wait = Duration::from_secs(3);
+    let never = || -> bool { panic!("nothing may be started here") };
+    let state = |refused: Refusal| (refused.code, refused.value.map(|value| value["status"]["state"].clone()));
+
+    // ibus is in charge: a second input method beside it would take the same keys.
+    let ibus = bus.client().await;
+    ibus.request_name(IBUS).await.unwrap();
+    assert_eq!(state(start(&client, &local, wait, never).await.unwrap_err()), ("hangul-other-framework", Some(json!("other-framework"))));
+    ibus.release_name(IBUS).await.unwrap();
+    // So would one beside the input method this session's variables name.
+    let kime = Local { installed: true, modules: ["kime".into(), String::new(), String::new()], keys: None };
+    assert_eq!(state(start(&client, &kime, wait, never).await.unwrap_err()), ("hangul-other-framework", Some(json!("other-framework"))));
+    // fcitx5 is not installed: there is nothing to run.
+    let bare = Local { installed: false, modules: Default::default(), keys: None };
+    let refused = start(&client, &bare, wait, never).await.unwrap_err();
+    assert_eq!((refused.code, &refused.value.unwrap()["status"]["installed"]), ("hangul-not-installed", &json!(false)));
+
+    // It could not be run at all.
+    assert_eq!(state(start(&client, &local, wait, || false).await.unwrap_err()), ("hangul-start", Some(json!("framework-missing"))));
+    // It was run and never appeared on the bus: that is not called a start.
+    let began = Instant::now();
+    assert_eq!(state(start(&client, &local, Duration::from_millis(300), || true).await.unwrap_err()),
+               ("hangul-start", Some(json!("framework-missing"))));
+    assert!(began.elapsed() >= Duration::from_millis(300), "the whole wait was given");
+
+    // It appears a moment after it was run: the reply waits for its list.
+    let world = world(rows(&["keyboard-us"]));
+    let mut runs = 0;
+    let (reply, server) = tokio::join!(start(&client, &local, wait, || { runs += 1; true }), comes_up(&bus, &world, Duration::from_millis(400)));
+    assert_eq!(reply.unwrap(), json!({"started": true, "status": {"schema": 1, "state": "engine-missing", "framework": "running", "installed": true,
+        "configured": false, "available": true, "canAdd": true, "group": GROUP, "ids": ["keyboard-us"], "toggleKeys": ["Control+space"]}}));
+    assert_eq!(runs, 1, "it was run once");
+    // It is running already: nothing is run a second time, and the reply says so.
+    let reply = start(&client, &local, wait, never).await.unwrap();
+    assert_eq!((&reply["started"], &reply["status"]["state"]), (&json!(false), &json!("engine-missing")));
+    assert!(world.lock().unwrap().writes.is_empty(), "starting never writes a list");
+    server.release_name(FCITX).await.unwrap();
+
+    // Its name is there but its list cannot be trusted by the end of the wait:
+    // it did start, and the state is left unknown for the next look.
+    world.lock().unwrap().entries = rows(&["keyboard-us", "keyboard-us"]);
+    let (reply, _server) = tokio::join!(start(&client, &local, Duration::from_millis(700), || true), comes_up(&bus, &world, Duration::from_millis(100)));
+    let reply = reply.unwrap();
+    assert_eq!((&reply["started"], &reply["status"]["state"], &reply["status"]["framework"], &reply["status"]["ids"]),
+               (&json!(true), &json!("unknown"), &json!("running"), &Value::Null));
 }

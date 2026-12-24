@@ -2411,6 +2411,10 @@ fn ipc_msg_queries_live_state_and_runs_actions() {
     assert!(binds.contains("{\"keys\":\"Super+Return\",\"action\":\"spawn\",\"default\":true}"), "binds={binds}");
     assert!(binds.trim_end().ends_with("],\"super_tap\":null}"), "binds={binds}");
 
+    // A headless session has no libinput device to list.
+    let devices = run_msg(&["input-devices"]);
+    assert_eq!(devices.trim_end(), "{\"ok\":true,\"devices\":[]}", "devices={devices}");
+
     let bad = run_msg(&["action", "no-such-action-xyz"]);
     assert!(bad.contains("\"ok\":false"), "bad={bad}");
 }

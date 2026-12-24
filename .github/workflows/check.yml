@@ -67,11 +67,13 @@ jobs:
           python3 -B tests/test_session_extras.py
           python3 -B tests/test_snap_zone_profile.py
           python3 -B tests/test_snap_zone_publication.py
+          python3 -B tests/test_keyboard_access_settings.py
           python3 -B tests/test_clipboard_watch.py
           python3 -B tests/test_clipboard_event_deadline.py
           python3 -B tests/test_keep_awake.py
           python3 -B tests/test_pointer_settings.py
           python3 -B tests/test_microphone_test.py
+          python3 -B tests/test_shortcut_settings.py
           python3 -B tests/test_cam16_hct.py
           python3 -B tests/test_favorite_folders.py
           python3 -B tests/test_folder_preview.py

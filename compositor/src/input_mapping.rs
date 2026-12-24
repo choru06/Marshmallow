@@ -12,6 +12,13 @@
 //! device falls back while its output is unplugged or turned off and returns
 //! to it when the output comes back. Held contacts keep the mapping in effect
 //! at contact start, including changes that preserve the logical output size.
+//!
+//! An entry with an exact device name may also carry the pointer settings of
+//! `[input]` that the shell manages (`natural_scroll`, `tap_to_click`,
+//! `disable_while_typing`, `left_handed`, `accel_speed`, `accel_profile`).
+//! For that device each key the entry sets wins over `[input]`; a key it does
+//! not set falls back to `[input]`. The `*` entry cannot carry them: settings
+//! for every device belong in `[input]`.
 
 use std::collections::HashMap;
 
@@ -22,7 +29,10 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Transform},
 };
 
-use crate::state::State;
+use crate::{
+    input_config::{AccelProfile, InputDeviceConfig},
+    state::State,
+};
 
 /// Maximum number of `[[input_device]]` entries, including the wildcard.
 pub const MAX_INPUT_DEVICE_RULES: usize = 64;
@@ -35,6 +45,9 @@ pub struct InputDeviceRule {
     pub name: String,
     /// Output (connector) name such as `eDP-1`. `None` keeps automatic mapping.
     pub map_to_output: Option<String>,
+    /// Pointer settings for exactly this device. A set key overrides `[input]`,
+    /// an unset one follows it. Always unset on the `*` entry.
+    pub input: InputDeviceConfig,
 }
 
 /// A single `[[input_device]]` entry, validated by [`parse_input_device_rules`].
@@ -43,6 +56,12 @@ pub struct InputDeviceRule {
 pub struct RawInputDeviceRule {
     name: String,
     map_to_output: Option<String>,
+    natural_scroll: Option<bool>,
+    tap_to_click: Option<bool>,
+    disable_while_typing: Option<bool>,
+    left_handed: Option<bool>,
+    accel_speed: Option<f64>,
+    accel_profile: Option<String>,
 }
 
 fn checked_name(what: &str, value: &str) -> Result<String, String> {
@@ -67,15 +86,67 @@ pub fn parse_input_device_rules(raw: Vec<RawInputDeviceRule>) -> Result<Vec<Inpu
             return Err(format!("duplicate [[input_device]] name {name:?}"));
         }
         let map_to_output = entry.map_to_output.as_deref().map(|value| checked_name("map_to_output", value)).transpose()?;
-        rules.push(InputDeviceRule { name, map_to_output });
+        let accel_profile = entry.accel_profile.as_deref().map(AccelProfile::parse).transpose()
+            .map_err(|err| format!("input_device {name:?}: {err}"))?;
+        let input = InputDeviceConfig {
+            natural_scroll: entry.natural_scroll,
+            tap_to_click: entry.tap_to_click,
+            disable_while_typing: entry.disable_while_typing,
+            left_handed: entry.left_handed,
+            accel_speed: entry.accel_speed,
+            accel_profile,
+            ..InputDeviceConfig::default()
+        };
+        input.validate().map_err(|err| format!("input_device {name:?}: {err}"))?;
+        if name == "*" && !input.is_unset() {
+            return Err("input_device \"*\" cannot carry pointer settings: put settings for every device in [input] \
+                and name one device exactly to override them".into());
+        }
+        rules.push(InputDeviceRule { name, map_to_output, input });
     }
     Ok(rules)
 }
+
+/// Applies the pointer settings to every connected device again. Called
+/// after a reload with `[input]` and the `[[input_device]]` entries.
+pub type InputReloader = Box<dyn FnMut(&InputDeviceConfig, &[InputDeviceRule])>;
 
 /// The exact-name entry for a device, or the `*` entry when it has none.
 pub fn match_input_device_rule<'a>(rules: &'a [InputDeviceRule], device_name: &str) -> Option<&'a InputDeviceRule> {
     rules.iter().find(|rule| rule.name == device_name)
         .or_else(|| rules.iter().find(|rule| rule.name == "*"))
+}
+
+/// The pointer settings one device gets: `[input]`, with each key its exact
+/// `[[input_device]]` entry sets taken from that entry. The `*` entry never
+/// takes part. A key set in neither place stays unset, which leaves the
+/// device as it is.
+#[cfg_attr(not(any(feature = "native-session", test)), allow(dead_code))]
+pub fn effective_input_config(global: &InputDeviceConfig, rules: &[InputDeviceRule], device_name: &str) -> InputDeviceConfig {
+    match rules.iter().find(|rule| rule.name == device_name) {
+        Some(rule) => global.overlaid(&rule.input),
+        None => global.clone(),
+    }
+}
+
+/// Whether two lists of entries give some device different pointer settings.
+/// Entries without pointer settings do not count.
+pub fn input_overrides_differ(old: &[InputDeviceRule], new: &[InputDeviceRule]) -> bool {
+    fn overrides<'a>(rules: &'a [InputDeviceRule]) -> Vec<(&'a str, &'a InputDeviceConfig)> {
+        rules.iter().filter(|rule| !rule.input.is_unset()).map(|rule| (rule.name.as_str(), &rule.input)).collect()
+    }
+    overrides(old) != overrides(new)
+}
+
+/// Whether an exact `[[input_device]]` entry sets pointer settings for this device.
+pub fn has_input_override(rules: &[InputDeviceRule], device_name: &str) -> bool {
+    rules.iter().any(|rule| rule.name == device_name && !rule.input.is_unset())
+}
+
+/// Could a `[[input_device]]` entry name exactly this device? Not when the
+/// name is one the config parser would change or refuse, or is the wildcard.
+pub fn is_exact_rule_name(device_name: &str) -> bool {
+    device_name != "*" && checked_name("name", device_name).is_ok_and(|name| name == device_name)
 }
 
 /// Whether a device is built into the machine, as far as udev can tell.
@@ -554,7 +625,7 @@ mod tests {
     }
 
     fn rule(name: &str, output: Option<&str>) -> InputDeviceRule {
-        InputDeviceRule { name: name.into(), map_to_output: output.map(Into::into) }
+        InputDeviceRule { name: name.into(), map_to_output: output.map(Into::into), input: InputDeviceConfig::default() }
     }
 
     fn device(integration: Integration, touch: bool, tablet: bool) -> DirectDevice {
@@ -700,7 +771,9 @@ mod tests {
 
     #[test]
     fn parse_validates_entries() {
-        let raw = |name: &str, output: Option<&str>| RawInputDeviceRule { name: name.into(), map_to_output: output.map(Into::into) };
+        let raw = |name: &str, output: Option<&str>| RawInputDeviceRule {
+            name: name.into(), map_to_output: output.map(Into::into), ..Default::default()
+        };
         let parsed = parse_input_device_rules(vec![raw(" ELAN Touch ", Some(" eDP-1 ")), raw("*", None)]).unwrap();
         assert_eq!(parsed, vec![rule("ELAN Touch", Some("eDP-1")), rule("*", None)]);
         assert!(parse_input_device_rules(vec![raw("", Some("eDP-1"))]).is_err());
@@ -717,5 +790,213 @@ mod tests {
         assert!(crate::config::parse("").unwrap().input_devices.is_empty());
         assert!(crate::config::parse("[[input_device]]\nname = \"x\"\nbogus = 1\n").is_err());
         assert!(crate::config::parse("[[input_device]]\nmap_to_output = \"eDP-1\"\n").is_err());
+    }
+
+    const POINTER_ENTRIES: &str = r#"
+        [input]
+        natural_scroll = true
+        tap_to_click = true
+        accel_speed = 0.25
+
+        [[input_device]]
+        name = "Logitech USB Optical Mouse"
+        natural_scroll = false
+        left_handed = true
+        accel_speed = -0.5
+        accel_profile = "Flat"
+
+        [[input_device]]
+        name = "ELAN Touchpad"
+        map_to_output = "eDP-1"
+        tap_to_click = false
+        disable_while_typing = true
+
+        [[input_device]]
+        name = "Wacom Pen"
+        map_to_output = "DP-1"
+
+        [[input_device]]
+        name = "*"
+        map_to_output = "eDP-1"
+    "#;
+
+    #[test]
+    fn exact_entries_read_the_pointer_settings() {
+        let config = crate::config::parse(POINTER_ENTRIES).unwrap();
+        let rules = &config.input_devices;
+        assert_eq!(rules.len(), 4);
+        assert_eq!(rules[0].map_to_output, None);
+        assert_eq!(rules[0].input, InputDeviceConfig {
+            natural_scroll: Some(false),
+            left_handed: Some(true),
+            accel_speed: Some(-0.5),
+            accel_profile: Some(AccelProfile::Flat),
+            ..Default::default()
+        });
+        assert_eq!(rules[1].map_to_output.as_deref(), Some("eDP-1"));
+        assert_eq!(rules[1].input, InputDeviceConfig {
+            tap_to_click: Some(false),
+            disable_while_typing: Some(true),
+            ..Default::default()
+        });
+        // An entry without the new keys is exactly what it was before them.
+        assert_eq!(rules[2], rule("Wacom Pen", Some("DP-1")));
+        assert_eq!(rules[3], rule("*", Some("eDP-1")));
+        assert!(has_input_override(rules, "Logitech USB Optical Mouse"));
+        assert!(has_input_override(rules, "ELAN Touchpad"));
+        assert!(!has_input_override(rules, "Wacom Pen"));
+        assert!(!has_input_override(rules, "*"));
+        assert!(!has_input_override(rules, "Unlisted Mouse"));
+        // Output mapping is unchanged by the pointer keys next to it.
+        assert_eq!(match_input_device_rule(rules, "ELAN Touchpad").and_then(|r| r.map_to_output.as_deref()), Some("eDP-1"));
+        assert_eq!(match_input_device_rule(rules, "Logitech USB Optical Mouse").and_then(|r| r.map_to_output.as_deref()), None);
+
+        // A whole number is a speed too, as in [input].
+        let whole = crate::config::parse("[[input_device]]\nname = \"m\"\naccel_speed = 1\n").unwrap();
+        assert_eq!(whole.input_devices[0].input.accel_speed, Some(1.0));
+    }
+
+    #[test]
+    fn pointer_settings_on_an_entry_are_validated_like_the_input_table() {
+        let entry = |body: &str| crate::config::parse(&format!("[[input_device]]\nname = \"m\"\n{body}\n"));
+        for bad in [
+            "accel_speed = 1.5",
+            "accel_speed = -1.01",
+            "accel_speed = nan",
+            "accel_speed = inf",
+            "accel_speed = \"fast\"",
+            "accel_profile = \"custom\"",
+            "accel_profile = \"\"",
+            "accel_profile = 1",
+            "natural_scroll = \"yes\"",
+            "tap_to_click = 1",
+            "left_handed = \"true\"",
+            "disable_while_typing = 0",
+            // Only the six keys the shell manages; the rest stay in [input].
+            "tap_and_drag = true",
+            "scroll_method = \"edge\"",
+            "click_method = \"clickfinger\"",
+            "middle_emulation = true",
+            "tap_button_map = \"lrm\"",
+        ] {
+            assert!(entry(bad).is_err(), "{bad}");
+        }
+        for good in ["accel_speed = -1.0", "accel_speed = 1.0", "accel_speed = 0", "accel_profile = \" adaptive \"", "natural_scroll = false"] {
+            assert!(entry(good).is_ok(), "{good}");
+        }
+        let error = entry("accel_speed = 2.0").unwrap_err().to_string();
+        assert!(error.contains("\"m\"") && error.contains("accel_speed"), "{error}");
+        let error = entry("accel_profile = \"custom\"").unwrap_err().to_string();
+        assert!(error.contains("\"m\"") && error.contains("accel_profile"), "{error}");
+    }
+
+    #[test]
+    fn the_wildcard_entry_cannot_carry_pointer_settings() {
+        for key in [
+            "natural_scroll = true",
+            "tap_to_click = false",
+            "disable_while_typing = true",
+            "left_handed = false",
+            "accel_speed = 0.0",
+            "accel_profile = \"flat\"",
+        ] {
+            let text = format!("[[input_device]]\nname = \"*\"\nmap_to_output = \"eDP-1\"\n{key}\n");
+            let error = crate::config::parse(&text).unwrap_err().to_string();
+            assert!(error.contains("\"*\"") && error.contains("[input]"), "{key}: {error}");
+        }
+        // Padding around the star is still the star.
+        assert!(crate::config::parse("[[input_device]]\nname = \" * \"\nleft_handed = true\n").is_err());
+        assert!(crate::config::parse("[[input_device]]\nname = \"*\"\nmap_to_output = \"eDP-1\"\n").is_ok());
+        assert!(crate::config::parse("[[input_device]]\nname = \"*\"\n").is_ok());
+    }
+
+    #[test]
+    fn duplicate_names_are_refused_with_pointer_settings_too() {
+        let raw = |name: &str, natural_scroll: Option<bool>| RawInputDeviceRule {
+            name: name.into(), natural_scroll, ..Default::default()
+        };
+        let error = parse_input_device_rules(vec![raw("Mouse", Some(true)), raw(" Mouse ", Some(false))]).unwrap_err();
+        assert!(error.contains("duplicate") && error.contains("Mouse"), "{error}");
+        assert!(parse_input_device_rules(vec![raw("Mouse", None), raw("Mouse", Some(false))]).is_err());
+        assert!(crate::config::parse(concat!(
+            "[[input_device]]\nname = \"Mouse\"\nmap_to_output = \"DP-1\"\n",
+            "[[input_device]]\nname = \"Mouse\"\nnatural_scroll = false\n",
+        )).is_err());
+        let parsed = parse_input_device_rules(vec![raw("Mouse", Some(true)), raw("Mouse 2", None)]).unwrap();
+        assert_eq!(parsed[0].input.natural_scroll, Some(true));
+        assert!(parsed[1].input.is_unset());
+    }
+
+    #[test]
+    fn effective_settings_overlay_the_exact_entry_on_the_input_table() {
+        let config = crate::config::parse(POINTER_ENTRIES).unwrap();
+        let effective = |name: &str| effective_input_config(&config.input, &config.input_devices, name);
+        assert_eq!(effective("Logitech USB Optical Mouse"), InputDeviceConfig {
+            natural_scroll: Some(false),
+            tap_to_click: Some(true),
+            left_handed: Some(true),
+            accel_speed: Some(-0.5),
+            accel_profile: Some(AccelProfile::Flat),
+            ..Default::default()
+        });
+        assert_eq!(effective("ELAN Touchpad"), InputDeviceConfig {
+            natural_scroll: Some(true),
+            tap_to_click: Some(false),
+            disable_while_typing: Some(true),
+            accel_speed: Some(0.25),
+            ..Default::default()
+        });
+        // No entry, an entry without pointer keys and the wildcard all follow [input].
+        assert_eq!(effective("Unlisted Mouse"), config.input);
+        assert_eq!(effective("Wacom Pen"), config.input);
+        assert_eq!(effective("*"), config.input);
+        // The name is matched exactly, as the output mapping matches it.
+        assert_eq!(effective("logitech usb optical mouse"), config.input);
+        assert_eq!(effective("Logitech USB Optical Mouse "), config.input);
+
+        // Removing the entry makes the device follow [input] again on the next
+        // apply. A key [input] does not set is then unset: it is not written.
+        let removed = crate::config::parse("[input]\nnatural_scroll = true\n").unwrap();
+        let after = effective_input_config(&removed.input, &removed.input_devices, "Logitech USB Optical Mouse");
+        assert_eq!(after.natural_scroll, Some(true));
+        assert_eq!(after.left_handed, None);
+        assert_eq!(after, removed.input);
+        // Without [input] an entry alone decides, and nothing else is touched.
+        let alone = crate::config::parse("[[input_device]]\nname = \"m\"\nleft_handed = true\n").unwrap();
+        assert_eq!(effective_input_config(&alone.input, &alone.input_devices, "m"),
+            InputDeviceConfig { left_handed: Some(true), ..Default::default() });
+        assert!(effective_input_config(&alone.input, &alone.input_devices, "other").is_unset());
+    }
+
+    #[test]
+    fn only_pointer_settings_count_as_a_changed_override() {
+        let entries = |text: &str| crate::config::parse(text).unwrap().input_devices;
+        let plain = entries("[[input_device]]\nname = \"m\"\nmap_to_output = \"DP-1\"\n");
+        let scroll = entries("[[input_device]]\nname = \"m\"\nmap_to_output = \"DP-1\"\nnatural_scroll = true\n");
+        let moved = entries("[[input_device]]\nname = \"m\"\nmap_to_output = \"DP-2\"\nnatural_scroll = true\n");
+        let other = entries("[[input_device]]\nname = \"n\"\nnatural_scroll = true\n");
+        let off = entries("[[input_device]]\nname = \"m\"\nnatural_scroll = false\n");
+        assert!(!input_overrides_differ(&[], &[]));
+        assert!(!input_overrides_differ(&[], &plain));
+        assert!(!input_overrides_differ(&plain, &[]));
+        assert!(!input_overrides_differ(&scroll, &scroll));
+        assert!(!input_overrides_differ(&scroll, &moved));
+        assert!(input_overrides_differ(&plain, &scroll));
+        assert!(input_overrides_differ(&scroll, &plain));
+        assert!(input_overrides_differ(&scroll, &[]));
+        assert!(input_overrides_differ(&scroll, &other));
+        assert!(input_overrides_differ(&scroll, &off));
+    }
+
+    #[test]
+    fn only_names_an_entry_can_spell_are_exact_rule_names() {
+        for name in ["ELAN0001:00 04F3:3140 Touchpad", "마우스", "a\"b\\c", "x"] {
+            assert!(is_exact_rule_name(name), "{name:?}");
+        }
+        let long = "n".repeat(MAX_NAME_LEN + 1);
+        for name in ["", " ", "*", " padded", "padded ", "tab\tinside", "line\nbreak", long.as_str()] {
+            assert!(!is_exact_rule_name(name), "{name:?}");
+        }
+        assert!(is_exact_rule_name(&"n".repeat(MAX_NAME_LEN)));
     }
 }

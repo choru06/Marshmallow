@@ -804,7 +804,7 @@ mod tests {
         let output = extra[0].output.clone();
         server.state.add_extra_outputs(extra);
         server.state.config.input_devices = vec![crate::input_mapping::InputDeviceRule {
-            name: "pen".into(), map_to_output: Some(output.name()),
+            name: "pen".into(), map_to_output: Some(output.name()), input: Default::default(),
         }];
         let mut client = server.connect();
         let window = server.window(&mut client, 300, 200);

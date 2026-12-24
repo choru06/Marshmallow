@@ -21,6 +21,20 @@ function reply(change) {
                          change || {});
 }
 function known(change) { return Logic.state(reply(change)); }
+// One connected mouse with a setting of its own, as `get --device` reports it.
+const mouse = "Logitech USB Optical Mouse";
+const pad = "ELAN0001:00 04F3:3140 Touchpad";
+function deviceReply(change) {
+    return reply(Object.assign({device: mouse, overrides: ["natural_scroll"],
+                                values: Object.assign({}, values, {natural_scroll: false})}, change || {}));
+}
+function knownDevice(change) { return Logic.state(deviceReply(change)); }
+function listed(rows, reason) { return {ok: true, devices: rows, reason: reason === undefined ? "" : reason}; }
+const padRow = {name: pad, kind: "touchpad", configured: false,
+                supports: ["natural_scroll", "tap_to_click", "disable_while_typing", "left_handed", "accel_speed",
+                           "accel_profile"]};
+const mouseRow = {name: mouse, kind: "mouse", configured: true,
+                  supports: ["natural_scroll", "left_handed", "accel_speed", "accel_profile"]};
 function line(kind, change) {
     return JSON.stringify(Object.assign({ok: true, event: kind, values: Object.assign({}, values),
                                          sources: Object.assign({}, installed), revision}, change || {}));
@@ -186,6 +200,186 @@ test("unset and wrongly written values are said, not hidden", () => {
     assert.equal(Logic.unsetNote(null), "");
 });
 
+test("a reply about one device names it and what it sets itself", () => {
+    const seen = knownDevice();
+    assert.deepEqual(plain(seen), {values: Object.assign({}, values, {natural_scroll: false}), sources: installed,
+                                   revision, writable: true, reason: "", accepted: true, device: mouse,
+                                   overrides: ["natural_scroll"]});
+    assert.equal(Logic.deviceOf(seen), mouse);
+    assert.equal(Logic.deviceOf(known()), "");
+    assert.equal(Logic.deviceOf(null), "");
+    // In the helper's own order, whatever order the line had.
+    assert.deepEqual(plain(knownDevice({overrides: ["accel_speed", "natural_scroll"]}).overrides),
+                     ["natural_scroll", "accel_speed"]);
+    assert.deepEqual(plain(knownDevice({overrides: []}).overrides), []);
+    assert.equal(Logic.hasOverrides(seen), true);
+    assert.equal(Logic.hasOverrides(knownDevice({overrides: []})), false);
+    assert.equal(Logic.hasOverrides(known()), false, "every device has nothing to clear");
+    assert.equal(Logic.hasOverrides(null), false);
+    for (const change of [{device: ""}, {device: "*"}, {device: " padded"}, {device: "padded "}, {device: 7},
+                          {device: "a\nb"}, {device: "a\u0085b"}, {device: "\ud83d"}, {device: "n".repeat(257)},
+                          {device: "한".repeat(86)}, {device: undefined}, {overrides: undefined}, {overrides: "all"},
+                          {overrides: ["touchpad_gestures"]}, {overrides: ["scroll_method"]},
+                          {overrides: ["left_handed", "left_handed"]}, {overrides: [1]}])
+        assert.equal(Logic.state(deviceReply(change)), null, JSON.stringify(change));
+    assert.equal(Logic.state(reply({overrides: []})), null, "settings of its own, but of no device");
+    for (const name of ["m", mouse, pad, "한".repeat(85), "n".repeat(256), "a b", "마우스 😀", "--device"])
+        assert.equal(Logic.validDeviceName(name), true, name);
+    // What the compositor would not trim is part of the name.
+    assert.equal(Logic.validDeviceName("\ufeffm"), true);
+    assert.equal(Logic.validDeviceName("\u3000m"), false);
+});
+
+test("a change for one device is asked for that device", () => {
+    const seen = knownDevice();
+    assert.deepEqual(plain(Logic.change(seen, "natural_scroll", true)), {natural_scroll: true});
+    assert.equal(Logic.change(seen, "natural_scroll", false), null, "its own entry says so already");
+    // Every device taps to click and the file says so: the same value sets nothing apart.
+    assert.equal(Logic.change(seen, "tap_to_click", true), null);
+    assert.deepEqual(plain(Logic.change(seen, "tap_to_click", false)), {tap_to_click: false});
+    // Nothing states it anywhere: writing it down for this device is a change.
+    assert.deepEqual(plain(Logic.change(seen, "left_handed", false)), {left_handed: false});
+    assert.equal(Logic.change(seen, "touchpad_gestures", false), null, "the gestures are not one device's");
+    assert.equal(Logic.change(knownDevice({writable: false, reason: "unsupported-layout"}), "natural_scroll", true), null);
+
+    const script = "/shell/standalone/pointer_settings.py";
+    assert.deepEqual(plain(Logic.command(script, "get", null, "", mouse)), ["python3", "-B", script, "get", "--device", mouse]);
+    assert.deepEqual(plain(Logic.command(script, "get", null, "", "")), ["python3", "-B", script, "get"]);
+    assert.deepEqual(plain(Logic.command(script, "get", null, "", null)), ["python3", "-B", script, "get"]);
+    assert.deepEqual(plain(Logic.command(script, "set", {natural_scroll: true}, revision, mouse)),
+                     ["python3", "-B", script, "set", '{"natural_scroll":true}', "--expected", revision, "--interactive",
+                      "--device", mouse]);
+    // For one device "reset" takes its own settings away.
+    assert.deepEqual(plain(Logic.command(script, "reset", null, revision, mouse)),
+                     ["python3", "-B", script, "reset", "--expected", revision, "--interactive", "--device", mouse]);
+    assert.deepEqual(plain(Logic.command(script, "devices")), ["python3", "-B", script, "devices"]);
+    assert.deepEqual(plain(Logic.command(script, "get", null, "", "--interactive")),
+                     ["python3", "-B", script, "get", "--device", "--interactive"], "a name is one word of its own");
+    for (const args of [[script, "get", null, "", "*"], [script, "get", null, "", " m"], [script, "get", null, "", 5],
+                        [script, "get", null, "", "a\0b"], [script, "devices", null, "", mouse],
+                        [script, "set", {touchpad_gestures: false}, revision, mouse],
+                        [script, "set", {natural_scroll: true, touchpad_gestures: false}, revision, mouse],
+                        [script, "set", {natural_scroll: true}, "", mouse], [script, "reset", null, "latest", mouse],
+                        ["", "devices"]])
+        assert.equal(Logic.command(...args), null, JSON.stringify(args));
+});
+
+test("events about one device keep its name and what it sets", () => {
+    const own = {device: mouse, overrides: ["natural_scroll", "left_handed"]};
+    const applied = Logic.event(line("applied", own));
+    assert.deepEqual(plain(applied), {kind: "applied", snapshot: Object.assign({values, sources: installed, revision}, own)});
+    const merged = Logic.merged(knownDevice({accepted: null}), applied);
+    assert.deepEqual([merged.device, plain(merged.overrides), merged.accepted, merged.values.natural_scroll],
+                     [mouse, ["natural_scroll", "left_handed"], null, true]);
+    assert.equal(Logic.hasOverrides(Logic.merged(knownDevice(), Logic.event(line("applied", {device: mouse, overrides: []})))),
+                 false, "cleared");
+    const pending = Logic.event(line("pending", Object.assign({seconds: 10, guard: ["left_handed"]}, own)));
+    assert.deepEqual([pending.kind, pending.snapshot.device], ["pending", mouse]);
+    for (const change of [{device: mouse}, {overrides: []}, {device: "*", overrides: []},
+                          {device: mouse, overrides: ["touchpad_gestures"]}])
+        assert.equal(Logic.event(line("applied", change)), null, JSON.stringify(change));
+    // An event about every device carries neither.
+    assert.equal(Logic.deviceOf(Logic.merged(known(), Logic.event(line("applied")))), "");
+    assert.equal("device" in Logic.merged(known(), Logic.event(line("applied"))), false);
+});
+
+test("only a whole list of touchpads and mice is offered", () => {
+    assert.deepEqual(plain(Logic.deviceList(listed([padRow, mouseRow]))), [padRow, mouseRow]);
+    assert.deepEqual(plain(Logic.deviceList(listed([]))), []);
+    // Supported settings are kept in the helper's order.
+    const shuffled = Object.assign({}, mouseRow, {supports: ["accel_profile", "natural_scroll"]});
+    assert.deepEqual(plain(Logic.deviceList(listed([shuffled]))[0].supports), ["natural_scroll", "accel_profile"]);
+    const unknown = [
+        null, [], "ok", {ok: true}, {ok: true, devices: []}, {ok: false, devices: [], reason: ""},
+        listed([], "unsupported"), listed([], "unavailable"), listed([], "safe-mode"), listed([padRow], "unavailable"),
+        listed({}), listed("none"), listed([null]), listed(["mouse"]), listed([padRow, padRow]),
+        listed([Object.assign({}, padRow, {name: "*"})]), listed([Object.assign({}, padRow, {name: ""})]),
+        listed([Object.assign({}, padRow, {name: " pad"})]), listed([Object.assign({}, padRow, {name: 5})]),
+        listed([Object.assign({}, padRow, {kind: "keyboard"})]), listed([Object.assign({}, padRow, {kind: "tablet"})]),
+        listed([Object.assign({}, padRow, {supports: "all"})]),
+        listed([Object.assign({}, padRow, {supports: ["touchpad_gestures"]})]),
+        listed([Object.assign({}, padRow, {supports: ["left_handed", "left_handed"]})]),
+        listed([Object.assign({}, padRow, {configured: "yes"})]), listed([Object.assign({}, padRow, {configured: undefined})]),
+        listed(Array.from({length: Logic.maxDevices + 1}, (_, index) => Object.assign({}, mouseRow, {name: "m" + index}))),
+    ];
+    for (const value of unknown) assert.equal(Logic.deviceList(value), null, JSON.stringify(value).slice(0, 90));
+    assert.equal(Logic.deviceList(listed(Array.from({length: Logic.maxDevices},
+        (_, index) => Object.assign({}, mouseRow, {name: "m" + index})))).length, Logic.maxDevices);
+    // A name that is also a word of plain objects is still only a name.
+    assert.equal(Logic.deviceList(listed([Object.assign({}, mouseRow, {name: "__proto__"}),
+                                          Object.assign({}, mouseRow, {name: "constructor"})])).length, 2);
+
+    const list = Logic.deviceList(listed([padRow, mouseRow]));
+    assert.equal(Logic.sameDevices(list, Logic.deviceList(listed([padRow, mouseRow]))), true);
+    assert.equal(Logic.sameDevices(list, Logic.deviceList(listed([mouseRow, padRow]))), false);
+    assert.equal(Logic.sameDevices(list, Logic.deviceList(listed([padRow, Object.assign({}, mouseRow, {configured: false})]))), false);
+    assert.equal(Logic.sameDevices(list, null), false);
+    assert.equal(Logic.sameDevices([], []), true);
+    assert.equal(Logic.deviceNamed(list, mouse).kind, "mouse");
+    for (const name of ["", "mouse", mouse.toLowerCase(), null, undefined])
+        assert.equal(Logic.deviceNamed(list, name), null, String(name));
+    assert.equal(Logic.deviceNamed(null, mouse), null);
+});
+
+test("one device shows only what it can take, and never the gestures", () => {
+    const list = Logic.deviceList(listed([padRow, mouseRow]));
+    assert.deepEqual(plain(Logic.offeredKeys(list, "")), plain(Logic.keys));
+    assert.deepEqual(plain(Logic.offeredKeys([], "")), plain(Logic.keys));
+    assert.deepEqual(plain(Logic.offeredKeys(list, pad)), plain(Logic.deviceKeys));
+    assert.deepEqual(plain(Logic.offeredKeys(list, mouse)), ["natural_scroll", "left_handed", "accel_speed", "accel_profile"]);
+    assert.deepEqual(plain(Logic.offeredKeys(Logic.deviceList(listed([Object.assign({}, mouseRow, {supports: []})])), mouse)), []);
+    // Unplugged a moment ago: its rows stay until every device is shown again.
+    assert.deepEqual(plain(Logic.offeredKeys([], mouse)), plain(Logic.deviceKeys));
+    assert.equal(Logic.offeredKeys(list, mouse).indexOf("touchpad_gestures"), -1);
+    assert.deepEqual(plain(Logic.deviceKeys), plain(Logic.keys.filter(key => key !== "touchpad_gestures")));
+});
+
+test("a device is named in plain words and says whose setting a row follows", () => {
+    assert.equal(Logic.kindText("touchpad"), "터치패드");
+    assert.equal(Logic.kindText("mouse"), "마우스");
+    assert.equal(Logic.kindText("tablet"), "");
+    assert.equal(Logic.choiceText(null), "모든 기기");
+    assert.equal(Logic.choiceText(padRow), "터치패드 · " + pad);
+    assert.equal(Logic.choiceLabel(mouseRow), "마우스, " + mouse);
+    assert.equal(Logic.choiceLabel(null), "모든 기기");
+    const choices = Logic.choices(Logic.deviceList(listed([padRow, mouseRow])));
+    assert.deepEqual(plain(choices.map(row => row.name)), ["", pad, mouse]);
+    assert.deepEqual(plain(choices.map(Logic.choiceText)), ["모든 기기", "터치패드 · " + pad, "마우스 · " + mouse]);
+    assert.deepEqual(plain(choices.map(Logic.choiceLabel)), ["모든 기기", "터치패드, " + pad, "마우스, " + mouse]);
+    assert.deepEqual(plain(Logic.choices(null).map(row => row.name)), [""]);
+
+    const seen = knownDevice();
+    assert.equal(Logic.followText(seen, "natural_scroll"), "이 기기에만 따로 정했어요");
+    assert.equal(Logic.followText(seen, "tap_to_click"), "모든 기기 설정을 따라요");
+    assert.equal(Logic.followText(known(), "tap_to_click"), "");
+    assert.equal(Logic.followText(null, "tap_to_click"), "");
+    assert.equal(Logic.rowNote(seen, "tap_to_click", "설명."), "모든 기기 설정을 따라요.");
+    assert.equal(Logic.rowNote(seen, "natural_scroll", "설명."), "이 기기에만 따로 정했어요.");
+    assert.equal(Logic.rowNote(known(), "tap_to_click", "설명."), "설명.", "every device keeps its explanation");
+    assert.equal(Logic.rowNote(null, "tap_to_click", "설명."), "설명.");
+    const wrong = knownDevice({sources: Object.assign({}, installed, {natural_scroll: "invalid"})});
+    assert.equal(Logic.rowNote(wrong, "natural_scroll", "설명."), "이 기기에만 따로 정했어요. 파일에 적힌 값이 올바르지 않아요.");
+    assert.equal(Logic.rowTitle(seen, "accel_speed", "포인터 속도"), "포인터 속도 · 모든 기기 설정을 따라요");
+    assert.equal(Logic.rowTitle(knownDevice({overrides: ["accel_speed"]}), "accel_speed", "포인터 속도"),
+                 "포인터 속도 · 이 기기에만 따로 정했어요");
+    assert.equal(Logic.rowTitle(known(), "accel_speed", "포인터 속도"), "포인터 속도");
+
+    assert.match(Logic.scopeNote(known(), []), /^연결된 마우스와 터치패드에 모두 같이 적용돼요\. 기기가 지원하지 않는 항목은 바뀌지 않아요\.$/);
+    assert.equal(Logic.scopeNote(known(), [padRow]), Logic.scopeNote(known(), []));
+    assert.equal(Logic.scopeNote(known(), null), Logic.scopeNote(known(), []));
+    assert.match(Logic.scopeNote(known(), [padRow, mouseRow]), /따로 정해 둔 기기에는/);
+    assert.match(Logic.scopeNote(seen, [padRow, mouseRow]), /^이 기기에만 적용돼요\./);
+    assert.match(Logic.reasonText(knownDevice({writable: false, reason: "unsupported-layout", revision: ""})), /이 기기 부분/);
+    assert.match(Logic.reasonText(knownDevice({writable: false, reason: "safe-mode"})), /안전 모드/);
+
+    // Only rows on screen are spoken for.
+    const unset = knownDevice({sources: Object.assign({}, allSet, {tap_to_click: "device"})});
+    assert.match(Logic.unsetNote(unset), /기기마다/);
+    assert.match(Logic.unsetNote(unset, ["tap_to_click", "left_handed"]), /기기마다/);
+    assert.equal(Logic.unsetNote(unset, ["natural_scroll", "left_handed"]), "");
+    assert.equal(Logic.unsetNote(unset, []), "");
+});
+
 test("names, defaults and the waiting time are the helper's", () => {
     const helper = fs.readFileSync(path.join(__dirname, "../companion-shell/standalone/pointer_settings.py"), "utf8");
     const block = name => new RegExp("^" + name + " = \\{\\n([\\s\\S]*?)\\n\\}", "m").exec(helper)[1];
@@ -200,4 +394,13 @@ test("names, defaults and the waiting time are the helper's", () => {
     assert.deepEqual(plain(Logic.profiles), [.../^ACCEL_PROFILES = \(([^)]*)\)$/m.exec(helper)[1].matchAll(/"([a-z]+)"/g)]
         .map(match => match[1]));
     for (const key of Logic.keys) assert.equal(Logic.validValue(key, Logic.defaults[key]), true, key);
+    // One device's settings are the ones of the [input] table.
+    const tables = Object.fromEntries([...block("KEYS").matchAll(/^\s+"([a-z_]+)": \("([a-z]*)",/gm)]
+        .map(match => [match[1], match[2]]));
+    assert.deepEqual(plain(Logic.deviceKeys), names.filter(name => tables[name] === "input"));
+    assert.match(helper, /^DEVICE_KEYS = tuple\(setting for setting, \(table, _\) in KEYS\.items\(\) if table == "input"\)$/m);
+    assert.deepEqual(plain(Logic.deviceKinds), [.../^DEVICE_KINDS = \(([^)]*)\)$/m.exec(helper)[1].matchAll(/"([a-z]+)"/g)]
+        .map(match => match[1]));
+    assert.equal(Number(/^MAX_DEVICE_NAME_BYTES = (\d+)$/m.exec(helper)[1]), Logic.maxDeviceNameBytes);
+    assert.equal(Number(/^MAX_DEVICE_ROWS = (\d+)$/m.exec(helper)[1]), Logic.maxDevices);
 });

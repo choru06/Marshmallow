@@ -2,6 +2,9 @@
 //! Per-device libinput settings and output transform parsing.
 //!
 //! Every setting is optional: `None` keeps the libinput default of the device.
+//! More exactly, an unset key leaves the device as it is: it is not written,
+//! so a key removed from the config keeps its last value on a connected
+//! device until that device is plugged in again or the session restarts.
 
 use smithay::utils::Transform;
 
@@ -128,6 +131,29 @@ impl InputDeviceConfig {
             }
         }
         Ok(())
+    }
+
+    /// No key is set, so applying this changes nothing on any device.
+    pub fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// These settings with every key `over` sets taken from `over` instead.
+    #[cfg_attr(not(any(feature = "native-session", test)), allow(dead_code))]
+    pub fn overlaid(&self, over: &Self) -> Self {
+        Self {
+            natural_scroll: over.natural_scroll.or(self.natural_scroll),
+            tap_to_click: over.tap_to_click.or(self.tap_to_click),
+            tap_and_drag: over.tap_and_drag.or(self.tap_and_drag),
+            disable_while_typing: over.disable_while_typing.or(self.disable_while_typing),
+            left_handed: over.left_handed.or(self.left_handed),
+            accel_speed: over.accel_speed.or(self.accel_speed),
+            accel_profile: over.accel_profile.or(self.accel_profile),
+            scroll_method: over.scroll_method.or(self.scroll_method),
+            click_method: over.click_method.or(self.click_method),
+            middle_emulation: over.middle_emulation.or(self.middle_emulation),
+            tap_button_map: over.tap_button_map.or(self.tap_button_map),
+        }
     }
 }
 
@@ -356,6 +382,70 @@ mod tests {
         ] {
             assert_ne!(base, changed);
             assert_eq!(changed, changed);
+        }
+    }
+
+    #[test]
+    fn overlay_takes_each_set_key_and_keeps_the_rest() {
+        let global = InputDeviceConfig {
+            natural_scroll: Some(true),
+            tap_to_click: Some(true),
+            accel_speed: Some(0.25),
+            accel_profile: Some(AccelProfile::Adaptive),
+            scroll_method: Some(ScrollMethod::TwoFinger),
+            ..Default::default()
+        };
+        let over = InputDeviceConfig {
+            natural_scroll: Some(false),
+            left_handed: Some(true),
+            accel_speed: Some(-0.5),
+            ..Default::default()
+        };
+        assert_eq!(
+            global.overlaid(&over),
+            InputDeviceConfig {
+                natural_scroll: Some(false),
+                tap_to_click: Some(true),
+                left_handed: Some(true),
+                accel_speed: Some(-0.5),
+                accel_profile: Some(AccelProfile::Adaptive),
+                scroll_method: Some(ScrollMethod::TwoFinger),
+                ..Default::default()
+            }
+        );
+        // Nothing set on either side stays unset: the device is left as it is.
+        let merged = global.overlaid(&over);
+        assert_eq!(merged.disable_while_typing, None);
+        assert_eq!(merged.tap_and_drag, None);
+        assert_eq!(global.overlaid(&InputDeviceConfig::default()), global);
+        assert_eq!(InputDeviceConfig::default().overlaid(&over), over);
+
+        let every = InputDeviceConfig {
+            natural_scroll: Some(true),
+            tap_to_click: Some(false),
+            tap_and_drag: Some(true),
+            disable_while_typing: Some(false),
+            left_handed: Some(true),
+            accel_speed: Some(1.0),
+            accel_profile: Some(AccelProfile::Flat),
+            scroll_method: Some(ScrollMethod::Edge),
+            click_method: Some(ClickMethod::Clickfinger),
+            middle_emulation: Some(true),
+            tap_button_map: Some(TapButtonMap::LeftMiddleRight),
+        };
+        assert_eq!(global.overlaid(&every), every);
+        assert_eq!(every.overlaid(&InputDeviceConfig::default()), every);
+    }
+
+    #[test]
+    fn unset_means_no_key_at_all() {
+        assert!(InputDeviceConfig::default().is_unset());
+        for set in [
+            InputDeviceConfig { natural_scroll: Some(false), ..Default::default() },
+            InputDeviceConfig { accel_speed: Some(0.0), ..Default::default() },
+            InputDeviceConfig { tap_button_map: Some(TapButtonMap::LeftRightMiddle), ..Default::default() },
+        ] {
+            assert!(!set.is_unset(), "{set:?}");
         }
     }
 

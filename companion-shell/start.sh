@@ -77,7 +77,7 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml HabitProgress.js Shortcut
             AppearanceSettings.qml InteractionPreview.qml MotionSettings.qml MotionPreview.qml MotionGesturePreview.qml MotionStyle.qml MotionTransition.qml ConfirmationMotion.qml DisclosureMotion.qml DisclosureHeaderGeometry.js InlineDetails.qml KineticDriver.qml Launcher.qml Windows.qml TouchButton.qml AppPointerActions.qml mallow-kit/SemanticKeys.js mallow-kit/LayoutOrder.js mallow-kit/MallowAction.qml PointerPull.qml PointerPullLogic.js ShellGlyph.qml GlyphCache.js PressSurface.qml Config.qml \
             MaterialSurface.qml mallow-kit/MaterialFinishPolicy.js mallow-kit/MaterialDecoration.qml mallow-kit/CrystalFinish.js ShadowLighting.js ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js ThemeDraft.js ThemeReadability.qml SettingsSchema.js JsonValueEqual.js \
             SquircleSurface.qml StartupReveal.qml ShortcutCatalog.js ShortcutGuide.qml \
-            ShortcutBinds.js ShortcutLiveKeys.qml \
+            ShortcutBinds.js ShortcutLiveKeys.qml ShortcutEditLogic.js ShortcutEditSheet.qml standalone/shortcut_settings.py \
             ThemeEffectsSettings.qml ThemeRoleSettings.qml \
             AccentPreview.qml AppearanceColors.js CalendarInteraction.js CalendarWidget.qml TasksWidget.qml TasksState.qml TasksLogic.js \
             TimerState.qml DesktopWidgets.qml WidgetBoard.qml WidgetLayout.js WidgetLayoutMap.qml ShortcutsNavigation.js WidgetSettings.qml IslandSettings.qml PresetSettings.qml \
@@ -86,6 +86,7 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml HabitProgress.js Shortcut
             Segmented.qml Group.qml ListRow.qml LevelBar.qml ListSync.js Format.js AdjustRow.qml BatteryState.qml BatteryLogic.js BatteryStatus.qml PowerPolicy.js PowerPolicyState.qml PowerPolicyCard.qml MediaCard.qml MediaState.qml MediaQueueLogic.js MediaActionGuard.qml VolumeState.qml Island.qml NotifyCenter.qml ToastCard.qml Notifications.qml Mascot.qml Memo.qml Tips.qml ToastStack.qml TipSearch.js \
             ToolsPanel.qml ToolPage.qml ToolLabel.qml ToolField.qml ToolChoice.qml ToolResult.qml \
             HangulInputNotice.qml HangulInputLogic.js \
+            standalone/keyboard_access_settings.py KeyboardAccessLogic.js KeyboardAccessCard.qml standalone/StickyKeysLogic.js standalone/StickyKeysIndicator.qml standalone/StickyKeysHost.qml \
             NavigationIntentButton.qml DesktopNavigatorLogic.js DesktopNavigatorTool.qml DesktopPaletteLogic.js DesktopPaletteTool.qml GroupProfileLogic.js GroupProfileTool.qml \
             WindowSearchLogic.js WindowSearchTool.qml WorkspaceOverviewLogic.js WorkspaceOverviewTool.qml \
             Accessibility.js SnapZoneEditor.qml SnapZoneLogic.js snap_zone_profile.py \
