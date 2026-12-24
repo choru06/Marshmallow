@@ -2,7 +2,7 @@
 .pragma library
 
 // What the guide says about typing Korean. Everything is decided from one
-// reply of `marshmallow-daemon --helper hangul-input status|add|restore`
+// reply of `marshmallow-daemon --helper hangul-input status|add|restore|start`
 // (standalone/rust/src/hangul_input.rs). A reply that is missing, malformed
 // or at odds with itself says nothing: no state is guessed here.
 
@@ -100,6 +100,7 @@ function expected(seen) {
 function command(daemon, verb, list) {
     if (typeof daemon !== "string" || daemon === "" || daemon.indexOf("\0") >= 0) return null;
     if (verb === "status") return [daemon, "--helper", "hangul-input", "status"];
+    if (verb === "start") return list === null || list === undefined ? [daemon, "--helper", "hangul-input", "start"] : null;
     if ((verb !== "add" && verb !== "restore") || typeof list !== "string" || list === "") return null;
     return [daemon, "--helper", "hangul-input", verb, list];
 }
@@ -124,9 +125,11 @@ function known(seen, undo, failure, restored, look) {
 
 // What is known after one request answered with `result` ({ok, value} or
 // {ok: false, error, value?}). `kind` is "status" (the guide looked by
-// itself), "check" (the user asked to look), "add", "restore", or "after"
-// (the look that follows a change whose refusal did not say what is true).
-// `look` asks for that follow-up.
+// itself), "check" (the user asked to look), "add", "restore", "start"
+// (switch fcitx5 on), or "after" (the look that follows a change whose
+// refusal did not say what is true). `look` asks for that follow-up.
+// `failure` is the code of the one line under the card; after a start that
+// worked it is "hangul-started", which is news and not a failure.
 function reduce(before, kind, result) {
     before = before || start;
     const ok = plainObject(result) && result.ok === true && plainObject(result.value);
@@ -138,12 +141,24 @@ function reduce(before, kind, result) {
             return known(before.status, before.undo, kind === "check" && before.status ? "check-failed" : before.failure,
                          kind === "check" ? false : before.restored, false);
         }
-        // A refusal is still worth its line while the state it left is the same.
-        const failure = kind === "after" && before.status && before.status.state === seen.state ? before.failure : "";
+        // A refusal is still worth its line while the state it left is the same,
+        // and so is the news of a start whose list could only be read now.
+        const failure = kind === "after" && before.status && (before.status.state === seen.state
+            || (before.failure === "hangul-started" && seen.state !== "framework-missing")) ? before.failure : "";
         return known(seen, keptUndo(before.undo, seen), failure, false, false);
     }
-    if (kind !== "add" && kind !== "restore") return before;
+    if (kind !== "add" && kind !== "restore" && kind !== "start") return before;
     const seen = ok ? status(result.value.status) : null;
+    if (kind === "start") {
+        if (seen) {
+            // It is up, or it already was. A list that cannot be read yet is looked at once more.
+            const news = result.value.started === true && seen.state !== "framework-missing" ? "hangul-started" : "";
+            return known(seen, null, news, false, seen.state === "unknown");
+        }
+        const refused = !ok && code.indexOf("hangul-") === 0 ? code : "hangul-unconfirmed";
+        const left = carried(result);
+        return known(left || before.status, null, refused, false, left === null);
+    }
     if (seen) {
         if (kind === "restore") return known(seen, null, "", seen.state === "engine-missing", false);
         const undo = result.value.added === true && plainObject(result.value.undo)
@@ -167,8 +182,13 @@ function failureText(code) {
     case "hangul-not-addable": return "이 입력기 목록에는 자동으로 추가할 수 없어요. Fcitx5 설정에서 직접 추가해 주세요.";
     case "hangul-write": return "입력기 목록을 바꾸지 못했어요. Fcitx5 설정에서 직접 바꿔 주세요.";
     case "hangul-unconfirmed": return "바뀌었는지 확인하지 못했어요.";
+    case "hangul-started":
+        return "Fcitx5를 켰어요. 이미 열려 있던 앱은 다시 열어야 한글을 입력할 수 있어요. 다음에 로그인할 때는 자동으로 켜지지 않을 수 있어요.";
+    case "hangul-start": return "Fcitx5를 켜지 못했어요. 로그아웃했다가 다시 로그인해 보세요.";
     // The state shown with it already says these.
     case "hangul-engine-missing":
+    case "hangul-other-framework":
+    case "hangul-not-installed":
     case "hangul-framework": return "";
     default: return "지금은 바꾸지 못했어요. 잠시 뒤 다시 해 보세요.";
     }
@@ -181,8 +201,9 @@ function switchLine(keys) {
 function sentence(first, second) { return second ? first + " " + second : first; }
 
 function card(title, body, note, action) {
-    const labels = {"add": "한글 입력 추가", "restore": "되돌리기", "check": "다시 확인"};
-    const names = {"add": "한글 입력 추가", "restore": "한글 입력 추가 되돌리기", "check": "한글 입력 다시 확인"};
+    const labels = {"add": "한글 입력 추가", "restore": "되돌리기", "check": "다시 확인", "start": "Fcitx5 켜기"};
+    const names = {"add": "한글 입력 추가", "restore": "한글 입력 추가 되돌리기", "check": "한글 입력 다시 확인",
+                   "start": "한글 입력기 Fcitx5 켜기"};
     return {title: title, body: body, note: note, action: action,
             actionLabel: action ? labels[action] : "", actionName: action ? names[action] : ""};
 }
@@ -210,7 +231,7 @@ function notice(state) {
     case "framework-missing":
         if (seen.installed)
             return card("입력기가 실행되고 있지 않아요",
-                        "Fcitx5가 꺼져 있어서 한글을 입력할 수 없어요. 로그아웃했다가 다시 로그인해 보세요.", note, "check");
+                        "Fcitx5가 꺼져 있어서 한글을 입력할 수 없어요. 여기서 바로 켤 수 있어요.", note, "start");
         return card("한글 입력기가 설치되어 있지 않아요",
                     "한글을 입력하려면 Fcitx5와 한글 엔진(fcitx5-hangul)이 필요해요. 설치하고 다시 로그인한 뒤 확인해 주세요.", note, "check");
     case "other-framework":
