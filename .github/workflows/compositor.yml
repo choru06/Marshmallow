@@ -199,6 +199,24 @@ jobs:
           bash compositor/tests/native-two-screens-vm.sh host
           "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/native-touch-pen-vm"
           touch_pen::native_touch_and_pen_map_to_the_right_screen
+      # The same guest with a fake (uinput) keyboard and mouse; see
+      # compositor/NATIVE-TWO-SCREENS-VM.ko.md for what needs real hardware.
+      - name: Verify real keys and pointer motion, the move shortcut, and keys held across a VT switch and an unplug
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: >-
+          bash compositor/tests/native-two-screens-vm.sh host
+          "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/native-keyboard-pointer-vm"
+          keyboard_pointer::native_keyboard_and_mouse_reach_the_session
+      # A fake touchpad through uinput, udev and libinput; see
+      # compositor/NATIVE-TWO-SCREENS-VM.ko.md.
+      - name: Verify touchpad pointer motion, scrolling and three- and four-finger swipes
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: >-
+          bash compositor/tests/native-two-screens-vm.sh host
+          "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/native-touchpad-vm"
+          keyboard_pointer::touchpad::native_touchpad_moves_scrolls_and_swipes
       # The same guest, one screen, a GBM/GL session and a dmabuf client
       # using linux-drm-syncobj-v1; see compositor/NATIVE-TWO-SCREENS-VM.ko.md.
       - name: Verify explicit sync acquire waits, release signals and protocol errors
