@@ -4,9 +4,10 @@
 //! [`crate::a11y_keys`] decides; this file feeds it every physical key and
 //! pointer-button event and carries its decisions out on the seat.
 //!
-//! Order of the keyboard filters: this one runs first, before the key enters
-//! the seat. It works on physical keys, so everything behind it sees one
-//! consistent logical keyboard: XKB state, the screen-reader key monitor
+//! Order of the keyboard filters: slow keys (`slow_keys.rs`) runs first and
+//! owns `on_key`; this one comes next, before the key enters the seat. It
+//! works on the physical keys slow keys accepted, so everything behind it
+//! sees one consistent logical keyboard: XKB state, the screen-reader key monitor
 //! (`a11y_keyboard`), compositor keybindings including VT switching and
 //! quit, the session lock, input-method grabs and clients. A screen reader is
 //! therefore told about a latched modifier as a held key and about its
@@ -33,8 +34,8 @@ use crate::{
 };
 
 impl State {
-    /// Entry point for every physical key event.
-    pub(crate) fn on_key(&mut self, keycode: Keycode, key_state: KeyState, time: u32) {
+    /// Every physical key event slow keys let through (`on_key`).
+    pub(crate) fn on_accepted_key(&mut self, keycode: Keycode, key_state: KeyState, time: u32) {
         if self.a11y_keys.is_idle() {
             self.dispatch_key(keycode, key_state, time);
             return;
@@ -70,6 +71,8 @@ impl State {
     /// at boundaries a latch or lock must not cross: session lock and unlock,
     /// a config reload, a vanished keyboard and loss of the whole seat.
     pub(crate) fn reset_a11y_keys(&mut self) {
+        // A press slow keys is still holding back does not cross it either.
+        self.slow_keys.reset();
         let keys = self.a11y_keys.reset();
         self.release_a11y_keys_now(keys);
         self.publish_sticky_keys();

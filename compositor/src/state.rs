@@ -271,6 +271,8 @@ pub struct State {
     pub(crate) a11y_keys: crate::a11y_keys::KeyFilter,
     /// The sticky-keys reading last sent to IPC subscribers.
     pub(crate) a11y_keys_published: crate::a11y_keys::StickySnapshot,
+    /// Slow keys, in front of sticky and bounce keys (`input/slow_keys.rs`).
+    pub(crate) slow_keys: crate::a11y_slow_keys::SlowKeys,
     pub screen_reader: crate::screen_reader::ScreenReader,
     pub(crate) quit_offer: crate::quit_offer::QuitOffer,
     // Focus loss can discard a release at the host. Keep tombstones for
@@ -582,11 +584,13 @@ impl State {
         let app_icons = std::rc::Rc::new(crate::app_icons::AppIcons::default());
         let a11y_keys = crate::a11y_keys::KeyFilter::new(config.accessibility.keys);
         let a11y_keys_published = a11y_keys.snapshot();
+        let slow_keys = crate::a11y_slow_keys::SlowKeys::new(config.accessibility.slow_keys_ms);
         let mut state = Self {
             a11y,
             a11y_bus: None,
             a11y_keys,
             a11y_keys_published,
+            slow_keys,
             screen_reader: crate::screen_reader::ScreenReader::default(),
             quit_offer: crate::quit_offer::QuitOffer::default(),
             display_handle: dh,

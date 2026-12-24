@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Sticky keys and bounce keys of the native Marshmallow session.
+"""Sticky keys, bounce keys and slow keys of the native Marshmallow session.
 
-The compositor reads both from the ``[accessibility]`` table of the user's
-``compositor.toml``. This helper changes only ``sticky_keys`` and
-``bounce_keys_ms`` there, in place: the other keys of that table, comments
-and every other byte of the file stay as they were. A file it cannot edit
-that way is refused, never rewritten.
+The compositor reads them from the ``[accessibility]`` table of the user's
+``compositor.toml``. This helper changes only ``sticky_keys``,
+``bounce_keys_ms`` and ``slow_keys_ms`` there, in place: the other keys of
+that table, comments and every other byte of the file stay as they were. A
+file it cannot edit that way is refused, never rewritten.
 
     keyboard_access_settings.py get
     keyboard_access_settings.py set '{"sticky_keys": true, "bounce_keys_ms": 300}' [--expected REVISION]
@@ -15,8 +15,10 @@ that way is refused, never rewritten.
 Every reply is one JSON object on one line. A change is staged beside the
 file, checked with ``marshmallow-compositor --check-config``, renamed into
 place and followed by ``msg reload``; when the reload fails the previous file
-comes back. Neither setting can leave the keyboard or pointer unusable, so
-there is no confirm-or-revert step.
+comes back. None of the settings can leave the keyboard or pointer unusable
+(slow keys at its longest still types a key that is held for two seconds, and
+the pointer and the on-screen keyboard are never delayed), so there is no
+confirm-or-revert step.
 
 Reading the TOML text and the file itself is done with the primitives of
 pointer_settings.py, used unchanged.
@@ -42,12 +44,16 @@ import pointer_settings as base  # noqa: E402
 # tests/test_keyboard_access_settings.py reads it from the compositor source
 # so the two cannot drift.
 MAX_BOUNCE_MS = 2000
+# a11y_slow_keys.rs, MAX_SLOW_MS, kept in step the same way.
+MAX_SLOW_MS = 2000
 MAX_REQUEST_CHARS = 4096
 TABLE = "accessibility"
 # setting -> kind
-KEYS = {"sticky_keys": "bool", "bounce_keys_ms": "interval"}
+KEYS = {"sticky_keys": "bool", "bounce_keys_ms": "interval", "slow_keys_ms": "interval"}
 # What the compositor uses while a key is absent, and what `reset` asks for.
-DEFAULTS = {"sticky_keys": False, "bounce_keys_ms": 0}
+DEFAULTS = {"sticky_keys": False, "bounce_keys_ms": 0, "slow_keys_ms": 0}
+# The longest interval the compositor accepts for each "interval" setting.
+LIMITS = {"bounce_keys_ms": MAX_BOUNCE_MS, "slow_keys_ms": MAX_SLOW_MS}
 
 SettingsError = base.PointerError
 
@@ -61,13 +67,13 @@ _INVALID = object()
 
 # --- Reading and editing the TOML text -------------------------------------
 
-def _parse(kind, token):
-    if kind == "bool":
+def _parse(setting, token):
+    if KEYS[setting] == "bool":
         return {"true": True, "false": False}.get(token, _INVALID)
     if not _INTEGER.fullmatch(token):
         return _INVALID
     value = int(token.replace("_", ""), 0)
-    return value if 0 <= value <= MAX_BOUNCE_MS else _INVALID
+    return value if 0 <= value <= LIMITS[setting] else _INVALID
 
 
 def _render(kind, value):
@@ -139,7 +145,7 @@ class _Layout:
         values = dict(DEFAULTS)
         sources = {setting: "default" for setting in KEYS}
         for setting, (line, start, end) in self.found.items():
-            value = _parse(KEYS[setting], base._body(self.lines[line])[start:end])
+            value = _parse(setting, base._body(self.lines[line])[start:end])
             if value is _INVALID:
                 sources[setting] = "invalid"
             else:
@@ -258,7 +264,7 @@ def validated(request):
         if KEYS[setting] == "bool":
             if type(value) is not bool:
                 raise SettingsError("invalid-value")
-        elif type(value) is not int or not 0 <= value <= MAX_BOUNCE_MS:
+        elif type(value) is not int or not 0 <= value <= LIMITS[setting]:
             raise SettingsError("invalid-value")
         changes[setting] = value
     return changes

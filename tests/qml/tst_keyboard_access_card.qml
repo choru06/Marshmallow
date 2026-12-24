@@ -3,8 +3,8 @@ import QtQuick
 import QtTest
 import "../../companion-shell" as Shell
 
-// The keyboard accessibility card of the control center: sticky keys and
-// bounce keys. Its helper is the Process stand-in here, so no file is read or
+// The keyboard accessibility card of the control center: sticky keys,
+// bounce keys and slow keys. Its helper is the Process stand-in here, so no file is read or
 // written and no compositor is asked; the tests print what
 // standalone/keyboard_access_settings.py would print. The helper itself is
 // tests/test_keyboard_access_settings.py, how its lines are read and worded
@@ -43,12 +43,15 @@ Item {
         }
         function readerOf(card) { return part(part(card, "keyboardAccessReader"), "bridgeWorker"); }
         function writerOf(card) { return part(part(card, "keyboardAccessWriter"), "bridgeWorker"); }
-        function values(change) { return Object.assign({sticky_keys: false, bounce_keys_ms: 0}, change || {}); }
-        // What a new install leaves: neither key is written down.
-        function sources(change) {
-            return Object.assign({sticky_keys: "default", bounce_keys_ms: "default"}, change || {});
+        function values(change) {
+            return Object.assign({sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0}, change || {});
         }
-        function written() { return {sticky_keys: "config", bounce_keys_ms: "config"}; }
+        // What a new install leaves: no key is written down.
+        function sources(change) {
+            return Object.assign({sticky_keys: "default", bounce_keys_ms: "default", slow_keys_ms: "default"},
+                                 change || {});
+        }
+        function written() { return {sticky_keys: "config", bounce_keys_ms: "config", slow_keys_ms: "config"}; }
         function reply(change) {
             return Object.assign({ok: true, values: values(), sources: sources(), revision: revision, writable: true,
                                   reason: "", accepted: true, path: "/test-config/marshmallow/compositor.toml"},
@@ -116,7 +119,8 @@ Item {
             verify(part(card, "keyboardAccessWaiting").visible);
             verify(!part(card, "keyboardAccessGroup").visible, "nothing is shown before it is known");
             verify(!part(card, "keyboardAccessReset").visible);
-            answerRead(card, reply({values: values({sticky_keys: true, bounce_keys_ms: 300}), sources: written()}));
+            answerRead(card, reply({values: values({sticky_keys: true, bounce_keys_ms: 300, slow_keys_ms: 450}),
+                                    sources: written()}));
 
             verify(!part(card, "keyboardAccessWaiting").visible);
             verify(part(card, "keyboardAccessGroup").visible);
@@ -126,6 +130,9 @@ Item {
             const slider = part(card, "keyboardAccessBounceSlider");
             tryVerify(() => Math.abs(slider.value - 300) < 0.001, 2000, "the interval of the file is shown");
             compare(shownInterval(card), "0.3초");
+            const hold = part(card, "keyboardAccessSlowSlider");
+            tryVerify(() => Math.abs(hold.value - 450) < 0.001, 2000, "the hold time of the file is shown");
+            compare(part(card, "keyboardAccessSlow").valueLabel(hold.value), "0.45초");
             verify(row.enabled && part(card, "keyboardAccessBounce").enabled);
             verify(!part(card, "keyboardAccessBlocked").visible);
             verify(!part(card, "keyboardAccessMessage").visible);
@@ -208,6 +215,62 @@ Item {
             bounce.settled(300);
             wait(0);
             verify(!card.changing && !writerOf(card).running);
+        }
+
+        function test_the_hold_time_of_slow_keys_has_a_slider_of_its_own() {
+            const card = shownCard();
+            const slow = part(card, "keyboardAccessSlow");
+            const slider = part(card, "keyboardAccessSlowSlider");
+            compare(slow.title, "길게 눌러야 입력");
+            compare(slider.from, 0);
+            compare(slider.to, 1000);
+            compare(slider.stepSize, 50);
+            compare(slow.valueLabel(slider.value), "끄기");
+            verify(part(card, "keyboardAccessSlowHelp").text.startsWith("키를 정한 시간만큼"));
+
+            slider.forceActiveFocus(Qt.TabFocusReason);
+            verify(slider.activeFocus);
+            wait(20);
+            keyClick(Qt.Key_Right);
+            compare(asked(card), ["set", '{"slow_keys_ms":50}', "--expected", revision]);
+            verify(!slow.enabled);
+            finish(card, applied({values: values({slow_keys_ms: 50}), sources: sources({slow_keys_ms: "config"})}), 0);
+            tryVerify(() => Math.abs(slider.value - 50) < 0.001, 2000, "the thumb is on what is in effect");
+            compare(slow.valueLabel(slider.value), "0.05초");
+            compare(part(card, "keyboardAccessMessage").text, "바꿨어요.");
+            tryVerify(() => slow.enabled && slider.activeFocus, 2000, "focus returned to the slider");
+            verify(Math.abs(part(card, "keyboardAccessBounceSlider").value) < 0.001, "the other slider stayed");
+
+            // A pointer leaves the thumb somewhere; whole milliseconds are asked for.
+            slow.settled(300.4);
+            compare(asked(card), ["set", '{"slow_keys_ms":300}', "--expected", next]);
+            finish(card, applied({values: values({slow_keys_ms: 300}), sources: sources({slow_keys_ms: "config"}),
+                                  revision: revision}), 0);
+            tryVerify(() => Math.abs(slider.value - 300) < 0.001, 2000);
+            compare(slow.valueLabel(slider.value), "0.3초");
+            verify(part(card, "keyboardAccessReset").enabled, "it is not the default");
+
+            // Longer than the slider usually goes, but allowed: the slider reaches it.
+            card.requested = false;
+            card.requested = true;
+            answerRead(card, reply({values: values({slow_keys_ms: 1730}), sources: written()}));
+            tryVerify(() => slider.to === 1750 && Math.abs(slider.value - 1730) < 0.001, 2000,
+                      "1730 ms is not shown as one second");
+            compare(slow.valueLabel(slider.value), "1.73초");
+
+            // "기본값으로" turns it off with the others.
+            press(part(card, "keyboardAccessReset"));
+            compare(asked(card), ["reset", "--expected", revision]);
+            finish(card, applied(), 0);
+            tryVerify(() => slider.to === 1000 && Math.abs(slider.value) < 0.001, 2000);
+            compare(slow.valueLabel(slider.value), "끄기");
+        }
+
+        function test_a_hold_time_the_file_states_wrongly_is_said() {
+            const card = shownCard(reply({sources: sources({slow_keys_ms: "invalid"})}));
+            const help = part(card, "keyboardAccessSlowHelp").text;
+            verify(help.endsWith("파일에 적힌 값이 올바르지 않아요."), help);
+            verify(part(card, "keyboardAccessReset").enabled, "putting it right is offered");
         }
 
         function test_an_interval_between_the_steps_is_shown_as_it_is() {
@@ -324,7 +387,8 @@ Item {
         function test_a_file_that_cannot_be_changed_here_says_why_data() {
             return [
                 {tag: "layout", reply: {writable: false, reason: "unsupported-layout",
-                                        sources: {sticky_keys: "unknown", bounce_keys_ms: "unknown"}},
+                                        sources: {sticky_keys: "unknown", bounce_keys_ms: "unknown",
+                                                  slow_keys_ms: "unknown"}},
                  text: "설정 파일의 접근성 부분이"},
                 {tag: "safe mode", reply: {writable: false, reason: "safe-mode"}, text: "안전 모드에서는"},
                 {tag: "linked file", reply: {writable: false, reason: "symlink"}, text: "설정 파일을 안전하게 바꿀 수 없는"},
@@ -389,12 +453,17 @@ Item {
                 {tag: "error", reply: {ok: false, error: "no-config-home"}},
                 {tag: "incomplete", reply: {ok: true, values: {sticky_keys: true}, sources: {}, revision: "missing",
                                              writable: true, reason: "", accepted: true}},
-                {tag: "out of range", reply: {ok: true, values: {sticky_keys: false, bounce_keys_ms: 2001},
-                                               sources: {sticky_keys: "config", bounce_keys_ms: "config"},
+                {tag: "out of range", reply: {ok: true, values: values({bounce_keys_ms: 2001}), sources: written(),
                                                revision: "missing", writable: true, reason: "", accepted: true}},
-                {tag: "wrong kind", reply: {ok: true, values: {sticky_keys: 1, bounce_keys_ms: 0},
-                                             sources: {sticky_keys: "config", bounce_keys_ms: "config"},
+                {tag: "wrong kind", reply: {ok: true, values: values({sticky_keys: 1}), sources: written(),
                                              revision: "missing", writable: true, reason: "", accepted: true}},
+                {tag: "hold time out of range", reply: {ok: true, values: values({slow_keys_ms: 2001}),
+                                                         sources: written(), revision: "missing", writable: true,
+                                                         reason: "", accepted: true}},
+                {tag: "written before slow keys", reply: {ok: true, values: {sticky_keys: false, bounce_keys_ms: 0},
+                                                           sources: {sticky_keys: "config", bounce_keys_ms: "config"},
+                                                           revision: "missing", writable: true, reason: "",
+                                                           accepted: true}},
             ];
         }
         function test_a_reply_that_cannot_be_read_guesses_nothing(data) {

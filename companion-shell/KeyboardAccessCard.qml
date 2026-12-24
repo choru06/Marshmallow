@@ -5,12 +5,13 @@ import QtQuick.Layouts
 import Quickshell
 import "KeyboardAccessLogic.js" as Logic
 
-// Sticky keys and bounce keys of the native Marshmallow session. The values
-// live in the [accessibility] table of the user's compositor.toml;
-// standalone/keyboard_access_settings.py reads and edits only those two keys
-// and reloads the compositor. Neither setting can leave the keyboard
-// unusable, so a change is not asked about again: it is applied, and one line
-// says how it went.
+// Sticky keys, bounce keys and slow keys of the native Marshmallow session.
+// The values live in the [accessibility] table of the user's compositor.toml;
+// standalone/keyboard_access_settings.py reads and edits only those three
+// keys and reloads the compositor. None of them can leave the keyboard
+// unusable (slow keys from this slider asks for a second at most, and a key
+// held that long still types), so a change is not asked about again: it is
+// applied, and one line says how it went.
 ColumnLayout {
     id: card
     required property var theme
@@ -90,8 +91,9 @@ ColumnLayout {
         if (applied) known = Logic.merged(known, result);
         asked = null;
         message = Logic.outcomeText(result);
-        // The slider keeps what the hand left; show what is in effect.
+        // A slider keeps what the hand left; show what is in effect.
         bounceRow.reconcile();
+        slowRow.reconcile();
         // After anything but a reported success the file is read again. The
         // rows are unavailable once more while that runs; the keyboard gets
         // its place back when it is over.
@@ -141,6 +143,7 @@ ColumnLayout {
             card.known = seen;
             if (!seen) card.message = "설정을 읽지 못했어요. 닫았다가 다시 열어 주세요.";
             bounceRow.reconcile();
+            slowRow.reconcile();
         }
     }
     // `set` or `reset`: one reply, then it ends. The helper bounds every step
@@ -152,12 +155,16 @@ ColumnLayout {
         timeoutMs: 30000
         onFinished: result => card.conclude(Logic.outcome(result))
     }
-    // The slider's range can grow for a long interval that is already in the
+    // A slider's range can grow for a long interval that is already in the
     // file. Whichever of the range and the value arrives first, the thumb
     // ends on the value.
     Connections {
         target: bounceRow
         function onMaximumChanged() { Qt.callLater(bounceRow.reconcile); }
+    }
+    Connections {
+        target: slowRow
+        function onMaximumChanged() { Qt.callLater(slowRow.reconcile); }
     }
 
     ToolLabel {
@@ -201,9 +208,24 @@ ColumnLayout {
             maximum: Logic.bounceMaximum(card.known !== null ? card.known.values.bounce_keys_ms : 0)
             increment: Logic.bounceStep
             formatValue: Logic.bounceLabel
-            divider: false
             enabled: card.editable
             onSettled: amount => card.change("bounce_keys_ms", amount, null)
+        }
+        AdjustRow {
+            id: slowRow
+            objectName: "keyboardAccessSlow"
+            theme: card.theme
+            title: "길게 눌러야 입력"
+            keyName: "keyboardAccessSlow"
+            value: card.shown("slow_keys_ms")
+            minimum: 0
+            // One second, or as far as a longer hold time that is already in the file.
+            maximum: Logic.slowMaximum(card.known !== null ? card.known.values.slow_keys_ms : 0)
+            increment: Logic.slowStep
+            formatValue: Logic.slowLabel
+            divider: false
+            enabled: card.editable
+            onSettled: amount => card.change("slow_keys_ms", amount, null)
         }
     }
     ToolLabel {
@@ -218,6 +240,13 @@ ColumnLayout {
         visible: card.known !== null
         text: Logic.sourceNote(card.known, "bounce_keys_ms",
             "같은 키를 뗀 뒤 정한 시간 안에 다시 누르면 무시해요. 손이 떨려 키가 두 번 눌릴 때 도움이 돼요. 키를 꾹 눌러 반복하는 입력은 그대로예요.")
+    }
+    ToolLabel {
+        objectName: "keyboardAccessSlowHelp"
+        theme: card.theme
+        visible: card.known !== null
+        text: Logic.sourceNote(card.known, "slow_keys_ms",
+            "키를 정한 시간만큼 누르고 있어야 입력돼요. 스치듯 잘못 눌린 키는 무시해요. Shift 같은 키와 단축키에도 똑같이 적용되고, 화면 자판은 기다리지 않아요.")
     }
     TouchButton {
         id: resetButton

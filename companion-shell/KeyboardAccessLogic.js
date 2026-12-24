@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: MIT
 .pragma library
 
-// What the keyboard accessibility card knows and says: sticky keys and bounce
-// keys. Everything comes from one JSON line of
+// What the keyboard accessibility card knows and says: sticky keys, bounce
+// keys and slow keys. Everything comes from one JSON line of
 // standalone/keyboard_access_settings.py; a line that is missing, malformed
 // or at odds with itself is not used, and no value is guessed here.
 
 // Read from QML and the tests, so these are `var`.
 // The order the helper keeps too (KEYS in keyboard_access_settings.py).
-var keys = ["sticky_keys", "bounce_keys_ms"];
-// What "기본값으로" writes (DEFAULTS in keyboard_access_settings.py): both off.
-var defaults = {sticky_keys: false, bounce_keys_ms: 0};
+var keys = ["sticky_keys", "bounce_keys_ms", "slow_keys_ms"];
+// What "기본값으로" writes (DEFAULTS in keyboard_access_settings.py): all off.
+var defaults = {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0};
 // The longest interval the compositor accepts (MAX_BOUNCE_MS).
 var maxBounceMs = 2000;
 // The slider: off, then up to one second in steps of 50 ms.
 var bounceStep = 50;
 var bounceSliderMax = 1000;
+// Slow keys: the same limit (MAX_SLOW_MS) and the same slider.
+var maxSlowMs = 2000;
+var slowStep = 50;
+var slowSliderMax = 1000;
 
 const sources = ["config", "default", "invalid", "unknown"];
 const reloads = ["confirmed", "requested", "unchanged"];
@@ -27,6 +31,7 @@ function plainObject(value) {
 function validValue(key, value) {
     if (key === "sticky_keys") return typeof value === "boolean";
     if (key === "bounce_keys_ms") return Number.isInteger(value) && value >= 0 && value <= maxBounceMs;
+    if (key === "slow_keys_ms") return Number.isInteger(value) && value >= 0 && value <= maxSlowMs;
     return false;
 }
 
@@ -34,8 +39,8 @@ function validRevision(text) {
     return typeof text === "string" && /^(missing|[0-9a-f]{64})$/.test(text);
 }
 
-// {values, sources, revision} of a reply, or null. Both settings have to be
-// there with a value of their own kind.
+// {values, sources, revision} of a reply, or null. Every setting has to be
+// there with a value of its own kind.
 function snapshot(value) {
     if (!plainObject(value) || !plainObject(value.values) || !plainObject(value.sources)) return null;
     const values = {}, from = {};
@@ -74,16 +79,21 @@ function merged(seen, result) {
             writable: seen.writable, reason: seen.reason, accepted: seen.accepted};
 }
 
-// A slider amount as whole milliseconds the compositor accepts, or NaN.
-function bounceValue(amount) {
+// A slider amount as whole milliseconds up to `limit`, or NaN.
+function interval(amount, limit) {
     if (typeof amount !== "number" || !Number.isFinite(amount)) return NaN;
-    return Math.max(0, Math.min(maxBounceMs, Math.round(amount)));
+    return Math.max(0, Math.min(limit, Math.round(amount)));
 }
+
+// A slider amount as whole milliseconds the compositor accepts, or NaN.
+function bounceValue(amount) { return interval(amount, maxBounceMs); }
+function slowValue(amount) { return interval(amount, maxSlowMs); }
 
 // One setting as a request, or null when it is not a change worth asking for.
 function change(seen, key, value) {
     if (!editable(seen) || keys.indexOf(key) < 0) return null;
     if (key === "bounce_keys_ms") value = bounceValue(value);
+    if (key === "slow_keys_ms") value = slowValue(value);
     if (!validValue(key, value)) return null;
     // A key the file does not state already means its default.
     if (seen.values[key] === value && seen.sources[key] !== "invalid") return null;
@@ -193,4 +203,17 @@ function bounceMaximum(amount) {
     const ms = bounceValue(amount);
     if (!(ms > bounceSliderMax)) return bounceSliderMax;
     return Math.min(maxBounceMs, Math.ceil(ms / bounceStep) * bounceStep);
+}
+
+// The same two for slow keys.
+function slowLabel(amount) {
+    const ms = slowValue(amount);
+    if (!(ms > 0)) return "끄기";
+    return String(ms / 1000) + "초";
+}
+
+function slowMaximum(amount) {
+    const ms = slowValue(amount);
+    if (!(ms > slowSliderMax)) return slowSliderMax;
+    return Math.min(maxSlowMs, Math.ceil(ms / slowStep) * slowStep);
 }
