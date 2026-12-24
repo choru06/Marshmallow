@@ -204,6 +204,8 @@ pub struct StatusSnapshot {
     pub window_count: usize,
     pub output_count: usize,
     pub keyboard_layout: Option<String>,
+    /// The `sticky_keys` member: the setting and the modifiers it holds.
+    pub sticky_keys: crate::a11y_keys::StickySnapshot,
     /// `tablet_mode`, `touch_present`, `pointing` and `text_input_active`.
     pub input: crate::input_state::InputFacts,
 }
@@ -214,7 +216,8 @@ impl StatusSnapshot {
             concat!(
                 "{{\"ok\":true,\"version\":{},\"socket\":{},\"backend\":{},",
                 "\"locked\":{},\"workspace\":{},\"focused_app_id\":{},",
-                "\"focused_title\":{},\"window_count\":{},\"output_count\":{},\"keyboard_layout\":{},{}}}"
+                "\"focused_title\":{},\"window_count\":{},\"output_count\":{},\"keyboard_layout\":{},",
+                "\"sticky_keys\":{{{}}},{}}}"
             ),
             json_escape(&self.version),
             json_escape(&self.socket),
@@ -226,6 +229,7 @@ impl StatusSnapshot {
             self.window_count,
             self.output_count,
             optional_json_string(&self.keyboard_layout),
+            self.sticky_keys.json_fields(),
             self.input.json_fields(),
         )
     }
@@ -365,6 +369,9 @@ pub enum IpcEvent {
     ConfigReloaded,
     /// Any of the four input facts changed; the event carries all of them.
     Input(crate::input_state::InputFacts),
+    /// The sticky-keys setting or the modifiers it holds changed. Always all
+    /// three members, and only modifier names: never an ordinary key.
+    StickyKeys(crate::a11y_keys::StickySnapshot),
 }
 
 impl IpcEvent {
@@ -387,6 +394,7 @@ impl IpcEvent {
             }
             Self::ConfigReloaded => "{\"event\":\"config_reloaded\"}".into(),
             Self::Input(input) => format!("{{\"event\":\"input\",{}}}", input.json_fields()),
+            Self::StickyKeys(sticky) => format!("{{\"event\":\"sticky_keys\",{}}}", sticky.json_fields()),
         }
     }
 }
@@ -786,6 +794,19 @@ mod tests {
         state.facts(false, false)
     }
 
+    /// Sticky keys on, with Shift tapped once and Ctrl tapped twice.
+    fn sticky_keys() -> crate::a11y_keys::StickySnapshot {
+        use crate::a11y_keys::{KeyClass, KeyFilter, Modifier, Settings};
+        let mut filter = KeyFilter::new(Settings { sticky: true, bounce_ms: 0 });
+        for (key, modifier, taps) in [(50, Modifier::Shift, 1), (37, Modifier::Ctrl, 2)] {
+            for _ in 0..taps {
+                filter.key_pressed(key, 0, KeyClass::Modifier(modifier));
+                filter.key_released(key, 0);
+            }
+        }
+        filter.snapshot()
+    }
+
     fn serve_one(server: &IpcServer, mut handle: impl FnMut(IpcRequest) -> String) {
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut accepted = false;
@@ -898,11 +919,18 @@ mod tests {
             window_count: 3,
             output_count: 1,
             keyboard_layout: Some("English (US)".into()),
+            sticky_keys: sticky_keys(),
             input: input_facts(),
         };
         assert_eq!(
             status.to_json(),
-            r#"{"ok":true,"version":"0.1.0","socket":"wayland-0","backend":"winit","locked":false,"workspace":2,"focused_app_id":"org.test","focused_title":null,"window_count":3,"output_count":1,"keyboard_layout":"English (US)","tablet_mode":true,"touch_present":true,"pointing":"touch","text_input_active":false}"#
+            r#"{"ok":true,"version":"0.1.0","socket":"wayland-0","backend":"winit","locked":false,"workspace":2,"focused_app_id":"org.test","focused_title":null,"window_count":3,"output_count":1,"keyboard_layout":"English (US)","sticky_keys":{"enabled":true,"latched":["shift"],"locked":["ctrl"]},"tablet_mode":true,"touch_present":true,"pointing":"touch","text_input_active":false}"#
+        );
+        // Off, the member is still there with both lists empty.
+        let off = StatusSnapshot { sticky_keys: crate::a11y_keys::StickySnapshot::default(), ..status.clone() };
+        assert!(
+            off.to_json().contains(r#","sticky_keys":{"enabled":false,"latched":[],"locked":[]},"tablet_mode":"#),
+            "{}", off.to_json()
         );
         let mut output = OutputSnapshot {
             name: "DP-1".into(),
@@ -1334,6 +1362,19 @@ mod tests {
         assert_eq!(
             IpcEvent::Input(input_facts()).to_json(),
             r#"{"event":"input","tablet_mode":true,"touch_present":true,"pointing":"touch","text_input_active":false}"#
+        );
+        assert_eq!(
+            IpcEvent::StickyKeys(sticky_keys()).to_json(),
+            r#"{"event":"sticky_keys","enabled":true,"latched":["shift"],"locked":["ctrl"]}"#
+        );
+        // Always all three members, also when nothing is held or it is off.
+        assert_eq!(
+            IpcEvent::StickyKeys(sticky_keys().without_modifiers()).to_json(),
+            r#"{"event":"sticky_keys","enabled":true,"latched":[],"locked":[]}"#
+        );
+        assert_eq!(
+            IpcEvent::StickyKeys(crate::a11y_keys::StickySnapshot::default()).to_json(),
+            r#"{"event":"sticky_keys","enabled":false,"latched":[],"locked":[]}"#
         );
     }
 

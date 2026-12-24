@@ -2,11 +2,16 @@
 //! Sticky keys and bounce keys through the real keyboard path. The state
 //! machine itself is covered by the unit tests in `a11y_keys.rs`.
 
-use std::time::{Duration, Instant};
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    time::{Duration, Instant},
+};
 
 use super::*;
 use crate::{
     a11y_dbus::A11yBus,
+    ipc::IpcRequest,
     test_support::{TestClient, TestServer, TestWindow},
 };
 use wayland_client::{protocol::wl_keyboard, WEnum};
@@ -377,4 +382,171 @@ fn a_bounced_strike_reaches_neither_the_client_nor_a_keybinding() {
     release(&mut server, SUPER_L, 2101);
     assert!(seat_keys(&server).is_empty());
     assert!(server.state.suppressed_keys.is_empty());
+}
+
+/// A server with one IPC `subscribe` client attached. The socket is bound
+/// before the settings are applied, as it is when the compositor starts, so
+/// the first line read afterwards is the first change.
+fn subscribed(name: &str, settings: Settings) -> (TestServer, BufReader<UnixStream>) {
+    let mut server = TestServer::new();
+    let path = std::env::temp_dir().join(format!("mm-ipc-sticky-keys-{name}-{}.sock", std::process::id()));
+    server.state.ipc_server = Some(crate::ipc::IpcServer::bind(path.clone()).unwrap());
+    server.state.configure_a11y_keys(settings);
+    let mut subscriber = UnixStream::connect(&path).unwrap();
+    subscriber.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    subscriber.write_all(b"subscribe\n").unwrap();
+    server.state.poll_ipc();
+    let mut lines = BufReader::new(subscriber);
+    assert_eq!(next_line(&mut lines), "{\"ok\":true,\"subscribed\":true}\n");
+    (server, lines)
+}
+
+fn next_line(lines: &mut BufReader<UnixStream>) -> String {
+    let mut line = String::new();
+    let read = lines.read_line(&mut line).expect("an IPC line before the read timeout");
+    assert_ne!(read, 0, "the IPC stream closed");
+    line
+}
+
+/// The next `sticky_keys` event; lines about anything else are skipped.
+fn sticky_line(lines: &mut BufReader<UnixStream>) -> String {
+    loop {
+        let line = next_line(lines);
+        if line.starts_with("{\"event\":\"sticky_keys\",") {
+            return line;
+        }
+    }
+}
+
+/// The event line for these lists, each given as its JSON array content.
+fn sticky_event(enabled: bool, latched: &str, locked: &str) -> String {
+    format!("{{\"event\":\"sticky_keys\",\"enabled\":{enabled},\"latched\":[{latched}],\"locked\":[{locked}]}}\n")
+}
+
+fn sticky_status(server: &mut TestServer) -> String {
+    let status = server.state.handle_ipc_request(IpcRequest::Status);
+    let start = status.find("\"sticky_keys\":").expect("status has a sticky_keys member");
+    let end = start + status[start..].find('}').expect("the member is an object") + 1;
+    status[start..end].to_owned()
+}
+
+fn reload_config(server: &mut TestServer) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.state.config_reload.is_pending() {
+        server.pump();
+        assert!(Instant::now() < deadline, "reload did not complete");
+    }
+}
+
+#[test]
+fn subscribers_get_one_sticky_keys_event_per_change() {
+    let (mut server, mut lines) = subscribed("events", STICKY);
+    tap(&mut server, SHIFT_L, 10);
+    assert_eq!(next_line(&mut lines), sticky_event(true, "\"shift\"", ""));
+    tap(&mut server, CTRL_L, 20);
+    assert_eq!(next_line(&mut lines), sticky_event(true, "\"shift\",\"ctrl\"", ""));
+    tap(&mut server, CTRL_L, 30);
+    assert_eq!(next_line(&mut lines), sticky_event(true, "\"shift\"", "\"ctrl\""));
+    assert_eq!(sticky_status(&mut server), "\"sticky_keys\":{\"enabled\":true,\"latched\":[\"shift\"],\"locked\":[\"ctrl\"]}");
+
+    // The key that uses up the latch is not named: only the latch ending is told.
+    tap(&mut server, KEY_A, 40);
+    assert_eq!(next_line(&mut lines), sticky_event(true, "", "\"ctrl\""));
+    // Typing under a lock changes nothing, so the next line is the next change.
+    tap(&mut server, KEY_B, 50);
+    tap(&mut server, CTRL_L, 60);
+    assert_eq!(next_line(&mut lines), sticky_event(true, "", ""));
+
+    // Neither does a plain chord. A click ends a latch once the button is back up.
+    press(&mut server, SHIFT_L, 70);
+    tap(&mut server, KEY_A, 80);
+    release(&mut server, SHIFT_L, 90);
+    tap(&mut server, CTRL_L, 100);
+    assert_eq!(next_line(&mut lines), sticky_event(true, "\"ctrl\"", ""));
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 110);
+    assert_eq!(sticky_status(&mut server), "\"sticky_keys\":{\"enabled\":true,\"latched\":[\"ctrl\"],\"locked\":[]}");
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 111);
+    assert_eq!(next_line(&mut lines), sticky_event(true, "", ""));
+    assert_eq!(sticky_status(&mut server), "\"sticky_keys\":{\"enabled\":true,\"latched\":[],\"locked\":[]}");
+    assert!(seat_keys(&server).is_empty());
+}
+
+#[test]
+fn nothing_is_published_while_sticky_keys_are_off() {
+    let (mut server, mut lines) = subscribed("off", Settings { sticky: false, bounce_ms: 200 });
+    assert_eq!(sticky_status(&mut server), "\"sticky_keys\":{\"enabled\":false,\"latched\":[],\"locked\":[]}");
+    tap(&mut server, SHIFT_L, 1000);
+    tap(&mut server, SHIFT_L, 1500);
+    tap(&mut server, KEY_A, 2000);
+    tap(&mut server, KEY_A, 2050);
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 2100);
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 2101);
+    server.state.reset_a11y_keys();
+    // Turning it on is the first thing a subscriber hears.
+    server.state.configure_a11y_keys(STICKY);
+    assert_eq!(next_line(&mut lines), sticky_event(true, "", ""));
+    server.state.configure_a11y_keys(STICKY);
+    server.state.configure_a11y_keys(Settings::default());
+    assert_eq!(next_line(&mut lines), sticky_event(false, "", ""));
+}
+
+#[test]
+fn modifiers_held_behind_the_lock_are_not_reported() {
+    let (mut server, mut lines) = subscribed("lock", STICKY);
+    let mut locker = server.connect();
+    tap(&mut server, SHIFT_L, 10);
+    tap(&mut server, CTRL_L, 20);
+    tap(&mut server, CTRL_L, 30);
+    assert_eq!(sticky_line(&mut lines), sticky_event(true, "\"shift\"", ""));
+    assert_eq!(sticky_line(&mut lines), sticky_event(true, "\"shift\",\"ctrl\"", ""));
+    assert_eq!(sticky_line(&mut lines), sticky_event(true, "\"shift\"", "\"ctrl\""));
+    let lock = lock_session(&mut server, &mut locker);
+    assert_eq!(sticky_line(&mut lines), sticky_event(true, "", ""), "locking lets go of everything");
+
+    // Sticky keys keep working for the password; nothing about them leaves.
+    tap(&mut server, SHIFT_L, 40);
+    tap(&mut server, ALT_L, 50);
+    tap(&mut server, ALT_L, 60);
+    assert_eq!(seat_keys(&server), [SHIFT_L, ALT_L]);
+    assert_eq!(sticky_status(&mut server), "\"sticky_keys\":{\"enabled\":true,\"latched\":[],\"locked\":[]}");
+    server.pump();
+    lock.unlock_and_destroy();
+    server.roundtrip(&mut locker);
+    assert!(!server.state.lock.is_locked());
+    assert!(seat_keys(&server).is_empty());
+
+    // Had anything been sent meanwhile, it would be read here instead.
+    tap(&mut server, ALT_L, 70);
+    assert_eq!(sticky_line(&mut lines), sticky_event(true, "\"alt\"", ""));
+}
+
+#[test]
+fn a_reload_that_flips_the_setting_is_published() {
+    let directory = std::env::temp_dir().join(format!("mm-sticky-keys-ipc-reload-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let path = directory.join("config.toml");
+    std::fs::write(&path, "[accessibility]\nsticky_keys = true\n").unwrap();
+
+    let (mut server, mut lines) = subscribed("reload", Settings::default());
+    server.state.config_path = Some(path.clone());
+    server.state.request_config_reload();
+    reload_config(&mut server);
+    assert_eq!(sticky_line(&mut lines), sticky_event(true, "", ""));
+    tap(&mut server, SHIFT_L, 10);
+    assert_eq!(sticky_line(&mut lines), sticky_event(true, "\"shift\"", ""));
+
+    // A reload asked for over IPC lets go of the latch while `poll_ipc` still
+    // holds the server; the change is published once the request is answered.
+    std::fs::write(&path, "[accessibility]\nbounce_keys_ms = 250\n").unwrap();
+    let socket = server.state.ipc_server.as_ref().unwrap().path().to_path_buf();
+    let mut request = UnixStream::connect(socket).unwrap();
+    request.write_all(b"reload\n").unwrap();
+    server.state.poll_ipc();
+    assert!(seat_keys(&server).is_empty());
+    assert_eq!(sticky_line(&mut lines), sticky_event(true, "", ""));
+    reload_config(&mut server);
+    let _ = std::fs::remove_dir_all(&directory);
+    assert_eq!(server.state.config.accessibility.keys, Settings { sticky: false, bounce_ms: 250 });
+    assert_eq!(sticky_line(&mut lines), sticky_event(false, "", ""));
+    assert_eq!(sticky_status(&mut server), "\"sticky_keys\":{\"enabled\":false,\"latched\":[],\"locked\":[]}");
 }

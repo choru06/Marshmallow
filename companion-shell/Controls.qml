@@ -1081,6 +1081,8 @@ Item {
     // The compositor's own file holds these, so only its session edits them.
     property string pointerBackend: Quickshell.env("MARSHMALLOW_COMPOSITOR") || ""
     readonly property bool pointerSettingsAvailable: stateModel.standaloneMode === true && pointerBackend === "marshmallow"
+    // Sticky keys and bounce keys live in the same file, under the same condition.
+    property bool keyboardAccessExpanded: false
     property bool startupAppsExpanded: false
     property bool recentFilesExpanded: false
     property bool autoLockExpanded: false
@@ -1155,6 +1157,7 @@ Item {
     onInfoExpandedChanged: if (!infoExpanded) {
         inputCheckExpanded = false;
         pointerSettingsExpanded = false;
+        keyboardAccessExpanded = false;
         breakdownAccept = false;
         storageGroupAccept = false;
         storageBreakdown = null;
@@ -1623,7 +1626,8 @@ Item {
     }
     function inDeviceInfo(name) {
         return ["homeStorageRefresh", "externalStorageRefresh", "standaloneDiagnosticsToggle", "inputCheckToggle",
-                "displaySettingsHeading", "pointerSettingsToggle", "startupAppsToggle", "printersToggle"].includes(name)
+                "displaySettingsHeading", "pointerSettingsToggle", "keyboardAccessToggle", "startupAppsToggle",
+                "printersToggle"].includes(name)
             || name.startsWith("kcm_");
     }
     // Moves keyboard focus to a named control (e.g. "wifiToggle",
@@ -5699,6 +5703,25 @@ Item {
                             theme: controls.theme
                             requested: controls.visible && controls.infoExpanded && controls.pointerSettingsAvailable
                                 && controls.pointerSettingsExpanded
+                        }
+                    }
+
+                    DisclosureRow {
+                        objectName: "keyboardAccessToggle"
+                        visible: controls.pointerSettingsAvailable
+                        text: "키보드 접근성"
+                        symbol: "keyboard"
+                        expanded: controls.keyboardAccessExpanded
+                        onClicked: controls.keyboardAccessExpanded = !controls.keyboardAccessExpanded
+                    }
+                    LazyReveal {
+                        expanded: controls.pointerSettingsAvailable && controls.keyboardAccessExpanded && controls.infoExpanded
+                        opener: () => { controls.keyboardAccessExpanded = true; }
+                        KeyboardAccessCard {
+                            objectName: "keyboardAccessCard"
+                            theme: controls.theme
+                            requested: controls.visible && controls.infoExpanded && controls.pointerSettingsAvailable
+                                && controls.keyboardAccessExpanded
                         }
                     }
 

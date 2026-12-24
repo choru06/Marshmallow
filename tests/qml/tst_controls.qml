@@ -1541,7 +1541,8 @@ Item {
             verify(!get("systemTimeToggle").visible && get("networkInfoToggle").visible);
             for (const [target, category] of [["batteryInfoStatus", "device"], ["volumeSlider", "device"],
                     ["timerCurrent", "tools"], ["favoriteFoldersToggle", "tools"], ["dndToggle", "general"],
-                    ["networkInfoToggle", "network"], ["pointerSettingsToggle", "device"], ["displaySettingsHeading", "device"]]) {
+                    ["networkInfoToggle", "network"], ["pointerSettingsToggle", "device"], ["keyboardAccessToggle", "device"],
+                    ["displaySettingsHeading", "device"]]) {
                 verify(sheet.focusControl(target), target);
                 compare(tabs.current, category);
                 const item = get(target === "timerCurrent" ? "timerStartToggle" : target);
@@ -2775,6 +2776,44 @@ Item {
                 verify(!controls.pointerSettingsExpanded && !card.requested);
             } finally {
                 controls.pointerSettingsExpanded=false;
+                controls.pointerBackend=backend;
+            }
+        }
+        function test_keyboard_access_opens_only_in_the_native_session() {
+            const backend=controls.pointerBackend;
+            try {
+                activate("deviceInfoToggle");
+                tryVerify(()=>findChild(controls,"keyboardAccessToggle")!==null);
+                const toggle=findChild(controls,"keyboardAccessToggle");
+                // Sticky keys and bounce keys are the Marshmallow compositor's own settings.
+                verify(!toggle.visible);
+                scene.standaloneMode=true;
+                verify(!toggle.visible);
+                controls.pointerBackend="marshmallow";
+                tryVerify(()=>toggle.visible && toggle.height>=48);
+                compare(toggle.text,"키보드 접근성");
+                activate("keyboardAccessToggle");
+                verify(controls.keyboardAccessExpanded);
+                verify(!controls.pointerSettingsExpanded,"the mouse and touchpad card stays closed");
+                tryVerify(()=>findChild(controls,"keyboardAccessCard")!==null);
+                const card=findChild(controls,"keyboardAccessCard");
+                const reader=findChild(findChild(card,"keyboardAccessReader"),"bridgeWorker");
+                verify(reader);
+                tryVerify(()=>card.active && reader.running);
+                compare(reader.command.slice(0,2),["python3","-B"]);
+                verify(reader.command[2].endsWith("/standalone/keyboard_access_settings.py"),reader.command[2]);
+                compare(reader.command.slice(3),["get"]);
+                reader.stdout.text=JSON.stringify({ok:false,error:"no-config-home"});
+                reader.stdout.streamFinished();
+                reader.running=false;
+                reader.exited(1,0);
+                tryVerify(()=>!card.busy);
+                verify(!findChild(findChild(card,"keyboardAccessWriter"),"bridgeWorker").running,"reading changes nothing");
+                // Closing the section above closes this one with it.
+                activate("deviceInfoToggle");
+                verify(!controls.keyboardAccessExpanded && !card.requested);
+            } finally {
+                controls.keyboardAccessExpanded=false;
                 controls.pointerBackend=backend;
             }
         }
