@@ -93,7 +93,7 @@ impl Feed {
 
 // Registry names and bound object identities are different namespaces. An
 // event from a retired proxy must not populate a replacement's done batch.
-fn owned_output_event<T:PartialEq>(entry:Option<&mut (T,OutputState)>,source:&T,event:wl_output::Event) {
+pub(crate) fn owned_output_event<T:PartialEq>(entry:Option<&mut (T,OutputState)>,source:&T,event:wl_output::Event) {
     if let Some((bound,output))=entry {
         if &*bound==source {output.event(event);}
     }

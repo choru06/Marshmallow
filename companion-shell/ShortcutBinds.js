@@ -68,7 +68,8 @@ var windowActions = [
     {action: "zoom-reset", label: "화면 확대 끄기"},
     {action: "toggle-screen-reader", label: "화면 낭독기 켜기 또는 끄기"},
     {action: "reload-config", label: "컴포지터 설정 다시 읽기"},
-    {action: "quit", label: "세션 끝내기"}
+    {action: "confirm-quit", label: "세션 종료 확인"},
+    {action: "quit", label: "세션 즉시 종료 (비상용)"}
 ];
 var windowGroup = {id: "window", title: "창 관리"};
 

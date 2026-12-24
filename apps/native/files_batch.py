@@ -47,6 +47,7 @@ class TrashBatchResult:
     moved: int
     unattempted: int
     check_path: Optional[str] = None
+    error_number: Optional[int] = None
 
 
 def move_trash_batch(store, plan, cancel):
@@ -56,12 +57,14 @@ def move_trash_batch(store, plan, cancel):
     for index, item in enumerate(plan):
         if cancel.is_set():
             return TrashBatchResult('cancelled', index, len(plan) - index)
+        remaining = len(plan) - index - 1
         try:
             result = store.put(*item)
-        except (OSError, ValueError, RuntimeError):
-            # Keep the attempted item separate from both confirmed and untouched files.
-            result = 'moved-unconfirmed'
-        remaining = len(plan) - index - 1
+        except (OSError, ValueError, RuntimeError) as error:
+            # Failure may occur after the rename. Keep the attempted item
+            # separate and forward only the errno, not the exception's paths.
+            return TrashBatchResult('check-required', index, remaining, item[0],
+                                    error.errno if isinstance(error, OSError) else None)
         if result == 'moved-unsynced':
             return TrashBatchResult('sync-warning', index + 1, remaining, item[0])
         if result != 'moved':

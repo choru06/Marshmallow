@@ -1,7 +1,9 @@
+import errno
 import tempfile
 import unittest
 from pathlib import Path
 from threading import Event
+from unittest.mock import Mock
 
 from apps.native.files import scan_directory
 from apps.native.files_batch import make_trash_batch, move_trash_batch
@@ -72,6 +74,23 @@ class BatchTrashTests(unittest.TestCase):
         rows, _ = self.private.list()
         self.assertEqual([r['path'] for r in rows], [str(self.paths[0])])
 
+    def test_only_os_errors_carry_errno_for_the_single_uncertain_item(self):
+        plan = self.plan()
+        for error, expected in ((OSError(errno.EDQUOT, 'internal'), errno.EDQUOT),
+                                (OSError('internal'), None), (ValueError('internal'), None),
+                                (RuntimeError('internal'), None)):
+            for index in range(len(plan)):
+                with self.subTest(error=error, index=index):
+                    store = Mock()
+                    store.put.side_effect = ['moved'] * index + [error]
+                    result = move_trash_batch(store, plan, self.cancel)
+                    self.assertEqual((result.status, result.moved, result.unattempted),
+                                     ('check-required', index, len(plan) - index - 1))
+                    self.assertEqual(result.check_path, plan[index][0])
+                    self.assertEqual(result.error_number, expected)
+                    self.assertNotIn('internal', repr(result).replace(repr(result.check_path), ''))
+                    self.assertEqual(store.put.call_count, index + 1)
+
     def test_sync_failure_counts_known_move_but_stops(self):
         class Unsynced(TrashStore):
             def put(inner, *args):
@@ -80,6 +99,7 @@ class BatchTrashTests(unittest.TestCase):
 
         result = move_trash_batch(Unsynced(self.private.path), self.plan(), self.cancel)
         self.assertEqual((result.status, result.moved, result.unattempted), ('sync-warning', 1, 2))
+        self.assertIsNone(result.error_number)
         self.assertEqual(result.check_path, str(self.paths[0]))
         self.assertEqual([p.read_text() for p in self.paths[1:]], ['b', 'c'])
 
@@ -91,6 +111,7 @@ class BatchTrashTests(unittest.TestCase):
 
         result = move_trash_batch(Unconfirmed(self.private.path), self.plan(), self.cancel)
         self.assertEqual((result.status, result.moved, result.unattempted), ('check-required', 0, 2))
+        self.assertIsNone(result.error_number)
         self.assertEqual(result.check_path, str(self.paths[0]))
         self.assertFalse(self.paths[0].exists())
         self.assertEqual([p.read_text() for p in self.paths[1:]], ['b', 'c'])

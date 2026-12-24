@@ -169,7 +169,7 @@
 - [`SettingsSchema.js`](../companion-shell/SettingsSchema.js)는 새 선택의 종류·범위·색상 형식을 검사하고 프리셋·JSON 저장에 포함합니다. Config의 저장 중 변경 병합과 실패 처리 흐름을 유지합니다.
 - [`ThemeStudio.qml`](../companion-shell/ThemeStudio.qml), [`ThemeRecipeCard.qml`](../companion-shell/ThemeRecipeCard.qml), [`ThemePreview.qml`](../companion-shell/ThemePreview.qml)은 목록과 실제 재질 미리보기, 직접 조합 입력을 제공합니다. [`ThemeEffectsSettings.qml`](../companion-shell/ThemeEffectsSettings.qml)과 [`ThemeRoleSettings.qml`](../companion-shell/ThemeRoleSettings.qml)은 효과와 부분별 재질 선택을 담당합니다. 일반 설정을 바꾸어도 기존 갤러리 카드는 유지합니다.
 
-테마 공방은 [PR #4](https://github.com/choru06/Marshmallow/pull/4)에서 시작했습니다. 이 문서는 다른 개인화·제스처·사용성 변경과 함께 검토하는 통합 후보의 설정과 적용 범위를 설명합니다. 원래 PR에서 얻은 검증 결과와 통합 후보에서 다시 실행한 결과는 구분합니다. 최신 실행 결과는 저장소의 [검증 기록](../VERIFICATION.md)을 확인하세요. 이후 PR #4는 `67f0773`에서 [PR #2](https://github.com/choru06/Marshmallow/pull/2)의 `9ddf5fb`에 있는 앱 실험실·날씨·움직이는 배경을 통합했고, 통합 후보도 이 변경분을 반영합니다. 강조색 입력은 공방의 세 가지 색 모드로 모으고, 기존 `accentMode`와 `surfaceRadius` 설정도 이어서 읽습니다. 앱 실험실 보강의 재현 사례·수정 근거는 [코드 리뷰 기록](APP-LAB-REVIEW.ko.md)에 있습니다.
+테마 공방은 [PR #4](https://github.com/choru06/Marshmallow/pull/4)에서 시작했습니다. 이 문서는 다른 개인화·제스처·사용성 변경과 함께 검토하는 통합 후보의 설정과 적용 범위를 설명합니다. 원래 PR에서 얻은 검증 결과와 통합 후보에서 다시 실행한 결과는 구분합니다. 최신 실행 결과는 저장소의 [검증 기록](../VERIFICATION.md)을 확인하세요. 이후 PR #4는 `67f0773`에서 [PR #2](https://github.com/choru06/Marshmallow/pull/2)의 `9ddf5fb`에 있는 앱 실험실·날씨·움직이는 배경을 통합했고, 통합 후보도 이 변경분을 반영합니다. 강조색 입력은 공방의 세 가지 색 모드로 모으고, 기존 `accentMode`와 `surfaceRadius` 설정도 이어서 읽습니다. 앱 실험실 보강의 재현 사례·수정 근거는 [코드 리뷰 기록](archive/APP-LAB-REVIEW.ko.md)에 있습니다.
 
 ## 검증과 화면 재현
 

@@ -4,23 +4,61 @@ laptop.py prints this after an install or update. It never installs packages
 and never writes to the applications folder: touch_session.py owns those
 entries through its receipt.
 """
-from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
 import stat
+import subprocess
+import sys
 
 from .app_catalog import available_apps
 
 COMMON = ("PySide6.QtQuick", "PySide6")
 
 
-def missing_dependencies(root, find=find_spec):
+# Desktop launchers deliberately ignore PYTHONPATH and the user's site.
+# Check the installer's own interpreter in that environment, never an Exec
+# line from the applications directory. Import Qt to catch missing libraries.
+_PROBE = """
+from importlib.util import find_spec
+import sys
+for module in sys.argv[1:]:
+    try:
+        if module == 'PySide6.QtQuick':
+            from PySide6 import QtCore, QtGui, QtQml, QtQuick, QtQuickControls2
+        elif find_spec(module) is None:
+            continue
+    except (ImportError, OSError, ValueError):
+        continue
+    print(module)
+"""
+
+
+def _runtime_modules(root, modules):
+    try:
+        result = subprocess.run([sys.executable, "-E", "-s", "-B", "-c", _PROBE, *modules],
+                                cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True, errors="replace",
+                                check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return set(result.stdout.splitlines())
+
+
+def has_menu_runtime(root):
+    """Only common Qt is required to refresh existing menu entries."""
+    return COMMON[0] in _runtime_modules(root, [COMMON[0]])
+
+
+def missing_dependencies(root, find=None):
     """Map each missing (module, package) to the Korean names of the apps that need it."""
     packages = {COMMON: ["내장 앱 공통"]}
     for app in available_apps(root, menu=True):
         for dependency in app.optional:
             packages.setdefault(dependency, []).append(app.ko)
+    if find is None:
+        present = _runtime_modules(root, [module for module, _ in packages])
+        return {key: names for key, names in packages.items() if key[0] not in present}
     missing = {}
     for (module, package), names in packages.items():
         try:
@@ -59,7 +97,7 @@ def entry_state(path, expected):
         os.close(fd)
 
 
-def report(root, bundle, python, applications, *, menu_off, find=find_spec):
+def report(root, bundle, python, applications, *, menu_off, find=None):
     """Lines describing the menu result and the dependencies apps still lack."""
     from .native_package import menu_entries
 
@@ -88,7 +126,11 @@ def report(root, bundle, python, applications, *, menu_off, find=find_spec):
         for key in absent:
             lines.append(f"[앱 메뉴 없음] 마시멜로 {apps[key].ko}: 지운 항목은 다시 만들지 않습니다. "
                          f"{folder / key}")
-    for (_, package), names in missing_dependencies(root, find).items():
+    missing = missing_dependencies(root, find)
+    if COMMON in missing:
+        lines.append(f"[앱 실행 환경] {python} -E -s에서 PySide6를 불러올 수 없습니다. "
+                     "PySide6를 사용할 수 있는 Python으로 새 배포 폴더에서 laptop.py update를 실행하세요.")
+    for (_, package), names in missing.items():
         lines.append(f"[앱 의존성 누락] {package} · {', '.join(names)} 실행에 필요합니다. "
                      "패키지는 설치하지 않았습니다.")
     return lines

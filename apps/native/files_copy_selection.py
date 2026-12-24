@@ -1,8 +1,9 @@
 """Bounded selection and immutable copy plans from visible file rows."""
+import errno
 from dataclasses import dataclass
 from typing import Optional
 
-from .files_batch_copy import MAX_BATCH
+from .files_batch_copy import BatchItem, BatchResult, MAX_BATCH
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,29 @@ class CopyPlan:
     items: tuple
     parent_id: tuple
     total: Optional[int]
+
+
+def remaining_batch_plan(plan, result):
+    """Offer only the untouched tail of a known interruption, never a retry."""
+    if (not isinstance(plan, CopyPlan) or plan.kind != 'batch'
+            or not isinstance(result, BatchResult) or not result.unattempted
+            or not isinstance(result.completed, tuple) or not isinstance(result.unattempted, tuple)):
+        return None
+    if result.status == 'collision':
+        if result.stopped is None or result.error_number not in (None, errno.EEXIST):
+            return None
+    elif result.status != 'cancelled' or result.error_number is not None:
+        # Even a recognizable storage error may follow publication.
+        return None
+
+    stopped = () if result.stopped is None else (result.stopped,)
+    expected = tuple(BatchItem(item.path, item.expected) for item in plan.items)
+    if result.completed + stopped + result.unattempted != expected:
+        return None
+    # Use only the original approved identities and order. Keeping even a
+    # one-file suffix in the batch path prevents leaving a pasteable source.
+    items = plan.items[len(result.completed) + len(stopped):]
+    return CopyPlan('batch', items, plan.parent_id, sum(item.expected[2] for item in items))
 
 
 def _allowed_rows(snapshot, rows, selected=None):

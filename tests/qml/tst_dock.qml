@@ -820,6 +820,42 @@ Item {
             compare(scene.launches, 1, "a middle click starts a new window");
             compare(part("dock").bubbleMenu, false);
         }
+        function test_secondary_dock_drag_cancels_data() {
+            return [{tag: "middle", button: Qt.MiddleButton}, {tag: "right", button: Qt.RightButton}];
+        }
+        function test_secondary_dock_drag_cancels(data) {
+            const pin = part("pinned-test.app0");
+            const x = pin.width / 2, y = pin.height / 2;
+            mousePress(pin, x, y, data.button);
+            mouseMove(pin, -pin.width, y, 20, data.button);
+            mouseMove(pin, x, y, 20, data.button);
+            mouseRelease(pin, x, y, data.button);
+            compare(scene.launches, 0);
+            compare(scene.pendingLaunch, null);
+            verify(!part("dock").bubbleMenu);
+        }
+        function test_secondary_dock_press_cannot_start_replacement_entry() {
+            const pin = part("pinned-test.app0");
+            const pos = pin.mapToItem(root, pin.width / 2, pin.height / 2);
+            mousePress(root, pos.x, pos.y, Qt.MiddleButton);
+            const entries = scene.pinnedEntries.slice();
+            entries[0] = {entry: {id: "test.app0", name: "Replacement"}, pinned: true, running: ""};
+            scene.pinnedEntries = entries;
+            tryVerify(() => part("pinned-test.app0").row.entry.name === "Replacement");
+            mouseRelease(root, pos.x, pos.y, Qt.MiddleButton);
+            compare(scene.launches, 0);
+            compare(scene.pendingLaunch, null);
+        }
+        function test_short_touch_on_pin_uses_the_ordinary_route_once() {
+            const pin = part("pinned-test.app1");
+            const p = pin.mapToItem(root, pin.width / 2, pin.height / 2);
+            const tap = touchEvent(root);
+            tap.press(0, root, p.x, p.y).commit();
+            tap.release(0, root, p.x, p.y).commit();
+            compare(scene.launches, 1);
+            compare(scene.pendingLaunch.id, "test.app1");
+            verify(!part("dock").bubbleMenu);
+        }
         function test_status_has_clear_space_and_follows_the_front_app() {
             testTheme.motionEnabled = false;
             scene.taskMonitor = tasks;
@@ -1332,7 +1368,7 @@ Item {
             keyClick(Qt.Key_Left);
             verify(part("dockHome").activeFocus);
             const icon = part("pinned-test.app2");
-            icon.activateFromKey({isAutoRepeat: true, accepted: false});
+            verify(icon.activateFromKey({key: Qt.Key_Return, modifiers: Qt.NoModifier, isAutoRepeat: true, accepted: false}));
             compare(scene.launches, 0, "a held Return does not launch again");
             icon.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
@@ -1342,6 +1378,43 @@ Item {
             part("dockWindows").forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Enter, Qt.KeypadModifier);
             compare(scene.page, "windows", "TouchButton handles Enter for the dock buttons");
+        }
+        function test_modified_key_does_not_launch_pin_data() {
+            return [
+                {tag: "ctrl-return", key: Qt.Key_Return, modifiers: Qt.ControlModifier, plain: Qt.Key_Return},
+                {tag: "shift-keypad-enter", key: Qt.Key_Enter, modifiers: Qt.ShiftModifier | Qt.KeypadModifier, plain: Qt.Key_Enter},
+                {tag: "alt-select", key: Qt.Key_Select, modifiers: Qt.AltModifier, plain: Qt.Key_Select},
+                {tag: "meta-return", key: Qt.Key_Return, modifiers: Qt.MetaModifier, plain: Qt.Key_Space}
+            ];
+        }
+        function test_modified_key_does_not_launch_pin(data) {
+            const icon = part("pinned-test.app1");
+            icon.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(data.key, data.modifiers);
+            compare(scene.launches, 0);
+            compare(scene.pendingLaunch, null);
+            verify(icon.activeFocus);
+            keyClick(data.plain);
+            compare(scene.launches, 1);
+        }
+        function test_modified_key_does_not_close_window_from_dock_menu() {
+            scene.taskMonitor = tasks;
+            tasks.standalone = true;
+            const entries = scene.pinnedEntries.slice();
+            entries[1] = Object.assign({}, entries[1], {running: "test.app1"});
+            scene.pinnedEntries = entries;
+            const icon = part("pinned-test.app1");
+            icon.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Menu);
+            tryVerify(() => focusedChoice() === "new");
+            const close = part("dockMenuChoice-1");
+            compare(close.modelData[0], "close");
+            close.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            compare(tasks.closed, []);
+            verify(close.activeFocus);
+            keyClick(Qt.Key_Enter, Qt.KeypadModifier);
+            compare(tasks.closed, ["test.app1"]);
         }
         function test_keyboard_menu_stays_until_esc_or_focus_leaves() {
             const icon = part("pinned-test.app1");
@@ -1464,6 +1537,34 @@ Item {
             compare(tasks.activationOutput, output.name);
             compare(tasks.lastRect, Qt.rect(0, 0, root.width, root.height));
         }
+        function test_recent_dispatch_preserves_the_first_cold_request_and_deliberate_actions() {
+            const a = scene.pinnedEntries[0], b = scene.pinnedEntries[1];
+            scene.launchPinned(a, null);
+            const first = scene.pendingLaunch;
+            scene.appLauncher.dispatchedIds = [a.entry.id];
+            scene.launchPinned(a, null);
+            compare(scene.launches, 1);
+            verify(scene.pendingLaunch === first, "a repeat must not replace the original feedback");
+            scene.launchNewWindow(a.entry);
+            compare(scene.launches, 2);
+            scene.retryLaunch(first);
+            compare(scene.launches, 3, "an explicit retry bypasses the ordinary click guard");
+            scene.launchPinned(Object.assign({}, a, {menuRetry: true}), null);
+            compare(scene.launches, 4, "a retry from a closed drawer is deliberate too");
+            scene.launchPinned(b, null);
+            compare(scene.launches, 5);
+            scene.launchPinned(a, null);
+            compare(scene.launches, 5);
+            compare(scene.pendingLaunch.id, b.entry.id, "a stale duplicate must not replace another app's feedback");
+            tasks.standalone = true;
+            scene.taskMonitor = tasks;
+            scene.launchPinned(Object.assign({}, a, {running: a.entry.id}), null);
+            compare(tasks.activated, [a.entry.id]);
+            compare(scene.launches, 5);
+            scene.appLauncher.dispatchedIds = [];
+            scene.launchPinned(a, null);
+            compare(scene.launches, 6);
+        }
         function test_launch_feedback_settles_when_window_model_reports_app_without_count() {
             scene.taskMonitor = tasks;
             tasks.standalone = true;
@@ -1483,25 +1584,27 @@ Item {
             tasks.appCounts = {"test.app3": 1};
             compare(scene.islandNotice, "", "the notice leaves once the app is running");
             compare(feedback.running, false);
-            // No window: the island says so and offers to try again.
+            // A background app can start successfully without opening a window.
+            tasks.standalone = true;
             scene.launchFeedbackTimeout = 1000;
             scene.revealDock(false, true);
             wait(120);
             mouseClick(part("pinned-test.app4"));
             compare(scene.islandNotice, "‘테스트 앱 4’ 여는 중…");
-            const retry = scene.pendingLaunch.retry;
-            verify(typeof retry === "function");
-            tryCompare(scene, "islandNotice", "‘테스트 앱 4’이(가) 열리지 않았습니다", 3000);
+            verify(typeof scene.pendingLaunch.retry === "function");
+            tryCompare(scene, "islandNotice", "‘테스트 앱 4’ 창을 확인하지 못했습니다. 열린 창을 확인해 주세요.", 3000);
             compare(scene.pendingLaunch, null);
-            scene.retryLaunch({id: "test.app4", name: "테스트 앱 4", retry: retry});
+            compare(feedback.running, false);
+            compare(scene.launches, 2, "a missing window must never retrigger a launch");
+            compare(scene.islandNoticeAction.label, "다시 시도");
+            compare(scene.islandNoticeAction.name, "‘테스트 앱 4’ 실행 다시 시도");
+            scene.islandNoticeAction.run();
             compare(scene.launches, 3, "다시 시도 launches it again");
             compare(scene.islandNotice, "‘테스트 앱 4’ 여는 중…");
             scene.cancelLaunchFeedback();
             compare(scene.islandNotice, "");
             // An app that is already running needs no feedback.
             compare(scene.trackLaunch("test.app3", "테스트 앱 3"), false);
-            compare(scene.subjectParticle("카카오톡"), "이");
-            compare(scene.subjectParticle("메모"), "가");
             scene.taskMonitor = null;
         }
         function test_launch_feedback_does_not_accept_case_collisions_or_wrong_retry() {
@@ -1663,6 +1766,7 @@ Item {
             compare(scene.pendingLaunch, null);
             verify(!timer.running);
             compare(scene.islandNotice, "‘테스트 앱 5’: 실행 실패");
+            compare(scene.islandNoticeAction.name, "‘테스트 앱 5’ 실행 다시 시도");
         }
         // C23: a full dock says so instead of ignoring the request.
         function test_pinning_a_ninth_app_explains_the_limit() {

@@ -16,133 +16,183 @@ MallowCard {
     readonly property bool available: !host.busy && !host.previewBusy && !host.copySelectionMode
     function refilter() { host.filterSplit(splitSearch.text, hiddenButton.checked, splitSort.currentValue) }
 
+    // Keep both the verb and its direction visible at large text sizes.
+    component TransferAction: MallowButton {
+        Layout.minimumWidth: theme.target
+        Layout.preferredWidth: theme.target
+        Layout.fillWidth: true
+        leftPadding: theme.spacing[0]
+        rightPadding: leftPadding
+    }
+
     Connections {
         target: pane.host
         function onSplitPathChanged() { folder.text = pane.host.splitPath }
         function onSplitChanged() { entries.currentIndex = -1 }
     }
     ColumnLayout {
+        id: panel
         anchors.fill: parent
-        anchors.margins: 8
-        spacing: 6
-        MallowLabel {
-            theme: pane.theme
-            heading: true
-            text: qsTr("다른 폴더")
+        anchors.margins: pane.theme.spacing[1]
+        spacing: pane.theme.spacing[0]
+        // The folder tools may scroll; the transfer row must never spill
+        // through the pane into the file-open buttons below it.
+        Flickable {
+            id: toolsView
+            objectName: "filesSplitTools"
             Layout.fillWidth: true
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            MallowField {
-                id: folder
-                objectName: "filesSplitPath"
-                theme: pane.theme
-                text: pane.host.splitPath
-                Accessible.name: qsTr("다른 폴더 경로")
-                Layout.fillWidth: true
-                enabled: pane.available
-                onAccepted: if (!inputMethodComposing) pane.host.openSplit(text)
-            }
-            MallowButton {
-                theme: pane.theme
-                text: qsTr("이동")
-                enabled: pane.available && !folder.inputMethodComposing && folder.text.length > 0
-                onClicked: pane.host.openSplit(folder.text)
-            }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            MallowButton {
-                theme: pane.theme
-                text: "↑"
-                Accessible.name: qsTr("다른 폴더의 상위 폴더")
-                enabled: pane.host.splitCanUp && pane.available
-                onClicked: pane.host.splitUp()
-            }
-            MallowLabel {
-                theme: pane.theme
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                wrapMode: Text.NoWrap
-                elide: Text.ElideMiddle
-                text: pane.host.splitPath
-                Accessible.name: qsTr("다른 폴더: %1").arg(text)
-            }
-            MallowButton {
-                theme: pane.theme
-                text: "↻"
-                Accessible.name: qsTr("다른 폴더 새로고침")
-                enabled: pane.available
-                onClicked: pane.host.refreshSplit()
-            }
-        }
-        MallowLabel {
-            theme: pane.theme
-            Layout.fillWidth: true
-            visible: pane.host.splitLimited
-            text: qsTr("일부 항목만 표시합니다.")
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            MallowField {
-                id: splitSearch
-                objectName: "filesSplitSearch"
-                theme: pane.theme
-                Layout.fillWidth: true
-                maximumLength: 256
-                placeholderText: qsTr("오른쪽 단어 검색")
-                Accessible.name: qsTr("오른쪽 폴더 이름 검색")
-                Accessible.description: qsTr("공백으로 구분한 모든 단어를 찾습니다. 전체 검색어를 큰따옴표로 묶으면 연속된 문구를 찾습니다.")
-                enabled: pane.available
-                onTextEdited: if (!inputMethodComposing) pane.refilter()
-                onInputMethodComposingChanged: if (!inputMethodComposing) pane.refilter()
-                function focusResults() {
-                    if (!pane.available || pane.composing || entries.count === 0) return false
-                    if (entries.currentIndex < 0) entries.currentIndex = 0
-                    entries.cancelFlick()
-                    entries.positionViewAtIndex(entries.currentIndex, ListView.Contain)
-                    entries.forceActiveFocus(Qt.TabFocusReason)
-                    return true
-                }
-                onAccepted: focusResults()
-                Keys.onDownPressed: event => {
-                    event.accepted = (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier && focusResults()
+            Layout.preferredHeight: Math.min(tools.implicitHeight, Math.max(0,
+                panel.height - transfers.implicitHeight - entries.Layout.minimumHeight - panel.spacing * 2))
+            Layout.maximumHeight: Layout.preferredHeight
+            contentHeight: tools.implicitHeight
+            contentWidth: width
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            ScrollBar.vertical: ScrollBar { id: toolsBar }
+
+            function reveal(item) {
+                for (let ancestor = item; ancestor; ancestor = ancestor.parent) {
+                    if (ancestor !== tools) continue
+                    cancelFlick()
+                    const top = item.mapToItem(tools, 0, 0).y
+                    if (top < contentY) contentY = top
+                    else if (top + item.height > contentY + height)
+                        contentY = Math.max(0, top + item.height - height)
+                    break
                 }
             }
-            MallowButton {
-                theme: pane.theme
-                text: qsTr("같은 폴더")
-                enabled: pane.available && !!pane.host.currentPath
-                onClicked: pane.host.openSplit(pane.host.currentPath)
+            onHeightChanged: if (visible && Window.window) Qt.callLater(reveal, Window.window.activeFocusItem)
+            Connections {
+                target: toolsView.Window.window
+                function onActiveFocusItemChanged() {
+                    if (toolsView.visible) toolsView.reveal(toolsView.Window.window.activeFocusItem)
+                }
             }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            ComboBox {
-                id: splitSort
-                objectName: "filesSplitSort"
-                Layout.fillWidth: true
-                Layout.minimumHeight: pane.theme.target
-                enabled: pane.available && !pane.composing
-                textRole: "label"
-                valueRole: "value"
-                model: [
-                    {label: qsTr("이름순"), value: "name"},
-                    {label: qsTr("큰 파일순"), value: "size"},
-                    {label: qsTr("최근 수정순"), value: "modified"}
-                ]
-                Accessible.name: qsTr("오른쪽 정렬")
-                onActivated: if (!pane.composing) pane.refilter()
-            }
-            MallowButton {
-                id: hiddenButton
-                theme: pane.theme
-                text: qsTr("숨김")
-                Accessible.name: qsTr("오른쪽의 숨김 파일 표시")
-                checkable: true
-                primary: checked
-                enabled: pane.available && !pane.composing
-                onToggled: pane.refilter()
+            ColumnLayout {
+                id: tools
+                width: Math.max(0, toolsView.width - toolsBar.implicitWidth)
+                spacing: panel.spacing
+                MallowLabel {
+                    theme: pane.theme
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    heading: true
+                    text: qsTr("다른 폴더: %1").arg(pane.host.splitPath)
+                    wrapMode: Text.NoWrap
+                    elide: Text.ElideMiddle
+                    Accessible.name: text
+                }
+                MallowLabel {
+                    theme: pane.theme
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    wrapMode: Text.Wrap
+                    text: pane.host.splitError
+                    Accessible.role: Accessible.AlertMessage
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    MallowButton {
+                        theme: pane.theme
+                        text: "↑"
+                        Accessible.name: qsTr("다른 폴더의 상위 폴더")
+                        enabled: pane.host.splitCanUp && pane.available
+                        onClicked: pane.host.splitUp()
+                    }
+                    MallowField {
+                        id: folder
+                        objectName: "filesSplitPath"
+                        theme: pane.theme
+                        text: pane.host.splitPath
+                        Accessible.name: qsTr("다른 폴더 경로")
+                        Layout.fillWidth: true
+                        enabled: pane.available
+                        onAccepted: if (!inputMethodComposing) pane.host.openSplit(text)
+                    }
+                    MallowButton {
+                        theme: pane.theme
+                        text: qsTr("이동")
+                        enabled: pane.available && !folder.inputMethodComposing && folder.text.length > 0
+                        onClicked: pane.host.openSplit(folder.text)
+                    }
+                    MallowButton {
+                        theme: pane.theme
+                        text: "↻"
+                        Accessible.name: qsTr("다른 폴더 새로고침")
+                        enabled: pane.available
+                        onClicked: pane.host.refreshSplit()
+                    }
+                }
+                MallowLabel {
+                    theme: pane.theme
+                    Layout.fillWidth: true
+                    visible: pane.host.splitLimited
+                    text: qsTr("일부 항목만 표시합니다.")
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    MallowField {
+                        id: splitSearch
+                        objectName: "filesSplitSearch"
+                        theme: pane.theme
+                        Layout.fillWidth: true
+                        maximumLength: 256
+                        placeholderText: qsTr("오른쪽 단어 검색")
+                        Accessible.name: qsTr("오른쪽 폴더 이름 검색")
+                        Accessible.description: qsTr("공백으로 구분한 모든 단어를 찾습니다. 전체 검색어를 큰따옴표로 묶으면 연속된 문구를 찾습니다.")
+                        enabled: pane.available
+                        onTextEdited: if (!inputMethodComposing) pane.refilter()
+                        onInputMethodComposingChanged: if (!inputMethodComposing) pane.refilter()
+                        function focusResults() {
+                            if (!pane.available || pane.composing || entries.count === 0) return false
+                            if (entries.currentIndex < 0) entries.currentIndex = 0
+                            entries.cancelFlick()
+                            entries.positionViewAtIndex(entries.currentIndex, ListView.Contain)
+                            entries.forceActiveFocus(Qt.TabFocusReason)
+                            return true
+                        }
+                        onAccepted: focusResults()
+                        Keys.onDownPressed: event => {
+                            event.accepted = (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier && focusResults()
+                        }
+                    }
+                    MallowButton {
+                        theme: pane.theme
+                        text: qsTr("같은 폴더")
+                        enabled: pane.available && !!pane.host.currentPath
+                        onClicked: pane.host.openSplit(pane.host.currentPath)
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    ComboBox {
+                        id: splitSort
+                        objectName: "filesSplitSort"
+                        Layout.fillWidth: true
+                        Layout.minimumHeight: pane.theme.target
+                        enabled: pane.available && !pane.composing
+                        textRole: "label"
+                        valueRole: "value"
+                        model: [
+                            {label: qsTr("이름순"), value: "name"},
+                            {label: qsTr("큰 파일순"), value: "size"},
+                            {label: qsTr("최근 수정순"), value: "modified"}
+                        ]
+                        Accessible.name: qsTr("오른쪽 정렬")
+                        onActivated: if (!pane.composing) pane.refilter()
+                    }
+                    MallowButton {
+                        id: hiddenButton
+                        theme: pane.theme
+                        text: qsTr("숨김")
+                        Accessible.name: qsTr("오른쪽의 숨김 파일 표시")
+                        checkable: true
+                        primary: checked
+                        enabled: pane.available && !pane.composing
+                        onToggled: pane.refilter()
+                    }
+                }
             }
         }
         ListView {
@@ -152,6 +202,13 @@ MallowCard {
             Layout.fillHeight: true
             Layout.minimumHeight: pane.theme.target
             clip: true
+            MallowLabel {
+                theme: pane.theme
+                width: entries.width
+                anchors.centerIn: parent
+                visible: pane.available && entries.count === 0
+                text: qsTr("표시할 항목이 없습니다.")
+            }
             model: pane.host.splitRows
             currentIndex: -1
             activeFocusOnTab: true
@@ -209,66 +266,41 @@ MallowCard {
                 }
             }
         }
-        MallowLabel {
-            theme: pane.theme
-            Layout.fillWidth: true
-            visible: pane.available && entries.count === 0
-            text: qsTr("표시할 항목이 없습니다.")
-        }
         RowLayout {
+            id: transfers
             Layout.fillWidth: true
-            MallowButton {
+            TransferAction {
                 objectName: "filesCopyToRight"
-                Layout.minimumWidth: 48
-                Layout.preferredWidth: 1
                 theme: pane.theme
-                Layout.fillWidth: true
                 text: qsTr("복사 →")
                 Accessible.name: qsTr("왼쪽 선택 파일을 오른쪽으로 복사")
                 enabled: pane.transferReady && pane.selectedLeftPath.length > 0
                 onClicked: pane.transferRequested(pane.selectedLeftPath, false, false)
             }
-            MallowButton {
+            TransferAction {
                 objectName: "filesCopyToLeft"
-                Layout.minimumWidth: 48
-                Layout.preferredWidth: 1
                 theme: pane.theme
-                Layout.fillWidth: true
                 text: qsTr("← 복사")
                 Accessible.name: qsTr("오른쪽 선택 파일을 왼쪽으로 복사")
                 enabled: pane.transferReady && pane.selectedRightPath.length > 0
                 onClicked: pane.transferRequested(pane.selectedRightPath, true, false)
             }
-            MallowButton {
+            TransferAction {
                 objectName: "filesMoveToRight"
-                Layout.minimumWidth: 48
-                Layout.preferredWidth: 1
                 theme: pane.theme
-                Layout.fillWidth: true
                 text: qsTr("이동 →")
                 Accessible.name: qsTr("왼쪽 선택 파일을 오른쪽으로 이동")
                 enabled: pane.transferReady && pane.selectedLeftPath.length > 0
                 onClicked: pane.transferRequested(pane.selectedLeftPath, false, true)
             }
-            MallowButton {
+            TransferAction {
                 objectName: "filesMoveToLeft"
-                Layout.minimumWidth: 48
-                Layout.preferredWidth: 1
                 theme: pane.theme
-                Layout.fillWidth: true
                 text: qsTr("← 이동")
                 Accessible.name: qsTr("오른쪽 선택 파일을 왼쪽으로 이동")
                 enabled: pane.transferReady && pane.selectedRightPath.length > 0
                 onClicked: pane.transferRequested(pane.selectedRightPath, true, true)
             }
-        }
-        MallowLabel {
-            theme: pane.theme
-            Layout.fillWidth: true
-            visible: text.length > 0
-            wrapMode: Text.Wrap
-            text: pane.host.splitError
-            Accessible.role: Accessible.AlertMessage
         }
     }
 }

@@ -8,13 +8,14 @@ const source=fs.readFileSync(path.join(__dirname,"../companion-shell/BridgeProce
 function fixture(){
     const timer=()=>({running:true,stop(){this.running=false},restart(){this.running=true}});
     const results=[],callbacks=[],signals=[];
-    const s={active:true,timedOut:false,completionGate:{busy:false,launching:false},
+    const s={active:true,timedOut:false,completionGate:{busy:false,launching:false,environmentDirty:true},
         worker:{ticket:1,running:true,processId:0,signaledPid:0,reply:"",exitDone:false,
             environment:{PAYLOAD:"private"},signal(number){signals.push([this.processId,number]);}},
+        environmentCarrier:{createObject:(_,props)=>({environment:props.environment||{},destroy(){}})},
         launchCheck:timer(),deadline:timer(),drain:timer(),finished(result){results.push(result)},
         Qt:{callLater(callback){callbacks.push(callback)}}};
     s.request=s;
-    const names=["complete","checkLaunch","workerStateChanged","terminateTimedOut","expire"];
+    const names=["setEnvironment","complete","checkLaunch","workerStateChanged","terminateTimedOut","expire"];
     const functions=names.filter(n=>source.includes("    function "+n+"(")).map(n=>{
         const i=source.indexOf("    function "+n+"(");
         return source.slice(i,source.indexOf("\n    }",i)+6);

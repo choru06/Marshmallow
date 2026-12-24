@@ -1,7 +1,7 @@
 # 3. 부품과 시스템 표면 (Components & System Surfaces)
 
 > **Marshmallow Human Interface Guidelines — Chapter 3**
-> 상위 문서: [마시멜로 HIG 포털](../DESIGN.ko.md) · 관련 규격: [기초](FOUNDATIONS.ko.md) · [모션과 물리](MOTION.ko.md) · [한국어 UX 문구](../한국어-문구.md)
+> 상위 문서: [마시멜로 HIG 포털](../DESIGN.ko.md) · 관련 규격: [기초](FOUNDATIONS.ko.md) · [모션과 물리](MOTION.ko.md) · [한국어 UX 문구](UX-WRITING.ko.md)
 
 이 장은 마시멜로의 공통 UI 부품과 시스템 표면에 대한 **표준 명세서(Component & Surface Specification Book)**입니다. 모든 항목은 **① 개요 및 목적 ② 해부도(Anatomy) ③ 치수·간격·토큰 규격 ④ 전체 상호작용 상태 매트릭스 ⑤ 키보드·터치·화면 읽기 도구 계약 ⑥ Do / Don't 대조표**의 6단 구성으로 기술합니다.
 

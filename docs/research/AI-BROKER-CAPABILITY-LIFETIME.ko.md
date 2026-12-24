@@ -1,6 +1,6 @@
 # 공개 기술 연구 08 — AI Capability Broker: 신원·파일 권한·lease 수명
 
-2026-12-04 · AI-01 / R-AI-02 · [기존 연구](../OS-TECHNOLOGY-RESEARCH-20261204.ko.md)
+2026-12-04 · AI-01 / R-AI-02 · [기존 연구](../archive/OS-TECHNOLOGY-RESEARCH-20261204.ko.md)
 범위: 공개 Linux/Portal 명세, #15/#16 정적 소스 검토, 실제 로컬 AF_UNIX/파일 descriptor 실험. production broker나 sandbox 구현은 아님.
 
 ## 1. 기존 계약과 미해결 경계

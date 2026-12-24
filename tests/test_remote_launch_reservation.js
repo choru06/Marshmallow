@@ -4,11 +4,14 @@ const source=fs.readFileSync(path.join(__dirname,"../companion-shell/RemoteState
 function fixture(){
     const s={available:true,phase:"idle",errorMessage:"",statusText:"",activeServer:"",activeMonitor:"",activeDpi:0,
         activeCodec:"",activeBrightness:-1,helper:"/remote.py",sessionLaunchGate:{attempt:null,finishing:false},
+        emptySessionEnvironment:{environment:{}},
+        sessionEnvironmentCarrier:{createObject:(_,props)=>({environment:props.environment,destroy(){}})},
         sessionProcess:{running:false,ticket:0,processId:1234,environment:{},command:[],signals:0,signal(){this.signals++;}},
         sessionDrain:{stop(){}},sessionLaunchCheck:{running:false,stop(){this.running=false;},restart(){this.running=true;}},
         hides:0,hideRequested(){s.hides++;}};
+    s.remote=s;
     Object.defineProperty(s,"active",{get:()=>s.phase!=="idle"});
-    const names=["connect","disconnect","sessionCurrent","signalSession","sessionStarted"].filter(n=>source.includes("    function "+n+"("));
+    const names=["setSessionEnvironment","clearSessionEnvironment","connect","disconnect","sessionCurrent","signalSession","sessionStarted"].filter(n=>source.includes("    function "+n+"("));
     const functions=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6);}).join("\n");
     Object.assign(s,new Function("s","with(s){"+functions+";return {"+names.join(",")+"};}")(s));
     return s;
@@ -77,4 +80,56 @@ test("late start of a retired session clears credentials and terminates only its
     if(s.sessionStarted)s.sessionStarted();
     assert.equal(s.sessionProcess.signals,1);
     assert.deepEqual(s.sessionProcess.environment,{});
+});
+
+test("a failed session environment conversion cannot dispatch or block a clean retry",()=>{
+    for(const fail of [()=>null,()=>{throw Error("fixture");}]){
+        const s=fixture(),create=s.sessionEnvironmentCarrier.createObject;
+        let nested;
+        s.sessionEnvironmentCarrier.createObject=()=>{
+            nested=s.connect(profile,"nested",false);
+            return fail();
+        };
+        assert.equal(s.connect(profile,"fixture",false),false);
+        assert.equal(nested,false);
+        assert.equal(s.phase,"idle");
+        assert.equal(s.sessionLaunchGate.attempt,null);
+        assert.equal(s.sessionProcess.running,false);
+        assert.equal(s.sessionLaunchCheck.running,false);
+        assert.deepEqual(s.sessionProcess.environment,{});
+        assert.equal(s.hides,0);
+        s.sessionEnvironmentCarrier.createObject=create;
+        assert.equal(s.connect(profile,"next",false),true);
+        assert.equal(JSON.parse(s.sessionProcess.environment.MARSHMALLOW_RDP_PAYLOAD).password,"next");
+    }
+});
+test("a rejected environment write disposes its carrier and clears before releasing the launch",()=>{
+    const s=fixture();
+    let disposed=0,current={},nested;
+    s.sessionEnvironmentCarrier.createObject=(_,props)=>({environment:props.environment,destroy(){disposed++;}});
+    Object.defineProperty(s.sessionProcess,"environment",{get:()=>current,set:value=>{
+        current=value;
+        if (value.MARSHMALLOW_RDP_PAYLOAD) {
+            nested=s.connect(profile,"nested",false);
+            throw Error("fixture");
+        }
+    }});
+    assert.equal(s.connect(profile,"fixture",false),false);
+    assert.equal(nested,false);
+    assert.equal(disposed,1);
+    assert.equal(s.sessionProcess.running,false);
+    assert.equal(s.sessionLaunchGate.attempt,null);
+    assert.equal(s.phase,"idle");
+    assert.deepEqual(current,{});
+});
+test("started clears the session environment independently of the launch carrier",()=>{
+    const s=fixture();
+    let disposed=0;
+    s.sessionEnvironmentCarrier.createObject=(_,props)=>({environment:props.environment,destroy(){disposed++;}});
+    assert.equal(s.connect(profile,"fixture",false),true);
+    assert.equal(disposed,1);
+    s.sessionEnvironmentCarrier.createObject=()=>null;
+    s.sessionStarted();
+    assert.deepEqual(s.sessionProcess.environment,{});
+    assert.equal(s.phase,"connecting");
 });

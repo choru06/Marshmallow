@@ -6,9 +6,17 @@ const path=require("node:path");
 const source=fs.readFileSync(path.join(__dirname,"../companion-shell/standalone/LockRouter.qml"),"utf8");
 function fixture(){
     const requests=[],notices=[];
-    const controller={locked:false,secure:false};
+    let now=1000;
+    const sessionLock={locked:false,secure:false},lockEpoch={value:0};
+    const controller={sessionLock,lockEpoch,unlockRequested:false,
+        get locked(){return sessionLock.locked;},
+        set locked(value){if(sessionLock.locked!==value)lockEpoch.value++;sessionLock.locked=value;},
+        get secure(){return sessionLock.secure;},
+        set secure(value){sessionLock.secure=value;}
+    };
     const scope={nativeEffective:true,controller,pending:"",pendingLock:null,pendingController:null,
-        pendingIntent:null,dispatchGate:{intent:null,busy:false},theme:{paper:{r:1,g:1,b:1},berry:{r:0,g:0,b:0}},
+        pendingIntent:null,dispatchGate:{intent:null,busy:false},suspendTimeoutMs:8000,Date:{now:()=>now},
+        theme:{paper:{r:1,g:1,b:1},berry:{r:0,g:0,b:0}},
         Qt:{rgba(){return {toString(){return "#000000";}};}},
         swaylockRequest:{start:args=>{requests.push(args);return true;}},
         suspendRequest:{running:false,start:args=>{requests.push(args);return true;}},
@@ -21,7 +29,7 @@ function fixture(){
             pendingController:{get:()=>scope.pendingIntent?.controller||null}
         });
     }
-    const names=["handles","currentIntent","pendingCurrent","clearPending","retiredNotice","cancelIfRetired","secureObserved","request","settleIntent","fallback","startSuspend","dispatchIntent","timeoutPending"];
+    const names=["handles","retirementReason","currentIntent","pendingCurrent","clearPending","retiredNotice","cancelIfRetired","secureObserved","request","settleIntent","fallback","startSuspend","dispatchCurrent","dispatchIntent","timeoutPending"];
     const functions=names.filter(name=>source.includes("    function "+name+"(")).map(name=>{
         const at=source.indexOf("    function "+name+"("),end=source.indexOf("\n    }",at);
         return source.slice(at,end+6);
@@ -36,7 +44,7 @@ function fixture(){
             else scope.pending="";
         }
     }
-    return {scope,api,requests,notices,observe,retire(){if(api.cancelIfRetired)api.cancelIfRetired();}};
+    return {scope,api,requests,notices,observe,at(value){now=value;},retire(){if(api.cancelIfRetired)api.cancelIfRetired();}};
 }
 test("replacement provider and controller cannot inherit pending suspend",()=>{
     for(const kind of ["provider","controller","disabled"]){
@@ -116,4 +124,63 @@ test("same-direction reentry during retirement cannot start a new request",()=>{
     assert.equal(nested,false);
     assert.equal(f.requests.length,1);
     assert.equal(s.pending,"");
+});
+
+
+test("clock corrections or invalid age cannot extend an old suspend intent",()=>{
+    for(const value of [999,9000,Infinity,NaN]){
+        const f=fixture(),s=f.scope;
+        assert.equal(f.api.request("suspend"),true);
+        f.at(value);
+        s.controller.secure=true;
+        f.observe();
+        assert.equal(f.requests.length,0,String(value));
+        assert.equal(s.pending,"");
+        assert.equal(f.notices.length,1);
+    }
+});
+
+
+test("a backward sample is rejected even when it is later than the original approval",()=>{
+    const f=fixture(),s=f.scope;
+    assert.equal(f.api.request("suspend"),true);
+    f.at(1200);
+    f.observe();  // the same lock has not confirmed yet
+    assert.equal(s.pending,"suspend");
+    f.at(1100);
+    s.controller.secure=true;
+    f.observe();
+    assert.equal(f.requests.length,0);
+    assert.equal(s.pending,"");
+});
+
+test("a new lock epoch is not accepted even before a cancellation signal is observed",()=>{
+    const f=fixture(),s=f.scope;
+    assert.equal(f.api.request("suspend"),true);
+    s.controller.locked=false;
+    s.controller.locked=true;
+    s.controller.secure=true;
+    f.observe();
+    assert.equal(f.requests.length,0);
+    assert.equal(s.pending,"");
+});
+
+
+test("fallback notice cannot start suspend after the raw lock relocks ahead of the controller",()=>{
+    const f=fixture(),s=f.scope;
+    s.nativeLock.lock=()=>false;
+    let delivered=false;
+    s.notice=()=>{
+        if(delivered)return;
+        delivered=true;
+        // Hold controller.locked/secure at the old observed values, and
+        // mimic the same Qt lock object relocking before its binding updates.
+        for(const field of ["locked","secure"]){
+            Object.defineProperty(s.controller,field,{value:false});
+            s.controller.sessionLock[field]=true;
+        }
+    };
+    assert.equal(f.api.request("suspend"),true);
+    assert.ok(delivered);
+    assert.equal(f.requests.length,0);
 });

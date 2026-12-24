@@ -180,6 +180,9 @@ ColumnLayout {
     readonly property bool searching: activeScope !== "" || search.text.trim() !== ""
     readonly property var settingQuery: activeScope === "settings" ? searchContext.query : null
     readonly property bool settingsSearching: settingQuery !== null
+    // A bare command navigates; a colon or the Settings scope still browses the index.
+    readonly property bool settingsCommand: stateModel.standaloneMode === true && activeScope === ""
+        && ["설정", "settings"].includes(Logic.normalized(search.text))
     readonly property var fileQuery: activeScope === "files" ? searchContext.query : null
     readonly property var folderQuery: activeScope === "folder" ? searchContext.query : null
     readonly property var favoriteQuery: activeScope === "favorites" ? searchContext.query : null
@@ -332,6 +335,7 @@ ColumnLayout {
         recentClearTarget = null;
         if (!recentHistoryWritable || !recentRecording || !Logic.sameRecentApps(target,recentIds)) return false;
         const accepted = disable ? theme.setOption("recentAppsRecording", false) : theme.setOption("recentApps", []);
+        if (accepted !== false) Logic.cancelRecentApps(theme);
         search.forceActiveFocus(Qt.TabFocusReason);
         return accepted !== false;
     }
@@ -349,6 +353,7 @@ ColumnLayout {
         menuFocusSearch = true;
         const accepted = theme.setOption("recentApps", next);
         if (accepted === false) return false;
+        Logic.cancelRecentApps(theme, target.id);
         return true;
     }
     readonly property var recents: recentRecording ? Catalog.LauncherCatalog.ranker.recents(recentIds) : []
@@ -395,6 +400,7 @@ ColumnLayout {
         startupApps: stateModel.startupAppsAvailable === true,
         nightLight: stateModel.standaloneMode === true && !!stateModel.nightLight && stateModel.nightLight.hidden === false,
         standalone: stateModel.standaloneMode === true,
+        pointerSettings: stateModel.standaloneMode === true && stateModel.profileBackend === "marshmallow",
         magnifier: stateModel.magnifierAvailable === true,
         autoPower: stateModel.standaloneMode === true && !!stateModel.powerPolicy
             && (stateModel.powerPolicy.available === true || stateModel.theme.autoPowerMode === true),
@@ -421,19 +427,28 @@ ColumnLayout {
         if (!customize && typeof scene.focusSetting === "function") scene.focusSetting(target);
         library.settingActivated(entry.page, entry.section || "", target);
     }
-    function settingAction(entry) {
+    function settingAction(match) {
+        // Keep the catalog's destination for deduplication. The standalone
+        // shell hosts these controls in Settings, not in its quick sheet.
+        const detailed = settingFeatures.standalone && match.page === "controls";
+        const entry = detailed ? Object.assign({}, match, {
+            page: "settings", hint: match.hint.replace(/^제어 센터/, qsTr("설정")),
+            focusTarget: match.id === "display" ? "displaySettingsHeading" : match.focusTarget
+        }) : match;
         const scope = activeScope;
         const query = search.text;
         return {label: entry.name, hint: entry.hint, symbol: "configure", exact: true, run: () => {
                 if (stateModel.page !== "apps" || activeScope !== scope || search.text !== query
+                        || (detailed && !settingFeatures.standalone)
                         || !Logic.settingAllowed(entry, settingFeatures)) return false;
                 library.openSetting(entry);
             },
+            catalogDestination: Logic.destinationKey(match.page, match.section, Logic.settingFocusTarget(match)),
             destination: Logic.destinationKey(entry.page, entry.section, Logic.settingFocusTarget(entry))};
     }
     // Up to two settings listed below the apps for a search without a prefix.
-    readonly property var settingRows: !searching || navigationSearching || answer !== "" ? []
-        : Logic.settingSuggestions(search.text, settingFeatures, actions.map(action => action.destination || ""))
+    readonly property var settingRows: !searching || navigationSearching || settingsCommand || answer !== "" ? []
+        : Logic.settingSuggestions(search.text, settingFeatures, actions.map(action => action.catalogDestination || action.destination || ""))
             .map(settingAction)
     readonly property bool noResults: searching && entries.length === 0 && answer === ""
         && actions.length === 0 && settingRows.length === 0
@@ -479,6 +494,8 @@ ColumnLayout {
             });
         }
         if (settingsSearching) return Logic.settingMatches(settingQuery, settingFeatures).map(settingAction);
+        if (settingsCommand) return [settingAction({page: "settings", feature: "standalone",
+            name: qsTr("설정 열기"), hint: qsTr("일반 · 연결 · 기기 · 도구")})];
         if (folderQuery !== null) {
             // A paste may have been truncated by TextField. Never open its prefix.
             if (search.length >= search.maximumLength || !Logic.validFolderPath(folderQuery)) return [];
@@ -1013,11 +1030,12 @@ ColumnLayout {
         }
     }
     // What Enter in the search field does, shown on that row or tile:
-    // the calculator answer; else an app named exactly or by its beginning;
+    // the calculator answer; the standalone Settings command; else an app named exactly or by its beginning;
     // else a whole shell command; else the best app; else the best guess at an action;
     // else the first setting.
     readonly property string enterTarget: !searching ? ""
         : answer !== "" ? "answer"
+        : settingsCommand ? "action"
         : strongApp ? "app"
         : actions.length > 0 && actions[0].exact ? "action"
         : entries.length > 0 ? "app"
@@ -1044,8 +1062,8 @@ ColumnLayout {
         return Shelf.runningId(entry, runningCatalog, runningSnapshot);
     }
     // Brings a running app's window forward. Unlike a dock tap it never minimizes
-    // or cycles. "shown", "refused" (it cannot be focused here) or "gone".
-    function activateRunning(entry, running) {
+    // or cycles. Native focus can still be pending after successful dispatch.
+    function activateRunning(entry, running, receipt) {
         const scene = stateModel;
         const monitor = scene.taskMonitor;
         if (scene.standaloneMonitor === true) {
@@ -1054,7 +1072,9 @@ ColumnLayout {
             const local = rows.filter(row => row.output === output);
             const choices = local.length > 0 ? local : rows;
             const row = choices.find(window => window.active) || choices[0];
-            if (row && monitor.windowAction("activate", row.id, scene)) return "shown";
+            if (row && receipt && typeof monitor.windowActionWithResult === "function") {
+                if (monitor.windowActionWithResult("activate", row.id, scene, receipt)) return "pending";
+            } else if (row && monitor.windowAction("activate", row.id, scene)) return "shown";
             const message = "창 전환을 시작할 수 없습니다. 새 창은 앱의 ⋯ 메뉴에서 열 수 있습니다.";
             if (typeof scene.showNotice === "function") scene.showNotice(message);
             else scene.actionMessage = message;
@@ -1073,28 +1093,40 @@ ColumnLayout {
         }
         return "gone";
     }
-    function startApp(entry) {
+    function startApp(entry, receipt) {
         const scene = stateModel;
         if (typeof scene.trackLaunch === "function") {
             // The retry outlives this page, so it only goes through the scene.
             const retry = typeof scene.launchPinned === "function"
-                ? () => scene.launchPinned({entry: entry, pinned: false, running: ""}, null) : entry;
+                ? () => scene.launchPinned({entry: entry, pinned: false, running: "", menuRetry: true}, null) : entry;
             scene.trackLaunch(entry.id, entry.name, retry);
         }
-        library.appLauncher.launch(entry, theme.styleApps, theme.flavour);
+        if (typeof appLauncher.launchWithResult === "function")
+            appLauncher.launchWithResult(entry, theme.styleApps, theme.flavour, receipt);
+        else {
+            appLauncher.launch(entry, theme.styleApps, theme.flavour);
+            if (receipt) receipt("dispatched");
+        }
     }
     // Opens an app, or shows its window when it has one unless a new one is asked for.
     function launch(entry, newWindow) {
         if (!entry) return;
         const running = newWindow === true ? "" : runningId(entry);
-        const shown = running === "" ? "gone" : activateRunning(entry, running);
-        if (shown === "refused") return;
-        if (shown === "gone") startApp(entry);
-        if (recentRecording) {
-            const ids = savedList("recentApps");
-            const next = Logic.recordRecentApp(ids, entry.id);
-            if (next !== ids && !Logic.sameRecentApps(ids,next)) theme.setOption("recentApps", next);
+        // A quick second tap may come from another surface. Do not restart
+        // feedback or reserve a history entry for a suppressed request.
+        if (newWindow !== true && !running && typeof appLauncher.hasRecentDispatch === "function"
+                && appLauncher.hasRecentDispatch(entry.id)) {
+            stateModel.page = "";
+            return;
         }
+        const receipt = Logic.recentAppReceipt(theme, entry.id);
+        const shown = running === "" ? "gone" : activateRunning(entry, running, receipt);
+        if (shown === "refused") {
+            if (receipt) receipt(false);
+            return;
+        }
+        if (shown === "gone") startApp(entry, receipt);
+        else if (shown === "shown" && receipt) receipt("dispatched");
         stateModel.page = "";
     }
     // Use the same exact-first identity as the dock and running shelf.
@@ -1352,6 +1384,13 @@ ColumnLayout {
         radius: height / 2
         color: library.theme.berry
         Accessible.ignored: true
+    }
+    component TilePointerActions: AppPointerActions {
+        enabled: parent.visible && parent.enabled && library.stateModel.page === "apps" && !appMenu.visible
+        onTriggered: (selected, button) => {
+            if (button === Qt.MiddleButton) library.launch(selected, true);
+            else if (button === Qt.RightButton) library.openAppMenu(selected, parent, false);
+        }
     }
     // These faces are always clear at rest. Their material is the serving
     // plate, so they never need a canvas, shadow or opaque control rims.
@@ -1704,6 +1743,7 @@ ColumnLayout {
     RowLayout {
         id: searchToolbar
         readonly property bool compact: library.width < 296 + 10 * library.theme.typeScale.body
+            + (library.stateModel.standaloneMode === true ? Design.touchTarget + Design.spacing[1] : 0)
         Layout.fillWidth: true
         spacing: searchToolbar.compact ? Design.spacing[0] : Design.spacing[1]
         TextField {
@@ -1850,6 +1890,17 @@ ColumnLayout {
                 library.setSearchScope(model[index].id, library.searchContext.query);
                 Qt.callLater(search.forceActiveFocus, Qt.OtherFocusReason);
             }
+        }
+        TouchButton {
+            objectName: "openLauncherSettings"
+            visible: library.stateModel.standaloneMode === true
+            theme: library.theme
+            Layout.preferredWidth: searchToolbar.compact ? Design.touchTarget : 56
+            Layout.preferredHeight: 56
+            curve: 28
+            symbol: "settings"
+            label: qsTr("설정 열기")
+            onClicked: library.stateModel.openPage("settings")
         }
         TouchButton {
             theme: library.theme
@@ -2347,20 +2398,21 @@ ColumnLayout {
                             Accessible.description: (running ? qsTr("실행 중. ") : "") + qsTr("길게 누르면 앱 메뉴를 엽니다.")
                             onClicked: library.launch(modelData)
                             onPressAndHold: library.openAppMenu(modelData, recent, false)
+                            TilePointerActions { entry: recent.modelData }
                             Keys.onUpPressed: search.forceActiveFocus(Qt.TabFocusReason)
                             Keys.onDownPressed: library.focusEntry(0)
                             Keys.onMenuPressed: event => {
                                 if (!event.isAutoRepeat) library.openAppMenu(modelData, recent, true);
                             }
                             Keys.onPressed: event => {
-                                if (SemanticKeys.press(event, recent.enabled, () => recent.click())) return;
+                                if (SemanticKeys.buttonPress(event, recent.enabled, () => recent.click())) return;
                                 if (recentScroll.navigate(event, index)) return;
                                 if (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier) {
                                     if (!event.isAutoRepeat) library.openAppMenu(modelData, recent, true);
                                     event.accepted = true;
                                 }
                             }
-                            Keys.onReleased: event => SemanticKeys.release(event)
+                            Keys.onReleased: event => SemanticKeys.buttonRelease(event)
                             onActiveFocusChanged: if (activeFocus) {
                                 recentScroll.lastFocused = index;
                                 recentScroll.reveal(recent);
@@ -2626,7 +2678,7 @@ ColumnLayout {
                         if (!event.isAutoRepeat) library.openAppMenu(cell.modelData, tile, true);
                     }
                     Keys.onPressed: event => {
-                        if (SemanticKeys.press(event, tile.enabled, () => tile.click())) return;
+                        if (SemanticKeys.buttonPress(event, tile.enabled, () => tile.click())) return;
                         if (event.modifiers === Qt.NoModifier && (event.key === Qt.Key_Home || event.key === Qt.Key_End)) {
                             library.focusEntry(event.key === Qt.Key_Home ? 0 : grid.count - 1);
                             event.accepted = true;
@@ -2638,14 +2690,11 @@ ColumnLayout {
                             event.accepted = true;
                         }
                     }
-                    Keys.onReleased: event => SemanticKeys.release(event)
+                    Keys.onReleased: event => SemanticKeys.buttonRelease(event)
                     Accessible.description: (library.enterTarget === "app" && cell.index === 0 ? "검색창에서 Enter로 엽니다. " : "")
                         + (tile.running ? "실행 중. " : "")
                         + (tile.pinned ? "앱 바에 고정됨. " : "") + "길게 누르거나 메뉴 버튼을 눌러 앱 메뉴를 엽니다."
-                    TapHandler {
-                        acceptedButtons: Qt.RightButton
-                        onTapped: library.openAppMenu(cell.modelData, tile, false)
-                    }
+                    TilePointerActions { entry: cell.modelData }
                     background: TileFace {
                         id: tileSurface
                         control: tile

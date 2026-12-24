@@ -11,9 +11,13 @@ autostart = [
     # ["sh", "-c", "MARSHMALLOW_STANDALONE=1 MARSHMALLOW_COMPOSITOR=ext-toplevel ~/.local/share/marshmallow-standalone/0.1.0/companion-shell/standalone/start.sh --run"],
 ]
 
-# Keep the built-in bindings (Super+Q close, Super+Shift+E quit,
+# Keep the built-in bindings (Super+Q close, Super+Shift+E ask to end the session,
 # Super+Return kitty, Super+M minimize, Super+Shift+M restore,
 # Super+Up maximize, Super+F fullscreen, Alt+Tab/Alt+Shift+Tab cycle windows).
+# "confirm-quit" leaves the session running if the shell does not respond.
+# Emergency only: Super+Ctrl+Alt+Escape ("quit") stops the compositor immediately,
+# even without the shell. Unsaved work can be lost. Explicit "quit" bindings
+# remain immediate; use "confirm-quit" for a normal exit shortcut.
 # Super+Escape releases an application's pointer lock or confinement, even
 # with default_bindings=false or shortcut inhibition. Additional escape keys
 # may use action = "release-pointer"; this reserved chord remains available.
@@ -156,11 +160,6 @@ options = "korean:ralt_hangul,korean:rctrl_hanja"
 keys = "Super+Return"
 action = "spawn"
 command = ["kitty"]
-
-[[binding]]
-keys = "Ctrl+Alt+BackSpace"
-action = "quit"
-
 
 # Optional size-preserving window placement (all nine anchors are supported).
 # [[binding]]

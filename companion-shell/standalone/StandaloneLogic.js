@@ -1021,10 +1021,45 @@ function idleSessionAllowed(lifecycle,managed,lockState,pending) {
 function clipboardSessionAllowed(standalone, lifecycle, managed, lockState, pending) {
     return standalone !== true || idleSessionAllowed(lifecycle, managed, lockState, pending);
 }
+function validPowerCapabilities(p) {
+    return !!p && typeof p === "object" && !Array.isArray(p) && p.sessionVerified === true && p.available === true
+        && ["suspend", "reboot", "powerOff"].every(key => typeof p[key] === "boolean");
+}
 function powerActions(p) {
-    if (!p || typeof p !== "object" || Array.isArray(p) || p.sessionVerified !== true || p.available !== true
-            || !["suspend", "reboot", "powerOff"].every(key => typeof p[key] === "boolean")) return [];
+    if (!validPowerCapabilities(p)) return [];
     return (p.reboot ? ["reboot"] : []).concat(p.powerOff ? ["poweroff"] : []);
+}
+
+// A blocked capability offers an explanation, never permission to execute.
+// A live device snapshot supersedes the startup probe, including revocation.
+function blockedPowerActions(p, startup) {
+    if (p != null && !validPowerCapabilities(p)) return [];
+    const rows = p == null ? startup : p.sessionBlocked;
+    if (!Array.isArray(rows) || rows.length > 2 || !rows.every(k => k === "poweroff" || k === "reboot")) return [];
+    return [...new Set(rows)];
+}
+
+// Keep only presentation data in the panel. Never retain process IDs or
+// details of another session, and never infer consent from missing fields.
+function powerReview(value, kind) {
+    if (!value || !["poweroff", "reboot"].includes(kind) || value.action !== kind || value.enforced !== true
+            || !["allowed","blocked","delayed","truncated"].every(key => typeof value[key] === "boolean")
+            || !Array.isArray(value.inhibitors) || value.inhibitors.length > 64) return null;
+    const rows = [];
+    const safe = (s, limit) => typeof s === "string"
+        ? s.slice(0,limit).replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/g," ").trim() : "";
+    for (const row of value.inhibitors) {
+        if (!row || !["app","daemon","shell"].includes(row.origin)
+                || !["self","system","other-user"].includes(row.holder)
+                || !["block","block-weak","delay"].includes(row.mode)) return null;
+        if (row.origin === "daemon") continue;
+        const delayed = row.mode === "delay";
+        if (delayed ? !value.delayed : !value.blocked) return null;
+        const other = row.holder === "other-user";
+        rows.push({delayed, other, name:other ? "" : safe(row.who,80) || safe(row.app,16),
+            reason:other ? "" : safe(row.why,160)});
+    }
+    return {allowed:value.allowed, blocked:value.blocked, delayed:value.delayed, truncated:value.truncated, rows};
 }
 
 // Validate the bounded read-only bridge contract. The daemon adds encrypted

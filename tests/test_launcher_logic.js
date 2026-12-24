@@ -245,6 +245,52 @@ test('searches without a prefix suggest at most two settings', () => {
         assert.equal(logic.settingSuggestions(typed, {}).length, 0, typed);
 });
 
+test('native pointer and update settings are routes, not commands or fallback modules', () => {
+    for (const keyword of ['마우스', '터치패드', 'mouse', 'trackpad', 'pointer speed']) {
+        const native = logic.settingMatches(keyword, {standalone:true, pointerSettings:true})[0];
+        assert.equal(logic.settingFocusTarget(native), 'pointerSettingsToggle', keyword);
+        assert.equal(native.module, undefined);
+        assert.equal(logic.settingMatches(keyword, {standalone:true}).some(row => row.id === 'pointer'), false);
+    }
+    assert.equal(logic.settingFocusTarget(logic.settingMatches('시스템 업데이트', {standalone:true})[0]), 'systemUpdatesToggle');
+    assert.equal(logic.settingMatches('시스템 업데이트', {}).length, 0);
+});
+
+test('file backup status opens a standalone setting, never an action', () => {
+    for (const query of ['파일 백업', '백업 예약', 'backup schedule']) {
+        const entry = logic.settingMatches(query, {standalone:true})[0];
+        assert.equal(entry?.id, 'file-backup', query);
+        assert.equal(entry.page, 'settings');
+        assert.equal(entry.module, undefined);
+        assert.equal(logic.settingFocusTarget(entry), 'fileBackupToggle');
+        assert.ok(!logic.settingMatches(query, {}).some(item => item.id === entry.id));
+    }
+});
+
+test('a shortage search focuses the manual disk check only in standalone settings', () => {
+    for (const query of ['저장 장치별 여유 공간', '디스크별 여유 공간', '공간 부족', '디스크 부족', 'low disk space', 'mounted disks']) {
+        const entry = logic.settingMatches(query, {standalone:true})[0];
+        assert.equal(entry?.id, 'disk-space', query);
+        assert.equal(entry.page, 'settings');
+        assert.equal(entry.module, undefined);
+        assert.equal(logic.settingFocusTarget(entry), 'diskSpaceToggle');
+        assert.ok(!logic.settingMatches(query, {}).some(item => item.id === entry.id));
+    }
+    for (const query of ['disk space', '디스크 공간'])
+        assert.equal(logic.settingMatches(query, {standalone:true})[0]?.id, 'home-storage', query);
+});
+
+test('drive health searches focus an unopened native setting, never a diagnostic action', () => {
+    for (const query of ['디스크 상태', '디스크 건강', 'SMART', 'NVMe', 'disk health']) {
+        const entry = logic.settingMatches(query, {standalone:true})[0];
+        assert.equal(entry?.id, 'disk-health', query);
+        assert.equal(entry.page, 'settings');
+        assert.equal(entry.module, undefined);
+        assert.equal(logic.settingFocusTarget(entry), 'diskHealthToggle');
+        assert.ok(!logic.settingMatches(query, {}).some(item => item.id === entry.id));
+    }
+});
+
 test('settings only name allowlisted focus targets', () => {
     const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget && !entry.module)
         .map(entry => [entry.id, logic.settingFocusTarget(entry)]));
@@ -256,6 +302,8 @@ test('settings only name allowlisted focus targets', () => {
         'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle',
         'screen-recording':'screenRecordingToggle', 'clipboard-history':'clipboardCurrent', 'timer-settings':'timerCurrent',
         'audio-output':'audioOutputPicker', 'audio-input':'audioInputPicker', 'app-audio':'audioDevicesToggle',
+        pointer:'pointerSettingsToggle', 'system-updates':'systemUpdatesToggle', 'file-backup':'fileBackupToggle',
+        'disk-space':'diskSpaceToggle', 'disk-health':'diskHealthToggle',
         'input-test':'inputCheckToggle', 'keep-awake':'keepAwakeCurrent', 'do-not-disturb':'dndToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');
@@ -442,7 +490,8 @@ test('recent results reject malformed or duplicate rows and nonlocal or unsafe U
 });
 
 test('default app search only navigates to the independent session control', () => {
-    for (const word of ['기본 앱','연결 프로그램','파일 연결','default apps','file associations','default browser']) {
+    for (const word of ['기본 앱','연결 프로그램','파일 연결','default apps','file associations','default browser',
+            '웹 브라우저','web browser','HTTP','HTTPS','이미지 뷰어','사진 뷰어','image viewer','JPEG','JPG','PNG']) {
         assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'default-apps'), false);
         const found = logic.settingMatches(word, {standalone:true}).find(entry => entry.id === 'default-apps');
         assert.ok(found, word);
@@ -451,6 +500,8 @@ test('default app search only navigates to the independent session control', () 
         assert.equal(found.run, undefined);
         assert.ok(logic.settingSuggestions(word, {standalone:true}).some(entry => entry.id === 'default-apps'), word);
     }
+    for (const literal of ['https://example.org', 'file:///home/demo.jpeg', 'my-image.png'])
+        assert.ok(!logic.settingSuggestions(literal, {standalone:true}).some(entry => entry.id === 'default-apps'), literal);
 });
 
 test('folder path namespace preserves case, Unicode and literal percent characters', () => {

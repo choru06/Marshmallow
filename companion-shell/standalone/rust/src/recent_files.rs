@@ -38,7 +38,7 @@ fn local_path(uri: &str) -> Option<PathBuf> {
 }
 
 /// Seconds since 1970 of an ISO date and time with its zone.
-fn timestamp(text: &str) -> Option<f64> {
+pub(super) fn timestamp(text: &str) -> Option<f64> {
     let number = |range: std::ops::Range<usize>| {
         let digits = text.get(range)?;
         if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) { digits.parse::<i64>().ok() } else { None }

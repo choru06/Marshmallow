@@ -556,6 +556,7 @@ def plan(layout, action, flags):
         changed = {}
         previous_menu = set(json.loads(old_receipt).get("menu", []))
         payloads = sources(layout, installed_options)
+        refresh_menu = None
         for key, payload in payloads.items():
             if key not in units:
                 # Upgrade pre-menu installations and add newly shipped apps.
@@ -573,6 +574,16 @@ def plan(layout, action, flags):
                 continue
             item = source_item(payload)
             if key in drift or not matches_source(units[key], item):
+                if action == "update" and key in layout.menu_labels:
+                    # Keep receipt-owned launchers if this update would switch
+                    # them all to a Python that cannot start even the basic apps.
+                    if refresh_menu is None:
+                        from apps.native.menu_report import has_menu_runtime
+                        refresh_menu = has_menu_runtime(SOURCE)
+                        if not refresh_menu:
+                            print("현재 Python에서 PySide6를 확인하지 못해 기존 앱 메뉴 항목을 유지합니다.")
+                    if not refresh_menu:
+                        continue
                 changed[key] = (payload, item)
         # A deleted bundle is reinstalled; there is nothing to move aside.
         removed = [key for key in changed if key in units and key not in drift]

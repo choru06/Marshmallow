@@ -4,7 +4,6 @@
 import argparse
 import configparser
 import hashlib
-from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -94,9 +93,12 @@ def defaults(config=None):
         if path.name == "compositor.toml":
             if created:
                 print("Super+A로 앱 목록에서 ‘계산기’나 ‘설정’을 검색하세요. Super+E로 파일을 엽니다.")
-                print("Super+C로 제어 센터에서 소리와 네트워크를 확인하세요. Super+Shift+E로 종료합니다.")
+                print("Super+C로 제어 센터에서 소리와 네트워크를 확인하세요. Super+Shift+E는 로그아웃 확인, Esc는 취소입니다.")
+                print("셸이 응답하지 않을 때만 Super+Ctrl+Alt+Escape로 비상 종료하세요. 저장하지 않은 작업을 잃을 수 있습니다.")
             else:
                 print("단축키와 입력기 자동 시작은 기존 compositor.toml 설정을 확인하세요.")
+                print("기본 단축키를 쓰면 Super+Shift+E는 이제 즉시 종료가 아니라 로그아웃 확인입니다.")
+                print("셸이 응답하지 않을 때만 Super+Ctrl+Alt+Escape로 비상 종료하세요. 저장하지 않은 작업을 잃을 수 있습니다.")
 
 
 def build(directory):
@@ -148,7 +150,7 @@ def check_hangul():
 def check_app_modules():
     from apps.native.menu_report import missing_dependencies
 
-    for (_, package), names in missing_dependencies(ROOT, find_spec).items():
+    for (_, package), names in missing_dependencies(ROOT).items():
         print(f"[선택 누락] {package} · {', '.join(names)} 실행에 필요합니다.")
 
 

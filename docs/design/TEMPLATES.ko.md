@@ -1,7 +1,7 @@
 # 화면 조립 템플릿 (Templates & Screen Assembly Cookbook)
 
 > **Marshmallow Human Interface Guidelines — 구현 부록**
-> 상위 문서: [마시멜로 HIG 포털](../DESIGN.ko.md) · 규범: [기초](FOUNDATIONS.ko.md) · [모션](MOTION.ko.md) · [부품](COMPONENTS.ko.md) · [패턴·접근성](PATTERNS-AND-A11Y.ko.md) · [문구](../한국어-문구.md) · 눌러 보기: [디자인 샌드박스](../스타일-가이드.html)
+> 상위 문서: [마시멜로 HIG 포털](../DESIGN.ko.md) · 규범: [기초](FOUNDATIONS.ko.md) · [모션](MOTION.ko.md) · [부품](COMPONENTS.ko.md) · [패턴·접근성](PATTERNS-AND-A11Y.ko.md) · [문구](UX-WRITING.ko.md) · 눌러 보기: [디자인 샌드박스](../스타일-가이드.html)
 
 규범은 HIG 각 장에 있습니다. 이 문서는 **그 규범을 이미 지키고 있는 조각을 붙여 새 화면을 빨리 만드는 법**만 다룹니다. 규범과 이 문서가 어긋나면 규범이 맞습니다.
 
@@ -11,7 +11,7 @@
 
 ## 1. 템플릿 한눈에
 
-위치: [`companion-shell/templates/`](../../companion-shell/templates/)
+위치: [`companion-shell/templates/`](../../companion-shell/templates)
 
 | 템플릿 | 쓰는 자리 | 꼭 넣을 것 | 움직임 (Scale + Translate) |
 | --- | --- | --- | --- |

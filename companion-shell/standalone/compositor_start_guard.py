@@ -24,7 +24,6 @@ changes or deletes the user's settings.
 import argparse
 import fcntl
 import json
-import math
 import os
 from pathlib import Path
 import shlex
@@ -76,18 +75,38 @@ def empty_record():
 
 
 def _valid_time(value):
-    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    # JSON integers can overflow float(), and even a finite float can
+    # overflow the platform clock when formatting a pending notification.
+    if type(value) not in (int, float) or value < 0:
+        return False
+    try:
+        time.localtime(float(value))
+    except (OSError, OverflowError, ValueError):
+        return False
+    return True
+
+
+def _valid_text(value, limit):
+    # json.loads accepts isolated surrogate escapes. The status JSON and
+    # notification arguments need UTF-8, and argv cannot contain NUL.
+    if not isinstance(value, str) or len(value) > limit or "\0" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _clean_failure(value):
     if not isinstance(value, dict):
         return None
     mode, status, seconds, at = (value.get(key) for key in ("mode", "status", "seconds", "at"))
-    if (mode not in ("normal", "safe") or not isinstance(status, str) or len(status) > 64
+    if (mode not in ("normal", "safe") or not _valid_text(status, 64)
             or not _valid_time(seconds) or not _valid_time(at)):
         return None
     log = value.get("log")
-    if log is not None and (not isinstance(log, str) or len(log) > 4096 or not os.path.isabs(log)):
+    if log is not None and (not _valid_text(log, 4096) or not os.path.isabs(log)):
         log = None
     kind = value.get("kind")
     if kind not in ("early", "crash", "both"):
@@ -100,7 +119,7 @@ def decode_record(raw):
     """A validated record; anything unexpected yields a fresh record, never an error."""
     try:
         value = json.loads(raw)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
         return empty_record()
     if not isinstance(value, dict) or value.get("version") != 1:
         return empty_record()
@@ -205,11 +224,13 @@ class Store:
             return empty_record()
         return decode_record(raw)
 
-    def update(self, change):
-        """Apply ``change(record)`` and save; the record is returned either way."""
+    def update(self, change, *, require_write=False):
+        """Recording is best effort during login; an explicit reset must persist."""
         try:
             lock = self._open_lock()
         except OSError as error:
+            if require_write:
+                raise
             print("marshmallow-session: cannot record start result: %s" % error, file=sys.stderr)
             record = self.load()
             change(record)
@@ -226,11 +247,13 @@ class Store:
                     os.fsync(stream.fileno())
                 os.replace(temporary, self.path)
             except OSError as error:
-                print("marshmallow-session: cannot record start result: %s" % error, file=sys.stderr)
                 try:
                     temporary.unlink()
                 except OSError:
                     pass
+                if require_write:
+                    raise
+                print("marshmallow-session: cannot record start result: %s" % error, file=sys.stderr)
             return record
         finally:
             os.close(lock)
@@ -556,7 +579,7 @@ def main(argv=None):
                                   "recentFailures": len(recent_failures(record, now)),
                                   "safeAfter": SAFE_AFTER, "pending": record["pending"]}, ensure_ascii=False))
                 return 0
-            store.update(lambda record: record.update(empty_record()))
+            store.update(lambda record: record.update(empty_record()), require_write=True)
             print("Recorded start failures cleared; the next login starts with your settings.")
             return 0
         except (OSError, ValueError) as error:

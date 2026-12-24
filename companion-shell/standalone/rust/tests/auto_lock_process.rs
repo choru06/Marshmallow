@@ -7,7 +7,7 @@ mod support;
 use serde_json::{json, Value};
 use std::{
     env, ffi::OsStr, fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     os::{fd::OwnedFd, unix::{ffi::OsStrExt, fs::PermissionsExt, net::{UnixListener, UnixStream}}},
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -146,22 +146,40 @@ impl Manager {
     #[zbus(property)]
     fn preparing_for_sleep(&self) -> bool { self.0.join("sleeping").exists() }
     #[zbus(property)]
-    fn preparing_for_shutdown(&self) -> bool { false }
+    fn preparing_for_shutdown(&self) -> zbus::fdo::Result<bool> {
+        if self.0.join("missing-power-state").exists() {
+            return Err(zbus::fdo::Error::Failed("unavailable in fixture".into()));
+        }
+        Ok(self.0.join("shutting-down").exists())
+    }
     #[zbus(property, name = "InhibitDelayMaxUSec")]
     fn delay(&self) -> u64 { 5_000_000 }
     fn inhibit(&self, _what: &str, _who: &str, _why: &str, _mode: &str) -> zbus::zvariant::OwnedFd {
         OwnedFd::from(fs::File::open("/dev/null").unwrap()).into()
     }
-    fn can_suspend(&self) -> String { "yes".into() }
-    fn suspend(&self, _interactive: bool) { fs::write(self.0.join("suspend-request"), "").unwrap(); }
+    fn can_suspend(&self) -> String {
+        if self.0.join("no-suspend-permission").exists() { "no".into() } else { "yes".into() }
+    }
+    async fn suspend(&self, interactive: bool,
+                     #[zbus(signal_context)] signal: zbus::object_server::SignalContext<'_>) -> zbus::fdo::Result<()> {
+        if interactive || suspend_guard_is_free(&self.0) {
+            return Err(zbus::fdo::Error::Failed("unexpected call or missing guard in fixture".into()));
+        }
+        fs::OpenOptions::new().create(true).append(true).open(self.0.join("suspend-request"))
+            .unwrap().write_all(b"recorded\n").unwrap();
+        // The prepare caused by this accepted call is not a stale observation.
+        signal.connection().emit_signal(None::<&str>, signal.path(), "org.freedesktop.login1.Manager",
+                                        "PrepareForSleep", &(true,)).await
+            .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))
+    }
 }
 
-struct Login;
+struct Login(PathBuf);
 
 #[zbus::interface(name = "org.freedesktop.login1.Session")]
 impl Login {
     #[zbus(property)]
-    fn active(&self) -> bool { true }
+    fn active(&self) -> bool { !self.0.join("inactive").exists() }
     #[zbus(property)]
     fn remote(&self) -> bool { false }
     #[zbus(property)]
@@ -178,18 +196,20 @@ async fn managed(session: &Session) -> (Process, zbus::Connection, impl Fn(&[&st
     let server = zbus::connection::Builder::address(address.trim()).unwrap()
         .name("org.freedesktop.login1").unwrap()
         .serve_at("/org/freedesktop/login1", Manager(session.0.clone())).unwrap()
-        .serve_at("/org/freedesktop/login1/session/_1", Login).unwrap()
+        .serve_at("/org/freedesktop/login1/session/_1", Login(session.0.clone())).unwrap()
         .build().await.unwrap();
     let (listener, control) = session.supervisor();
     listener.set_nonblocking(true).unwrap();
     let listener = tokio::net::UnixListener::from_std(listener).unwrap();
+    let deny = session.0.join("supervisor-denied");
     tokio::spawn(async move {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         while let Ok((mut socket, _)) = listener.accept().await {
             let mut probe = [0; 6];
             socket.read_exact(&mut probe).await.unwrap();
             assert_eq!(&probe, b"probe\n");
-            socket.write_all(b"ready\n").await.unwrap();
+            let reply = if deny.exists() { b"denied\n".as_slice() } else { b"ready\n".as_slice() };
+            socket.write_all(reply).await.unwrap();
         }
     });
     let command = move |args: &[&str]| {
@@ -265,4 +285,121 @@ async fn private_bus_marshmallow_explicit_guard_reports_unconfirmed_lock() {
     }
     assert_eq!(fs::read_to_string(session.0.join("calls")).unwrap().lines().count(), 1);
     assert!(!session.0.join("suspend-request").exists());
+}
+
+const SUSPEND_LOCKED: &[&str] = &["--helper", "session", "suspend-locked", "/test/shell.qml"];
+const QS_LOCK_STATE: &str = r#"
+[ "$*" = "ipc --path /test/shell.qml call marshmallow lockState" ] || exit 3
+if [ -f "$XDG_RUNTIME_DIR/observe-lock" ]; then
+    : > "$XDG_RUNTIME_DIR/last-lock-check"
+    if [ -f "$XDG_RUNTIME_DIR/wait-on-lock" ]; then
+        while [ ! -f "$XDG_RUNTIME_DIR/continue-lock" ]; do /bin/sleep .01; done
+    fi
+fi
+printf 'secure\n'
+: > "$XDG_RUNTIME_DIR/observe-lock"
+"#;
+
+// The manager also checks that the process still holds this candidate's
+// transaction lock while asking for a recording receipt. No bus action is
+// forwarded to any other service.
+fn suspend_guard_is_free(root: &std::path::Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let path = root.join("mm-session-test/suspend.lock");
+    let file = fs::File::open(path).unwrap();
+    // SAFETY: file owns a live descriptor and both flags are defined by flock.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return true;
+    }
+    assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EWOULDBLOCK));
+    false
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires a private dbus-daemon; explicitly run in CI"]
+async fn private_bus_marshmallow_manual_suspend_checks_preparing_before_lock() {
+    let session = Session::new("manual-preparing");
+    let (_bus, _server, command) = managed(&session).await;
+    session.tool("qs", QS_LOCK_STATE);
+    let request = session.0.join("suspend-request");
+    let first = session.0.join("observe-lock");
+    let last = session.0.join("last-lock-check");
+    assert_eq!(invoke(command(SUSPEND_LOCKED), 0).await, json!({"ok":true,"value":null}));
+    assert!(first.is_file() && last.is_file());
+    assert_eq!(fs::read(&request).unwrap(), b"recorded\n");
+    assert!(suspend_guard_is_free(&session.0), "reply must release the transaction");
+    for path in [&first, &last, &request] { fs::remove_file(path).unwrap(); }
+    for marker in ["sleeping", "shutting-down", "missing-power-state"] {
+        fs::write(session.0.join(marker), "").unwrap();
+        assert_eq!(invoke(command(SUSPEND_LOCKED), 1).await["error"], "suspend-unavailable", "{marker}");
+        assert!(!first.exists() && !last.exists() && !request.exists(), "{marker} triggered work");
+        fs::remove_file(session.0.join(marker)).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires a private dbus-daemon; explicitly run in CI"]
+async fn private_bus_marshmallow_manual_suspend_rejects_stale_final_lock_observation() {
+    use tokio::time::{sleep, timeout};
+    let session = Session::new("manual-late-preparing");
+    let (_bus, manager, command) = managed(&session).await;
+    session.tool("qs", QS_LOCK_STATE);
+    fs::write(session.0.join("wait-on-lock"), "").unwrap();
+    let first = session.0.join("observe-lock");
+    let last = session.0.join("last-lock-check");
+    let release = session.0.join("continue-lock");
+    let receipt = session.0.join("suspend-request");
+    for (marker, signal, completed) in [
+        ("sleeping", Some("PrepareForSleep"), false),
+        ("sleeping", Some("PrepareForSleep"), true),
+        ("shutting-down", Some("PrepareForShutdown"), false),
+        ("no-suspend-permission", None, false),
+        ("inactive", None, false),
+        ("supervisor-denied", None, false),
+    ] {
+        let cmd = command(SUSPEND_LOCKED).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut helper = Process(cmd);
+        timeout(Duration::from_secs(4), async {
+            while !last.is_file() {
+                assert!(helper.0.try_wait().unwrap().is_none(), "helper exited before lock proof");
+                sleep(Duration::from_millis(5)).await;
+            }
+        }).await.expect("the final lock observation must start");
+        assert!(first.is_file());
+        assert!(!suspend_guard_is_free(&session.0), "two manual transactions must not overlap");
+        assert!(!receipt.exists(), "guard must remain observation-only");
+        let marker = session.0.join(marker);
+        fs::write(&marker, "").unwrap();
+        if let Some(signal) = signal {
+            manager.emit_signal(None::<&str>, "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
+                                signal, &(true,)).await.unwrap();
+            if completed {
+                fs::remove_file(&marker).unwrap();
+                manager.emit_signal(None::<&str>, "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
+                                    signal, &(false,)).await.unwrap();
+            }
+        }
+        fs::write(&release, "").unwrap();
+        let status = timeout(Duration::from_secs(8), async {
+            loop {
+                if let Some(status) = helper.0.try_wait().unwrap() { break status; }
+                sleep(Duration::from_millis(5)).await;
+            }
+        }).await.expect("stale requests must stop promptly");
+        assert_eq!(status.code(), Some(1));
+        let mut raw = String::new();
+        BufReader::new(helper.0.stdout.take().unwrap()).read_line(&mut raw).unwrap();
+        let json: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(json["error"], "suspend-unavailable", "{json}");
+        assert!(!receipt.exists(), "stale request reached the fake write method");
+        assert!(suspend_guard_is_free(&session.0), "refused request must release the transaction");
+        for path in [&first, &last, &release] { fs::remove_file(path).unwrap(); }
+        if !completed { fs::remove_file(marker).unwrap(); }
+    }
+    // Retirement applies to the old helper only. An explicitly new request
+    // after clearing all fixture transitions may ask once again.
+    fs::remove_file(session.0.join("wait-on-lock")).unwrap();
+    assert_eq!(invoke(command(SUSPEND_LOCKED), 0).await["ok"], true);
+    assert_eq!(fs::read(&receipt).unwrap(), b"recorded\n");
+    assert!(suspend_guard_is_free(&session.0));
 }

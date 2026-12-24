@@ -52,7 +52,8 @@ DockState {
     property string pendingSettingTarget: ""
     property string displayedPage: ""
     onPageChanged: {
-        if (page !== "controls") cancelDisplayIdentification();
+        const controlSheet = page === "controls" || page === "settings";
+        if (!controlSheet) cancelDisplayIdentification();
         pendingSettingTarget = "";
         cancelFilePlace();
         if (page !== "wallpaper" && !wallpaperPicking) wallpaperPickerMessage = "";
@@ -62,8 +63,8 @@ DockState {
             sessionExtrasRequest = 0;
             if (typeof theme.dismissNotice === "function") theme.dismissNotice();
         }
-        if (deviceState) deviceState.watch(scene, page === "controls" || page === "appearance");
-        if (page !== "" && (!capabilitiesComplete || (standaloneMode && page === "controls"))) probeCapabilities();
+        if (deviceState) deviceState.watch(scene, controlSheet || page === "appearance");
+        if (page !== "" && (!capabilitiesComplete || (standaloneMode && controlSheet))) probeCapabilities();
     }
     readonly property var shortcuts: capabilityMonitor.state.shortcuts
     readonly property string homeAction: capabilityMonitor.state.homeAction
@@ -71,6 +72,7 @@ DockState {
     // The bridge's verified session actions, plus "lock" (and "suspend" with
     // the bridge's permission) when the Marshmallow lock is the provider.
     readonly property var bridgeSessionActions: capabilityMonitor.state.session
+    readonly property var sessionBlocked: capabilityMonitor.state.sessionBlocked || []
     readonly property bool nativeSuspendReady: capabilityMonitor.state.nativeSuspend
     // standalone/LockRouter.qml, shared by every output (standalone only).
     property var lockRouter: null
@@ -514,7 +516,7 @@ DockState {
     }
     function flashLevel() {
         // Skip the first reading at start, and readings while the control center shows the bar itself.
-        if (!levelArmed || page === "controls" || !audioState || audioState.percent < 0) return;
+        if (!levelArmed || page === "controls" || page === "settings" || !audioState || audioState.percent < 0) return;
         shownLevel = audioState.percent;
         levelRest.restart();
     }
@@ -629,7 +631,7 @@ DockState {
     readonly property bool displayIdentificationActive: !!displayIdentification && displayIdentification.active
         && displayIdentification.ownerScreen === targetScreen
     function identifyDisplays() {
-        return page === "controls" && displayIdentificationAvailable
+        return (page === "controls" || page === "settings") && displayIdentificationAvailable
             && displayIdentification.begin(targetScreen.name, targetScreen);
     }
     function cancelDisplayIdentification() {
@@ -1518,7 +1520,7 @@ DockState {
     // while explicit refresh and standalone control-center opens still probe.
     readonly property bool capabilitiesComplete: capabilityMonitor.state.complete
     function probeCapabilities() {
-        capabilityMonitor.probe(standaloneMode && page === "controls");
+        capabilityMonitor.probe(standaloneMode && (page === "controls" || page === "settings"));
     }
     function refreshCapabilities() {
         capabilityMonitor.refresh();
@@ -2313,8 +2315,10 @@ DockState {
             onClicked: {
                 const destination = pointerDestination;
                 pointerDestination = "";
-                const page = destination === "notifications" ? "notifications" : "controls";
-                if (scene.openPage(page, "status") && destination === "battery" && batterySegment.visible)
+                const batteryDetails = destination === "battery" && batterySegment.visible;
+                const page = destination === "notifications" ? "notifications"
+                    : batteryDetails && scene.standaloneMode === true ? "settings" : "controls";
+                if (scene.openPage(page, "status") && batteryDetails)
                     scene.focusSetting("batteryInfoStatus");
             }
             // The wheel over the chip changes the volume, one step per notch.

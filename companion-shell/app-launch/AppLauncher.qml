@@ -26,8 +26,13 @@ Scope {
     // A successful helper reply is not a visible window. Keep only the exact
     // desktop ID reserved while its first window is still being observed.
     property var visibleAppIds: []
+    property bool exactAppIds: false
     property var awaitingWindows: []
+    // Detached Exec has no acknowledgement. A double click is one ordinary
+    // launch gesture, not a profile reservation or evidence of a new window.
+    property var recentDispatches: []
     onVisibleAppIdsChanged: pruneWindowWaits(Date.now())
+    onExactAppIdsChanged: pruneWindowWaits(Date.now())
     signal profileLaunchAccepted(string appId)
     signal launchFailed(string appId, string appName, string message)
     Loader {
@@ -59,11 +64,27 @@ Scope {
         else if (kind === "failed") launchFailed(appId, appName, message);
         else if (kind === "accepted") profileLaunchAccepted(appId);
     }
+    // The caller owns one receipt, not all outcomes for an app or output.
+    // Retire it before a callback can re-enter, including during helper drain.
+    function settleLaunch(request, kind) {
+        // The shared queue owns the gesture across outputs and drawer teardown.
+        // Record even a callback-less pin, before a receipt can re-enter.
+        if (kind === "dispatched" && request.appId && !hasVisibleProfileWindow(request.appId, exactAppIds)) {
+            recentDispatches = recentDispatches.filter(item => item.appId !== request.appId)
+                .concat([{appId: request.appId, dispatchedAt: Date.now()}]);
+        }
+        const callback = request.callback;
+        if (typeof callback !== "function") return;
+        request.callback = null;
+        try { callback(kind); }
+        catch (_) { console.warn("Could not deliver app launch result."); }
+    }
     function reportProfileResult(request, kind, message) {
         if (request.origin > 0)
             routedProfileResult(request.origin, request.appId, request.appName, kind, message || "");
         else
             notifyProfileResult(request.appId, request.appName, kind, message || "");
+        settleLaunch(request, kind);
     }
     function transportAvailable() {
         if (!profileTransport.item || !profileTransport.item.available) return;
@@ -94,7 +115,7 @@ Scope {
         }
         flushProfiles();
     }
-    function hasVisibleProfileWindow(appId) {
+    function hasVisibleProfileWindow(appId, allowExact) {
         // The monitor may report a normalized ID or startup-class alias.
         // Reuse the existing catalog's identity map, which marks collisions
         // with null, rather than releasing two case-distinct profile IDs.
@@ -102,6 +123,9 @@ Scope {
         const entries = Artwork.AppIcons.entries || {};
         return visibleAppIds.some(open => {
             const raw = String(open);
+            // An exact native snapshot can end a detached gesture even for
+            // case-colliding desktop IDs. Profile waits stay conservative.
+            if (allowExact === true && raw === id) return true;
             const key = raw.toLowerCase();
             if (Object.prototype.hasOwnProperty.call(entries, key)) {
                 const entry = entries[key];
@@ -118,7 +142,16 @@ Scope {
         const elapsed = Date.now() - wait.acceptedAt;
         return elapsed < 0 ? 0 : Math.max(0, profileWindowTimeout - elapsed);
     }
+    function hasRecentDispatch(appId) {
+        if (sharedLauncher) return sharedLauncher.hasRecentDispatch(appId);
+        pruneWindowWaits(Date.now());
+        return recentDispatches.some(item => item.appId === appId);
+    }
     function pruneWindowWaits(now) {
+        const gestures = recentDispatches.filter(item => now >= item.dispatchedAt
+            && now - item.dispatchedAt < Qt.styleHints.mouseDoubleClickInterval
+            && !hasVisibleProfileWindow(item.appId, exactAppIds));
+        if (gestures.length !== recentDispatches.length) recentDispatches = gestures;
         const pending = awaitingWindows.filter(request => now >= request.acceptedAt
             && now - request.acceptedAt < profileWindowTimeout
             && !hasVisibleProfileWindow(request.appId));
@@ -127,7 +160,7 @@ Scope {
     Timer {
         interval: 1000
         repeat: true
-        running: launcher.awaitingWindows.length > 0
+        running: launcher.awaitingWindows.length > 0 || launcher.recentDispatches.length > 0
         onTriggered: launcher.pruneWindowWaits(Date.now())
     }
     function hasPendingProfile(appId) {
@@ -189,7 +222,7 @@ Scope {
         return text;
     }
 
-    function usesNativeExec(text: string, expectedExec: string): bool {
+    function desktopEntryKeys(text: string): var {
         const keys = Object.create(null);
         let main = false;
         for (const raw of text.split("\n")) {
@@ -203,6 +236,53 @@ Scope {
             if (separator > 0)
                 keys[line.slice(0, separator).trim()] = line.slice(separator + 1).trim();
         }
+        return keys;
+    }
+
+    function desktopSelection(entry: var): var {
+        // DesktopEntry exposes neither DBusActivatable nor the source file.
+        // Never turn an unresolved empty command into a silent execute().
+        const id = entry.id;
+        const raw = entry.execString.trim();
+        if (!/^[A-Za-z0-9_.-]{1,200}$/.test(id) || !id.includes("."))
+            return raw ? {} : null;
+
+        if (id.includes("-")) {
+            // A dash can be a literal dash or a directory separator. Use the
+            // same XDG winner as the helper, not the first flat file on disk.
+            const sources = Artwork.AppIcons.desktopSources;
+            if (sources) {
+                const row = sources[id];
+                if (!row || typeof row.dbus !== "boolean" || row.terminal !== entry.runInTerminal
+                        || row.execFingerprint !== Qt.md5(raw) || (!row.dbus && !raw)
+                        || typeof row.desktopFile !== "string" || !row.desktopFile.startsWith("/"))
+                    return null;
+                return row;
+            }
+            // During startup or a failed scan, keep an unambiguously flat
+            // app usable. Check only possible first directories, never guess
+            // at every combination of dashes or trust a lower flat override.
+            for (let i = id.indexOf("-"); i >= 0; i = id.indexOf("-", i + 1)) {
+                if (i > 0 && StandardPaths.locate(StandardPaths.ApplicationsLocation,
+                        id.slice(0, i), StandardPaths.LocateDirectory).toString()) return null;
+            }
+        }
+        const location = StandardPaths.locate(StandardPaths.ApplicationsLocation, id + ".desktop").toString();
+        if (!location) return raw ? {} : null;
+        if (!location.startsWith("file:///")) return null;
+        // FileView strips file:// but does not decode URL-escaped characters.
+        const path = decodeURIComponent(location.slice(7));
+        const keys = desktopEntryKeys(readFile("file://" + path));
+        const dbus = String(keys.DBusActivatable || "").toLowerCase() === "true";
+        const terminal = ["true", "1"].includes(String(keys.Terminal || "").toLowerCase());
+        if (keys.Type !== "Application" || String(keys.Hidden || "").toLowerCase() === "true"
+                || String(keys.NoDisplay || "").toLowerCase() === "true" || terminal !== entry.runInTerminal
+                || (keys.Exec || "") !== raw || (!dbus && !raw)) return null;
+        return {dbus: dbus, desktopFile: path};
+    }
+
+    function usesNativeExec(text: string, expectedExec: string): bool {
+        const keys = desktopEntryKeys(text);
         return keys.Type === "Application" && keys.Exec === expectedExec
                 && (!keys.DBusActivatable || keys.DBusActivatable === "false")
                 && !keys["X-DBUS-StartupType"] && !keys["X-Flatpak"] && !keys["X-SnapInstanceName"]
@@ -242,37 +322,89 @@ Scope {
     }
 
     function launch(entry: var, enabled: bool, flavour: string): void {
-        if (!entry) return;
+        launchWithResult(entry, enabled, flavour, null);
+    }
+    function launchWithResult(entry: var, enabled: bool, flavour: string, callback: var): void {
         if (sharedLauncher) {
             if (!originId) originId = sharedLauncher.registerOrigin();
-            sharedLauncher.launchFor(entry, enabled, flavour, originId);
+            sharedLauncher.launchFor(entry, enabled, flavour, originId, callback);
             return;
         }
-        launchFor(entry, enabled, flavour, 0);
+        launchFor(entry, enabled, flavour, 0, callback);
     }
-    function launchFor(entry: var, enabled: bool, flavour: string, origin: int): void {
-        if (!entry) return;
+    function launchFor(entry: var, enabled: bool, flavour: string, origin: int, callback: var): void {
         // Also expire old observation records before accepting a deliberate
         // new request for an ID whose previous window never appeared.
         pruneWindowWaits(Date.now());
-        if (hasPendingProfile(entry.id)) return;
+        if (!entry || hasPendingProfile(entry.id)) {
+            // Preserve silent suppression; never inherit the first click's result.
+            settleLaunch({callback: callback}, "failed");
+            return;
+        }
+        const request = {origin: origin, appId: String(entry.id),
+            appName: String(entry.name || entry.id), callback: callback};
         const savedId = Object.prototype.hasOwnProperty.call(Artwork.AppIcons.profiles, entry.id)
             ? Artwork.AppIcons.profiles[entry.id] : "";
-        if (savedId) {
+        // DesktopEntry.execute() ignores Terminal and metadata field codes.
+        // Keep the ordinary launch path (including file-less %F/%U) intact.
+        // The helper re-resolves this desktop ID. Never pass Exec as a command.
+        const realDesktop = !savedId && entry instanceof DesktopEntry;
+        const selected = realDesktop ? desktopSelection(entry) : {};
+        if (!selected) {
+            if (entry.id.includes("-") && entry.id.includes(".")) Artwork.AppIcons.requestDesktopSources();
+            reportProfileResult(request, "failed", "앱 실행 항목을 확인하지 못했습니다. 잠시 후 다시 선택해 주세요.");
+            return;
+        }
+        const dbus = selected.dbus === true;
+        if (dbus && !StandardPaths.findExecutable("gapplication").toString()) {
+            reportProfileResult(request, "failed", "이 앱을 열려면 D-Bus 실행 도구(gapplication)가 필요합니다.");
+            return;
+        }
+        // Quickshell drops %k and gio launch loses the desktop filename.
+        // Let the helper expand it from the installed entry, never QML input.
+        // Each %% is a literal percent, not a desktop location field.
+        const needsLocation = realDesktop && !dbus && /%k/.test(entry.execString.replace(/%%/g, ""));
+        const gio = realDesktop && !dbus && /%[ic%]/.test(entry.execString)
+            && StandardPaths.findExecutable("gio").toString() !== "";
+        const desktop = realDesktop && (dbus || entry.runInTerminal
+            || ((needsLocation || gio) && /^[A-Za-z0-9_.-]{1,200}$/.test(entry.id)));
+        if (savedId || desktop) {
             if (queuedProfiles.length >= 8) {
-                reportProfileResult({origin: origin, appId: String(entry.id), appName: String(entry.name || entry.id)},
-                    "failed", "앱 실행 요청이 많습니다. 잠시 후 다시 눌러 주세요.");
+                reportProfileResult(request, "failed", "앱 실행 요청이 많습니다. 잠시 후 다시 눌러 주세요.");
                 return;
             }
-            queuedProfiles = queuedProfiles.concat([{appId: String(entry.id), appName: String(entry.name || entry.id),
-                origin: origin, queuedAt: Date.now(), payload: {op: "launch", appId: savedId, dark: dark}}]);
+            const payload = savedId ? {op: "launch", appId: savedId, dark: dark}
+                : {op: "launch-desktop", appId: entry.id, terminal: entry.runInTerminal,
+                   execFingerprint: Qt.md5(entry.execString.trim())};
+            if (dbus) {
+                payload.dbus = true;
+                payload.desktopFile = selected.desktopFile;
+            }
+            request.queuedAt = Date.now();
+            request.payload = payload;
+            queuedProfiles = queuedProfiles.concat([request]);
             flushProfiles();
             return;
         }
-        const command = enabled && entry instanceof DesktopEntry ? styledCommand(entry, flavour) : null;
-        if (command)
+        const command = enabled && realDesktop ? styledCommand(entry, flavour) : null;
+        if (command) {
             Quickshell.execDetached({command: command, workingDirectory: entry.workingDirectory});
-        else
-            entry.execute();
+            settleLaunch(request, "dispatched");
+            return;
+        }
+        if (realDesktop) {
+            // execute() has no failure signal. Check only Quickshell's parsed
+            // program, never arguments or whether a window appeared. Relative
+            // paths with a slash resolve under the entry's Path, not our cwd.
+            const program = entry.command[0];
+            if (!program || ((program.startsWith("/") || !program.includes("/"))
+                    && !StandardPaths.findExecutable(program).toString())) {
+                reportProfileResult(request, "failed", "실행 파일 오류. 앱 설치 상태를 확인해 주세요.");
+                return;
+            }
+        }
+        // Detached routes have no receipt from the app or compositor.
+        entry.execute();
+        settleLaunch(request, "dispatched");
     }
 }

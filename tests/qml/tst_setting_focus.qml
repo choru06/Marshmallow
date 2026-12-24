@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import QtTest
+import Quickshell
 import "../../companion-shell" as Shell
 
 // A settings search result, from the real launcher through the real sheet to
@@ -27,6 +28,7 @@ Item {
         property var modules: []
         property var sessionActions: []
         property bool standaloneMode: false
+        readonly property string profileBackend: standaloneMode ? Quickshell.env("MARSHMALLOW_COMPOSITOR") : ""
         property var idleInhibit: null
         property var sessionExtras: null
         property var recordingTool: null
@@ -85,6 +87,7 @@ Item {
             scene.page = "";
             scene.device = null;
             scene.standaloneMode = false;
+            Quickshell.testCompositor = "";
             scene.sessionExtras = null;
             scene.recordingTool = null;
             scene.appearanceSection = "appearance";
@@ -105,6 +108,131 @@ Item {
             let item = surface.Window.window.activeFocusItem;
             while (item && item.objectName !== name) item = item.parent;
             return !!item;
+        }
+        function test_compact_header_keeps_quick_actions_in_view() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "suspend", "logout"];
+            scene.device = {wifi: {enabled: true, name: "우리 집 Wi-Fi"}, bluetooth: {enabled: true},
+                            brightness: 65, sound: {value: 34, muted: false}, mic: {available: true, value: 47},
+                            dnd: {enabled: false}};
+            config.tipsSeen = true;
+            try {
+                root.width = 390;
+                root.height = 800;
+                scene.openPage("controls");
+                const scroll = findChild(surface, "controlsScroller");
+                const title = findChild(surface, "sheetTitle");
+                const date = findChild(surface, "controlsDateHighlight");
+                tryVerify(() => scroll.height > 0 && scroll.contentHeight <= scroll.height);
+                verify(date.mapToItem(title, 0, 0).x >= title.implicitWidth);
+                mouseClick(date);
+                tryCompare(scene, "calendarOpen", true);
+                waitForRendering(surface);
+                root.width = 280;
+                tryVerify(() => date.mapToItem(title, 0, 0).y >= title.height);
+                waitForRendering(surface);
+                mouseClick(date);
+                tryCompare(scene, "calendarOpen", false);
+            } finally {
+                scene.calendarOpen = false;
+                scene.sessionActions = [];
+                root.width = 1000;
+                root.height = 640;
+            }
+        }
+        function test_standalone_settings_entry_data() {
+            return [{tag: "korean", query: "설정"}, {tag: "english", query: " Settings "},
+                    {tag: "browse", query: ""}];
+        }
+        function test_standalone_settings_entry(data) {
+            scene.standaloneMode = true;
+            if (data.query) choose(data.query);
+            else {
+                const button = findChild(surface, "openLauncherSettings");
+                verify(button && button.visible && button.width >= 48 && button.height >= 48);
+                mouseClick(button);
+            }
+            tryCompare(scene, "page", "settings");
+            tryCompare(surface, "pageReady", true);
+            compare(findChild(surface, "sheetTitle").text, "설정");
+            const loader = findChild(surface, "sheetPage");
+            verify(loader.item.settingsMode);
+            compare(scene.actions.length, 0);
+            keyClick(Qt.Key_Escape);
+            tryCompare(scene, "page", "controls");
+            tryCompare(surface, "pageReady", true);
+            verify(loader.item.compactMode && !loader.item.settingsMode);
+            const settings = findChild(loader.item, "openSettings");
+            verify(settings && settings.visible && settings.height >= 48);
+            settings.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(scene, "page", "settings");
+            keyClick(Qt.Key_Back);
+            tryCompare(scene, "page", "controls");
+            tryVerify(() => focused("openSettings"));
+            keyClick(Qt.Key_Escape);
+            tryCompare(scene, "page", "");
+        }
+        function test_settings_appearance_returns_to_its_own_origin() {
+            scene.standaloneMode = true;
+            choose("설정");
+            compare(scene.page, "settings");
+            const appearance = findChild(surface, "settingsAppearance");
+            verify(appearance && appearance.visible);
+            appearance.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(scene, "page", "appearance");
+            keyClick(Qt.Key_Escape);
+            tryCompare(scene, "page", "settings");
+            tryVerify(() => focused("settingsAppearance"));
+        }
+        function test_standalone_settings_links_data() {
+            return [{tag: "mouse", query: "설정: 마우스", target: "pointerSettingsToggle"},
+                    {tag: "touchpad", query: "설정: 터치패드", target: "pointerSettingsToggle"},
+                    {tag: "backup", query: "설정: 파일 백업", target: "fileBackupToggle"},
+                    {tag: "disk", query: "설정: 공간 부족", target: "diskSpaceToggle"},
+                    {tag: "disk-en", query: "settings: low disk space", target: "diskSpaceToggle"},
+                    {tag: "health", query: "설정: 디스크 상태", target: "diskHealthToggle"},
+                    {tag: "health-en", query: "settings: SMART", target: "diskHealthToggle"},
+                    {tag: "updates", query: "settings: system updates", target: "systemUpdatesToggle"}];
+        }
+        function test_standalone_settings_links(data) {
+            Quickshell.testCompositor = "marshmallow";
+            scene.standaloneMode = true;
+            choose(data.query);
+            compare(scene.page, "settings");
+            tryVerify(() => focused(data.target));
+            const page = findChild(surface, "sheetPage").item;
+            if (data.target === "fileBackupToggle") {
+                verify(!page.fileBackupExpanded);
+                verify(!findChild(page, "fileBackupRequest")?.running, "a search must not query the timer");
+            }
+            if (data.target === "diskSpaceToggle") {
+                verify(!page.diskSpaceExpanded);
+                verify(!findChild(page, "diskSpaceRequest"), "search must not load the disk helper");
+            }
+            verify(!page.diskHealthExpanded && !findChild(page, "diskHealthRequest"),
+                   "searching or focusing settings must not load the health helper");
+            verify(!page.pointerSettingsExpanded && !page.systemUpdatesExpanded);
+            compare(scene.pendingSettingTarget, "");
+            compare(scene.actions.length, 0);
+        }
+        function test_display_search_opens_the_device_section() {
+            scene.standaloneMode = true;
+            choose("설정: 디스플레이");
+            compare(scene.page, "settings");
+            tryVerify(() => focused("displaySettingsHeading"));
+            compare(scene.actions.length, 0);
+        }
+        function test_standalone_waits_for_wifi_in_settings() {
+            scene.standaloneMode = true;
+            choose("settings: wifi");
+            compare(scene.page, "settings");
+            compare(scene.pendingSettingTarget, "wifiToggle");
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}};
+            tryVerify(() => focused("wifiToggle"));
+            compare(scene.pendingSettingTarget, "");
+            compare(scene.actions.length, 0);
         }
         function test_font_choice_is_focused_in_view() {
             const before = config.fontChoice;
@@ -183,7 +311,7 @@ Item {
             scene.recordingTool = sharedRecording;
             scene.device = {sound:{value:40,muted:false}};
             choose("설정: " + data.query);
-            compare(scene.page,"controls");
+            compare(scene.page,"settings");
             tryVerify(() => focused(data.control));
             compare(scene.pendingSettingTarget,"");
             verify(!sharedExtras.recording);
