@@ -877,7 +877,8 @@ fn app_overrides(lab: &str, emit: fn(&Value) -> io::Result<()>) -> io::Result<u8
 fn dispatch(args: &[String]) -> Option<Reply<Value>> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     Some(match args[..] {
-        ["apps-store-status" | "flatpak-apps" | "flatpak-permissions", ..] => return super::flatpak::dispatch(&args),
+        ["apps-store-status" | "flatpak-apps" | "flatpak-permissions" | "flatpak-install-plan" | "flatpak-install" | "flatpak-remove", ..] =>
+            return super::flatpak::dispatch(&args),
         ["storage"] => storage::home_storage(home()),
         ["storage-breakdown"] => storage::breakdown(home(), storage::MAX_ENTRIES, storage::SCAN_LIMIT),
         ["open-storage-group", kind, name, token] => storage::open_group(home(), kind, name, token),

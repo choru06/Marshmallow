@@ -6,6 +6,8 @@
 //! `flatpak` runs with a fixed argv (no shell), stdin closed, stderr dropped and
 //! a bounded time and output. Only `flatpak-apps --online` may contact a
 //! remote, to refresh what Flatpak knows about available updates.
+//! Installing and removing, each only on a confirmed request, are in
+//! `flatpak_install.rs`.
 use super::shell_helpers::{hidden, home, refusal, run_tool, which, Refusal, Reply};
 use crate::auto_lock::boottime;
 use serde_json::{json, Map, Value};
@@ -41,6 +43,7 @@ pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {
         ["flatpak-apps", ..] => Err(BAD_OPTION),
         ["flatpak-permissions", app] => permissions(app, None),
         ["flatpak-permissions", app, scope] => permissions(app, Some(scope)),
+        ["flatpak-install-plan" | "flatpak-install" | "flatpak-remove", ..] => return install::dispatch(args),
         _ => return None,
     })
 }
@@ -193,8 +196,9 @@ fn parse_updates(text: &str) -> Rows<Update> { table(text, 4, "Application ID", 
 
 const REMOTE_COLUMNS: &str = "--columns=name,options,url";
 
-#[derive(Debug, PartialEq, Eq)]
-struct Remote { name: String, installation: Option<&'static str>, disabled: bool, transport: &'static str, host: Option<String> }
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Remote { name: String, installation: Option<&'static str>, disabled: bool, gpg_verify: bool, transport: &'static str,
+                host: Option<String> }
 
 /// The scheme and host of a remote's URL: never its user, password, port or path.
 fn url_host(url: &str) -> (&'static str, Option<String>) {
@@ -223,7 +227,8 @@ fn remote(row: &[&str]) -> Option<Remote> {
     // With more than one installation the first option names it.
     let place = options.first().and_then(|first| installation(first));
     let (transport, host) = url_host(url);
-    Some(Remote { name: name.to_string(), installation: place, disabled: options.contains(&"disabled"), transport, host })
+    Some(Remote { name: name.to_string(), installation: place, disabled: options.contains(&"disabled"),
+                  gpg_verify: !options.contains(&"no-gpg-verify"), transport, host })
 }
 
 fn parse_remotes(text: &str) -> Rows<Remote> { table(text, 3, "Name", MAX_REMOTES, remote) }
@@ -452,6 +457,15 @@ impl Permissions {
     fn has(&self, name: &str) -> bool { self.granted.contains(name) }
 
     fn value(&self, app: &str, place: Option<&str>) -> Value {
+        let mut value = self.summary();
+        value["schemaVersion"] = json!(SCHEMA);
+        value["appId"] = json!(app);
+        value["installation"] = json!(place);
+        value
+    }
+
+    /// The categories alone, for an installed app or an install plan.
+    fn summary(&self) -> Value {
         let flags = |known: &[(&str, &str)]| known.iter().map(|(flatpak, reply)| ((*reply).to_string(), json!(self.has(flatpak)))).collect::<Map<_, _>>();
         let mut highlights = Vec::new();
         for (on, code) in [(self.host.is_some(), "host-files"), (self.home.is_some(), "home-files"), (self.has("all"), "all-devices"),
@@ -460,7 +474,6 @@ impl Permissions {
             if on { highlights.push(code); }
         }
         json!({
-            "schemaVersion": SCHEMA, "appId": app, "installation": place,
             "filesystems": {"host": self.host.map(Access::name), "hostSystem": self.host_system.map(Access::name),
                             "home": self.home.map(Access::name), "homeFolders": self.home_folders, "otherPaths": self.other_paths},
             "network": self.has("network"), "ipc": self.has("ipc"),
@@ -533,6 +546,9 @@ fn permissions(app: &str, scope: Option<&str>) -> Reply<Value> {
     let found = std::str::from_utf8(&raw).ok().and_then(parse_permissions).ok_or(FAILED)?;
     Ok(found.value(app, place))
 }
+
+#[path = "flatpak_install.rs"]
+mod install;
 
 #[cfg(test)]
 #[path = "flatpak_tests.rs"]
