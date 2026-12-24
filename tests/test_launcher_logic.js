@@ -252,6 +252,14 @@ test('native pointer and update settings are routes, not commands or fallback mo
         assert.equal(native.module, undefined);
         assert.equal(logic.settingMatches(keyword, {standalone:true}).some(row => row.id === 'pointer'), false);
     }
+    // Sticky keys and bounce keys are the same compositor's settings, found under the same condition.
+    for (const keyword of ['고정 키', '바운스 키', 'sticky keys', 'bounce keys', '키보드 접근성']) {
+        const native = logic.settingMatches(keyword, {standalone:true, pointerSettings:true})[0];
+        assert.equal(native.id, 'keyboard-access', keyword);
+        assert.equal(logic.settingFocusTarget(native), 'keyboardAccessToggle', keyword);
+        assert.equal(native.module, undefined);
+        assert.equal(logic.settingMatches(keyword, {standalone:true}).some(row => row.id === 'keyboard-access'), false);
+    }
     assert.equal(logic.settingFocusTarget(logic.settingMatches('시스템 업데이트', {standalone:true})[0]), 'systemUpdatesToggle');
     assert.equal(logic.settingMatches('시스템 업데이트', {}).length, 0);
 });
@@ -302,7 +310,7 @@ test('settings only name allowlisted focus targets', () => {
         'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle',
         'screen-recording':'screenRecordingToggle', 'clipboard-history':'clipboardCurrent', 'timer-settings':'timerCurrent',
         'audio-output':'audioOutputPicker', 'audio-input':'audioInputPicker', 'app-audio':'audioDevicesToggle',
-        pointer:'pointerSettingsToggle', 'system-updates':'systemUpdatesToggle', 'file-backup':'fileBackupToggle',
+        pointer:'pointerSettingsToggle', 'keyboard-access':'keyboardAccessToggle', 'system-updates':'systemUpdatesToggle', 'file-backup':'fileBackupToggle',
         'disk-space':'diskSpaceToggle', 'disk-health':'diskHealthToggle',
         'input-test':'inputCheckToggle', 'keep-awake':'keepAwakeCurrent', 'do-not-disturb':'dndToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
