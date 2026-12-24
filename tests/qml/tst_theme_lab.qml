@@ -50,8 +50,9 @@ Item {
         property var studio
         property var store
         property var specimens: []
+        QtWarningPolicy { id: warningPolicy }
         function init() {
-            failOnWarning(/.*/);
+            failOnWarning(warningPolicy.unexpected);
             workspace = createTemporaryObject(workspaceComponent, root);
             verify(workspace !== null);
             config = workspace.theme;
@@ -383,8 +384,21 @@ Item {
             compare(config.surfaceRoundness,24);
             compare(store.writeCount,0);
             const preview=control("themeDraftPreview");
-            compare(findChild(preview,"previewControl").radius,8);
+            const previewControl = findChild(preview, "previewControl");
+            compare(previewControl.radius, 8);
             compare(findChild(preview,"previewPanel").radius,14);
+            // Home alone matches the inherited preview. Prove the draft is
+            // actually wired to the specimen before applying the minimum.
+            keyClick(slider.mirrored ? Qt.Key_Left : Qt.Key_Right);
+            const nextRadius = slider.from + slider.stepSize;
+            compare(studio.detailOptions.surfaceRadii.control, nextRadius);
+            compare(previewControl.radius, nextRadius);
+            compare(config.surfaceRadii.control, -1);
+            compare(store.writeCount, 0);
+            keyClick(Qt.Key_Home);
+            compare(studio.detailOptions.surfaceRadii.control, slider.from);
+            compare(previewControl.radius, slider.from);
+            compare(store.writeCount, 0);
             const explicit=specimen(buttonComponent,{theme:config,curve:12});
             compare(explicit.curve,12);
             verify(studio.applyRecipeDraft()); flush();

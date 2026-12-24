@@ -140,6 +140,61 @@ fn check_refuses_with_the_list_while_an_app_blocks() {
 }
 
 #[test]
+fn an_explicitly_inhibited_capability_is_for_explanation_only_even_without_a_row() {
+    for action in [Action::Reboot, Action::PowerOff] {
+        for status in ["inhibited", "inhibitor-blocked"] {
+            let found = power_summary(action, &[], Some(status), ME, fake).unwrap();
+            assert_eq!((found["blocked"].as_bool(), found["allowed"].as_bool()), (Some(true), Some(false)));
+            let refused = verdict(found.clone()).unwrap_err();
+            assert_eq!(refused.code, "power-inhibited");
+            assert_eq!(refused.value, Some(found));
+        }
+    }
+}
+
+#[test]
+fn only_yes_can_authorize_power_and_late_block_returns_the_new_reason() {
+    for answer in [None, Some("no"), Some("challenge"), Some("na"), Some("challenge-inhibitor-blocked"), Some("other")] {
+        let found = power_summary(Action::Reboot, &[], answer, ME, fake).unwrap();
+        assert_eq!(found["allowed"], json!(false));
+    }
+    let allowed = power_summary(Action::Reboot, &listing()[2..3], Some("yes"), ME, fake).unwrap();
+    assert_eq!(allowed["allowed"], json!(true));
+    assert_eq!(allowed["delayed"], json!(true));
+    let changed = power_summary(Action::Reboot, &listing(), Some("yes"), ME, fake).unwrap();
+    let refused = verdict(changed).unwrap_err().value.unwrap();
+    assert_eq!(refused["allowed"], json!(false));
+    assert_eq!(refused["inhibitors"][0]["why"], "Unsaved document");
+    assert!(refused["inhibitors"][1].get("why").is_none());
+}
+
+#[test]
+fn inhibition_after_a_clear_list_reports_a_block_without_guessing_a_holder() {
+    let clear = power_summary(Action::Reboot, &[], Some("yes"), ME, fake).unwrap();
+    for answer in [Some("inhibited"), Some("inhibitor-blocked")] {
+        let refused = verdict(with_power_capability(clear.clone(), answer)).unwrap_err();
+        assert_eq!(refused.code, "power-inhibited");
+        let found = refused.value.unwrap();
+        assert_eq!(found["allowed"], false);
+        assert_eq!(found["blocked"], true);
+        assert_eq!(found["inhibitors"], json!([]));
+    }
+    for answer in [Some("challenge"), Some("no"), None] {
+        let latest = with_power_capability(clear.clone(), answer);
+        assert_eq!(latest["allowed"], false);
+        assert_eq!(latest["blocked"], false);
+    }
+}
+
+#[test]
+fn unknown_shutdown_modes_cannot_look_like_a_clear_power_check() {
+    let unknown = [row("sleep:shutdown", "Editor", "Saving", "unknown", ME, 10)];
+    let other = [row("sleep", "Editor", "Saving", "unknown", ME, 10)];
+    assert!(power_summary(Action::PowerOff, &unknown, Some("yes"), ME, fake).is_none());
+    assert_eq!(power_summary(Action::PowerOff, &other, Some("yes"), ME, fake).unwrap()["allowed"], json!(true));
+}
+
+#[test]
 fn logout_ends_only_this_users_own_announced_user_session() {
     let facts = |id: &str, uid, class: &str| Facts { id: id.into(), uid, class: class.into() };
     let own = facts("c2", ME, "user");

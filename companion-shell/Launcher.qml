@@ -335,6 +335,7 @@ ColumnLayout {
         recentClearTarget = null;
         if (!recentHistoryWritable || !recentRecording || !Logic.sameRecentApps(target,recentIds)) return false;
         const accepted = disable ? theme.setOption("recentAppsRecording", false) : theme.setOption("recentApps", []);
+        if (accepted !== false) Logic.cancelRecentApps(theme);
         search.forceActiveFocus(Qt.TabFocusReason);
         return accepted !== false;
     }
@@ -352,6 +353,7 @@ ColumnLayout {
         menuFocusSearch = true;
         const accepted = theme.setOption("recentApps", next);
         if (accepted === false) return false;
+        Logic.cancelRecentApps(theme, target.id);
         return true;
     }
     readonly property var recents: recentRecording ? Catalog.LauncherCatalog.ranker.recents(recentIds) : []
@@ -1060,8 +1062,8 @@ ColumnLayout {
         return Shelf.runningId(entry, runningCatalog, runningSnapshot);
     }
     // Brings a running app's window forward. Unlike a dock tap it never minimizes
-    // or cycles. "shown", "refused" (it cannot be focused here) or "gone".
-    function activateRunning(entry, running) {
+    // or cycles. Native focus can still be pending after successful dispatch.
+    function activateRunning(entry, running, receipt) {
         const scene = stateModel;
         const monitor = scene.taskMonitor;
         if (scene.standaloneMonitor === true) {
@@ -1070,7 +1072,9 @@ ColumnLayout {
             const local = rows.filter(row => row.output === output);
             const choices = local.length > 0 ? local : rows;
             const row = choices.find(window => window.active) || choices[0];
-            if (row && monitor.windowAction("activate", row.id, scene)) return "shown";
+            if (row && receipt && typeof monitor.windowActionWithResult === "function") {
+                if (monitor.windowActionWithResult("activate", row.id, scene, receipt)) return "pending";
+            } else if (row && monitor.windowAction("activate", row.id, scene)) return "shown";
             const message = "창 전환을 시작할 수 없습니다. 새 창은 앱의 ⋯ 메뉴에서 열 수 있습니다.";
             if (typeof scene.showNotice === "function") scene.showNotice(message);
             else scene.actionMessage = message;
@@ -1089,28 +1093,40 @@ ColumnLayout {
         }
         return "gone";
     }
-    function startApp(entry) {
+    function startApp(entry, receipt) {
         const scene = stateModel;
         if (typeof scene.trackLaunch === "function") {
             // The retry outlives this page, so it only goes through the scene.
             const retry = typeof scene.launchPinned === "function"
-                ? () => scene.launchPinned({entry: entry, pinned: false, running: ""}, null) : entry;
+                ? () => scene.launchPinned({entry: entry, pinned: false, running: "", menuRetry: true}, null) : entry;
             scene.trackLaunch(entry.id, entry.name, retry);
         }
-        library.appLauncher.launch(entry, theme.styleApps, theme.flavour);
+        if (typeof appLauncher.launchWithResult === "function")
+            appLauncher.launchWithResult(entry, theme.styleApps, theme.flavour, receipt);
+        else {
+            appLauncher.launch(entry, theme.styleApps, theme.flavour);
+            if (receipt) receipt("dispatched");
+        }
     }
     // Opens an app, or shows its window when it has one unless a new one is asked for.
     function launch(entry, newWindow) {
         if (!entry) return;
         const running = newWindow === true ? "" : runningId(entry);
-        const shown = running === "" ? "gone" : activateRunning(entry, running);
-        if (shown === "refused") return;
-        if (shown === "gone") startApp(entry);
-        if (recentRecording) {
-            const ids = savedList("recentApps");
-            const next = Logic.recordRecentApp(ids, entry.id);
-            if (next !== ids && !Logic.sameRecentApps(ids,next)) theme.setOption("recentApps", next);
+        // A quick second tap may come from another surface. Do not restart
+        // feedback or reserve a history entry for a suppressed request.
+        if (newWindow !== true && !running && typeof appLauncher.hasRecentDispatch === "function"
+                && appLauncher.hasRecentDispatch(entry.id)) {
+            stateModel.page = "";
+            return;
         }
+        const receipt = Logic.recentAppReceipt(theme, entry.id);
+        const shown = running === "" ? "gone" : activateRunning(entry, running, receipt);
+        if (shown === "refused") {
+            if (receipt) receipt(false);
+            return;
+        }
+        if (shown === "gone") startApp(entry, receipt);
+        else if (shown === "shown" && receipt) receipt("dispatched");
         stateModel.page = "";
     }
     // Use the same exact-first identity as the dock and running shelf.
@@ -1368,6 +1384,13 @@ ColumnLayout {
         radius: height / 2
         color: library.theme.berry
         Accessible.ignored: true
+    }
+    component TilePointerActions: AppPointerActions {
+        enabled: parent.visible && parent.enabled && library.stateModel.page === "apps" && !appMenu.visible
+        onTriggered: (selected, button) => {
+            if (button === Qt.MiddleButton) library.launch(selected, true);
+            else if (button === Qt.RightButton) library.openAppMenu(selected, parent, false);
+        }
     }
     // These faces are always clear at rest. Their material is the serving
     // plate, so they never need a canvas, shadow or opaque control rims.
@@ -2375,20 +2398,21 @@ ColumnLayout {
                             Accessible.description: (running ? qsTr("실행 중. ") : "") + qsTr("길게 누르면 앱 메뉴를 엽니다.")
                             onClicked: library.launch(modelData)
                             onPressAndHold: library.openAppMenu(modelData, recent, false)
+                            TilePointerActions { entry: recent.modelData }
                             Keys.onUpPressed: search.forceActiveFocus(Qt.TabFocusReason)
                             Keys.onDownPressed: library.focusEntry(0)
                             Keys.onMenuPressed: event => {
                                 if (!event.isAutoRepeat) library.openAppMenu(modelData, recent, true);
                             }
                             Keys.onPressed: event => {
-                                if (SemanticKeys.press(event, recent.enabled, () => recent.click())) return;
+                                if (SemanticKeys.buttonPress(event, recent.enabled, () => recent.click())) return;
                                 if (recentScroll.navigate(event, index)) return;
                                 if (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier) {
                                     if (!event.isAutoRepeat) library.openAppMenu(modelData, recent, true);
                                     event.accepted = true;
                                 }
                             }
-                            Keys.onReleased: event => SemanticKeys.release(event)
+                            Keys.onReleased: event => SemanticKeys.buttonRelease(event)
                             onActiveFocusChanged: if (activeFocus) {
                                 recentScroll.lastFocused = index;
                                 recentScroll.reveal(recent);
@@ -2654,7 +2678,7 @@ ColumnLayout {
                         if (!event.isAutoRepeat) library.openAppMenu(cell.modelData, tile, true);
                     }
                     Keys.onPressed: event => {
-                        if (SemanticKeys.press(event, tile.enabled, () => tile.click())) return;
+                        if (SemanticKeys.buttonPress(event, tile.enabled, () => tile.click())) return;
                         if (event.modifiers === Qt.NoModifier && (event.key === Qt.Key_Home || event.key === Qt.Key_End)) {
                             library.focusEntry(event.key === Qt.Key_Home ? 0 : grid.count - 1);
                             event.accepted = true;
@@ -2666,14 +2690,11 @@ ColumnLayout {
                             event.accepted = true;
                         }
                     }
-                    Keys.onReleased: event => SemanticKeys.release(event)
+                    Keys.onReleased: event => SemanticKeys.buttonRelease(event)
                     Accessible.description: (library.enterTarget === "app" && cell.index === 0 ? "검색창에서 Enter로 엽니다. " : "")
                         + (tile.running ? "실행 중. " : "")
                         + (tile.pinned ? "앱 바에 고정됨. " : "") + "길게 누르거나 메뉴 버튼을 눌러 앱 메뉴를 엽니다."
-                    TapHandler {
-                        acceptedButtons: Qt.RightButton
-                        onTapped: library.openAppMenu(cell.modelData, tile, false)
-                    }
+                    TilePointerActions { entry: cell.modelData }
                     background: TileFace {
                         id: tileSurface
                         control: tile

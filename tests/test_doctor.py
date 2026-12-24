@@ -311,9 +311,9 @@ class DoctorTests(unittest.TestCase):
     def test_start_check_lists_every_runtime_file_in_the_shell(self):
         listed = set(doctor.required_files(ROOT / "companion-shell"))
         shell = ROOT / "companion-shell"
-        # The update panel is optional. The compositor installer and the
-        # personal file backup tool are CLIs the shell never loads, so a
-        # missing copy must not stop a session from starting.
+        # The update panel is optional. The installer and backup CLI are
+        # not needed at login: the Settings card uses the native daemon,
+        # which can report an unavailable backup command separately.
         # Neither category may silently grow when new runtime files arrive.
         optional = {"standalone/RecoveryUpdateStatus.qml", "standalone/update_recovery_model.py",
                     "standalone/update_recovery_ui.py", "standalone/install_compositor.py",
@@ -381,6 +381,20 @@ class DoctorTests(unittest.TestCase):
                     self.assertIn(name, calls)
                 finally:
                     path.write_bytes(contents)
+
+    def test_standalone_requires_disk_components_before_starting_shell(self):
+        for name in ("DiskSpaceCard.qml", "StorageMeter.qml", "DiskHealthCard.qml", "DiskHealthLogic.js"):
+            with self.subTest(file=name):
+                self.assertIn(name, self.required)
+                path = self.shell / name
+                path.unlink()
+                try:
+                    result, calls = self.start("--check", tools={"qs": 0, "busctl": 0}, MARSHMALLOW_STANDALONE="1")
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("배포 파일을 읽을 수 없습니다: " + name, result.stderr)
+                    self.assertEqual(calls, "")
+                finally:
+                    path.write_text("fixture\n", encoding="utf-8")
 
     def test_failed_background_start_notifies_and_names_the_doctor(self):
         tools = {"qs": 0, "busctl": 0, "notify-send": 0, "kdialog": 0}

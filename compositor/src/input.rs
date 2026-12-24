@@ -247,6 +247,9 @@ mod ux_tests;
 #[cfg(test)]
 #[path = "input/screen_reader_tests.rs"]
 mod screen_reader_tests;
+#[cfg(test)]
+#[path = "input/quit_tests.rs"]
+mod quit_tests;
 
 /// A discarded contact cannot leak a late release into the next client.
 /// A fresh down event with the same identifier begins a new transaction.
@@ -592,6 +595,7 @@ impl State {
             }
             InputEvent::DeviceRemoved { device } => {
                 if device.has_capability(DeviceCapability::Keyboard) {
+                    self.cancel_quit();
                     self.super_tap_armed = None;
                     self.reset_a11y_keys();
                 }
@@ -768,6 +772,7 @@ impl State {
     /// focus cannot select an Overview card or commit an edge snap.
     /// Ordinary client presses still receive matching releases via their grab.
     pub(crate) fn recover_host_input(&mut self, keys: &[smithay::input::keyboard::Keycode], buttons: &[u32], time: u32) {
+        self.cancel_quit();
         self.cancel_ssd_interaction();
         self.cancel_switcher();
         self.set_compositor_cursor_override(None);
@@ -827,8 +832,9 @@ impl State {
         let popup_focus = popup_keyboard.then(|| keyboard.current_focus()).flatten();
         // The state *before* dispatch distinguishes a lone new Super press
         // from a chord that began with a normal key, another Super, or repeat.
-        let lone_press = keyboard.pressed_keys().is_empty();
-        let lone_release = keyboard.pressed_keys().len() == 1;
+        let held = keyboard.pressed_keys();
+        let lone_press = held.is_empty();
+        let lone_release = held.len() == 1;
         let tap_available = !keyboard.is_grabbed()
             && self.configuration_grabs_idle()
             && self.client_gesture.is_none() && !self.tablet_contact_active();
@@ -838,6 +844,21 @@ impl State {
         let mut super_tap_spawn: Option<Vec<String>> = None;
         let mut switcher_command: Option<crate::switcher::SwitcherKey> = None;
         let action = keyboard.input(self, keycode, key_state, serial, time, |state, modifiers, handle| {
+            let shortcut_syms = || {
+                let mut syms = handle.raw_syms();
+                syms.extend(handle.raw_latin_sym_or_raw_current_sym());
+                syms
+            };
+            // A held key cannot become an exit shortcut on repeat. Check
+            // before the reader: a new grab must not steal the release from
+            // either the compositor or the app that received the press.
+            if key_state == KeyState::Pressed && (state.suppressed_keys.contains(&keycode)
+                || (held.contains(&keycode)
+                    && find_binding(&state.config.bindings, Modifiers::from(modifiers), &shortcut_syms())
+                        .is_some_and(|b| matches!(b.action, Action::Quit | Action::ConfirmQuit))))
+            {
+                return FilterResult::Intercept(None);
+            }
             // The screen reader sees keys first (it is told about bindings
             // too) and owns the ones it grabbed, releases included.
             if screen_reader_key(state, keycode.raw(), key_state == KeyState::Pressed, time, modifiers, &handle) {
@@ -862,13 +883,7 @@ impl State {
                 }
                 return FilterResult::Forward;
             }
-            // A consumed press owns the matching release. Ignore repeated
-            // presses even if modifiers or keyboard focus have since changed.
-            if state.suppressed_keys.contains(&keycode) {
-                return FilterResult::Intercept(None);
-            }
-            let mut syms = handle.raw_syms();
-            syms.extend(handle.raw_latin_sym_or_raw_current_sym());
+            let syms = shortcut_syms();
             if lone_press && tap_available && is_super_keysym(handle.modified_sym().raw())
                 && !modifiers.ctrl
                 && !modifiers.alt
@@ -899,6 +914,13 @@ impl State {
                 return FilterResult::Intercept(Some(Action::ReleasePointer));
             }
             let binding = find_binding(&state.config.bindings, Modifiers::from(modifiers), &syms);
+            // A deliberate quit is independent of the shell and must beat
+            // the switcher's Escape handler. Confirmation is NOT exempt.
+            if binding.is_some_and(|b| b.action == Action::Quit) {
+                state.super_tap_armed = None;
+                state.suppressed_keys.push(keycode);
+                return FilterResult::Intercept(Some(Action::Quit));
+            }
             if state.switcher.is_some() && state.overview.is_none() && !state.lock.is_locked()
                 && !state.seat.keyboard_shortcuts_inhibited()
             {
@@ -931,7 +953,7 @@ impl State {
                 let workspace_action = ["1", "2", "3", "4", "5", "6", "7", "8", "9"].iter()
                     .position(|key| has(key))
                     .and_then(|number| overview_number_action(searching, chord, number as u8 + 1));
-                let action = if binding.is_some_and(|b| b.action == Action::Quit || b.action == Action::ToggleOverview) {
+                let action = if binding.is_some_and(|b| b.action == Action::ToggleOverview) {
                     binding.map(|b| b.action.clone())
                 } else if has("Escape") {
                     Some(Action::OverviewCancel)
@@ -976,16 +998,21 @@ impl State {
                 return FilterResult::Intercept(action);
             }
             let Some(binding) = binding else {
+                // Revoke a pending request even while the shell is opening.
+                // There may be no shell: leave both Escape edges to the app.
+                if state.quit_offer.pending() && Modifiers::from(modifiers) == Modifiers::default()
+                    && handle.modified_sym() == smithay::input::keyboard::Keysym::Escape
+                {
+                    state.cancel_quit();
+                }
                 return FilterResult::Forward;
             };
-            // Quit always works so a broken client can never trap the user.
-            // Bindings marked `allow_when_locked = true` (e.g. media/brightness)
-            // remain usable on the lock screen unless a client inhibits shortcuts.
-            let allowed = matches!(binding.action, Action::Quit | Action::ReleasePointer)
-                || (matches!(binding.action, Action::SwitchKeyboardLayout)
-                    && !state.seat.keyboard_shortcuts_inhibited())
-                || (binding.allow_when_locked && !state.seat.keyboard_shortcuts_inhibited())
-                || !(state.lock.is_locked() || state.seat.keyboard_shortcuts_inhibited());
+            // Never take a confirmation shortcut from the lock surface,
+            // even for a custom binding marked allow_when_locked.
+            let allowed = binding.action == Action::ReleasePointer
+                || (!state.seat.keyboard_shortcuts_inhibited()
+                    && (!state.lock.is_locked() || binding.action == Action::SwitchKeyboardLayout
+                        || (binding.allow_when_locked && binding.action != Action::ConfirmQuit)));
             if !allowed {
                 return FilterResult::Forward;
             }
@@ -1179,6 +1206,7 @@ impl State {
             Action::ReleasePointer => self.release_pointer_constraint(),
             Action::SwitchVt(vt) => self.request_vt_switch(vt),
             Action::SwitchKeyboardLayout => self.switch_keyboard_layout(),
+            Action::ConfirmQuit => self.request_quit(),
             Action::Quit => {
                 info!("quit requested");
                 self.loop_signal.stop();

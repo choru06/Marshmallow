@@ -45,12 +45,29 @@ Scope {
     function handles(kind) {
         return nativeEffective && (kind === "lock" || kind === "suspend");
     }
-    function currentIntent(intent) {
+    function retirementReason(intent, checkEpoch) {
         // Read the exact provider object too; derived QML bindings can notify
         // in a different order when a controller or availability changes.
-        return !!intent && !intent.retired && nativeEffective && nativeLock === intent.lock
-            && !!nativeLock && nativeLock.available === true && nativeLock.controller === intent.controller
-            && controller === intent.controller;
+        if (!nativeEffective || !nativeLock || nativeLock !== intent.lock || nativeLock.available !== true
+                || nativeLock.controller !== intent.controller || controller !== intent.controller)
+            return "provider";
+        if (intent.kind !== "suspend") return "";
+        if (!intent.owner || intent.owner !== intent.controller.sessionLock || intent.controller.unlockRequested
+                || (checkEpoch && intent.controller.lockEpoch.value !== intent.epoch))
+            return "lock";
+        // The Timer can be delivered after the compositor reply when the UI
+        // loop wakes. Wall time also counts time asleep; a backward or
+        // invalid reading can retire consent, never grant more time.
+        const now = Date.now();
+        if (!(now >= intent.checkedAt && now - intent.startedAt < intent.duration))
+            return "timeout";
+        intent.checkedAt = now;
+        return "";
+    }
+    function currentIntent(intent, checkEpoch = true) {
+        if (!intent) return false;
+        if (!intent.retired) intent.retired = retirementReason(intent, checkEpoch);
+        return !intent.retired;
     }
     function pendingCurrent() {
         return !!pendingIntent && currentIntent(pendingIntent);
@@ -60,14 +77,20 @@ Scope {
         pendingIntent = null;
     }
     function retiredNotice(intent) {
-        notice(intent.kind === "suspend"
-            ? "잠금 제공자가 변경되어 절전하지 않았습니다."
-            : "잠금 제공자가 변경되어 잠금 요청을 확인하지 못했습니다.");
+        if (intent.retired === "timeout")
+            notice("잠금을 확인하지 못해 절전하지 않았습니다.");
+        else if (intent.retired === "lock")
+            notice("잠금 상태가 변경되어 절전하지 않았습니다.");
+        else
+            notice(intent.kind === "suspend"
+                ? "잠금 제공자가 변경되어 절전하지 않았습니다."
+                : "잠금 제공자가 변경되어 잠금 요청을 확인하지 못했습니다.");
     }
-    function cancelIfRetired() {
+    function cancelIfRetired(reason = "", checkEpoch = true) {
         const intent = dispatchGate.intent || pendingIntent;
-        if (!intent || currentIntent(intent)) return false;
-        intent.retired = true;
+        if (!intent) return false;
+        if (reason && !intent.retired) intent.retired = reason;
+        if (currentIntent(intent, checkEpoch)) return false;
         if (dispatchGate.busy) return true;
         dispatchGate.busy = true;
         dispatchGate.intent = intent;
@@ -89,7 +112,13 @@ Scope {
     function request(kind) {
         if (dispatchGate.busy || !handles(kind) || !controller || (pendingIntent && pendingIntent.kind === "suspend") || suspendRequest.running)
             return false;
-        const intent = {kind:kind,lock:nativeLock,controller:controller,retired:false,failure:""};
+        const intent = {kind:kind, lock:nativeLock, controller:controller, retired:"", failure:""};
+        if (kind === "suspend") {
+            intent.owner = intent.controller.sessionLock;
+            intent.epoch = intent.controller.lockEpoch.value;
+            intent.startedAt = intent.checkedAt = Date.now();
+            intent.duration = suspendTimeoutMs;
+        }
         dispatchGate.busy = true;
         dispatchGate.intent = intent;
         try {
@@ -103,8 +132,16 @@ Scope {
                 dispatchIntent(intent, false);
                 return true;
             }
+            const acquiring = kind === "suspend" && !intent.controller.locked;
             let started = false;
             try { started = intent.lock.lock() === true; } catch (_) { started = false; }
+            if (acquiring && currentIntent(intent, false)) {
+                // Only our one lock attempt may advance the captured epoch.
+                // A refusal can make no transition or publish lock then end.
+                if (started && intent.controller.locked) intent.epoch += 1;
+                else if (intent.failure && !intent.controller.locked
+                        && intent.controller.lockEpoch.value === intent.epoch + 2) intent.epoch += 2;
+            }
             if (!currentIntent(intent)) {
                 clearPending();
                 retiredNotice(intent);
@@ -139,16 +176,39 @@ Scope {
     // owner decides after lock() returns, not from a nested signal handler.
     function fallback(reason) {
         const intent = dispatchGate.intent || pendingIntent;
-        if (!intent || cancelIfRetired()) return;
+        if (!intent || cancelIfRetired("", false)) return;
         if (dispatchGate.busy) { intent.failure = reason; return; }
+        if (intent.kind === "suspend") {
+            // The original pending lock may be refused once. A re-lock or
+            // any other change cannot authorize the old fallback request.
+            const refusedEpoch = intent.epoch + 1;
+            if (intent.controller.locked || intent.controller.secure
+                    || intent.controller.lockEpoch.value !== refusedEpoch) {
+                cancelIfRetired("lock");
+                return;
+            }
+            intent.epoch = refusedEpoch;
+        }
         settleIntent(intent, true, reason);
     }
     function startSuspend() {
         if (pendingIntent) secureObserved();
     }
+    function dispatchCurrent(intent, useFallback) {
+        if (!currentIntent(intent)) return false;
+        if (intent.kind !== "suspend") return true;
+        // A QML signal may run while the controller's bindings still describe
+        // the last lock. Check the same raw handle as well at the handoff.
+        const expected = !useFallback;
+        if (intent.owner.locked === expected && intent.owner.secure === expected
+                && intent.controller.locked === expected && intent.controller.secure === expected)
+            return true;
+        intent.retired = "lock";
+        return false;
+    }
     function dispatchIntent(intent, useFallback, reason) {
         clearPending();
-        if (!currentIntent(intent)) {
+        if (!dispatchCurrent(intent, useFallback)) {
             retiredNotice(intent);
             return;
         }
@@ -159,10 +219,10 @@ Scope {
                 command.push(Qt.rgba(color.r, color.g, color.b, 1).toString());
             // Clearing pending and emitting notice can both retire the
             // provider. Never let a replacement inherit the old consent.
-            if (!currentIntent(intent)) { retiredNotice(intent); return; }
+            if (!dispatchCurrent(intent, true)) { retiredNotice(intent); return; }
             if (swaylockRequest.start(command)) lastRequest = ["session", intent.kind];
             else notice("잠금 요청이 이미 진행 중입니다.");
-        } else if (intent.kind === "suspend" && intent.controller.locked && intent.controller.secure) {
+        } else if (intent.kind === "suspend") {
             // The bridge also rechecks the secure lock before logind.
             if (suspendRequest.start(["python3", "-B", helper, "session", "suspend-locked"]))
                 lastRequest = ["session", "suspend-locked"];
@@ -171,15 +231,7 @@ Scope {
     function timeoutPending() {
         const intent = pendingIntent;
         if (!intent || intent.kind !== "suspend" || dispatchGate.busy) return;
-        dispatchGate.busy = true;
-        dispatchGate.intent = intent;
-        try {
-            clearPending();
-            notice("잠금을 확인하지 못해 절전하지 않았습니다.");
-        } finally {
-            dispatchGate.intent = null;
-            dispatchGate.busy = false;
-        }
+        cancelIfRetired("timeout");
     }
     // Sleep guards: lock natively when it is the effective provider; the
     // caller then polls lockState until "secure". Never unlocks.
@@ -204,6 +256,11 @@ Scope {
     Connections {
         target: router.controller
         function onSecureChanged() { router.secureObserved(); }
+        function onSessionLockChanged() { router.cancelIfRetired(); }
+        function onUnlockRequestedChanged() {
+            if (router.controller?.unlockRequested) router.cancelIfRetired();
+        }
+        function onLockEnded() { router.cancelIfRetired(); }
         function onLockFailed(reason) {
             router.fallback("마시멜로 잠금을 컴포지터가 거절해 기본 잠금(swaylock)을 사용합니다.");
         }

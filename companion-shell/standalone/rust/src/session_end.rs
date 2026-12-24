@@ -5,7 +5,7 @@
 //! that is not requested while an app blocks it (`session reboot|poweroff
 //! --check`). Only the two confirmed verbs change anything, and both leave
 //! authorization to logind and polkit without interaction.
-use super::super::{shell_helpers::{on_bus, refusal, Refusal, Reply}, LOGIN_MANAGER, LOGIN_PATH, LOGIN_SESSION};
+use super::super::{capability, inhibited, shell_helpers::{on_bus, refusal, Refusal, Reply}, LOGIN_MANAGER, LOGIN_PATH, LOGIN_SESSION};
 use crate::{auto_lock::{local_session, timed, Context}, session_lifecycle::owner};
 use serde_json::{json, Value};
 use std::{env, fs, os::unix::fs::MetadataExt, path::PathBuf, time::Duration};
@@ -43,6 +43,9 @@ impl Action {
     fn lock(self) -> &'static str { if self == Action::Suspend { "sleep" } else { "shutdown" } }
     /// Whether logind itself applies the inhibitors to this action.
     fn enforced(self) -> bool { self != Action::Logout }
+    fn power_method(self) -> Option<&'static str> {
+        match self { Action::Reboot => Some("Reboot"), Action::PowerOff => Some("PowerOff"), _ => None }
+    }
 }
 
 /// One `ListInhibitors` row: what, who, why, mode, uid, pid.
@@ -121,6 +124,23 @@ fn summary(action: Action, listed: &[Listed], me: u32, probe: impl Fn(u32) -> Pr
            "inhibitors": inhibitors, "truncated": truncated})
 }
 
+/// Preview and final check share one policy. The capability may already say
+/// "inhibited" even if the blocking row disappears before ListInhibitors.
+fn power_summary(action: Action, listed: &[Listed], answer: Option<&str>, me: u32, probe: impl Fn(u32) -> Process) -> Option<Value> {
+    if listed.iter().any(|(what, _, _, mode, ..)| holds(what, action.lock()) && kind(mode).is_none()) {
+        return None; // An unfamiliar shutdown guard is not an empty list.
+    }
+    Some(with_power_capability(summary(action, listed, me, probe), answer))
+}
+
+// Refresh authorization without dropping rows or inventing a holder when
+// logind starts reporting an inhibitor after the list was read.
+fn with_power_capability(mut found: Value, answer: Option<&str>) -> Value {
+    if inhibited(answer) { found["blocked"] = json!(true); }
+    found["allowed"] = json!(capability(answer) && found["blocked"] == false);
+    found
+}
+
 /// `--check`: nothing is requested while an app blocks it.
 fn verdict(found: Value) -> Reply<Value> {
     if found["blocked"].as_bool() != Some(false) {
@@ -167,8 +187,28 @@ async fn terminable(conn: &Connection, me: u32) -> bool {
     timed(own_target(conn)).await.ok().flatten().is_some_and(|(_, facts)| own_session(&facts, me, &announced()).is_ok())
 }
 
+/// Pin the owner for both observations. Only a verified local session can have
+/// an affirmative capability. List again on every invocation, never trust the UI.
+async fn inspect_power(conn: &Connection, action: Action, method: &str) -> zbus::Result<Option<(Option<Context>, Value)>> {
+    let name = owner(conn).await?;
+    let context = timed(local_session(conn)).await.ok().flatten().filter(|c| c.owner == name);
+    let answer = match &context {
+        Some(current) => super::can(conn, current, method).await,
+        None => None,
+    };
+    let manager = Proxy::new(conn, name.as_str(), LOGIN_PATH, LOGIN_MANAGER).await?;
+    let rows: Vec<Listed> = timed(manager.call("ListInhibitors", &())).await?;
+    Ok(power_summary(action, &rows, answer.as_deref(), uid(), probe).map(|found| (context, found)))
+}
+
 /// `session-inhibitors ACTION`; for logout also how it would end the session.
 pub(super) fn inhibitors(action: Action) -> Reply<Value> {
+    if let Some(method) = action.power_method() {
+        return on_bus(Duration::from_secs(9), async {
+            let conn = Connection::system().await?;
+            inspect_power(&conn, action, method).await
+        }).flatten().map(|(_, found)| found).ok_or(UNKNOWN);
+    }
     let me = uid();
     // A configured supervisor owns logout, ready or not.
     let supervised = !super::control().1.as_os_str().is_empty();
@@ -187,12 +227,34 @@ pub(super) fn inhibitors(action: Action) -> Reply<Value> {
     Ok(found)
 }
 
-/// `session reboot|poweroff --check`: the same request as without it, only
-/// when no app blocks it. An inhibitor taken after the check is logind's.
-pub(super) fn checked_power(action: Action, method: &'static str) -> Reply<Value> {
-    let found = verdict(inhibitors(action).map_err(|_| UNCHECKED)?)?;
-    super::power(method)?;
-    Ok(found)
+/// `session reboot|poweroff --check`: use one connection, verify that logind
+/// and the session have not changed, then request once, without interaction.
+/// Inhibitors taken after ListInhibitors are still enforced by logind.
+pub(super) fn checked_power(action: Action) -> Reply<Value> {
+    let method = action.power_method().ok_or(super::NO_POWER)?;
+    let mut attempted = false;
+    let result = on_bus(Duration::from_secs(25), async {
+        let conn = Connection::system().await?;
+        let Some((context, found)) = inspect_power(&conn, action, method).await? else { return Ok(Err(UNCHECKED)); };
+        let found = match verdict(found) {
+            Ok(found) => found,
+            Err(refused) => return Ok(Err(refused)),
+        };
+        let Some(current) = context else { return Ok(Err(super::NO_POWER)); };
+        if found["allowed"] != true || timed(local_session(&conn)).await.ok().flatten().as_ref() != Some(&current) {
+            return Ok(Err(super::NO_POWER));
+        }
+        let latest = super::can(&conn, &current, method).await;
+        let found = match verdict(with_power_capability(found, latest.as_deref())) {
+            Ok(found) if found["allowed"] == true => found,
+            Ok(_) => return Ok(Err(super::NO_POWER)),
+            Err(refused) => return Ok(Err(refused)),
+        };
+        attempted = true;
+        Ok(super::request(&conn, &current, method).await.map(|()| found).map_err(|_| super::POWER_UNCONFIRMED))
+    });
+    // Even the outer deadline can expire while waiting for logind's reply.
+    result.unwrap_or(Err(if attempted { super::POWER_UNCONFIRMED } else { UNCHECKED }))
 }
 
 /// `session logout --confirm`: the supervisor when one is configured,

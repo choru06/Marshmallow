@@ -189,6 +189,11 @@ Item {
         function test_standalone_settings_links_data() {
             return [{tag: "mouse", query: "설정: 마우스", target: "pointerSettingsToggle"},
                     {tag: "touchpad", query: "설정: 터치패드", target: "pointerSettingsToggle"},
+                    {tag: "backup", query: "설정: 파일 백업", target: "fileBackupToggle"},
+                    {tag: "disk", query: "설정: 공간 부족", target: "diskSpaceToggle"},
+                    {tag: "disk-en", query: "settings: low disk space", target: "diskSpaceToggle"},
+                    {tag: "health", query: "설정: 디스크 상태", target: "diskHealthToggle"},
+                    {tag: "health-en", query: "settings: SMART", target: "diskHealthToggle"},
                     {tag: "updates", query: "settings: system updates", target: "systemUpdatesToggle"}];
         }
         function test_standalone_settings_links(data) {
@@ -198,6 +203,16 @@ Item {
             compare(scene.page, "settings");
             tryVerify(() => focused(data.target));
             const page = findChild(surface, "sheetPage").item;
+            if (data.target === "fileBackupToggle") {
+                verify(!page.fileBackupExpanded);
+                verify(!findChild(page, "fileBackupRequest")?.running, "a search must not query the timer");
+            }
+            if (data.target === "diskSpaceToggle") {
+                verify(!page.diskSpaceExpanded);
+                verify(!findChild(page, "diskSpaceRequest"), "search must not load the disk helper");
+            }
+            verify(!page.diskHealthExpanded && !findChild(page, "diskHealthRequest"),
+                   "searching or focusing settings must not load the health helper");
             verify(!page.pointerSettingsExpanded && !page.systemUpdatesExpanded);
             compare(scene.pendingSettingTarget, "");
             compare(scene.actions.length, 0);

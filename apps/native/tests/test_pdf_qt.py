@@ -20,6 +20,231 @@ class PdfQtTests(unittest.TestCase):
         QQuickStyle.setStyle('Basic')
         cls.app = QGuiApplication.instance() or QGuiApplication([])
 
+    def _compact_pdf(self, scale=1.3, high_contrast=True):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / '한글 문서.pdf'
+        self.host = make_host('pdf', reduced_motion=True,
+                              appearance_settings={'textScale': scale, 'highContrast': high_contrast,
+                                                   'reduceTransparency': high_contrast})
+        engine, url = create_engine('pdf', self.host)
+        warnings = []
+        engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+        self.addCleanup(self.assertFalse, warnings, warnings)
+        self.addCleanup(dispose_native_host, self.host, engine)
+        engine.load(url)
+        self.assertTrue(engine.rootObjects(), warnings)
+        self.window = engine.rootObjects()[0]
+        self.addCleanup(self.window.close)
+        self.window.resize(320, 540)
+        self.window.requestActivate()
+        self.assertTrue(QTest.qWaitForWindowActive(self.window))
+        self._settle_pdf()
+
+    def _settle_pdf(self):
+        for _ in range(250):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        QTest.qWait(50)  # Deliver queued layout and focus changes.
+
+    def _pdf_item(self, name):
+        from PySide6.QtCore import QObject
+        item = self.window.findChild(QObject, name)
+        self.assertIsNotNone(item, name)
+        return item
+
+    def _open_fixture(self, count, size=(595, 842)):
+        data = fixture(*[size] * count)
+        self.path.write_bytes(data)
+        self.host.openPdf(QUrl.fromLocalFile(str(self.path)), False)
+        self._settle_pdf()
+        self.assertEqual(self.host.count, count, self.host.status)
+        self._wait_for_pdf_page()
+        return data
+
+    def _wait_for_pdf_page(self):
+        canvas = self._pdf_item('pdfCanvas')
+        for _ in range(250):
+            if canvas.property('pageReady') and canvas.property('appliedUrl') == self.host.pageUrl:
+                break
+            QTest.qWait(20)
+        self.assertTrue(canvas.property('pageReady'))
+        self.assertEqual(canvas.property('appliedUrl'), self.host.pageUrl)
+        self.assertGreater(self._pdf_item('pdfPageImage').property('sourceSize').width(), 1)
+        return canvas
+
+    def _in_pdf_view(self, item):
+        from PySide6.QtCore import QRectF
+        # Text fields report the glyph bounds; check the entire control instead.
+        bounds = item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+        self.assertTrue(item.isVisible() and not bounds.isEmpty(), item.objectName())
+        parent = item.parentItem()
+        while parent is not None:
+            if parent.clip() or parent == self.window.contentItem():
+                clip = parent.mapRectToScene(parent.boundingRect())
+                self.assertTrue(clip.adjusted(-0.5, -0.5, 0.5, 0.5).contains(bounds),
+                                (item.objectName(), bounds, clip))
+            parent = parent.parentItem()
+        return bounds
+
+    def _click_pdf(self, name):
+        item = self._pdf_item(name)
+        bounds = self._in_pdf_view(item)
+        self.assertTrue(item.isEnabled(), name)
+        self.assertGreaterEqual(min(item.width(), item.height()), self.host.theme['target'])
+        QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         bounds.center().toPoint())
+        self._settle_pdf()
+
+    def test_compact_pdf_empty_error_and_single_page_reading(self):
+        self._compact_pdf()
+        navigation = ('pdfPages', 'pdfPageJump', 'pdfPageTotal', 'pdfPreviousPage', 'pdfNextPage')
+        reading = ('pdfOrganize', 'pdfSearch', 'pdfSearchSubmit', 'pdfZoomOut', 'pdfFit',
+                   'pdfZoomIn', 'pdfSaveCopy', 'pdfStatus')
+
+        def check_empty():
+            self.assertEqual(self.host.count, 0)
+            self._in_pdf_view(self._pdf_item('pdfOpen'))
+            self.assertTrue(self._pdf_item('pdfOpen').isEnabled())
+            self._in_pdf_view(self._pdf_item('pdfEmptyStatus'))
+            self.assertEqual(self._pdf_item('pdfEmptyStatus').property('text'), self.host.status)
+            pending = [self.window.contentItem()]
+            copies = 0
+            while pending:
+                item = pending.pop()
+                copies += item.isVisible() and item.property('text') == self.host.status
+                pending.extend(item.childItems())
+            self.assertEqual(copies, 1)
+            for name in (*navigation, *reading):
+                self.assertFalse(self._pdf_item(name).isVisible(), name)
+
+        check_empty()
+        welcome = self.host.status
+        self.path.write_bytes(b'not a PDF')
+        self.host.openPdf(QUrl.fromLocalFile(str(self.path)), False)
+        self._settle_pdf()
+        self.assertNotEqual(self.host.status, welcome)
+        check_empty()
+        zoom_in = QKeySequence.keyBindings(QKeySequence.StandardKey.ZoomIn)[0]
+        QTest.keySequence(self.window, zoom_in)
+        self.assertEqual(self.window.property('zoom'), 1)
+
+        self._open_fixture(1)
+        self.assertFalse(self._pdf_item('pdfEmptyStatus').isVisible())
+        for name in navigation:
+            self.assertFalse(self._pdf_item(name).isVisible(), name)
+        for name in (*reading, 'pdfCanvas', 'pdfPageImage'):
+            self._in_pdf_view(self._pdf_item(name))
+        height = self._pdf_item('pdfCanvas').height()
+        QTest.keySequence(self.window, QKeySequence.keyBindings(QKeySequence.StandardKey.Find)[0])
+        self.assertTrue(self._pdf_item('pdfSearch').hasActiveFocus())
+        QTest.keySequence(self.window, zoom_in)
+        self.assertEqual(self.window.property('zoom'), 1)
+        self._click_pdf('pdfZoomIn')
+        self.assertGreater(self.window.property('zoom'), 1)
+        QTest.keySequence(self.window, QKeySequence.keyBindings(QKeySequence.StandardKey.ZoomOut)[0])
+        self.assertEqual(self.window.property('zoom'), 1)
+        self._click_pdf('pdfZoomIn')
+        self._click_pdf('pdfFit')
+        self.assertEqual(self.window.property('zoom'), 1)
+        QTest.keySequence(self.window, zoom_in)
+        self.assertGreater(self.window.property('zoom'), 1)
+        QTest.keySequence(self.window, QKeySequence('Ctrl+0'))
+        self.assertEqual(self.window.property('zoom'), 1)
+        self._click_pdf('pdfOrganize')
+        self._in_pdf_view(self._pdf_item('pdfSaveCopy'))
+        self._in_pdf_view(self._pdf_item('pdfEditScroll'))
+        self._click_pdf('pdfOrganize')
+        self._open_fixture(3)
+        for name in navigation:
+            self._in_pdf_view(self._pdf_item(name))
+        self.assertLess(self._pdf_item('pdfCanvas').height(), height)
+
+        # Replacing a multi-page document must release hidden field focus.
+        field = self._pdf_item('pdfPageJump')
+        field.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        self.assertTrue(field.hasActiveFocus())
+        QTest.keySequence(self.window, zoom_in)
+        self.assertEqual(self.window.property('zoom'), 1)
+        self._open_fixture(1)
+        self.assertFalse(field.isVisible())
+        self.assertFalse(field.hasActiveFocus())
+        QTest.keySequence(self.window, zoom_in)
+        self.assertGreater(self.window.property('zoom'), 1)
+
+        # A focused thumbnail is destroyed when its strip disappears.
+        self._click_pdf('pdfFit')
+        self._open_fixture(14)
+        self.host.select(13)
+        self._wait_for_pdf_page()
+        strip = self._pdf_item('pdfPages')
+        thumb = strip.property('currentItem')
+        self.assertIsNotNone(thumb)
+        thumb.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        self.assertTrue(thumb.hasActiveFocus())
+        self._open_fixture(1)
+        self.assertFalse(strip.isVisible())
+        self.assertIsNotNone(self.window.activeFocusItem())
+        self._in_pdf_view(self.window.activeFocusItem())
+        QTest.keySequence(self.window, zoom_in)
+        self.assertGreater(self.window.property('zoom'), 1)
+
+    def test_compact_pdf_edit_tools_follow_tab_backtab_and_resize(self):
+        self._compact_pdf()
+        data = self._open_fixture(3)
+        self._click_pdf('pdfOrganize')
+        self.assertTrue(self.window.property('organize'))
+        # Make both move directions and both history actions available.
+        self.host.select(1)
+        self.host.rotate()
+        self.host.rotate()
+        self.host.undo()
+        self._settle_pdf()
+        self.assertTrue(self.host.dirty)
+        start = self._pdf_item('pdfOpen')
+        for modifier in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier):
+            start.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+            pending = {'pdfMoveEarlier', 'pdfMoveLater', 'pdfRotate', 'pdfAppend', 'pdfExtract',
+                       'pdfRemove', 'pdfUndo', 'pdfRedo', 'pdfRangeExtract', 'pdfMoveTo', 'pdfSaveCopy'}
+            for _ in range(48):
+                QTest.keyClick(self.window, Qt.Key.Key_Tab, modifier)
+                item = self.window.activeFocusItem()
+                self.assertIsNotNone(item)
+                if item == start:
+                    break
+                if item.objectName() not in pending:
+                    continue
+                self._settle_pdf()
+                self.assertTrue(item.hasActiveFocus())
+                self._in_pdf_view(item)
+                self.assertGreaterEqual(min(item.width(), item.height()), self.host.theme['target'])
+                pending.remove(item.objectName())
+                if item.objectName() == 'pdfMoveTo':
+                    for size in ((720, 600), (320, 540)):
+                        self.window.resize(*size)
+                        self._settle_pdf()
+                        self.assertTrue(item.hasActiveFocus())
+                        self._in_pdf_view(item)
+                        self._in_pdf_view(self._pdf_item('pdfSaveCopy'))
+                if not pending:
+                    break
+            self.assertFalse(pending, (modifier, pending))
+        self._click_pdf('pdfSaveCopy')
+        self.assertTrue(self.window.property('modalActive'))
+        self.assertEqual(self.window.property('approvedPage'), self.host.pageUrl)
+        self.assertFalse(self.window.property('extractPage'))
+        QTest.keySequence(self.window, QKeySequence.keyBindings(QKeySequence.StandardKey.ZoomIn)[0])
+        self.assertEqual(self.window.property('zoom'), 1)
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self._settle_pdf()
+        self.assertFalse(self.window.property('modalActive'))
+        self.assertTrue(self.host.dirty)
+        self.host.undo()
+        self.assertFalse(self.host.dirty)
+        self.assertEqual(self.path.read_bytes(), data)
+
     def test_document_edit_and_runtime(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'original.pdf'
@@ -376,3 +601,121 @@ class PdfQtTests(unittest.TestCase):
             finally:
                 window.close()
                 dispose_native_host(host, engine)
+
+    def _resize_pdf_page(self, canvas, width, height):
+        self.window.resize(width, height)
+        self._settle_pdf()
+        # Both axes can change again as Qt Quick relays out the thumbnail strip.
+        for _ in range(100):
+            QTest.qWait(20)
+            if (canvas.property('appliedWidth') == canvas.width()
+                    and canvas.property('appliedHeight') == canvas.height()):
+                break
+        self.assertEqual((self.window.width(), self.window.height()), (width, height))
+        self.assertEqual(canvas.property('appliedWidth'), canvas.width())
+        self.assertEqual(canvas.property('appliedHeight'), canvas.height())
+        self.assertTrue(canvas.property('pageReady'))
+        self._in_pdf_view(canvas)
+
+    def _check_pdf_reflow(self, scale, high_contrast, anchor):
+        self._compact_pdf(scale=scale, high_contrast=high_contrast)
+        original = self._open_fixture(14)
+        self.window.resize(1100, 760)
+        self._settle_pdf()
+        strip = self._pdf_item('pdfPages')
+        canvas = self._pdf_item('pdfCanvas')
+        image = self._pdf_item('pdfPageImage')
+
+        self._click_pdf('pdfPageJump')
+        QTest.keySequence(self.window, QKeySequence.keyBindings(QKeySequence.StandardKey.SelectAll)[0])
+        QTest.keyClick(self.window, Qt.Key.Key_1)
+        QTest.keyClick(self.window, Qt.Key.Key_4)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self._wait_for_pdf_page()
+        self.assertEqual(self.host.index, 13)
+        selected = self.host.pageUrl
+        self.window.setProperty('zoom', 2.5)
+        self._settle_pdf()
+        canvas.setProperty('contentY', image.height() * anchor - canvas.height() / 2)
+
+        for editing in (False, True):
+            if editing:
+                self._click_pdf('pdfOrganize')
+            self.assertEqual(self.window.property('organize'), editing)
+            for width, height in ((1100, 760), (720, 540), (719, 540), (320, 540),
+                                  (390, 700), (840, 660), (320, 600), (1100, 760)):
+                with self.subTest(editing=editing, size=(width, height)):
+                    self._resize_pdf_page(canvas, width, height)
+                    self.assertEqual((self.host.index, self.host.pageUrl), (13, selected))
+                    self.assertFalse(self.host.dirty)
+                    self.assertEqual(self.window.property('zoom'), 2.5)
+                    with self.subTest(control='thumbnail'):
+                        self.assertEqual(strip.property('currentIndex'), 13)
+                        thumb = strip.property('currentItem')
+                        self.assertIsNotNone(thumb)
+                        self.assertTrue(thumb.property('checked'))
+                        self._in_pdf_view(thumb)
+                        bounds = self._in_pdf_view(strip)
+                        viewport = canvas.mapRectToScene(canvas.boundingRect())
+                        if width >= 720:
+                            self.assertLessEqual(bounds.right(), viewport.left())
+                        else:
+                            self.assertLessEqual(bounds.bottom(), viewport.top())
+                        self.assertGreaterEqual(min(thumb.width(), thumb.height()), self.host.theme['target'])
+                    with self.subTest(control='reading position'):
+                        self.assertGreater(image.height(), canvas.height())
+                        # Measure the actual page beneath the viewport center, not a cached offset.
+                        center = image.mapFromItem(canvas, canvas.boundingRect().center())
+                        self.assertAlmostEqual(center.y() / image.height(), anchor, delta=0.01)
+
+        # Browsing the strip must not force the selection back into view.
+        strip.positionViewAtBeginning()
+        self._settle_pdf()
+        self.assertEqual(self.host.pageUrl, selected)
+        first = next((item for item in strip.property('contentItem').childItems()
+                      if item.property('index') == 0), None)
+        self.assertIsNotNone(first)
+        self._in_pdf_view(first)
+        QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         first.mapToScene(first.boundingRect().center()).toPoint())
+        self._wait_for_pdf_page()
+        self.assertEqual((self.host.index, strip.property('currentIndex')), (0, 0))
+        self.assertAlmostEqual(canvas.property('contentY'), 0, delta=1)
+        self.assertFalse(self.host.dirty)
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_pdf_last_thumbnail_and_reading_center_survive_reflow(self):
+        self._check_pdf_reflow(scale=1.0, high_contrast=False, anchor=0.5)
+
+    def test_pdf_large_text_keeps_off_center_position_across_strip_axis_change(self):
+        self._check_pdf_reflow(scale=1.3, high_contrast=True, anchor=0.37)
+
+    def test_pdf_landscape_pan_returns_after_temporary_fit(self):
+        self._compact_pdf()
+        original = self._open_fixture(14, size=(842, 595))
+        canvas = self._pdf_item('pdfCanvas')
+        image = self._pdf_item('pdfPageImage')
+        self._resize_pdf_page(canvas, 320, 720)
+        for _ in range(3):
+            self._click_pdf('pdfZoomIn')
+        self.assertEqual(self.window.property('zoom'), 2.5)
+        self.assertGreater(image.width(), canvas.width())
+        canvas.setProperty('contentX', image.width() * 0.37 - canvas.width() / 2)
+
+        def reading_x():
+            return image.mapFromItem(canvas, canvas.boundingRect().center()).x() / image.width()
+
+        self.assertAlmostEqual(reading_x(), 0.37, delta=0.01)
+        self._resize_pdf_page(canvas, 720, 540)
+        self._resize_pdf_page(canvas, 719, 540)
+        self._click_pdf('pdfOrganize')
+        self._resize_pdf_page(canvas, 719, 540)
+        self.assertLess(image.width(), canvas.width())
+        self.assertAlmostEqual(reading_x(), 0.5, delta=0.01)
+        self._click_pdf('pdfOrganize')
+        self._resize_pdf_page(canvas, 320, 540)
+        self._resize_pdf_page(canvas, 320, 720)
+        self.assertAlmostEqual(reading_x(), 0.37, delta=0.01)
+        self.assertEqual(self.host.index, 0)
+        self.assertFalse(self.host.dirty)
+        self.assertEqual(self.path.read_bytes(), original)

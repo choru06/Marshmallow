@@ -1059,8 +1059,7 @@ WSL2, 리눅스 파일시스템, PATH에서 `/mnt/c`를 뺀 20회 평균(프로�
 ### 시작 앱과 기본 앱 설정을 Rust 데몬으로 이전 (2026-12-11)
 
 독립 세션에서 `bridge.py`의 `startup-apps`, `startup-apps-run`, `default-app`, `set-default-app`을
-`marshmallow-daemon --helper`가 맡는다. 앱 목록과 검사는 Rust가 하고, 앱 실행(`gio launch`)과 기본 앱 저장(`gio mime`)은
-GLib에 맡긴다. Python GObject 대신 `gio` 명령이 필요하다. Plasma는 기존 Python을 쓴다.
+`marshmallow-daemon --helper`로 옮겼다. Rust가 앱 목록과 검사를 맡고, GLib의 `gio launch`로 앱을 실행하고 `gio mime`으로 기본 앱을 저장했다. Plasma는 기존 Python을 유지했다.
 
 WSL2, 리눅스 파일시스템, 20회 평균(시험용 앱 80여 개):
 
@@ -1077,8 +1076,15 @@ WSL2, 리눅스 파일시스템, 20회 평균(시험용 앱 80여 개):
 - 기본 브라우저가 주소를 받지 못하는 앱이고 다른 설정 파일에도 기본값이 있으면, 현재 기본 앱이 다르게 보일 수 있다.
 - 없는 설정 경로의 오류 문구가 다르다.
 
-앱을 실행할 때는 D-Bus 활성화 대신 앱 파일의 `Exec`를 실행하며, `%k`와 `GIO_LAUNCHED_DESKTOP_FILE`은 전달되지 않는다.
+당시에는 D-Bus 활성화 대신 앱 파일의 `Exec`를 실행했고, `%k`와 `GIO_LAUNCHED_DESKTOP_FILE`은 전달되지 않았다.
 실제 로그인과 실제 앱에서는 확인하지 않았다.
+
+### 관리형 로그인에서 D-Bus 앱 자동 시작
+
+현재 [선택형 자동 시작 앱](SESSION-PROFILES.ko.md#선택형-자동-시작-앱)은 `DBusActivatable=true`인 앱에
+Rust 데몬이 직접 `Activate`를 요청한다. 일반 앱은 계속 `gio launch`를 사용한다.
+셸의 60초 제한을 고려해 전체 50초 중 남은 시간을 남은 앱 수로 나눈다. 한 앱의 응답은 최대 10초까지 기다린다.
+위 표는 전환 당시의 측정값이며 D-Bus 앱의 실행 시간이나 실제 창이 뜨기까지의 시간은 아니다.
 
 ### 세션 진단을 Rust 데몬으로 이전 (2026-12-11)
 

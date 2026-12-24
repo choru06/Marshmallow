@@ -39,9 +39,12 @@ fn interface<'a>(objects: &'a mut Objects, path: &str, name: &str) -> &'a mut Fi
     objects.get_mut(&object(path)).unwrap().get_mut(name).unwrap()
 }
 fn listed(objects: &Objects, logs: &HashMap<String, Log>) -> Value {
-    let (disks, truncated) = list_disks(objects, logs).unwrap();
-    assert!(!truncated);
-    Value::from(disks.iter().map(Disk::value).collect::<Vec<_>>())
+    let mut inventory = list_disks(objects).unwrap();
+    assert!(!inventory.truncated);
+    for (path, disk) in &mut inventory.rows {
+        if disk.smart.kind == "nvme" { read_log(&mut disk.smart, logs.get(path)); }
+    }
+    inventory.value()["drives"].take()
 }
 
 #[test]
@@ -50,7 +53,7 @@ fn drives_report_smart_without_serials_or_paths() {
     let value = listed(&objects(), &logs);
     assert_eq!(value, json!([
         {"devices": ["nvme0n1"], "vendor": "ACME", "model": "Fast NVMe", "size": 2_000_000, "bus": "", "removable": false,
-         "smart": {"source": "nvme", "state": "ok", "log": "denied", "updatedAt": 1_700_000_000u64, "temperatureC": 40,
+         "smart": {"source": "nvme", "state": "unknown", "log": "denied", "updatedAt": 1_700_000_000u64, "temperatureC": 40,
                    "powerOnHours": 50, "criticalWarnings": []}},
         {"devices": ["sda"], "vendor": "ACME", "model": "HDD 1TB", "size": 1_000_000, "bus": "", "removable": false,
          "smart": {"source": "ata", "state": "warning", "updatedAt": 1_700_000_000u64, "temperatureC": 35, "powerOnHours": 2000,
@@ -58,7 +61,6 @@ fn drives_report_smart_without_serials_or_paths() {
     ]));
     let text = value.to_string();
     assert!(!text.contains("SERIAL") && !text.contains("0x5000") && !text.contains("/org/"), "{text}");
-    assert_eq!(wanted_logs(&objects()), [NVME_DRIVE]);
 }
 
 #[test]
@@ -81,7 +83,6 @@ fn missing_unsupported_and_uncollected_data_is_never_reported_as_healthy() {
     let mut stale = objects();
     interface(&mut stale, NVME_DRIVE, NVME).insert("SmartUpdated".into(), own(0u64));
     assert_eq!(listed(&stale, &HashMap::new())[0]["smart"], json!({"source": "nvme", "state": "not-collected", "log": "skipped"}));
-    assert_eq!(wanted_logs(&stale), Vec::<String>::new());
     // No SMART interface at all: a USB bridge, a memory card or a virtual disk.
     let mut plain = objects();
     objects_without(&mut plain, ATA_DRIVE, ATA);
@@ -89,7 +90,9 @@ fn missing_unsupported_and_uncollected_data_is_never_reported_as_healthy() {
     // A mistyped drive property is not guessed about.
     let mut broken = objects();
     interface(&mut broken, ATA_DRIVE, DRIVE).insert("Size".into(), own("big"));
-    assert_eq!(list_disks(&broken, &HashMap::new()), None);
+    let intact = listed(&broken, &HashMap::new());
+    assert_eq!(intact.as_array().unwrap().len(), 1);
+    assert_eq!(intact[0]["devices"], json!(["nvme0n1"]));
 }
 
 fn objects_without(objects: &mut Objects, path: &str, name: &str) {
@@ -111,7 +114,7 @@ fn nvme_health_logs_and_warnings_decide_the_state() {
         read_log(&mut smart, log);
         verdict(&smart)
     };
-    assert_eq!(state(vec![], None), "ok");
+    assert_eq!(state(vec![], None), "unknown");
     assert_eq!(state(vec!["temperature"], None), "warning");
     assert_eq!(state(vec!["temperature", "spare"], None), "failing");
     assert_eq!(state(vec!["Bad Name"], None), "unknown");
@@ -119,18 +122,20 @@ fn nvme_health_logs_and_warnings_decide_the_state() {
     assert_eq!(state(vec![], Some(&low_spare)), "warning");
     let errors = Ok(fields(vec![("media_errors", own(2u64))]));
     assert_eq!(state(vec![], Some(&errors)), "warning");
-    assert_eq!(state(vec![], Some(&Err("unavailable"))), "ok");
+    assert_eq!(state(vec![], Some(&Err("unavailable"))), "unknown");
+    assert_eq!(state(vec![], Some(&Ok(Fields::new()))), "unknown");
+    assert_eq!(state(vec!["degraded"], Some(&Err("denied"))), "failing");
 }
 
 #[test]
 fn ata_verdicts_and_temperatures() {
     let base = || Smart { kind: "ata", supported: Some(true), enabled: Some(true), updated: Some(1), failing: Some(false),
-                          failing_attributes: Some(0), bad_sectors: Some(0), ..Smart::default() };
+                          failing_attributes: Some(0), bad_sectors: Some(0), kelvin: Some(300.0), ..Smart::default() };
     assert_eq!(verdict(&base()), "ok");
     assert_eq!(verdict(&Smart { failing: Some(true), ..base() }), "failing");
     assert_eq!(verdict(&Smart { failing_attributes: Some(2), ..base() }), "warning");
     // -1 is UDisks' "unknown" count.
-    assert_eq!(verdict(&Smart { bad_sectors: Some(-1), failing_attributes: Some(-1), ..base() }), "ok");
+    assert_eq!(verdict(&Smart { bad_sectors: Some(-1), failing_attributes: Some(-1), ..base() }), "unknown");
     assert_eq!(verdict(&Smart { enabled: None, ..base() }), "unknown");
     assert_eq!(verdict(&Smart { updated: None, ..base() }), "unknown");
     assert_eq!(verdict(&Smart::default()), "not-reported");
@@ -211,6 +216,104 @@ fn space_is_grouped_per_filesystem_and_partial_results_are_marked() {
 }
 
 #[test]
+fn impossible_user_space_is_unmeasured_not_spendable() {
+    let (mounts, malformed) = parse_mounts("11 1 8:1 / /data rw - ext4 /dev/sda1 rw\n");
+    let value = space_report(mounts, malformed, |_| {
+        vec![space(4096, 4096, 100, 3, 40).map(|space| (space, false))]
+    });
+    assert_eq!(value["filesystems"], json!([]));
+    assert_eq!(value["partial"], true);
+    assert_eq!(value["unmeasured"], json!(["/data"]));
+}
+
+#[test]
+fn writable_alias_wins_over_a_short_read_only_mount() {
+    let (mounts, malformed) = parse_mounts("\
+11 1 8:1 / /archive ro - ext4 /dev/sda1 rw
+12 1 8:1 /data /home/data rw - ext4 /dev/sda1 rw
+13 1 8:2 / /media rw - ext4 /dev/sda2 rw
+14 1 8:3 / /backup ro - ext4 /dev/sda3 rw
+15 1 8:4 / /other rw - ext4 /dev/sda4 rw
+");
+    let value = space_report(mounts, malformed, |points| {
+        points.iter().map(|point| {
+            let (available, read_only) = match point.to_str().unwrap() {
+                "/archive" => (0, true),
+                "/home/data" => (0, false),
+                "/media" => (GIB, false),
+                "/backup" => (0, false),
+                "/other" => (GIB, true),
+                _ => unreachable!(),
+            };
+            Some((space(1, 1, 16 * GIB, available + GIB, available).unwrap(), read_only))
+        }).collect()
+    });
+    assert_eq!(value["partial"], false);
+    let rows = value["filesystems"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["level"], "read-only");
+    assert_eq!(rows[1]["mountPoint"], "/home/data");
+    assert_eq!(rows[1]["alsoMountedAt"], json!(["/archive"]));
+    assert_eq!(rows[1]["level"], "critical");
+    assert_eq!(rows[2]["level"], "low");
+    assert_eq!(rows[3]["level"], "read-only");
+}
+
+#[test]
+fn hidden_writable_alias_does_not_make_the_displayed_mount_writable() {
+    let (mounts, malformed) = parse_mounts("\
+11 1 8:1 / /archive ro - ext4 /dev/sda1 rw
+12 1 8:1 /data /home/hidden\u{202e} rw - ext4 /dev/sda1 rw
+");
+    let value = space_report(mounts, malformed, |points| {
+        assert_eq!(points, [Path::new("/archive")]);
+        vec![Some((space(1, 1, 100, 0, 0).unwrap(), false))]
+    });
+    assert_eq!(value["partial"], true);
+    assert_eq!(value["filesystems"][0]["level"], "read-only");
+    assert_eq!(value["filesystems"][0]["alsoMountedAt"], json!([]));
+}
+
+#[test]
+fn shadowed_mounts_are_not_probed_or_mislabeled_but_other_aliases_survive() {
+    let (mounts, malformed) = parse_mounts("\
+11 1 8:1 / /data rw - ext4 /dev/sda1 rw
+12 1 8:1 / /safe/data rw - ext4 /dev/sda1 rw
+13 1 0:5 / /data rw - tmpfs tmpfs rw
+14 1 8:2 / /other ro - ext4 /dev/sda2 rw
+15 1 8:3 / /other rw - ext4 /dev/sda3 rw
+");
+    let value = space_report(mounts, malformed, |points| {
+        assert_eq!(points, [Path::new("/safe/data")]);
+        vec![Some((space(1, 1, 100, 0, 0).unwrap(), false))]
+    });
+    assert_eq!(value["partial"], true);
+    assert_eq!(value["filesystems"][0]["device"], "sda1");
+    assert_eq!(value["filesystems"][0]["level"], "critical");
+    assert_eq!(value["filesystems"][0]["alsoMountedAt"], json!([]));
+}
+
+#[test]
+fn the_probe_limit_applies_to_filesystems_not_bind_mounts() {
+    let mut table = String::new();
+    for at in 0..=MAX_FILESYSTEMS {
+        table.push_str(&format!("{} 1 8:{at} / /disk{at:03} rw - ext4 /dev/disk{at} rw\n", at + 1));
+    }
+    for at in 0..10 {
+        table.push_str(&format!("{} 1 8:0 / /long/bind{at} rw - ext4 /dev/disk0 rw\n", at + 100));
+    }
+    let (mounts, malformed) = parse_mounts(&table);
+    let value = space_report(mounts, malformed, |points| {
+        assert_eq!(points.len(), MAX_FILESYSTEMS);
+        assert_eq!(points[0], Path::new("/disk000"));
+        vec![Some((space(1, 1, 100, 80, 80).unwrap(), false)); points.len()]
+    });
+    assert_eq!(value["partial"], true);
+    assert_eq!(value["filesystems"].as_array().unwrap().len(), MAX_FILESYSTEMS);
+    assert_eq!(value["filesystems"][0]["alsoMountedAt"].as_array().unwrap().len(), 4);
+}
+
+#[test]
 fn levels_separate_shortage_from_small_filesystems() {
     const MIB: u64 = 1 << 20;
     let level_of = |total: u64, available: u64| level(&space(1, 1, total, available, available).unwrap(), false);
@@ -265,4 +368,108 @@ fn tools_are_listed_with_commands_but_never_run() {
     assert_eq!((&gparted["installed"], &gparted["command"], &gparted["deviceCommand"]), (&json!(false), &Value::Null, &Value::Null));
     // The real lookup only reads the file system.
     assert_eq!(tools()["tools"].as_array().map(Vec::len), Some(TOOLS.len()));
+}
+
+#[tokio::test]
+async fn cached_drive_receipt() {
+    let mut data = list_disks(&objects()).unwrap();
+    data.read_logs(Instant::now() + LOG_BUDGET, |path| async move {
+        assert_eq!(path, NVME_DRIVE);
+        Err("denied")
+    }).await;
+    let receipt = data.value();
+    assert_eq!(receipt["partial"], true);
+    assert_eq!(receipt["truncated"], false);
+    assert_eq!(receipt["drives"][0]["smart"]["state"], "unknown");
+    assert_eq!(receipt["drives"][1]["smart"]["state"], "warning");
+}
+
+fn clean_log() -> Log {
+    Ok(fields(vec![("percent_used", own(20u8)), ("avail_spare", own(90u8)),
+                   ("spare_thresh", own(10u8)), ("media_errors", own(0u64))]))
+}
+
+#[test]
+fn damaged_siblings_and_aliases_are_isolated_not_guessed_or_reported_empty() {
+    let mut mixed = objects();
+    interface(&mut mixed, NVME_DRIVE, DRIVE).remove("Model");
+    interface(&mut mixed, &format!("{BLOCKS}sda"), BLOCK).insert("Drive".into(), own("not a path"));
+    let value = list_disks(&mixed).unwrap().value();
+    assert_eq!(value["partial"], true);
+    assert_eq!(value["truncated"], false);
+    assert_eq!(value["drives"].as_array().unwrap().len(), 1);
+    assert_eq!(value["drives"][0]["smart"]["state"], "warning");
+    assert_eq!(value["drives"][0]["devices"], json!([]));
+    interface(&mut mixed, ATA_DRIVE, DRIVE).remove("Size");
+    assert!(list_disks(&mixed).is_none());
+    assert_eq!(list_disks(&Objects::new()).unwrap().value(), json!({"drives": [], "partial": false, "truncated": false}));
+}
+
+#[test]
+fn only_complete_consistent_cached_evidence_yields_ok() {
+    let mut clean = objects();
+    interface(&mut clean, ATA_DRIVE, ATA).insert("SmartNumBadSectors".into(), own(0i64));
+    let mut data = list_disks(&clean).unwrap();
+    read_log(&mut data.rows[0].1.smart, Some(&clean_log()));
+    let value = data.value();
+    assert_eq!(value["partial"], false);
+    assert!(value["drives"].as_array().unwrap().iter().all(|drive| drive["smart"]["state"] == "ok"));
+    for (field, invalid) in [("percent_used", 256), ("avail_spare", 101), ("spare_thresh", 101), ("media_errors", u64::MAX)] {
+        let mut detail = clean_log().unwrap();
+        detail.insert(field.into(), own(invalid));
+        read_log(&mut data.rows[0].1.smart, Some(&Ok(detail)));
+        let value = data.value();
+        assert_eq!(value["partial"], true, "{field}");
+        let expected = if field == "media_errors" { "warning" } else { "unknown" };
+        assert_eq!(value["drives"][0]["smart"]["state"], expected, "{field}");
+        assert!(!value.to_string().contains(&u64::MAX.to_string()));
+    }
+}
+
+#[tokio::test]
+async fn expired_or_slow_optional_log_never_loses_cached_siblings() {
+    let mut data = list_disks(&objects()).unwrap();
+    data.read_logs(Instant::now() - Duration::from_secs(1), |_| async { panic!("expired log started") }).await;
+    assert_eq!(data.value()["drives"][0]["smart"]["log"], "skipped");
+    let mut mixed = objects();
+    let slow = format!("{DRIVES}slow");
+    mixed.insert(object(&slow), HashMap::from([(DRIVE.into(), drive("Slow", 20)), (NVME.into(), nvme_fields())]));
+    let mut data = list_disks(&mixed).unwrap();
+    data.read_logs(Instant::now() + Duration::from_millis(50), |path| async move {
+        if path == NVME_DRIVE { clean_log() } else { std::future::pending().await }
+    }).await;
+    let value = data.value();
+    assert_eq!(value["partial"], true);
+    assert_eq!(value["drives"][0]["smart"]["log"], "unavailable");
+    assert_eq!(value["drives"][1]["smart"]["state"], "ok");
+    assert_eq!(value["drives"][2]["smart"]["state"], "warning");
+}
+
+#[tokio::test]
+async fn truncation_precedes_log_reads_and_uncached_drives_are_skipped() {
+    let mut many = objects();
+    interface(&mut many, NVME_DRIVE, NVME).insert("SmartUpdated".into(), own(0u64));
+    let mut data = list_disks(&many).unwrap();
+    data.read_logs(Instant::now() + LOG_BUDGET, |_| async { panic!("uncollected log started") }).await;
+    for i in 0..=MAX_DRIVES {
+        let path = object(&format!("{DRIVES}extra{i:02}"));
+        many.insert(path, HashMap::from([(DRIVE.into(), drive(&format!("D{i:02}"), 10)), (NVME.into(), nvme_fields())]));
+    }
+    let mut data = list_disks(&many).unwrap();
+    let calls = std::cell::Cell::new(0);
+    data.read_logs(Instant::now() + LOG_BUDGET, |path| {
+        assert_ne!(path, format!("{DRIVES}extra{MAX_DRIVES:02}"));
+        calls.set(calls.get() + 1);
+        std::future::ready(clean_log())
+    }).await;
+    let value = data.value();
+    assert_eq!(calls.get(), MAX_DRIVES - 1);
+    assert_eq!(value["drives"][0]["smart"]["state"], "warning");
+    assert_eq!(value["drives"].as_array().unwrap().len(), MAX_DRIVES);
+    assert_eq!(value["truncated"], true);
+    assert_eq!(value["partial"], true);
+    for i in 0..=MAX_OBJECTS {
+        many.insert(object(&format!("{BLOCKS}dev{i}")), HashMap::new());
+    }
+    assert!(list_disks(&many).is_none());
 }

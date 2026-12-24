@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Startup apps and default apps, matching bridge.py. Desktop entries are read
-//! here by GLib's rules; GLib's own `gio` starts apps and owns mimeapps.list.
-use super::{session_actions::{control, managed}, shell_helpers::{hidden, home, refusal, tool, which, Refusal, Reply}};
+//! here by GLib's rules. GLib owns Exec launches and mimeapps.list;
+//! login sends org.freedesktop.Application.Activate directly for bus apps.
+use super::{session_actions::{control, managed}, shell_helpers::{hidden, home, on_bus, refusal, tool, which, Refusal, Reply}};
 use crate::capture::{wait_child, Waited};
 use caseless::default_case_fold_str;
 use serde_json::{json, Value};
@@ -97,7 +98,9 @@ fn unescape_list(raw: &[u8], separator: Option<char>) -> Option<Vec<String>> {
 }
 
 /// The first word of a command line; None where a shell could not split it.
-fn program(exec: &str) -> Option<String> {
+fn program(exec: &str) -> Option<String> { words(exec)?.into_iter().next() }
+
+fn words(exec: &str) -> Option<Vec<String>> {
     let (mut words, mut word): (Vec<String>, Option<String>) = (Vec::new(), None);
     let mut chars = exec.chars().peekable();
     let mut before = None;
@@ -129,7 +132,7 @@ fn program(exec: &str) -> Option<String> {
         before = Some(c);
     }
     words.extend(word);
-    words.into_iter().next()
+    Some(words)
 }
 
 fn executable(path: &Path) -> bool {
@@ -155,8 +158,20 @@ fn installed(program: &str, folder: &str) -> bool {
 pub(super) struct App {
     pub(super) path: PathBuf, pub(super) label: String, pub(super) hidden: bool, pub(super) shown: bool,
     pub(super) runs: bool, pub(super) uris: bool,
+    /// Separate from Exec eligibility: both login and folder opening support bus activation.
+    pub(super) dbus: bool, pub(super) ambiguous: bool,
     /// `MimeType`, in lowercase.
     pub(super) types: Vec<String>,
+    // The exact installed entry seen by the one-file chooser.
+    revision: super::snap_zones::Stamp, terminal: bool, exec: String,
+}
+
+/// The installed filename, not a flattened XDG ID or a symlink target.
+pub(super) fn bus_name(app: &App) -> Option<&str> {
+    let name = app.path.file_name()?.to_str()?.strip_suffix(".desktop")?;
+    if name.ends_with('.') { return None; }
+    zbus::names::WellKnownName::try_from(name).ok()?;
+    Some(name)
 }
 
 /// What decides how an entry is shown.
@@ -185,9 +200,10 @@ impl Place {
     }
 
     /// An installed application, or None where GLib would not load it.
-    fn app(&self, path: &Path) -> Option<App> {
+    fn app(&self, path: &Path, ambiguous: bool) -> Option<App> {
         let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
-        if !file.metadata().ok()?.is_file() { return None; }
+        let info = file.metadata().ok()?;
+        if !info.is_file() { return None; }
         let mut raw = Vec::new();
         file.take(MAX_ENTRY + 1).read_to_end(&mut raw).ok()?;
         if raw.len() as u64 > MAX_ENTRY { return None; }
@@ -214,7 +230,9 @@ impl Place {
         let types = keys.get(&b"MimeType"[..]).and_then(|raw| unescape_list(raw, Some(';'))).unwrap_or_default();
         let types = types.into_iter().filter(|name| !name.is_empty()).map(|name| name.to_ascii_lowercase()).collect();
         Some(App { path: path.to_owned(), label, hidden: flag("Hidden"), shown: shown && !flag("NoDisplay"),
-            runs: !exec.is_empty(), uris: exec.contains("%u") || exec.contains("%U"), types })
+            dbus: flag("DBusActivatable"), ambiguous,
+            runs: !exec.is_empty(), uris: exec.contains("%u") || exec.contains("%U"), types,
+            revision: super::snap_zones::stamp(&info), terminal: flag("Terminal"), exec })
     }
 }
 
@@ -226,18 +244,25 @@ pub(super) fn label(app: &App, id: &str) -> String {
     if name.is_empty() { id.to_owned() } else { name }
 }
 
+/// Keep the existing last path per ID, but remember when a flattened ID
+/// has no unique basename within this data root.
+struct Entry { path: PathBuf, ambiguous: bool }
+
 /// Every desktop entry below each applications folder, most important first.
-pub(super) struct Catalog { roots: Vec<HashMap<String, PathBuf>>, place: Place }
+pub(super) struct Catalog { roots: Vec<HashMap<String, Entry>>, place: Place }
 
 impl Catalog {
     pub(super) fn new(data: impl IntoIterator<Item = PathBuf>, place: Place) -> Self {
-        fn scan(folder: &Path, prefix: &str, depth: usize, found: &mut HashMap<String, PathBuf>) {
+        fn scan(folder: &Path, prefix: &str, depth: usize, found: &mut HashMap<String, Entry>) {
             let Ok(entries) = fs::read_dir(folder) else { return };
             for entry in entries.flatten() {
                 let Ok(name) = entry.file_name().into_string() else { continue };
                 let path = entry.path();
-                if name.ends_with(".desktop") { found.insert(format!("{prefix}{name}"), path); }
-                else if depth < MAX_DEPTH && path.is_dir() { scan(&path, &format!("{prefix}{name}-"), depth + 1, found); }
+                if name.ends_with(".desktop") {
+                    let id = format!("{prefix}{name}");
+                    let ambiguous = found.contains_key(&id);
+                    found.insert(id, Entry { path, ambiguous });
+                } else if depth < MAX_DEPTH && path.is_dir() { scan(&path, &format!("{prefix}{name}-"), depth + 1, found); }
             }
         }
         let roots = data.into_iter().filter(|path| path.is_absolute()).map(|path| {
@@ -257,7 +282,7 @@ impl Catalog {
 
     /// By ID; a broken entry gives way to the next folder's.
     pub(super) fn find(&self, id: &str) -> Option<App> {
-        self.roots.iter().filter_map(|root| root.get(id)).find_map(|path| self.place.app(path))
+        self.roots.iter().filter_map(|root| root.get(id)).find_map(|entry| self.place.app(&entry.path, entry.ambiguous))
     }
 
     /// Every entry that `find` would load, by ID.
@@ -273,9 +298,11 @@ impl Catalog {
     /// Those that may be started at login. A broken entry hides others here.
     fn startup(&self, wanted: Option<&[String]>) -> HashMap<String, App> {
         let (mut seen, mut apps) = (HashSet::new(), HashMap::new());
-        for (id, path) in self.roots.iter().flatten() {
+        for (id, entry) in self.roots.iter().flatten() {
             if !seen.insert(id) || !valid_id(id) || wanted.is_some_and(|wanted| !wanted.contains(id)) { continue; }
-            if let Some(app) = self.place.app(path).filter(|app| !app.hidden && app.shown && app.runs) { apps.insert(id.clone(), app); }
+            if let Some(app) = self.place.app(&entry.path, entry.ambiguous).filter(|app| startup_target(app, false).is_some()) {
+                apps.insert(id.clone(), app);
+            }
         }
         apps
     }
@@ -331,6 +358,8 @@ fn gio_mime(args: &[&str]) -> Option<String> {
 
 fn associations(catalog: &Catalog, mime: &str) -> Reply<Associations> {
     let text = gio_mime(&[mime]).ok_or(UNREAD)?;
+    // Empty or malformed output is not evidence that no default exists.
+    if !text.starts_with("Default ") && !text.starts_with("No default ") { return Err(UNREAD); }
     let (mut current, listed) = parse_mime(&text);
     let scheme = mime.starts_with("x-scheme-handler/");
     // GLib skips a default that cannot open an address.
@@ -350,6 +379,12 @@ fn associations(catalog: &Catalog, mime: &str) -> Reply<Associations> {
     rows.truncate(100);
     let apps: Vec<Value> = rows.iter().map(|(id, label)| json!({"id": id, "label": label})).collect();
     Ok(Associations { current: current.map(str::to_owned), ids, value: json!({"mime": mime, "current": current_row, "apps": apps}) })
+}
+
+/// Same effective handler and untruncated recommendations as the per-type editor.
+pub(super) fn effective_apps(catalog: &Catalog, mime: &str) -> Reply<(Option<String>, Vec<String>)> {
+    let found = associations(catalog, mime)?;
+    Ok((found.current, found.ids))
 }
 
 fn default_app(mime: &str) -> Reply<Value> {
@@ -476,9 +511,40 @@ fn startup_edit(config: &Path, session: &Path, catalog: &Catalog, action: &str, 
     Ok(startup_snapshot(&ids, &apps))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StartupTarget<'a> { Activate(&'a str), Exec(&'a Path) }
+
+/// The generated profile sets this only after its bus accepted the display.
+fn bus_has_display() -> bool {
+    let (display, bus) = (text_var("WAYLAND_DISPLAY"), text_var("DBUS_SESSION_BUS_ADDRESS"));
+    !display.is_empty() && !bus.is_empty() && text_var("MARSHMALLOW_BUS_DISPLAY") == format!("{display}@{bus}")
+}
+
+/// Use the same rule for listing, editing and starting. A flat/nested
+/// collision must not select a different launch route by directory order.
+/// An activated app gets the bus's environment, so an entry with its own
+/// command keeps using it unless the bus is known to have this display.
+fn startup_target(app: &App, bus_has_display: bool) -> Option<StartupTarget<'_>> {
+    if app.hidden || !app.shown || app.ambiguous { return None; }
+    let name = if app.dbus { bus_name(app) } else { None };
+    match name {
+        Some(name) if bus_has_display || !app.runs => Some(StartupTarget::Activate(name)),
+        _ => app.runs.then_some(StartupTarget::Exec(&app.path)),
+    }
+}
+
+const LAUNCH_LIMIT: Duration = Duration::from_secs(10);
+
+/// Share the remaining time so a slow app cannot starve later entries.
+fn startup_budget(remaining: Duration, entries: usize) -> Duration {
+    remaining.checked_div(entries as u32).unwrap_or_default().min(LAUNCH_LIMIT)
+}
+
 /// Once per login: a restarted shell must not start everything again.
-fn startup_run(config: &Path, session: &Path, catalog: impl FnOnce() -> Catalog,
-               launch: impl Fn(&Path) -> bool, alive: impl Fn() -> bool) -> Reply<Value> {
+fn startup_run(config: &Path, session: &Path, catalog: impl FnOnce() -> Catalog, bus_has_display: bool,
+               launch: impl Fn(StartupTarget<'_>, Duration) -> bool, alive: impl Fn() -> bool) -> Reply<Value> {
+    // Leave headroom for the shell's 60-second bridge deadline.
+    let deadline = Instant::now() + Duration::from_secs(50);
     let claim = |name: &str| OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(session.join(name));
     match claim("startup-apps.started") {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(json!({"alreadyStarted": true, "failed": []})),
@@ -489,20 +555,48 @@ fn startup_run(config: &Path, session: &Path, catalog: impl FnOnce() -> Catalog,
     let mut failed = Vec::new();
     if !ids.is_empty() {
         let apps = catalog().startup(Some(&ids));
+        let mut activated = HashMap::new();
         for (index, id) in ids.iter().enumerate() {
             if !alive() { failed.extend_from_slice(&ids[index..]); break; }
-            if !apps.get(id).is_some_and(|app| launch(&app.path)) { failed.push(id.clone()); }
+            let budget = startup_budget(deadline.saturating_duration_since(Instant::now()), ids.len() - index);
+            if budget.is_zero() { failed.extend_from_slice(&ids[index..]); break; }
+            let started = match apps.get(id).and_then(|app| startup_target(app, bus_has_display)) {
+                // Two distinct IDs can address the same service. An error or
+                // missing reply is not permission to send another Activate.
+                Some(target @ StartupTarget::Activate(name)) => *activated.entry(name).or_insert_with(|| launch(target, budget)),
+                Some(target) => launch(target, budget),
+                None => false,
+            };
+            if !started { failed.push(id.clone()); }
         }
     }
     Ok(json!({"alreadyStarted": false, "failed": failed}))
 }
 
+fn launch_startup(target: StartupTarget<'_>, budget: Duration) -> bool {
+    match target {
+        StartupTarget::Exec(path) => launch(path, budget),
+        // gio launch loads a key file without its bus identity. Send one
+        // Activate and wait for the reply, never falling back to Exec.
+        StartupTarget::Activate(name) => on_bus(budget, async {
+            let conn = zbus::Connection::session().await?;
+            let path = format!("/{}", name.replace('.', "/").replace('-', "_"));
+            let platform = HashMap::<&str, zbus::zvariant::Value<'_>>::new();
+            conn.call_method(Some(name), path.as_str(), Some("org.freedesktop.Application"), "Activate", &platform).await
+        }).is_some_and(|reply| reply.body().is_empty()),
+    }
+}
+
 /// GLib starts the app, which must not inherit this helper's reply pipe.
-fn launch(path: &Path) -> bool {
+fn launch(path: &Path, budget: Duration) -> bool {
     let Some(gio) = which("gio") else { return false };
-    let child = Command::new(gio).arg("launch").arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    launch_request(Command::new(gio).arg("launch").arg(path), budget)
+}
+
+fn launch_request(command: &mut Command, budget: Duration) -> bool {
+    let child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     let Ok(mut child) = child else { return false };
-    match wait_child(&mut child, Instant::now() + Duration::from_secs(10), false) {
+    match wait_child(&mut child, Instant::now() + budget, false) {
         Ok(Waited::Exited(code)) => code == 0,
         _ => { let _ = child.kill(); false }
     }
@@ -524,12 +618,13 @@ pub(super) fn find_known(ids: &[&str]) -> Option<KnownApp> { known_in(&Catalog::
 
 pub(super) fn known_label(app: &KnownApp) -> &str { &app.label }
 
-/// GLib's `gio launch` starts it, as for startup apps.
-pub(super) fn launch_known(app: &KnownApp) -> bool { launch(&app.path) }
+/// GLib's `gio launch` starts this installed tool.
+pub(super) fn launch_known(app: &KnownApp) -> bool { launch(&app.path, LAUNCH_LIMIT) }
 
 /// None for anything that is not exactly one known request.
 pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {
     Some(match *args {
+        ["open-with-list" | "open-with", ..] => open_with::dispatch(args),
         ["default-app", mime] => default_app(mime),
         ["set-default-app", mime, choice, expected] => set_default_app(mime, choice, expected),
         ["startup-apps"] => startup_list(),
@@ -538,10 +633,13 @@ pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {
             startup_edit(&config, &session, &Catalog::current(), action, id, expected)
         }),
         ["startup-apps-run"] =>
-            startup_context().and_then(|(config, session)| startup_run(&config, &session, Catalog::current, launch, managed)),
+            startup_context().and_then(|(config, session)| startup_run(&config, &session, Catalog::current, bus_has_display(), launch_startup, managed)),
         _ => return None,
     })
 }
+
+#[path = "open_with.rs"]
+mod open_with;
 
 #[cfg(test)]
 #[path = "desktop_apps_tests.rs"]

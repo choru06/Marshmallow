@@ -36,6 +36,8 @@ FocusScope {
     // not just the surrounding sheet or an outgoing page.
     readonly property bool pageReady: !!pageLoader.item && pageLoader.status === Loader.Ready
         && pageLoader.itemPage === shown && shown === stateModel.page
+    // Only the live destination, never the predictive preview or an outgoing page.
+    readonly property var sessionControls: pageReady && shown === "controls" ? pageLoader.item : null
     readonly property bool full: shown === "apps"
     readonly property bool quick: shown === "controls" || wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips" || shown === "shortcuts" || shown === "capture"
     readonly property bool sub: wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips" || shown === "shortcuts" || shown === "capture"

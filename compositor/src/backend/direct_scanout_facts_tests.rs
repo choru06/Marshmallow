@@ -209,6 +209,252 @@ fn clean_fullscreen_window_qualifies_except_for_its_shm_buffer() {
     assert_eq!(verdict_as_dmabuf(&server.state), None);
 }
 
+/// Exercise the dispatch shared by both outputs. The gate and callbacks
+/// are real, the KMS outcome is supplied: this fixture has only SHM buffers.
+fn direct_primary_frame(
+    state: &State,
+    app: &Fullscreen,
+    outcome: ClientScanout,
+    time: Duration,
+) -> Option<OutputPresentationFeedback> {
+    assert_eq!(verdict_as_dmabuf(state), None);
+    let fullscreen = state.fullscreen_window_on(&state.output);
+    assert_eq!(fullscreen.as_ref(), Some(&app.window));
+    let scene = scene!(state, fullscreen.as_ref(), None);
+    let pending = direct_scanout_feedback(&scene, Some(&(outcome, app.window.clone())));
+    render::send_frames(&scene, time);
+    pending
+}
+
+fn queued_primary_frame(state: &State, app: &Fullscreen, time: Duration) {
+    assert!(direct_primary_frame(state, app, ClientScanout::Queued, time).is_some());
+}
+
+fn current_buffer_key(server: &TestServer, client: &TestClient, app: &Fullscreen) -> u64 {
+    let root = server.surface(client, &app.surface);
+    smithay::backend::renderer::utils::with_renderer_surface_state(&root, |state| {
+        output_features::buffer_key(state.buffer().expect("attached buffer"))
+    })
+    .unwrap()
+}
+
+#[test]
+fn unchanged_front_never_claims_the_next_flip() {
+    let (mut server, mut client) = server();
+    let app = fullscreen_window(&mut server, &mut client, None);
+    let now = Duration::from(server.state.clock.now());
+    queued_primary_frame(&server.state, &app, now);
+    let front = current_buffer_key(&server, &client, &app);
+    let qh = client.queue.handle();
+    let presentation = client.data.presentation.clone().unwrap();
+    // One callback-only commit, two timing requests for the same submission.
+    app.surface.frame(&qh, 1);
+    presentation.feedback(&app.surface, &qh, 10);
+    presentation.feedback(&app.surface, &qh, 11);
+    app.surface.commit();
+    server.roundtrip(&mut client);
+    assert_eq!(current_buffer_key(&server, &client, &app), front);
+    assert!(direct_primary_frame(&server.state, &app, ClientScanout::Unchanged, now).is_none());
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.overlay_frames, [1]);
+    let immediate = client.data.presentation_events.clone();
+
+    // No new timing request: Smithay keeps uncollected callbacks across
+    // this commit. A later flip must not report the old requests as its own.
+    attach(&server, &client, &app.surface, OUTPUT);
+    app.surface.commit();
+    server.roundtrip(&mut client);
+    assert_ne!(current_buffer_key(&server, &client, &app), front);
+    let mut next = direct_primary_frame(&server.state, &app, ClientScanout::Queued, now).unwrap();
+    next.presented::<_, Monotonic>(
+        now,
+        Refresh::Unknown,
+        42,
+        wp_presentation_feedback::Kind::Vsync,
+    );
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.presentation_events, [(10, None), (11, None)]);
+    assert_eq!(immediate, client.data.presentation_events);
+    assert!(client.data.presentation_outputs.is_empty());
+    assert_eq!(client.data.overlay_frames, [1]);
+}
+
+#[test]
+fn unchanged_front_reclaims_callbacks_when_the_faster_output_retires() {
+    let (mut server, mut client) = server();
+    let extras = headless::virtual_outputs(&server.state.output, &[(OUTPUT, 120_000)]).unwrap();
+    let retired = extras[0].output.clone();
+    server.state.add_extra_outputs(extras);
+    let app = fullscreen_window(&mut server, &mut client, None);
+    let root = server.surface(&client, &app.surface);
+    let front = current_buffer_key(&server, &client, &app);
+    let now = Duration::from(server.state.clock.now());
+    queued_primary_frame(&server.state, &app, now);
+    assert_eq!(primary(&root).as_ref(), Some(&server.state.output));
+
+    // The faster screen takes primary ownership before the first output
+    // has repainted. It disappears with the first buffer still in front.
+    server
+        .state
+        .set_fullscreen_on(&app.window, true, Some(&retired));
+    server.roundtrip(&mut client);
+    server.state.render_virtual(0);
+    assert_eq!(primary(&root).as_ref(), Some(&retired));
+    server.state.retire_extra_output(0);
+    server.roundtrip(&mut client);
+    let qh = client.queue.handle();
+    app.surface.frame(&qh, 1);
+    client
+        .data
+        .presentation
+        .as_ref()
+        .unwrap()
+        .feedback(&app.surface, &qh, 2);
+    app.surface.commit();
+    server.roundtrip(&mut client);
+    assert_eq!(current_buffer_key(&server, &client, &app), front);
+    assert_eq!(primary(&root).as_ref(), Some(&retired));
+    assert!(direct_primary_frame(&server.state, &app, ClientScanout::Unchanged, now).is_none());
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.overlay_frames, [1]);
+    assert_eq!(primary(&root).as_ref(), Some(&server.state.output));
+    assert_eq!(client.data.presentation_events, [(2, None)]);
+    assert!(client.data.presentation_outputs.is_empty());
+}
+
+fn primary(
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+) -> Option<smithay::output::Output> {
+    with_states(surface, |data| {
+        smithay::desktop::utils::surface_primary_scanout_output(surface, data)
+    })
+}
+
+fn queued_after_retirement(replug_before_frame: bool) {
+    use smithay::backend::input::KeyState;
+    use wayland_client::{protocol::wl_keyboard, WEnum};
+
+    let (mut server, mut client) = server();
+    let extras = headless::virtual_outputs(&server.state.output, &[(OUTPUT, 60_000)]).unwrap();
+    let retired = extras[0].output.clone();
+    server.state.add_extra_outputs(extras);
+    let app = fullscreen_window(&mut server, &mut client, None);
+    let root = server.surface(&client, &app.surface);
+    server
+        .state
+        .set_fullscreen_on(&app.window, true, Some(&retired));
+    server.roundtrip(&mut client);
+    // Pin the callback clock so a slow test cannot trigger the fallback.
+    let now = Duration::from(server.state.clock.now());
+    server.state.render_virtual(0);
+    assert_eq!(primary(&root).as_ref(), Some(&retired));
+
+    // Keep the old Output alive, just as an output-management head can.
+    server.state.retire_extra_output(0);
+    if replug_before_frame {
+        let extras = headless::virtual_outputs(&server.state.output, &[(OUTPUT, 60_000)]).unwrap();
+        let replacement = extras[0].output.clone();
+        assert_eq!(replacement.name(), retired.name());
+        assert_ne!(replacement, retired);
+        server.state.add_extra_outputs(extras);
+        server.state.return_to_output(&replacement);
+        server.state.output_layout_changed();
+    }
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.keyboard_focus.as_ref(), Some(&app.surface));
+    server.state.on_key(38u32.into(), KeyState::Pressed, 1);
+    server.state.on_key(38u32.into(), KeyState::Released, 2);
+    server.roundtrip(&mut client);
+    assert!(matches!(
+        client.data.keyboard_keys.as_slice(),
+        [
+            (_, 30, WEnum::Value(wl_keyboard::KeyState::Pressed)),
+            (_, 30, WEnum::Value(wl_keyboard::KeyState::Released)),
+        ]
+    ));
+
+    // The first redraw of the same window must not wait for the fallback
+    // callback throttle. There is no composited frame on the survivor.
+    app.surface.frame(&client.queue.handle(), 1);
+    attach(&server, &client, &app.surface, OUTPUT);
+    app.surface.commit();
+    server.roundtrip(&mut client);
+    assert!(client.data.overlay_frames.is_empty());
+    assert_eq!(primary(&root).as_ref(), Some(&retired));
+    let target = if replug_before_frame {
+        let state = &server.state;
+        let output = &state.extra_outputs[0].output;
+        let scene = virtual_scene!(state, output, None, None);
+        assert_eq!(
+            output_features::scanout_facts(&scene),
+            (SceneFacts::default(), Some(clean_window()))
+        );
+        let _pending = render::take_direct_scanout_feedback(&scene, &app.window);
+        render::send_frames(&scene, now);
+        output.clone()
+    } else {
+        queued_primary_frame(&server.state, &app, now);
+        server.state.output.clone()
+    };
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.overlay_frames, [1]);
+    assert_eq!(primary(&root), Some(target));
+}
+
+#[test]
+fn queued_fullscreen_frame_replaces_a_referenced_retired_primary() {
+    queued_after_retirement(false);
+}
+
+#[test]
+fn queued_fullscreen_frame_recognizes_a_same_name_replacement() {
+    queued_after_retirement(true);
+}
+
+#[test]
+fn a_queued_root_does_not_unthrottle_a_now_empty_child() {
+    let (mut server, mut client) = server();
+    let app = fullscreen_window(&mut server, &mut client, None);
+    let qh = client.queue.handle();
+    let child = client
+        .data
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let _role =
+        client
+            .data
+            .subcompositor
+            .as_ref()
+            .unwrap()
+            .get_subsurface(&child, &app.surface, &qh, ());
+    attach(&server, &client, &child, (64, 48));
+    child.commit();
+    app.surface.commit();
+    server.roundtrip(&mut client);
+    assert_eq!(
+        verdict_as_dmabuf(&server.state),
+        Some(Blocker::ExtraSurfaces)
+    );
+    let now = Duration::from(server.state.clock.now());
+    server.state.render_frame();
+    let subsurface = server.surface(&client, &child);
+    assert_eq!(primary(&subsurface).as_ref(), Some(&server.state.output));
+
+    child.frame(&qh, 2);
+    child.attach(None, 0, 0);
+    child.commit();
+    app.surface.frame(&qh, 1);
+    attach(&server, &client, &app.surface, OUTPUT);
+    app.surface.commit();
+    server.roundtrip(&mut client);
+    queued_primary_frame(&server.state, &app, now);
+    server.roundtrip(&mut client);
+    assert_eq!(client.data.overlay_frames, [1]);
+    assert_eq!(primary(&subsurface), None);
+}
+
 #[test]
 fn window_that_is_not_fullscreen_gives_no_window_facts() {
     let (mut server, mut client) = server();
@@ -720,3 +966,5 @@ fn opening_fade_of_a_dialog_blocks_but_the_fullscreen_window_never_fades() {
     );
     assert_eq!(verdict_as_dmabuf(&server.state), Some(Blocker::Animating));
 }
+
+mod retirement_feedback_tests;

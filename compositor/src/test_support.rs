@@ -88,6 +88,10 @@ use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_toplevel_decoration_v1::{self, ZxdgToplevelDecorationV1},
 };
 use wayland_protocols::wp::fifo::v1::client::{wp_fifo_manager_v1::WpFifoManagerV1, wp_fifo_v1::WpFifoV1};
+use wayland_protocols::wp::presentation_time::client::{
+    wp_presentation::WpPresentation,
+    wp_presentation_feedback::{self, WpPresentationFeedback},
+};
 use wayland_protocols::wp::commit_timing::v1::client::{
     wp_commit_timer_v1::WpCommitTimerV1, wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
 };
@@ -437,6 +441,11 @@ pub(crate) struct TestClientState {
     pub touch_events: Vec<wl_touch::Event>,
     pub layer_shell: Option<ZwlrLayerShellV1>,
     pub fifo_manager: Option<WpFifoManagerV1>,
+    pub presentation: Option<WpPresentation>,
+    /// Client tag and terminal result: Some(sequence) for presented, None for discarded.
+    pub presentation_events: Vec<(u32, Option<u64>)>,
+    pub presentation_outputs: Vec<(u32, WlOutput)>,
+    pub presentation_flags: Vec<(u32, WEnum<wp_presentation_feedback::Kind>)>,
     pub commit_timing: Option<WpCommitTimingManagerV1>,
     scale_manager: Option<WpFractionalScaleManagerV1>,
     scale_events: Vec<(WlSurface, u32)>,
@@ -492,6 +501,7 @@ impl Dispatch<WlRegistry, ()> for TestClientState {
                 "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
                 "wp_fractional_scale_manager_v1" => state.scale_manager = Some(registry.bind(name, 1, qh, ())),
                 "wp_fifo_manager_v1" => state.fifo_manager = Some(registry.bind(name, 1, qh, ())),
+                "wp_presentation" => state.presentation = Some(registry.bind(name, 1, qh, ())),
                 "wp_commit_timing_manager_v1" => state.commit_timing = Some(registry.bind(name, 1, qh, ())),
                 "wl_output" => {
                     let output: WlOutput = registry.bind(name, version.min(4), qh, ());
@@ -529,6 +539,27 @@ impl Dispatch<membership::MarshmallowWindowWorkspaceManagerV1, ()> for TestClien
                 state.membership_pending.sort_unstable();
                 state.membership_snapshots.push(std::mem::take(&mut state.membership_pending));
             }
+        }
+    }
+}
+
+delegate_noop!(TestClientState: ignore WpPresentation);
+
+impl Dispatch<WpPresentationFeedback, u32> for TestClientState {
+    fn event(
+        state: &mut Self, _: &WpPresentationFeedback, event: wp_presentation_feedback::Event,
+        tag: &u32, _: &Connection, _: &QueueHandle<Self>,
+    ) {
+        use wp_presentation_feedback::Event;
+        match event {
+            Event::SyncOutput { output } => state.presentation_outputs.push((*tag, output)),
+            Event::Presented { seq_hi, seq_lo, flags, .. } => {
+                let sequence = (u64::from(seq_hi) << 32) | u64::from(seq_lo);
+                state.presentation_events.push((*tag, Some(sequence)));
+                state.presentation_flags.push((*tag, flags));
+            }
+            Event::Discarded => state.presentation_events.push((*tag, None)),
+            _ => {}
         }
     }
 }

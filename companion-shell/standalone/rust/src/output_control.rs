@@ -221,7 +221,7 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
 }
 
-fn strict_json(raw: &str) -> Outcome<Value> {
+pub(crate) fn strict_json(raw: &str) -> Outcome<Value> {
     serde_json::from_str::<Strict>(raw)
         .map(|Strict(value)| value)
         .map_err(|error| bad(format!("invalid output JSON: {error}")))
@@ -1951,6 +1951,12 @@ fn detach_for_gui(argv: &[String]) -> Option<u8> {
     if !argv.iter().any(|arg| arg == "--gui-confirm") {
         return None;
     }
+    detach()
+}
+
+/// The caller waits and returns the worker's exit code; the worker gets None.
+/// Must run before any thread exists.
+pub fn detach() -> Option<u8> {
     // SAFETY: called first in a single-threaded process.
     let worker = unsafe { libc::fork() };
     if worker > 0 {

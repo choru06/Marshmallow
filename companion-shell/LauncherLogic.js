@@ -575,7 +575,9 @@ var settingPages = [
     {id:"recent-files", name:"최근 파일", keywords:["최근 문서","최근 사용한 파일","recent files","recent documents"], page:"controls", hint:"제어 센터 · 최근 파일", focusTarget:"recentFilesToggle"},
     {id:"device-info", name:"기기 정보와 문제 해결", keywords:["기기 정보","시스템 정보","문제 해결","device information","system information","troubleshooting"], page:"controls", hint:"제어 센터 · 기기 정보", focusTarget:"deviceInfoToggle"},
     {id:"session-diagnostics", name:"연결 상태 점검", keywords:["시스템 진단","세션 진단","diagnostics","session diagnostics"], page:"controls", hint:"제어 센터 · 기기 정보 · 연결 상태 점검", feature:"standalone", focusTarget:"standaloneDiagnosticsToggle"},
-    {id:"default-apps", name:"기본 앱과 연결 프로그램", keywords:["기본 앱","기본 프로그램","연결 프로그램","파일 연결","파일 형식","기본 브라우저","default apps","default browser","file associations","open with"], page:"controls", hint:"제어 센터 · 기본 앱과 연결 프로그램", feature:"standalone", focusTarget:"defaultAppsToggle"},
+    {id:"default-apps", name:"기본 앱과 연결 프로그램", keywords:["기본 앱","기본 프로그램","연결 프로그램","파일 연결","파일 형식","기본 브라우저",
+        "웹 브라우저","이미지 뷰어","사진 뷰어","http","https","jpeg","jpg","png","web browser","image viewer",
+        "default apps","default browser","file associations","open with"], page:"controls", hint:"제어 센터 · 기본 앱과 연결 프로그램", feature:"standalone", focusTarget:"defaultAppsToggle"},
     {id:"magnifier", name:"화면 돋보기", keywords:["화면 확대","돋보기","화면 배율 확대","magnifier","magnification","screen zoom"], page:"controls", hint:"제어 센터 · 화면 돋보기", feature:"magnifier", focusTarget:"magnifierToggle"},
     {id:"auto-power", name:"자동 전원 모드", keywords:["자동 전원 모드","배터리 절전","전원 연결","전원 모드","power profile","automatic power mode","battery saver","power policy"], page:"controls", hint:"제어 센터 · 전원 모드", feature:"autoPower", focusTarget:"autoPowerModeToggle"},
     {id:"screen-recording", name:"화면 녹화", keywords:["화면 녹화","스크린 레코딩","동영상 녹화","screen recording","screen recorder"], page:"controls", hint:"제어 센터 · 화면 녹화", feature:"recording", focusTarget:"screenRecordingToggle"},
@@ -585,6 +587,12 @@ var settingPages = [
     {id:"audio-input", name:"소리 입력", keywords:["소리 입력","입력 장치","마이크 선택","audio input","input device"], page:"controls", hint:"제어 센터 · 소리 입력", feature:"audioInput", focusTarget:"audioInputPicker"},
     {id:"app-audio", name:"앱별 음량", keywords:["앱별 음량","앱 볼륨","볼륨 믹서","app volume","volume mixer","per app audio"], page:"controls", hint:"제어 센터 · 소리 장치와 앱 음량", feature:"audioDevices", focusTarget:"audioDevicesToggle"},
     {id:"pointer", name:"마우스·터치패드 설정", keywords:["마우스","터치패드","트랙패드","포인터 속도","마우스 감도","탭 클릭","자연스러운 스크롤","mouse","pointer speed","mouse sensitivity","touchpad","trackpad","tap to click","natural scrolling"], page:"settings", hint:"설정 · 기기 · 마우스와 터치패드", feature:"pointerSettings", focusTarget:"pointerSettingsToggle"},
+    {id:"file-backup", name:"파일 백업", keywords:["예약 백업","백업 예약","백업 상태","마지막 백업","file backup","scheduled backup","backup schedule"],
+        page:"settings", hint:"설정 · 일반 · 파일 백업", feature:"standalone", focusTarget:"fileBackupToggle"},
+    {id:"disk-space", name:"저장 장치별 여유 공간", keywords:["디스크별 여유 공간","공간 부족","디스크 부족","디스크별 용량","여유 공간","low disk space","mounted disks"],
+        page:"settings", hint:"설정 · 일반 · 저장 장치별 여유 공간", feature:"standalone", focusTarget:"diskSpaceToggle"},
+    {id:"disk-health", name:"디스크 상태", keywords:["디스크 건강","저장 장치 상태","디스크 경고","SMART","S.M.A.R.T.","NVMe","SSD 상태","disk health","drive health"],
+        page:"settings", hint:"설정 · 일반 · 디스크 상태", feature:"standalone", focusTarget:"diskHealthToggle"},
     {id:"system-updates", name:"시스템 업데이트", keywords:["업데이트","소프트웨어 업데이트","system updates","software updates"], page:"settings", hint:"설정 · 일반 · 시스템 업데이트", feature:"standalone", focusTarget:"systemUpdatesToggle"},
     {id:"input-test", name:"키보드·마우스 테스트", keywords:["키보드 테스트","마우스 테스트","입력 테스트","keyboard test","mouse test","input test"], page:"controls", hint:"제어 센터 · 기기 정보 · 입력 테스트", focusTarget:"inputCheckToggle"},
     {id:"keep-awake", name:"화면 켜 두기", keywords:["화면 켜 두기","화면 꺼짐 방지","절전 방지","keep awake","prevent sleep","keep screen on"], page:"controls", hint:"제어 센터 · 화면 켜 두기", feature:"keepAwake", focusTarget:"keepAwakeCurrent"},
@@ -715,7 +723,7 @@ function settingSuggestions(text, features, taken) {
 }
 
 // The only controls a settings result may ask the destination page to focus.
-var settingFocusTargets = ["displaySettingsHeading", "pointerSettingsToggle", "systemUpdatesToggle",
+var settingFocusTargets = ["displaySettingsHeading", "pointerSettingsToggle", "systemUpdatesToggle", "fileBackupToggle", "diskSpaceToggle", "diskHealthToggle",
     "wifiToggle", "networkInfoToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
     "fontSelector", "backupSection", "reachHandSelector", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "magnifierToggle", "autoPowerModeToggle", "autoLockToggle", "systemTimeToggle", "startupAppsToggle",
     "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle",
@@ -814,9 +822,63 @@ function forgetRecentApp(ids, expected, id) {
 function recentRecordingAllowed(saved, pending) {
     return saved !== false && pending !== false;
 }
+const recentAppLimit = 7;
 function recordRecentApp(ids, id) {
     if (typeof id !== "string" || !/^[\w.-]{1,120}$/.test(id)) return ids;
-    return [id].concat(ids.filter(value => value !== id)).slice(0,7);
+    return [id].concat(ids.filter(value => value !== id)).slice(0, recentAppLimit);
+}
+
+// A shared settings object can serve several outputs. Keep only unresolved
+// menu clicks for that object, never a page, scene, launcher or settings copy.
+// This library outlives the drawer, including a queued desktop helper request.
+const pendingRecents = new WeakMap();
+function mayRecordRecent(theme) {
+    return !!theme && recentRecordingAllowed(theme.recentAppsRecording,
+        theme.editingOptions ? theme.editingOptions.recentAppsRecording : undefined);
+}
+function cancelRecentApps(theme, id) {
+    const queue = pendingRecents.get(theme);
+    if (!queue) return;
+    for (let i = queue.length - 1; i >= 0; --i) {
+        if (id === undefined || queue[i].id === id) queue.splice(i, 1);
+        else queue[i].newer = queue[i].newer.filter(value => value !== id);
+    }
+}
+function recentAppReceipt(theme, id) {
+    if (!mayRecordRecent(theme) || !recordRecentApp([], id).length) return null;
+    let queue = pendingRecents.get(theme);
+    if (!queue) {
+        queue = [];
+        pendingRecents.set(theme, queue);
+        // Also observe a setting change made while no drawer is alive.
+        const observe = () => { if (!mayRecordRecent(theme)) cancelRecentApps(theme); };
+        if (theme.recentAppsRecordingChanged) theme.recentAppsRecordingChanged.connect(observe);
+        if (theme.editingOptionsChanged) theme.editingOptionsChanged.connect(observe);
+    }
+    const ticket = {id: id, newer: []};
+    queue.push(ticket);
+    return outcome => {
+        const index = queue.indexOf(ticket);
+        if (index < 0) return; // cancelled or already answered
+        queue.splice(index, 1);
+        // Native focus returns a boolean. Detached apps have no launch
+        // receipt: a completed dispatch is not proof that a window appeared.
+        if (outcome !== true && outcome !== "accepted" && outcome !== "dispatched") return;
+        if (!mayRecordRecent(theme) || ticket.newer.includes(id) || ticket.newer.length >= recentAppLimit) return;
+        const options = theme.editingOptions || theme;
+        const ids = Array.isArray(options.recentApps) ? options.recentApps : [];
+        // A slow helper must not jump ahead of later successful clicks.
+        // Only reorder IDs still present in the newest requested settings.
+        const front = ids.filter(value => ticket.newer.includes(value));
+        const rest = ids.filter(value => !ticket.newer.includes(value));
+        const next = front.concat(recordRecentApp(rest, id)).slice(0, recentAppLimit);
+        // setOption can synchronously retire tickets or start another launch.
+        const older = queue.slice(0, index);
+        if (!sameRecentApps(ids, next) && theme.setOption("recentApps", next) === false) return;
+        for (const other of older) {
+            if (queue.includes(other)) other.newer = recordRecentApp(other.newer, id);
+        }
+    };
 }
 
 // Query-only fallback work is shared across all rows in this search.

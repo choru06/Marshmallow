@@ -29,6 +29,7 @@ REQUIRED = COMPAT_RUNTIME | REQUIRED_QML | frozenset({
     *(f'apps/native/icons/{app_id}.svg' for app_id in ARTWORK_IDS),
     'apps/native/app_catalog.py', 'apps/native/launcher.py', 'apps/native/photos_launcher.py',
     'apps/native/files_compat.py', 'apps/native/qml/FilesCompatDialog.qml',
+    'apps/native/files_open_with.py', 'apps/native/qml/FilesOpenWithDialog.qml',
     'apps/native/files_launch.py', 'apps/native/files_open_request.py', 'apps/native/files_trash_selection.py',
     'apps/native/qml/FilesPreviewDialog.qml', 'apps/native/qml/FilesSplitPane.qml',
     'apps/native/files_batch.py',

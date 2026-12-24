@@ -248,6 +248,11 @@ MallowWindow {
         enabled: !root.host.archiveBusy && !sourceDialog.visible && !sourceFolder.visible && !destinationDialog.visible && !confirm.visible
         onActivated: sourceDialog.open()
     }
+    Shortcut {
+        sequences: [StandardKey.Find]
+        enabled: search.commandsReady
+        onActivated: search.forceActiveFocus(Qt.ShortcutFocusReason)
+    }
     MallowConfirmDialog {
         id: confirm
         objectName: "archiveRunConfirm"
@@ -264,10 +269,11 @@ MallowWindow {
     }
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 10
-        spacing: 6
+        anchors.margins: root.theme.spacing[1]
+        spacing: root.theme.spacing[0]
         RowLayout {
             Layout.fillWidth: true
+            spacing: root.theme.spacing[0]
             MallowButton {
                 theme: root.theme
                 objectName: "archiveCreate"
@@ -287,75 +293,143 @@ MallowWindow {
                 onClicked: { root.host.setArchiveMode("extract"); root.suggestName() }
             }
         }
-        RowLayout {
+        // Only the setup form scrolls. Keep the catalog, search controls,
+        // extraction scope and result outside it, including during progress.
+        Flickable {
+            id: setup
+            objectName: "archiveSetupScroll"
+            Layout.fillHeight: true
             Layout.fillWidth: true
-            MallowLabel {
-                theme: root.theme
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                text: root.host.archiveSource || qsTr("원본 선택")
-                wrapMode: Text.NoWrap
-                elide: Text.ElideMiddle
+            Layout.minimumHeight: Math.max(sourceRow.implicitHeight, destinationRow.implicitHeight,
+                output.implicitHeight, root.creating ? stored.implicitHeight : 0)
+            Layout.preferredHeight: form.implicitHeight
+            Layout.maximumHeight: form.implicitHeight
+            contentWidth: width
+            contentHeight: form.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            ScrollBar.vertical: ScrollBar {
+                id: setupBar
+                policy: setup.contentHeight > setup.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                onPressedChanged: if (pressed) setup.followFocus = false
             }
-            MallowButton {
-                theme: root.theme
-                text: root.creating ? qsTr("파일") : qsTr("ZIP")
-                enabled: !root.host.archiveBusy
-                onClicked: sourceDialog.open()
+            readonly property Item focusedControl: {
+                const item = root.activeFocusItem
+                for (let node = item; node; node = node.parent)
+                    if (node === form) return item
+                return null
             }
-            MallowButton {
-                theme: root.theme
-                visible: root.creating
-                text: qsTr("폴더")
-                enabled: !root.host.archiveBusy
-                onClicked: sourceFolder.open()
+            property bool followFocus: false
+            onMovementStarted: followFocus = false
+            onFocusedControlChanged: {
+                followFocus = !!focusedControl
+                if (followFocus) Qt.callLater(revealControl)
             }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            MallowLabel {
-                theme: root.theme
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                text: root.host.archiveDestination || qsTr("저장 대상 선택")
-                wrapMode: Text.NoWrap
-                elide: Text.ElideMiddle
+            onHeightChanged: Qt.callLater(revealControl)
+            onContentHeightChanged: Qt.callLater(revealControl)
+            function revealControl() {
+                const item = focusedControl
+                const button = item as AbstractButton
+                if (!followFocus || !item || !item.visible || !item.enabled || !item.activeFocus
+                        || button?.focusReason === Qt.MouseFocusReason
+                        || dragging || setupBar.pressed || height <= 0) return
+                const top = item.mapToItem(contentItem, 0, 0).y
+                // Bring the summary along with the final field when it fits.
+                const bottom = item === (root.creating ? stored : output) && contentHeight - top <= height
+                    ? contentHeight : top + item.height
+                cancelFlick()
+                const next = Math.min(top, Math.max(contentY, bottom - height))
+                contentY = Math.max(originY, Math.min(next, originY + contentHeight - height))
             }
-            MallowButton {
-                theme: root.theme
-                text: qsTr("저장 위치")
-                enabled: !root.host.archiveBusy
-                onClicked: destinationDialog.open()
+            ColumnLayout {
+                id: form
+                width: Math.max(0, setup.width - setupBar.implicitWidth)
+                spacing: root.theme.spacing[0]
+                RowLayout {
+                    id: sourceRow
+                    spacing: root.theme.spacing[0]
+                    Layout.fillWidth: true
+                    MallowLabel {
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: root.host.archiveSource || qsTr("원본 선택")
+                        wrapMode: Text.NoWrap
+                        elide: Text.ElideMiddle
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "archiveSourceFile"
+                        horizontalPadding: root.theme.spacing[1]
+                        text: root.creating ? qsTr("파일") : qsTr("ZIP")
+                        enabled: !root.host.archiveBusy
+                        onClicked: sourceDialog.open()
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        visible: root.creating
+                        objectName: "archiveSourceFolder"
+                        horizontalPadding: root.theme.spacing[1]
+                        text: qsTr("폴더")
+                        enabled: !root.host.archiveBusy
+                        onClicked: sourceFolder.open()
+                    }
+                }
+                RowLayout {
+                    id: destinationRow
+                    spacing: root.theme.spacing[0]
+                    Layout.fillWidth: true
+                    MallowLabel {
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: root.host.archiveDestination || qsTr("저장 대상 선택")
+                        wrapMode: Text.NoWrap
+                        elide: Text.ElideMiddle
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "archiveDestination"
+                        horizontalPadding: root.theme.spacing[1]
+                        text: qsTr("저장 위치")
+                        enabled: !root.host.archiveBusy
+                        onClicked: destinationDialog.open()
+                    }
+                }
+                MallowField {
+                    id: output
+                    theme: root.theme
+                    objectName: "archiveOutput"
+                    onTextChanged: root.invalidateRun()
+                    onInputMethodComposingChanged: root.invalidateRun()
+                    Layout.fillWidth: true
+                    maximumLength: 255
+                    placeholderText: root.creating ? qsTr("출력 이름.zip") : qsTr("새 폴더 이름")
+                    Accessible.name: placeholderText
+                    enabled: !root.host.archiveBusy
+                }
+                MallowSwitch {
+                    id: stored
+                    objectName: "archiveStored"
+                    onCheckedChanged: root.invalidateRun()
+                    theme: root.theme
+                    visible: root.creating
+                    enabled: !root.host.archiveBusy
+                    text: qsTr("무압축 저장 (끄면 Deflate)")
+                    Layout.fillWidth: true
+                }
+                MallowLabel {
+                    objectName: "archiveSummary"
+                    theme: root.theme
+                    font.pixelSize: root.theme.caption
+                    Layout.fillWidth: true
+                    visible: root.creating || !!root.catalog.rows
+                    text: root.creating ? qsTr("일반 ZIP · 단일 파일 또는 폴더 · 최대 2GiB")
+                        : qsTr("원본 %1 · 압축 %2")
+                            .arg(root.bytes(root.catalog.total)).arg(root.bytes(root.catalog.packed))
+                }
             }
-        }
-        MallowField {
-            id: output
-            theme: root.theme
-            objectName: "archiveOutput"
-            onTextChanged: root.invalidateRun()
-            onInputMethodComposingChanged: root.invalidateRun()
-            Layout.fillWidth: true
-            maximumLength: 255
-            placeholderText: root.creating ? qsTr("출력 이름.zip") : qsTr("새 폴더 이름")
-            Accessible.name: placeholderText
-            enabled: !root.host.archiveBusy
-        }
-        MallowSwitch {
-            id: stored
-            objectName: "archiveStored"
-            onCheckedChanged: root.invalidateRun()
-            theme: root.theme
-            visible: root.creating
-            enabled: !root.host.archiveBusy
-            text: qsTr("무압축 저장 (끄면 Deflate)")
-            Layout.fillWidth: true
-        }
-        MallowLabel {
-            theme: root.theme
-            Layout.fillWidth: true
-            text: root.creating ? qsTr("일반 ZIP · 단일 파일 또는 폴더 · 최대 2GiB")
-                : qsTr("%1개 항목 · 원본 크기 %2 · 압축 크기 %3").arg(root.catalog.count || 0)
-                    .arg(root.bytes(root.catalog.total)).arg(root.bytes(root.catalog.packed))
         }
         RowLayout {
             Layout.fillWidth: true
@@ -366,12 +440,28 @@ MallowWindow {
                 theme: root.theme
                 Layout.fillWidth: true
                 enabled: !!root.catalog.rows
+                readonly property bool commandsReady: visible && enabled && !root.creating
+                    && !root.host.archiveBusy && !root.runLocked && !sourceDialog.visible
+                    && !sourceFolder.visible && !destinationDialog.visible && !archiveSort.popup.visible
+                    && !inputMethodComposing && !output.inputMethodComposing
                 maximumLength: 128
                 placeholderText: qsTr("ZIP 경로 검색 · 초성 지원")
                 Accessible.name: placeholderText
-                Accessible.description: qsTr("모든 검색 단어가 포함된 경로를 찾습니다. 한글 초성으로도 검색할 수 있으며 큰따옴표는 정확한 구절을 찾습니다.")
+                Accessible.description: qsTr("모든 검색 단어가 포함된 경로를 찾습니다. 한글 초성으로도 검색할 수 있으며 큰따옴표는 정확한 구절을 찾습니다. Ctrl+F로 검색하고 Esc로 검색어만 지웁니다.")
                 onTextEdited: if (!inputMethodComposing) root.query = text
                 onInputMethodComposingChanged: if (!inputMethodComposing) root.query = text
+                Keys.onEscapePressed: event => {
+                    // Let the IME handle its own Escape; never reset other filters.
+                    if (!commandsReady || !activeFocus || event.isAutoRepeat
+                            || (!text.length && !root.query.length)
+                            || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                        event.accepted = false
+                        return
+                    }
+                    clear()
+                    root.query = ""
+                    event.accepted = true
+                }
             }
             MallowButton {
                 theme: root.theme
@@ -385,7 +475,11 @@ MallowWindow {
         RowLayout {
             Layout.fillWidth: true
             visible: !root.creating
+            spacing: root.theme.spacing[0]
             ComboBox {
+                id: archiveSort
+                objectName: "archiveSort"
+                Layout.minimumWidth: root.theme.target
                 Layout.fillWidth: true
                 Layout.minimumHeight: root.theme.target
                 textRole: "label"
@@ -397,6 +491,7 @@ MallowWindow {
             MallowButton {
                 theme: root.theme
                 objectName: "archiveVerify"
+                horizontalPadding: root.theme.spacing[1]
                 text: root.host.archiveVerified ? qsTr("다시 검사") : qsTr("무결성 검사")
                 enabled: !root.host.archiveBusy && !!root.catalog.rows
                 onClicked: root.host.verifyArchive()
@@ -405,41 +500,54 @@ MallowWindow {
         MallowLabel {
             theme: root.theme
             Layout.fillWidth: true
+            objectName: "archiveScope"
             visible: !root.creating && !!root.catalog.rows
-            text: qsTr("%1 / %2개 표시 · 목록에 표시되지 않은 파일도 전체 해제 대상입니다.").arg(root.visibleRows.length).arg(root.catalog.count || 0)
+            font.pixelSize: root.theme.caption
+            Accessible.description: qsTr("검색과 필터는 목록에만 적용됩니다. 보이지 않는 항목도 모두 압축 해제됩니다.")
+            text: qsTr("%1 / %2개 표시 · ZIP 전체 해제")
+                .arg(root.visibleRows.length).arg(root.catalog.count || 0)
         }
-        MallowButton {
-            theme: root.theme
-            objectName: "archiveClearFilters"
+        // Replace the empty list instead of charging a second row for
+        // clearing filters. Keep the button at its natural touch height.
+        Item {
+            visible: !list.visible
             Layout.fillWidth: true
-            visible: !root.creating && !!root.catalog.rows && root.visibleRows.length === 0
-                && (root.query.length > 0 || root.filesOnly)
-            enabled: !search.inputMethodComposing
-            text: qsTr("검색·필터 초기화")
-            onClicked: {
-                search.clear()
-                root.query = ""
-                root.filesOnly = false
-                search.forceActiveFocus()
+            Layout.fillHeight: true
+            Layout.minimumHeight: clearFilters.visible ? clearFilters.implicitHeight : 0
+            MallowButton {
+                id: clearFilters
+                theme: root.theme
+                objectName: "archiveClearFilters"
+                width: parent.width
+                visible: !root.creating && !!root.catalog.rows && root.visibleRows.length === 0
+                    && (root.query.length > 0 || root.filesOnly)
+                enabled: !search.inputMethodComposing
+                text: qsTr("검색·필터 초기화")
+                onClicked: {
+                    search.clear()
+                    root.query = ""
+                    root.filesOnly = false
+                    search.forceActiveFocus()
+                }
             }
         }
         ListView {
             id: list
             objectName: "archiveRows"
-            visible: !root.creating
+            visible: !root.creating && root.visibleRows.length > 0
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.minimumHeight: 80
+            Layout.minimumHeight: Math.max(root.theme.target, currentItem ? currentItem.implicitHeight : 0)
             model: root.visibleRows
             clip: true
-            spacing: 3
+            spacing: root.theme.spacing[0]
             reuseItems: true
             ScrollBar.vertical: ScrollBar {}
             delegate: ColumnLayout {
                 required property var modelData
-                width: list.width
-                height: Math.max(48, implicitHeight)
-                spacing: 2
+                width: Math.max(0, list.width - list.ScrollBar.vertical.implicitWidth)
+                height: Math.max(root.theme.target, implicitHeight)
+                spacing: root.theme.spacing[0]
                 MallowLabel {
                     theme: root.theme
                     Layout.fillWidth: true
@@ -458,7 +566,6 @@ MallowWindow {
                 }
             }
         }
-        Item { visible: root.creating; Layout.fillHeight: true }
         MallowLabel {
             theme: root.theme
             Layout.fillWidth: true
@@ -466,8 +573,7 @@ MallowWindow {
             visible: text.length > 0
             textFormat: Text.PlainText
             objectName: "archiveStatus"
-            maximumLineCount: 3
-            elide: Text.ElideRight
+            font.pixelSize: root.theme.caption
         }
         ProgressBar {
             Layout.fillWidth: true
@@ -480,6 +586,7 @@ MallowWindow {
         }
         RowLayout {
             Layout.fillWidth: true
+            spacing: root.theme.spacing[0]
             MallowButton {
                 theme: root.theme
                 objectName: "archiveRun"
@@ -491,6 +598,7 @@ MallowWindow {
             }
             MallowButton {
                 theme: root.theme
+                objectName: "archiveStop"
                 text: qsTr("중단")
                 Layout.fillWidth: true
                 enabled: root.host.archiveBusy
@@ -501,7 +609,7 @@ MallowWindow {
             theme: root.theme
             Layout.fillWidth: true
             font.pixelSize: root.theme.caption
-            text: qsTr("기존 파일 덮어쓰기 없음 · 암호화 및 ZIP64 미지원")
+            text: qsTr("덮어쓰기 없음 · 암호화·ZIP64 미지원")
         }
     }
 }

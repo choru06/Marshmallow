@@ -7,17 +7,25 @@ on:
       - 'protocols/marshmallow-window-workspace-v1.xml'
       - 'protocols/marshmallow-group-control-v1.xml'
       - 'companion-shell/snap_zone_profile.py'
+      - 'companion-shell/standalone/rust/src/session_actions.rs'
       - 'compositor/**'
       - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/**'
       - '.github/workflows/compositor.yml'
+      - 'tests/candidate_*'
+      - 'tests/test_installed_candidate.py'
+      - 'tests/test_candidate_install.py'
   pull_request:
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
       - 'protocols/marshmallow-group-control-v1.xml'
       - 'companion-shell/snap_zone_profile.py'
+      - 'companion-shell/standalone/rust/src/session_actions.rs'
       - 'compositor/**'
       - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/**'
       - '.github/workflows/compositor.yml'
+      - 'tests/candidate_*'
+      - 'tests/test_installed_candidate.py'
+      - 'tests/test_candidate_install.py'
   workflow_dispatch:
 concurrency:
   group: compositor-${{ github.event_name }}-${{ github.workflow }}-${{ github.ref }}
@@ -39,7 +47,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
             libegl-mesa0 libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool x11-utils wev imagemagick \
-            ffmpeg libseat-dev libinput-dev libudev-dev libgbm-dev
+            ffmpeg libseat-dev libinput-dev libudev-dev libgbm-dev jq
       - run: cargo build --locked --manifest-path compositor/Cargo.toml
       - run: cargo build --locked --features native-session --manifest-path compositor/Cargo.toml
       # Unit tests plus the headless protocol tests (pixman rendering, no GPU or session).
@@ -81,6 +89,23 @@ jobs:
           log="$RUNNER_TEMP/marshmallow-native-tests.log"
           cargo test "${args[@]}" 2>&1 | tee "$log"
           grep -Fq "test result: ok. ${expected} passed;" "$log"
+      # Direct scanout hands a client buffer to KMS itself. The virtio-gpu
+      # plane of the guest below lists no formats, so the compositor never
+      # offers one there. VKMS on the runner lists them and reports a CRC of
+      # what it shows, so this test runs here, as root (DRM master, debugfs).
+      # It takes the VKMS screen over from the kernel console.
+      - name: Verify the direct-scanout hand-off on VKMS
+        shell: bash
+        run: |
+          sudo modprobe vkms
+          binary=$(cargo test --locked --features native-session --manifest-path compositor/Cargo.toml \
+            --bin marshmallow-compositor --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' | tail -n 1)
+          test -x "$binary"
+          log="$RUNNER_TEMP/marshmallow-vkms-scanout.log"
+          sudo "$binary" --ignored --exact --nocapture \
+            drm_probe::client_scanout::vkms::client_buffer_reaches_the_plane_and_is_held_until_replaced 2>&1 | tee "$log"
+          grep -Fq "test result: ok. 1 passed;" "$log"
 
   nested-overview:
     runs-on: ubuntu-24.04
@@ -152,7 +177,7 @@ jobs:
           | select(.target.name == "multi_output" or .target.name == "native_two_screens")
           | "\(.target.name) \(.executable)"'
           > "$RUNNER_TEMP/native-test-binaries"
-      - name: Verify start-up over an active CRTC, VT round trips, lock across VT switches and unplug/replug
+      - name: Verify native startup, VT switches, lock across simulated wake and unplug/replug
         timeout-minutes: 15
         run: >-
           bash compositor/tests/native-session-vm.sh host
@@ -183,3 +208,25 @@ jobs:
           bash compositor/tests/native-two-screens-vm.sh host
           "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/explicit-sync-vm"
           explicit_sync::native_explicit_sync_acquire_and_release
+      - name: Verify native fullscreen and DMA-BUF receipt checks without a device
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        shell: bash
+        run: |
+          binary=$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")
+          cases=(
+            secondary_edits::fullscreen_requires_role_state_and_positive_size
+            direct_scanout::only_the_target_flip_and_zero_copy_prove_direct_scanout
+          )
+          for name in "${cases[@]}"; do
+            [[ $("$binary" "$name" --exact --list --format terse) == "$name: test" ]]
+            "$binary" "$name" --exact | tee "$RUNNER_TEMP/native-receipt.log"
+            grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/native-receipt.log"
+          done
+      # A valid composited DMA-BUF is not evidence of a direct page flip.
+      - name: Verify fullscreen DMA-BUF transfer and report zero-copy per head
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: >-
+          bash compositor/tests/native-two-screens-vm.sh host
+          "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/native-gbm-transfer-vm"
+          native_gbm_secondary_transfer

@@ -6,6 +6,7 @@ import QtQuick.Layouts
 import "ThemeCatalog.js" as Catalog
 import "motion.js" as Motion
 import "ListSync.js" as ListSync
+import "mallow-kit/SemanticKeys.js" as SemanticKeys
 import "DockCandy.js" as DockCandy
 import "DockEntries.js" as DockEntries
 import "app-icons" as Artwork
@@ -711,16 +712,16 @@ DockWindow {
                                                                : row.running ? ", 실행 중" : requestPending ? ", 실행 요청 중" : "")
                                              + (frontApp ? ", 사용 중" : wantsAttention ? ", 확인 필요" : "")
                             function activateFromKey(event) {
-                                event.accepted = true;
-                                if (event.isAutoRepeat) return;
-                                dock.hideBubble();
-                                scene.launchPinned(row, pinned);
+                                return SemanticKeys.buttonPress(event, pinned.enabled, () => {
+                                    dock.hideBubble();
+                                    scene.launchPinned(pinned.row, pinned);
+                                });
                             }
-                            Keys.onReturnPressed: event => activateFromKey(event)
-                            Keys.onEnterPressed: event => activateFromKey(event)
+                            Keys.onReleased: event => SemanticKeys.buttonRelease(event)
                             Keys.onMenuPressed: dock.showBubble(row.entry.name, pinned, row, "key")
                             // Shift+F10 is the menu key on keyboards without one.
                             Keys.onPressed: event => {
+                                if (pinned.activateFromKey(event)) return;
                                 if (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) {
                                     dock.showBubble(row.entry.name, pinned, row, "key");
                                     event.accepted = true;
@@ -733,14 +734,15 @@ DockWindow {
                             onPressAndHold: dock.showBubble(row.entry.name, pinned, row, true)
                             // A mouse's right button opens the same menu as a long
                             // press; its middle button always starts a new window.
-                            TapHandler {
-                                acceptedButtons: Qt.RightButton | Qt.MiddleButton
-                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                                onTapped: (point, button) => {
+                            AppPointerActions {
+                                entry: pinned.row.entry
+                                pageToken: scene.page
+                                enabled: scene.dockShown && pinned.enabled
+                                onTriggered: (selected, button) => {
                                     if (button === Qt.MiddleButton) {
                                         dock.hideBubble();
-                                        scene.launchNewWindow(pinned.row.entry);
-                                    } else dock.showBubble(pinned.row.entry.name, pinned, pinned.row, true);
+                                        scene.launchNewWindow(selected);
+                                    } else dock.showBubble(selected.name, pinned, pinned.row, true);
                                 }
                             }
                             onHoveredChanged: hovered ? dock.showBubble(row.entry.name, pinned, row, false) : dock.leaveBubble(pinned)
@@ -1225,12 +1227,8 @@ DockWindow {
                         focusPolicy: Qt.StrongFocus
                         Accessible.name: modelData[1]
                         Keys.onEscapePressed: dock.restoreBubbleFocus()
-                        function activateFromKey(event) {
-                            event.accepted = true;
-                            if (!event.isAutoRepeat) click();
-                        }
-                        Keys.onReturnPressed: event => activateFromKey(event)
-                        Keys.onEnterPressed: event => activateFromKey(event)
+                        Keys.onPressed: event => SemanticKeys.buttonPress(event, choice.enabled, () => choice.click())
+                        Keys.onReleased: event => SemanticKeys.buttonRelease(event)
                         Keys.onLeftPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
                         Keys.onRightPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
                         onImplicitWidthChanged: bubbleActions.measure()

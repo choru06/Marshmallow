@@ -135,6 +135,49 @@ fn client_touch_move_cancels_the_app_stream_and_moves_by_the_finger_delta() {
 }
 
 #[test]
+fn released_touch_move_on_the_survivor_is_not_undone_on_replug() {
+    use crate::backend::headless;
+
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let secondary = |server: &TestServer| {
+        headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap()
+    };
+    server.state.add_extra_outputs(secondary(&server));
+    let name = server.state.extra_outputs[0].output.name();
+    let window = server.window(&mut app, 200, 150);
+    server.state.space.map_element(window.window.clone(), (1100, 215), false);
+    server.state.retire_extra_output(0);
+    assert_eq!(server.state.space.outputs().count(), 1);
+    let evacuated = server.state.space.element_location(&window.window).unwrap();
+    let grip = evacuated + Point::from((50, 50));
+    let serial = down_serial(&mut server, &mut app, 0, f64::from(grip.x), f64::from(grip.y));
+    window.toplevel._move(app.data.seat.as_ref().unwrap(), serial);
+    server.roundtrip(&mut app);
+    assert!(server.state.touch_window_grab_active());
+
+    let delta = Point::from((-60, -65));
+    let dropped = grip + delta;
+    send(&mut server, InputEvent::TouchMotion {
+        event: sample(0, f64::from(dropped.x), f64::from(dropped.y), 2),
+    });
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 3) });
+    frame(&mut server);
+    assert!(!server.state.touch_window_grab_active());
+    let placed = evacuated + delta;
+    assert_eq!(server.state.space.element_location(&window.window), Some(placed));
+
+    let extras = secondary(&server);
+    let returned = extras[0].output.clone();
+    assert_eq!(returned.name(), name);
+    server.state.add_extra_outputs(extras);
+    server.state.return_to_output(&returned);
+    server.state.output_layout_changed();
+    assert_eq!(server.state.space.element_location(&window.window), Some(placed));
+    assert_eq!(server.state.window_output(&window.window), server.state.output);
+}
+
+#[test]
 fn touch_move_keeps_a_focused_parent_below_its_dialog_in_space() {
     let mut server = TestServer::new();
     let mut app = server.connect();

@@ -64,6 +64,22 @@ TestCase {
         Standalone.LockScreenController {}
     }
     Component {
+        id: delayedLockSnapshot
+        QtObject {
+            // Hold the derived controller observation while the underlying
+            // handle changes, rather than recursively writing a Qt binding.
+            required property QtObject sessionLock
+            property bool locked: false
+            property bool secure: false
+            readonly property bool unlockRequested: false
+            readonly property var lockEpoch: ({value: 0})
+            readonly property string state: locked ? secure ? "secure" : "pending" : "unlocked"
+            signal lockFailed(string reason)
+            signal lockEnded()
+            function lock() { return locked; }
+        }
+    }
+    Component {
         id: surfaceComponent
         Standalone.LockSurface { width: 900; height: 700; theme: config }
     }
@@ -691,6 +707,140 @@ TestCase {
         lock.secure = true;
         compare(router.lastRequest, ["session", "suspend-locked"]);
         compare(router.pending, "");
+    }
+
+    function suspendCommands(router) {
+        // Only the in-memory Quickshell Process doubles can receive a command.
+        const workers = Array.from(router.data)
+            .map(item => findChild(item, "bridgeWorker")).filter(Boolean);
+        compare(workers.length, 2);
+        return workers.filter(worker => worker.command.length).map(worker => worker.command[4]);
+    }
+
+    function test_suspend_is_tied_to_the_current_lock_attempt_data() {
+        return [{tag: "unlock-and-relock"}, {tag: "replace-session-lock"},
+                {tag: "relock-during-publication"}, {tag: "expired-before-timer"},
+                {tag: "expired-refusal-before-timer"}];
+    }
+    function test_suspend_is_tied_to_the_current_lock_attempt(data) {
+        config.applyOptions({lockProvider: "native"});
+        const router = makeRouter(true);
+        const notices = createTemporaryObject(signalSpy, test, {target: router, signalName: "notice"});
+        if (data.tag !== "relock-during-publication") {
+            verify(router.request("suspend"));
+            compare(router.pending, "suspend");
+            compare(suspendCommands(router), []);
+        }
+
+        let liveLock = lock;
+        function relock() {
+            verify(router.sessionRequest("unlock"));
+            verify(!lock.locked);
+            compare(router.lockForSleep(), "pending");
+            lock.secure = true;
+        }
+        switch (data.tag) {
+        case "unlock-and-relock":
+            relock();
+            break;
+        case "replace-session-lock":
+            liveLock = createTemporaryObject(sessionLockDouble, test, {locked: true});
+            control.sessionLock = liveLock;
+            liveLock.secure = true;
+            break;
+        case "relock-during-publication":
+            // The already-secure path may clear pending synchronously,
+            // before it calls the helper.
+            verify(control.lock());
+            lock.secure = true;
+            function relockOnClear() {
+                if (router.pending === "") relock();
+            }
+            router.pendingChanged.connect(relockOnClear);
+            try { verify(router.request("suspend")); }
+            finally { router.pendingChanged.disconnect(relockOnClear); }
+            break;
+        case "expired-before-timer":
+        case "expired-refusal-before-timer":
+            // Keep Qt from delivering the timer event; the compositor can
+            // confirm/refuse first when event delivery has been delayed.
+            sleep(router.suspendTimeoutMs + 30);
+            compare(router.pending, "suspend");
+            if (data.tag === "expired-refusal-before-timer") lock.locked = false;
+            else lock.secure = true;
+            break;
+        }
+
+        compare(suspendCommands(router), [], "an old consent never starts either helper");
+        compare(router.pending, "");
+        compare(notices.count, 1);
+        verify(notices.signalArguments[0][0].includes("절전하지 않았습니다."));
+        if (!liveLock.locked) liveLock.locked = true;
+        liveLock.secure = true;
+        compare(router.lockState, "secure");
+        compare(suspendCommands(router), []);
+        verify(router.request("suspend"), "a fresh explicit request may use the already-secure lock");
+        compare(suspendCommands(router), ["suspend-locked"]);
+        compare(notices.count, 1);
+        verify(liveLock.locked);
+    }
+
+    function test_suspend_rechecks_actual_lock_at_handoff_data() {
+        return [{tag: "confirmed-lock-ended", wasSecure: true, duringNotice: false},
+                {tag: "fallback-lock-state-changed", wasSecure: false, duringNotice: false},
+                {tag: "fallback-notice-relocked", wasSecure: false, duringNotice: true}];
+    }
+    function test_suspend_rechecks_actual_lock_at_handoff(data) {
+        config.applyOptions({lockProvider: "native"});
+        const router = makeRouter(true);
+        lock.locked = data.wasSecure;
+        lock.secure = data.wasSecure;
+        const snapshot = createTemporaryObject(delayedLockSnapshot, test,
+            {sessionLock: lock, locked: data.wasSecure, secure: data.wasSecure});
+        router.nativeLock.controller = snapshot;
+        const notices = createTemporaryObject(signalSpy, test, {target: router, signalName: "notice"});
+        let changed = false;
+        function changeRawLock() {
+            if (changed) return;
+            changed = true;
+            lock.locked = !data.wasSecure;
+            lock.secure = !data.wasSecure;
+        }
+        function cleared() {
+            if (router.pending === "") changeRawLock();
+        }
+        const trigger = data.duringNotice ? router.notice : router.pendingChanged;
+        const handler = data.duringNotice ? changeRawLock : cleared;
+        trigger.connect(handler);
+        const accepted = router.request("suspend");
+        trigger.disconnect(handler);
+
+        verify(accepted);
+        verify(changed);
+        compare(snapshot.locked, data.wasSecure);
+        compare(lock.locked, !data.wasSecure);
+        compare(suspendCommands(router), [], "no helper may use a stale lock observation");
+        compare(notices.count, data.duringNotice ? 2 : 1);
+        verify(notices.signalArguments[notices.count - 1][0].includes("절전하지 않았습니다."));
+        compare(router.pending, "");
+    }
+
+    function test_confirmed_suspend_can_use_fallback_for_a_current_refusal_data() {
+        return [{tag: "synchronous", immediate: true}, {tag: "asynchronous", immediate: false}];
+    }
+    function test_confirmed_suspend_can_use_fallback_for_a_current_refusal(data) {
+        config.applyOptions({lockProvider: "native"});
+        const router = makeRouter(true);
+        const notices = createTemporaryObject(signalSpy, test, {target: router, signalName: "notice"});
+        lock.refuse = data.immediate;
+        verify(router.request("suspend"));
+        if (!data.immediate) {
+            compare(suspendCommands(router), []);
+            lock.locked = false;
+        }
+        compare(suspendCommands(router), ["suspend"]);
+        compare(router.pending, "");
+        compare(notices.count, 1);
     }
 
     function test_suspend_publication_cannot_redirect_to_replacement() {

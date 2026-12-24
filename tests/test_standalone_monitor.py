@@ -34,7 +34,9 @@ def prop(obj, name):
     return value.toVariant() if hasattr(value, "toVariant") else value
 
 
-class MonitorTests(unittest.TestCase):
+class MonitorFixture(unittest.TestCase):
+    backend = "hyprland"
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="mm-monitor-")
         self.addCleanup(tmp.cleanup)
@@ -42,7 +44,7 @@ class MonitorTests(unittest.TestCase):
         io = root / "Quickshell/Io"
         io.mkdir(parents=True)
         (root / "Quickshell/qmldir").write_text("module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\n")
-        (root / "Quickshell/Quickshell.qml").write_text('pragma Singleton\nimport QtQml\nQtObject { property var screens: [{name: "DP-1", x: 0, y: 0, width: 1920, height: 1080}]; function env(key) { return key === "MARSHMALLOW_COMPOSITOR" ? "hyprland" : ""; } }\n')
+        (root / "Quickshell/Quickshell.qml").write_text('pragma Singleton\nimport QtQml\nQtObject { property var screens: [{name: "DP-1", x: 0, y: 0, width: 1920, height: 1080}]; function env(key) { return key === "MARSHMALLOW_COMPOSITOR" ? ' + json.dumps(self.backend) + ' : ""; } }\n')
         (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nSplitParser 1.0 SplitParser.qml\n")
         (io / "SplitParser.qml").write_text("import QtQml\nQtObject { signal read(string line) }\n")
         (io / "Process.qml").write_text("""import QtQml
@@ -83,6 +85,8 @@ QtObject {
     def accept(self, value):
         call(self.monitor, "accept", json.dumps(value))
 
+
+class MonitorTests(MonitorFixture):
     def action(self):
         return call(self.monitor, "windowAction", "close", "0xabc", None, None)
 
@@ -743,6 +747,67 @@ QtObject {
                      "value":{"powerProfile":"invalid","powerProfiles":["balanced"]}})
         self.assertNotIn("powerProfile",prop(self.monitor,"deviceFields"))
         self.assertFalse(call(self.monitor,"canRadio","power-profile"))
+
+
+class MenuFocusTests(MonitorFixture):
+    backend = "marshmallow"
+
+    def setUp(self):
+        super().setUp()
+        self.snapshot = {**SNAPSHOT, "backend": self.backend, "sessionEpoch": 2,
+                         "windows": [{**ROW, "id": "marshmallow:1", "active": False}]}
+        self.accept(self.snapshot)
+        self.results = self.engine.evaluate("var results = []; results")
+        self.callback = self.engine.evaluate("(ok) => results.push(ok)")
+
+    def focus(self):
+        return call(self.monitor, "windowActionWithResult", "activate", "marshmallow:1",
+                    None, self.callback)
+
+    def reply(self):
+        return {"version": 1, "kind": "action", "backend": self.backend, "sessionEpoch": 2,
+                "requestId": prop(self.monitor, "pending"), "ok": True, "completed": 1}
+
+    def test_only_the_matching_focus_result_settles_the_menu_request(self):
+        self.assertTrue(self.focus())
+        other = self.engine.evaluate("(ok) => results.push('other')")
+        self.assertFalse(call(self.monitor, "windowActionWithResult", "activate",
+                              "marshmallow:1", None, other))  # busy: cannot steal the receipt
+        reply = self.reply()
+        self.accept({**reply, "requestId": reply["requestId"] + 1})
+        self.accept({**reply, "sessionEpoch": 1})
+        self.accept({**reply, "backend": "hyprland"})
+        self.assertEqual(self.results.toVariant(), [])
+        self.accept({**reply, "ok": False, "completed": 0, "error": "window-closed"})
+        self.accept(reply)
+        self.assertEqual(self.results.toVariant(), [False])
+        # A different surface can activate the same target with the same owner.
+        self.assertTrue(call(self.monitor, "windowAction", "activate", "marshmallow:1", None, QJSValue()))
+        self.accept(self.reply())
+        self.assertEqual(self.results.toVariant(), [False])
+        self.assertTrue(self.focus())
+        self.accept(self.reply())
+        self.assertEqual(self.results.toVariant(), [False, True])
+        self.assertEqual([(verb, ok) for verb, ok, _ in self.events],
+                         [("activate", False), ("activate", True), ("activate", True)])
+
+    def test_invalid_focus_reply_fails_once_on_daemon_restart(self):
+        self.assertTrue(self.focus())
+        self.accept({**self.reply(), "completed": 0})
+        self.assertEqual(self.results.toVariant(), [False])
+        self.assertEqual(prop(self.worker, "kills"), 1)
+        self.assertEqual(len(self.events), 1)
+
+    def test_retired_or_timed_out_focus_does_not_report_success(self):
+        self.assertTrue(self.focus())
+        old = self.reply()
+        self.accept({**self.snapshot, "sessionEpoch": 3})
+        self.accept(old)
+        self.assertEqual(self.results.toVariant(), [False])
+        self.assertTrue(self.focus())
+        QTest.qWait(120)
+        self.assertEqual(self.results.toVariant(), [False, False])
+        self.assertEqual(len(prop(self.worker, "writes")), 2)
 
 
 if __name__ == "__main__":

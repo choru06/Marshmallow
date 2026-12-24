@@ -293,6 +293,7 @@ fn udisks_errors_are_explained_without_guessing() {
         (udisks("Timedout"), "", false, "timeout"),
         ("org.freedesktop.DBus.Error.NoReply".into(), "", true, "timeout"),
         (udisks("NotMounted"), "", false, "not-mounted"),
+        (udisks("NotSupported"), "Not supported", false, "unsupported"),
         (udisks("Failed"), "something else", true, "failed"),
         ("org.example.Error.Failed".into(), "passphrase", true, "failed"),
     ] {
@@ -301,10 +302,24 @@ fn udisks_errors_are_explained_without_guessing() {
     for (kind, expected) in [("wrong-passphrase", "storage-wrong-passphrase"), ("already-unlocked", "storage-already-unlocked"),
                              ("already-locked", "storage-already-locked"), ("not-authorized", "storage-not-authorized"),
                              ("auth-cancelled", "storage-auth-cancelled"), ("busy", "storage-busy"), ("timeout", "storage-timeout"),
-                             ("not-mounted", "storage-lock-failed"), ("failed", "storage-lock-failed")] {
+                             ("not-mounted", "storage-lock-failed"), ("failed", "storage-lock-failed"),
+                             ("unsupported", "storage-lock-failed")] {
         assert_eq!(refused(kind, LOCK_FAILED).code, expected, "{kind}");
     }
     assert_eq!(failure(None, true), Failure::TimedOut);
+}
+
+#[test]
+fn removal_refusals_say_what_the_user_can_do_in_korean() {
+    // Open files are named as the reason, never forced.
+    assert!(BUSY.message.starts_with("사용 중인 파일이 있어 꺼낼 수 없습니다"));
+    for refusal in [WRONG_PASSPHRASE, AUTH_CANCELLED, NOT_AUTHORIZED, POWER_OFF_UNSUPPORTED, UNLOCKED_NOT_MOUNTED, RELOCK_FAILED] {
+        assert!(refusal.message.chars().any(|c| ('가'..='힣').contains(&c)), "{}", refusal.code);
+        // Only a confirmed power-off may say that the drive can be unplugged.
+        assert!(!refusal.message.contains("뽑아도"), "{}", refusal.code);
+    }
+    assert_eq!((POWER_OFF_UNSUPPORTED.code, UNLOCKED_NOT_MOUNTED.code, RELOCK_FAILED.code),
+               ("storage-power-off-unsupported", "storage-unlocked-not-mounted", "storage-relock-failed"));
 }
 
 #[test]
