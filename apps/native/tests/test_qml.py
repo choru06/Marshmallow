@@ -13,6 +13,12 @@ from PySide6.QtTest import QTest
 from apps.native.host import make_host, create_engine, dispose_native_host
 from apps.native.core import FLAVOURS, contrast
 
+# Hosts finish their work on a worker thread, and several operations sync
+# files to disk before they report back. On a shared CI disk one such
+# operation was measured at over 4 s, so the loops that wait for a host poll
+# every 20 ms for up to 30 s. They stop as soon as the host is idle.
+SETTLE_POLLS = 1500
+
 
 class QmlTests(unittest.TestCase):
     @classmethod
@@ -2122,7 +2128,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(640, 760)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -2184,7 +2190,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(640, 760)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -2465,7 +2471,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(640, 760)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy and not self.host.previewBusy:
                         break
                     QTest.qWait(20)
@@ -2523,7 +2529,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(480, 760)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -2571,7 +2577,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(480, 760)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -2615,7 +2621,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(480, 760)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -2659,7 +2665,7 @@ class QmlTests(unittest.TestCase):
             self.load("compat", compat_store=Catalog(root / "registry"))
             self.window.resize(480, 760)
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -2702,7 +2708,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(480, 760)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -2753,7 +2759,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(480, 760)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -2819,7 +2825,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(480, 760)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -2871,7 +2877,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(480, 760)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -2938,7 +2944,7 @@ class QmlTests(unittest.TestCase):
             self.load("compat", compat_store=store)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -2983,7 +2989,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(640, 820)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -3060,7 +3066,7 @@ class QmlTests(unittest.TestCase):
                     "argv": ["/usr/bin/winetricks", "dxvk"], "apply_command": "approved-command", "warning": "review"}
             self.load("compat", compat_store=store)
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -3101,7 +3107,7 @@ class QmlTests(unittest.TestCase):
             app = store.add("Example", "android", "com.example.app")
             with patch("apps.native.compat_host.start_catalog_approved") as spawn:
                 self.load("compat", compat_store=store, compat_app_id=app["id"])
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy and self.host.plan.get("engine"):
                         break
                     QTest.qWait(20)
@@ -3132,7 +3138,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(480, 760)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -3167,7 +3173,7 @@ class QmlTests(unittest.TestCase):
             self.load("compat", compat_store=Catalog(Path(tmp) / "registry"))
             self.window.resize(640, 820)
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -3227,7 +3233,7 @@ class QmlTests(unittest.TestCase):
             self.load("compat", compat_store=store)
             self.window.resize(640, 820)
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -3295,7 +3301,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(640, 820)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -3368,7 +3374,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(480, 760)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -3950,7 +3956,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(640, 760)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -3997,7 +4003,7 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.item("filesNewTab").property("enabled"))
             self.assertFalse(self.host.newTab())
             QTest.keyClick(self.window, Qt.Key.Key_Escape)
-            for _ in range(150):
+            for _ in range(SETTLE_POLLS):
                 if not self.host.previewBusy:
                     break
                 QTest.qWait(20)
@@ -4026,7 +4032,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(640, 760)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -4078,7 +4084,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(640, 760)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -4141,7 +4147,7 @@ class QmlTests(unittest.TestCase):
             self.load("files", files_home=path, favorites_path=storage)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -4196,7 +4202,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(640, 700)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy and not self.host.previewBusy:
                         break
                     QTest.qWait(20)
@@ -4295,7 +4301,7 @@ class QmlTests(unittest.TestCase):
             self.host._open_url = lambda url: opened.append(url.toLocalFile()) or True
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy and not self.host.previewBusy:
                         break
                     QTest.qWait(20)
@@ -4427,7 +4433,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(640, 820)
             def settled():
                 loop = QEventLoop()
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     # Process Qt events without blocking the Python worker.
@@ -4474,7 +4480,7 @@ class QmlTests(unittest.TestCase):
             self.load("files", files_home=path)
             self.window.resize(640, 820)
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -4511,7 +4517,7 @@ class QmlTests(unittest.TestCase):
             self.load("files", files_home=path)
             self.window.resize(640, 820)
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -4555,7 +4561,7 @@ class QmlTests(unittest.TestCase):
 
             def settled():
                 loop = QEventLoop()
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     # Process Qt events without blocking the Python worker.
@@ -4599,7 +4605,7 @@ class QmlTests(unittest.TestCase):
             return {"kind": "text", "text": "stale preview"}
 
         def wait_until(condition):
-            for _ in range(150):
+            for _ in range(SETTLE_POLLS):
                 if condition():
                     return
                 QTest.qWait(20)
@@ -5221,7 +5227,7 @@ class QmlTests(unittest.TestCase):
             self.window.resize(320, 700)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -5296,7 +5302,7 @@ class QmlTests(unittest.TestCase):
             self.load("files", files_home=path)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -5332,7 +5338,7 @@ class QmlTests(unittest.TestCase):
             self.load("files", files_home=path)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         break
                     QTest.qWait(20)
@@ -6087,7 +6093,7 @@ class QmlTests(unittest.TestCase):
             self.load("files", files_home=root)
 
             def settled():
-                for _ in range(150):
+                for _ in range(SETTLE_POLLS):
                     if not self.host.busy:
                         return
                     QTest.qWait(20)
@@ -6257,7 +6263,7 @@ class QmlTests(unittest.TestCase):
             (path / ".hidden.txt").touch()
             self.load("files", files_home=path)
             self.window.resize(760, 900)
-            for _ in range(150):
+            for _ in range(SETTLE_POLLS):
                 if not self.host.busy:
                     break
                 QTest.qWait(20)
@@ -6563,7 +6569,7 @@ class QmlTests(unittest.TestCase):
                 (path / name).write_bytes(b"fixture")
             self.load("files", files_home=path)
             self.window.resize(640, 900)
-            for _ in range(150):
+            for _ in range(SETTLE_POLLS):
                 if not self.host.busy:
                     break
                 QTest.qWait(20)
@@ -6858,7 +6864,7 @@ class QmlTests(unittest.TestCase):
                 (path / f"asset-{index:03d}.txt").touch()
             self.load("files", files_home=path)
             self.window.resize(640, 900)
-            for _ in range(150):
+            for _ in range(SETTLE_POLLS):
                 if not self.host.busy:
                     break
                 QTest.qWait(20)
@@ -6904,7 +6910,7 @@ class QmlTests(unittest.TestCase):
             (path / "e.png").symlink_to(path / "b.EXR")
             self.load("files", files_home=path)
             self.window.resize(640, 760)
-            for _ in range(150):
+            for _ in range(SETTLE_POLLS):
                 if not self.host.busy:
                     break
                 QTest.qWait(20)
@@ -6927,7 +6933,7 @@ class QmlTests(unittest.TestCase):
                     handle.truncate(size)
             self.load("files", files_home=path)
             self.window.resize(640, 760)
-            for _ in range(150):
+            for _ in range(SETTLE_POLLS):
                 if not self.host.busy:
                     break
                 QTest.qWait(20)
@@ -7279,7 +7285,7 @@ class QmlTests(unittest.TestCase):
             "resources": {"gpu": {"status": "ok", "devices": [
                 {"vendor": "0x10de", "card": "card0"}]}}})
         self.window.resize(900, 900)
-        for _ in range(150):
+        for _ in range(SETTLE_POLLS):
             if not self.host.busy:
                 break
             QTest.qWait(20)
@@ -7501,7 +7507,7 @@ class QmlTests(unittest.TestCase):
             return {"rows": rows, "identities": identities, "skipped": 0, "limited": False}
 
         def settled():
-            for _ in range(150):
+            for _ in range(SETTLE_POLLS):
                 if not self.host.busy:
                     break
                 QTest.qWait(20)
@@ -7692,7 +7698,7 @@ class QmlTests(unittest.TestCase):
             return {"rows": rows, "skipped": 0, "limited": False, **state}
 
         def settled():
-            for _ in range(150):
+            for _ in range(SETTLE_POLLS):
                 if not self.host.busy:
                     break
                 QTest.qWait(20)
