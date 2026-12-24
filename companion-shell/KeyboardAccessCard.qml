@@ -5,13 +5,14 @@ import QtQuick.Layouts
 import Quickshell
 import "KeyboardAccessLogic.js" as Logic
 
-// Sticky keys, bounce keys and slow keys of the native Marshmallow session.
-// The values live in the [accessibility] table of the user's compositor.toml;
-// standalone/keyboard_access_settings.py reads and edits only those three
-// keys and reloads the compositor. None of them can leave the keyboard
-// unusable (slow keys from this slider asks for a second at most, and a key
-// held that long still types), so a change is not asked about again: it is
-// applied, and one line says how it went.
+// Sticky keys, bounce keys, slow keys and mouse keys of the native Marshmallow
+// session. The values live in the [accessibility] table of the user's
+// compositor.toml; standalone/keyboard_access_settings.py reads and edits
+// only those four keys and reloads the compositor. None of them can leave
+// the keyboard unusable (slow keys from this slider asks for a second at
+// most, and a key held that long still types; mouse keys take the numeric
+// keypad only), so a change is not asked about again: it is applied, and one
+// line says how it went.
 ColumnLayout {
     id: card
     required property var theme
@@ -223,9 +224,20 @@ ColumnLayout {
             maximum: Logic.slowMaximum(card.known !== null ? card.known.values.slow_keys_ms : 0)
             increment: Logic.slowStep
             formatValue: Logic.slowLabel
-            divider: false
             enabled: card.editable
             onSettled: amount => card.change("slow_keys_ms", amount, null)
+        }
+        ListRow {
+            id: mouseRow
+            objectName: "keyboardAccessMouse"
+            theme: card.theme
+            toggle: true
+            text: "마우스 키"
+            note: Logic.sourceNote(card.known, "mouse_keys", "숫자 키패드로 포인터를 움직이고 클릭해요.")
+            current: card.shown("mouse_keys") === true
+            divider: false
+            enabled: card.editable
+            onClicked: card.change("mouse_keys", !current, mouseRow)
         }
     }
     ToolLabel {
@@ -247,6 +259,12 @@ ColumnLayout {
         visible: card.known !== null
         text: Logic.sourceNote(card.known, "slow_keys_ms",
             "키를 정한 시간만큼 누르고 있어야 입력돼요. 스치듯 잘못 눌린 키는 무시해요. Shift 같은 키와 단축키에도 똑같이 적용되고, 화면 자판은 기다리지 않아요.")
+    }
+    ToolLabel {
+        objectName: "keyboardAccessMouseHelp"
+        theme: card.theme
+        visible: card.known !== null
+        text: "마우스 키를 켜면 숫자 키패드가 숫자 대신 포인터를 움직여요. 5 둘레의 여덟 키로 움직이고, 꾹 누르면 빨라져요. 5는 클릭, +는 두 번 클릭, 0은 누른 채 끌기, .은 놓기예요. /, *, -로 왼쪽·가운데·오른쪽 버튼을 골라요."
     }
     TouchButton {
         id: resetButton

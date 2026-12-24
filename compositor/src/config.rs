@@ -605,6 +605,8 @@ struct RawAccessibilityConfig {
     bounce_keys_ms: u32,
     #[serde(default)]
     slow_keys_ms: u32,
+    #[serde(default)]
+    mouse_keys: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -932,6 +934,7 @@ fn parse_accessibility(raw: RawAccessibilityConfig) -> Result<crate::a11y_keyboa
         screen_reader_autostart: raw.screen_reader_autostart,
         keys: crate::a11y_keys::Settings { sticky: raw.sticky_keys, bounce_ms: raw.bounce_keys_ms },
         slow_keys_ms: raw.slow_keys_ms,
+        mouse_keys: raw.mouse_keys,
     })
 }
 
@@ -2879,6 +2882,22 @@ action = "snap-group-move-to-workspace-3""#,
         let error = parse("[accessibility]\nslow_keys_ms = 2001").unwrap_err();
         assert!(error.to_string().contains("accessibility.slow_keys_ms must be 0..=2000 milliseconds"), "{error}");
         for bad in ["slow_keys_ms = -1", "slow_keys_ms = 1.5", "slow_keys_ms = \"slow\"", "slow_keys_ms = true"] {
+            assert!(parse(&format!("[accessibility]\n{bad}")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn mouse_keys_are_off_by_default_and_a_plain_switch() {
+        assert!(!parse("").unwrap().accessibility.mouse_keys);
+        assert!(!parse("[accessibility]\n").unwrap().accessibility.mouse_keys);
+        // The shipped example lists the key at its default.
+        assert!(!parse(include_str!("../compositor.example.toml")).unwrap().accessibility.mouse_keys);
+
+        let config = parse("[accessibility]\nmouse_keys = true\nslow_keys_ms = 300\n").unwrap();
+        assert!(config.accessibility.mouse_keys);
+        assert_eq!(config.accessibility.slow_keys_ms, 300, "the other keyboard help is untouched");
+        assert!(!config.accessibility.keys.sticky);
+        for bad in ["mouse_keys = 1", "mouse_keys = \"on\"", "mouse_keys = [true]", "mousekeys = true"] {
             assert!(parse(&format!("[accessibility]\n{bad}")).is_err(), "{bad}");
         }
     }

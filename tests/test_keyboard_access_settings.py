@@ -43,7 +43,7 @@ bounce_keys_ms = 0
 [[window_rule]]
 app_id = "sticky_keys = true"
 """
-OFF = {"sticky_keys": False, "bounce_keys_ms": 0, "slow_keys_ms": 0}
+OFF = {"sticky_keys": False, "bounce_keys_ms": 0, "slow_keys_ms": 0, "mouse_keys": False}
 
 
 def said(source, **other):
@@ -88,7 +88,7 @@ class TextTests(unittest.TestCase):
             "bounce_keys_ms = 0", "bounce_keys_ms = 300") + "\n[other]\nsticky_keys = false\nbounce_keys_ms = 50\n"
         values, sources = ka.read_settings(text)
         self.assertEqual(values, dict(OFF, sticky_keys=True, bounce_keys_ms=300))
-        self.assertEqual(sources, said("config", slow_keys_ms="default"))
+        self.assertEqual(sources, said("config", slow_keys_ms="default", mouse_keys="default"))
         # The same names before the table, in another table or inside a string are not ours.
         elsewhere = "sticky_keys = true\n[input]\nbounce_keys_ms = 300\n[accessibility]\nscreen_reader = [\"sticky_keys = true\"]\n"
         self.assertEqual(ka.read_settings(elsewhere), (OFF, said("default")))
@@ -123,11 +123,38 @@ class TextTests(unittest.TestCase):
                 values, sources = ka.read_settings("[accessibility]\n" + line + "\n")
                 self.assertEqual((values, sources["slow_keys_ms"]), (OFF, "invalid"))
 
+    def test_mouse_keys_are_read_as_a_switch_and_join_an_older_table(self):
+        for token, value in (("true", True), ("false", False)):
+            with self.subTest(token):
+                values, sources = ka.read_settings("[accessibility]\nmouse_keys = %s # 마우스 키\n" % token)
+                self.assertEqual(values, dict(OFF, mouse_keys=value))
+                self.assertEqual(sources, said("default", mouse_keys="config"))
+                self.assertIs(type(values["mouse_keys"]), bool)
+        for line in ("mouse_keys = 1", "mouse_keys = 0", 'mouse_keys = "true"', "mouse_keys = True", "mouse_keys = on"):
+            with self.subTest(line):
+                values, sources = ka.read_settings("[accessibility]\n" + line + "\n")
+                self.assertEqual((values, sources["mouse_keys"]), (OFF, "invalid"))
+        # INSTALLED was written before the key existed: it goes after the table's last key.
+        edited = ka.edit_text(INSTALLED, {"mouse_keys": True})
+        self.assertEqual(edited, INSTALLED.replace("bounce_keys_ms = 0\n", "bounce_keys_ms = 0\nmouse_keys = true\n"))
+        self.assertEqual(ka.read_settings(edited), (dict(OFF, mouse_keys=True), said("config", slow_keys_ms="default")))
+        # Then only its value changes, and off is not added where it is already meant.
+        self.assertEqual(ka.edit_text(edited, {"mouse_keys": False}),
+                         edited.replace("mouse_keys = true\n", "mouse_keys = false\n"))
+        self.assertEqual(ka.edit_text(INSTALLED, {"mouse_keys": False}), INSTALLED)
+        # Together with slow keys both are added in the helper's order.
+        both = ka.edit_text(INSTALLED, {"mouse_keys": True, "slow_keys_ms": 300})
+        self.assertEqual(both, INSTALLED.replace("bounce_keys_ms = 0\n",
+                                                 "bounce_keys_ms = 0\nslow_keys_ms = 300\nmouse_keys = true\n"))
+        # The same name in another table is not ours.
+        elsewhere = INSTALLED + "\n[other]\nmouse_keys = true\n"
+        self.assertEqual(ka.read_settings(elsewhere)[0], OFF)
+
     def test_slow_keys_join_a_table_written_before_they_existed(self):
         # INSTALLED has no slow_keys_ms line: the key goes after the table's last key.
         edited = ka.edit_text(INSTALLED, {"slow_keys_ms": 300})
         self.assertEqual(edited, INSTALLED.replace("bounce_keys_ms = 0\n", "bounce_keys_ms = 0\nslow_keys_ms = 300\n"))
-        self.assertEqual(ka.read_settings(edited), (dict(OFF, slow_keys_ms=300), said("config")))
+        self.assertEqual(ka.read_settings(edited), (dict(OFF, slow_keys_ms=300), said("config", mouse_keys="default")))
         # Changed in place from there on, and off again without leaving the line out.
         self.assertEqual(ka.edit_text(edited, {"slow_keys_ms": 150}),
                          edited.replace("slow_keys_ms = 300\n", "slow_keys_ms = 150\n"))
@@ -155,7 +182,7 @@ class TextTests(unittest.TestCase):
         edited = ka.edit_text(text, {"sticky_keys": True, "bounce_keys_ms": 300})
         self.assertEqual(edited, text.replace("]\n\n# pointer", "]\nsticky_keys = true\nbounce_keys_ms = 300\n\n# pointer"))
         self.assertEqual(ka.read_settings(edited), (dict(OFF, sticky_keys=True, bounce_keys_ms=300),
-                                                    said("config", slow_keys_ms="default")))
+                                                    said("config", slow_keys_ms="default", mouse_keys="default")))
         # A table with nothing in it, and one that ends the file without a newline.
         self.assertEqual(ka.edit_text("[accessibility]\n[input]\n", {"sticky_keys": True}),
                          "[accessibility]\nsticky_keys = true\n[input]\n")
@@ -183,7 +210,7 @@ class TextTests(unittest.TestCase):
         self.assertEqual(ka.edit_text("[accessibility]\nsticky_keys = true\n", OFF), "[accessibility]\nsticky_keys = false\n")
         # Asked for explicitly, both are written out.
         self.assertEqual(ka.edit_text("", OFF, explicit=True),
-                         "[accessibility]\nsticky_keys = false\nbounce_keys_ms = 0\nslow_keys_ms = 0\n")
+                         "[accessibility]\nsticky_keys = false\nbounce_keys_ms = 0\nslow_keys_ms = 0\nmouse_keys = false\n")
 
     def test_line_endings_and_indentation_are_kept(self):
         text = "[accessibility]\r\n  sticky_keys = false\r\n"
@@ -194,7 +221,7 @@ class TextTests(unittest.TestCase):
 
     def test_an_invalid_value_is_replaced_by_a_valid_one(self):
         text = "[accessibility]\nbounce_keys_ms = 5000 # too long\nsticky_keys = 1\n"
-        self.assertEqual(ka.read_settings(text)[1], said("invalid", slow_keys_ms="default"))
+        self.assertEqual(ka.read_settings(text)[1], said("invalid", slow_keys_ms="default", mouse_keys="default"))
         self.assertEqual(ka.edit_text(text, {"sticky_keys": True, "bounce_keys_ms": 2000}),
                          "[accessibility]\nbounce_keys_ms = 2000 # too long\nsticky_keys = true\n")
         # The other, still invalid, value is not touched by a change to one of them.
@@ -240,8 +267,10 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(ka.validated({"bounce_keys_ms": 0}), {"bounce_keys_ms": 0})
         self.assertEqual(ka.validated({"slow_keys_ms": ka.MAX_SLOW_MS, "sticky_keys": False}),
                          {"slow_keys_ms": 2000, "sticky_keys": False})
+        self.assertEqual(ka.validated({"mouse_keys": True, "slow_keys_ms": 0}), {"mouse_keys": True, "slow_keys_ms": 0})
         for bad in ({"slow_keys_ms": ka.MAX_SLOW_MS + 1}, {"slow_keys_ms": -1}, {"slow_keys_ms": True},
-                    {"slow_keys_ms": 300.0}, {"slow_keys_ms": "300"}, {"slow_keys": 300}):
+                    {"slow_keys_ms": 300.0}, {"slow_keys_ms": "300"}, {"slow_keys": 300},
+                    {"mouse_keys": 1}, {"mouse_keys": "true"}, {"mouse_keys": None}, {"mousekeys": True}):
             with self.subTest(bad):
                 with self.assertRaises(ka.SettingsError):
                     ka.validated(bad)
@@ -308,7 +337,9 @@ class SourceTests(unittest.TestCase):
         self.assertIn("raw.slow_keys_ms > crate::a11y_slow_keys::MAX_SLOW_MS", config)
         self.assertIn("slow_keys_ms: raw.slow_keys_ms,", config)
         self.assertIn("Settings { sticky: raw.sticky_keys, bounce_ms: raw.bounce_keys_ms }", config)
-        self.assertEqual(list(ka.KEYS), ["sticky_keys", "bounce_keys_ms", "slow_keys_ms"])
+        self.assertRegex(raw, r"#\[serde\(default\)\]\n\s*mouse_keys: bool,(\n|$)")
+        self.assertIn("mouse_keys: raw.mouse_keys,", config)
+        self.assertEqual(list(ka.KEYS), ["sticky_keys", "bounce_keys_ms", "slow_keys_ms", "mouse_keys"])
         self.assertEqual(ka.DEFAULTS, OFF)
         self.assertEqual(ka.validated(ka.DEFAULTS), ka.DEFAULTS)
 
@@ -382,7 +413,7 @@ class FileTests(unittest.TestCase):
         self.assertEqual(compositor.checked, [text])
         self.assertEqual(reply["revision"], ka.base._revision(text.encode()))
         self.assertEqual(reply["values"], dict(OFF, bounce_keys_ms=75))
-        self.assertEqual(reply["sources"], said("config", slow_keys_ms="default"))
+        self.assertEqual(reply["sources"], said("config", slow_keys_ms="default", mouse_keys="default"))
         self.assertEqual(ka.current(self.environ, FakeCompositor(accepts=False))["accepted"], False)
         self.assertIsNone(ka.current(self.environ, None)["accepted"], "no compositor to ask")
         self.assertEqual(self.path.read_text(encoding="utf-8"), text)
@@ -420,7 +451,7 @@ class FileTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual((events[0]["ok"], events[0]["event"], events[0]["reload"]), (True, "applied", "confirmed"))
         self.assertEqual(events[0]["values"], dict(OFF, sticky_keys=True, bounce_keys_ms=300))
-        self.assertEqual(events[0]["sources"], said("config", slow_keys_ms="default"))
+        self.assertEqual(events[0]["sources"], said("config", slow_keys_ms="default", mouse_keys="default"))
         self.assertEqual(events[0]["revision"], ka.base._revision(expected.encode()))
         self.assertEqual(self.path.read_text(encoding="utf-8"), expected)
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o640, "the file keeps its mode")
@@ -548,7 +579,7 @@ class FileTests(unittest.TestCase):
         status, events, compositor = self.run_change({"slow_keys_ms": 300}, expected=ka.base._revision(INSTALLED.encode()))
         self.assertEqual((status, events[0]["event"], events[0]["reload"]), (0, "applied", "confirmed"))
         self.assertEqual(events[0]["values"], dict(OFF, slow_keys_ms=300))
-        self.assertEqual(events[0]["sources"], said("config"))
+        self.assertEqual(events[0]["sources"], said("config", mouse_keys="default"))
         written = self.path.read_text(encoding="utf-8")
         self.assertEqual(written, INSTALLED.replace("bounce_keys_ms = 0\n", "bounce_keys_ms = 0\nslow_keys_ms = 300\n"))
         self.assertEqual(compositor.checked, [written])
@@ -559,6 +590,30 @@ class FileTests(unittest.TestCase):
         self.assertEqual(ka.change(changes, expected, environ=self.environ, compositor=FakeCompositor(), out=out), 0)
         self.assertEqual(json.loads(out.getvalue())["values"], OFF)
         self.assertEqual(self.path.read_text(encoding="utf-8"), written.replace("slow_keys_ms = 300\n", "slow_keys_ms = 0\n"))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_mouse_keys_are_changed_and_reset_like_the_others(self):
+        self.write(INSTALLED)
+        status, events, compositor = self.run_change({"mouse_keys": True}, expected=ka.base._revision(INSTALLED.encode()))
+        self.assertEqual((status, events[0]["event"], events[0]["reload"]), (0, "applied", "confirmed"))
+        self.assertEqual(events[0]["values"], dict(OFF, mouse_keys=True))
+        self.assertEqual(events[0]["sources"], said("config", slow_keys_ms="default"))
+        written = self.path.read_text(encoding="utf-8")
+        self.assertEqual(written, INSTALLED.replace("bounce_keys_ms = 0\n", "bounce_keys_ms = 0\nmouse_keys = true\n"))
+        self.assertEqual(compositor.checked, [written])
+        self.assertEqual(ka.current(self.environ, FakeCompositor())["values"], dict(OFF, mouse_keys=True))
+        # A compositor from before mouse keys refuses the key: nothing is written.
+        self.write(INSTALLED)
+        status, events, _ = self.run_change({"mouse_keys": True}, compositor=FakeCompositor(accepts=False))
+        self.assertEqual((status, events[-1]["error"]), (1, "config-rejected"))
+        self.assertEqual(self.path.read_text(encoding="utf-8"), INSTALLED)
+        # `reset` turns it off again where it stands.
+        self.write(written)
+        out = io.StringIO()
+        _, changes, expected = ka.parse_arguments(["reset", "--expected", ka.base._revision(written.encode())])
+        self.assertEqual(ka.change(changes, expected, environ=self.environ, compositor=FakeCompositor(), out=out), 0)
+        self.assertEqual(json.loads(out.getvalue())["values"], OFF)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), written.replace("mouse_keys = true\n", "mouse_keys = false\n"))
         self.assertEqual(self.leftovers(), [])
 
     def test_safe_mode_and_a_second_writer_are_refused(self):

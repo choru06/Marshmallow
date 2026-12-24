@@ -3,12 +3,12 @@
 //!
 //! [`crate::a11y_slow_keys`] decides; this file owns `on_key`, the entry
 //! point of every physical key event, arms the timer of a press that is held
-//! back and hands accepted keys on to sticky and bounce keys
-//! (`sticky_keys.rs`).
+//! back and hands accepted keys on to mouse keys (`mouse_keys.rs`) and to
+//! sticky and bounce keys (`sticky_keys.rs`).
 //!
 //! Order of the keyboard filters: slow keys runs first. A key that is let go
-//! before the delay is over is seen by nothing behind it: not by bounce keys
-//! or sticky keys, XKB state, the screen-reader key monitor, compositor
+//! before the delay is over is seen by nothing behind it: not by mouse keys,
+//! bounce keys or sticky keys, XKB state, the screen-reader key monitor, compositor
 //! keybindings, the session lock or clients. An accepted press is delivered
 //! with the time it was accepted at, so every later filter and client sees a
 //! key that went down at that moment.

@@ -2,15 +2,15 @@
 .pragma library
 
 // What the keyboard accessibility card knows and says: sticky keys, bounce
-// keys and slow keys. Everything comes from one JSON line of
+// keys, slow keys and mouse keys. Everything comes from one JSON line of
 // standalone/keyboard_access_settings.py; a line that is missing, malformed
 // or at odds with itself is not used, and no value is guessed here.
 
 // Read from QML and the tests, so these are `var`.
 // The order the helper keeps too (KEYS in keyboard_access_settings.py).
-var keys = ["sticky_keys", "bounce_keys_ms", "slow_keys_ms"];
+var keys = ["sticky_keys", "bounce_keys_ms", "slow_keys_ms", "mouse_keys"];
 // What "기본값으로" writes (DEFAULTS in keyboard_access_settings.py): all off.
-var defaults = {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0};
+var defaults = {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: false};
 // The longest interval the compositor accepts (MAX_BOUNCE_MS).
 var maxBounceMs = 2000;
 // The slider: off, then up to one second in steps of 50 ms.
@@ -29,7 +29,7 @@ function plainObject(value) {
 }
 
 function validValue(key, value) {
-    if (key === "sticky_keys") return typeof value === "boolean";
+    if (key === "sticky_keys" || key === "mouse_keys") return typeof value === "boolean";
     if (key === "bounce_keys_ms") return Number.isInteger(value) && value >= 0 && value <= maxBounceMs;
     if (key === "slow_keys_ms") return Number.isInteger(value) && value >= 0 && value <= maxSlowMs;
     return false;

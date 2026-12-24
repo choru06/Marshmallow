@@ -5,8 +5,9 @@
 //! pointer-button event and carries its decisions out on the seat.
 //!
 //! Order of the keyboard filters: slow keys (`slow_keys.rs`) runs first and
-//! owns `on_key`; this one comes next, before the key enters the seat. It
-//! works on the physical keys slow keys accepted, so everything behind it
+//! owns `on_key`; mouse keys (`mouse_keys.rs`) take their keypad keys next;
+//! this one comes last, before the key enters the seat. It works on the
+//! physical keys those two let through, so everything behind it
 //! sees one consistent logical keyboard: XKB state, the screen-reader key monitor
 //! (`a11y_keyboard`), compositor keybindings including VT switching and
 //! quit, the session lock, input-method grabs and clients. A screen reader is
@@ -36,6 +37,11 @@ use crate::{
 impl State {
     /// Every physical key event slow keys let through (`on_key`).
     pub(crate) fn on_accepted_key(&mut self, keycode: Keycode, key_state: KeyState, time: u32) {
+        // Mouse keys come first: a keypad key that moves the pointer is not a
+        // key to bounce, and it must not use up a latched modifier.
+        if self.on_mouse_key(keycode, key_state, time) {
+            return;
+        }
         if self.a11y_keys.is_idle() {
             self.dispatch_key(keycode, key_state, time);
             return;
@@ -71,6 +77,9 @@ impl State {
     /// at boundaries a latch or lock must not cross: session lock and unlock,
     /// a config reload, a vanished keyboard and loss of the whole seat.
     pub(crate) fn reset_a11y_keys(&mut self) {
+        // A button mouse keys hold is let go while the modifiers that go with
+        // it are still down, and the pointer stops.
+        self.reset_mouse_keys();
         // A press slow keys is still holding back does not cross it either.
         self.slow_keys.reset();
         let keys = self.a11y_keys.reset();

@@ -331,8 +331,15 @@ command = ["kitty"]
 # slow_keys_ms = 1..2000: a key types only once it has been held down for
 #   this many milliseconds (0 = off); a key brushed in passing does nothing.
 #   Every key counts, modifiers too. The on-screen keyboard is not delayed.
+# mouse_keys = true: the numeric keypad moves the pointer instead of typing,
+#   whatever Num Lock says. The eight keys around 5 move it: a tap by one
+#   pixel, a held key further and faster. 5 clicks, + double-clicks, 0 holds
+#   the button down for dragging and . lets it go. / * and - choose the left,
+#   middle or right button for those. Keypad Enter and the digit row type as
+#   usual. Bounce keys do not apply to these keys.
 # Sticking and locking end at the lock screen, on unlock and on config reload;
-# a key still being held for slow_keys_ms there has to be pressed again.
+# a key still being held for slow_keys_ms there has to be pressed again, and
+# a button held with keypad 0 is let go.
 [accessibility]
 keyboard_monitor = "launched"
 screen_reader = ["orca"]
@@ -341,3 +348,4 @@ screen_reader_autostart = false
 sticky_keys = false
 bounce_keys_ms = 0
 slow_keys_ms = 0
+mouse_keys = false

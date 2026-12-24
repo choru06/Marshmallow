@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Sticky keys, bounce keys and slow keys of the native Marshmallow session.
+"""Sticky keys, bounce keys, slow keys and mouse keys of the native Marshmallow session.
 
 The compositor reads them from the ``[accessibility]`` table of the user's
 ``compositor.toml``. This helper changes only ``sticky_keys``,
-``bounce_keys_ms`` and ``slow_keys_ms`` there, in place: the other keys of
-that table, comments and every other byte of the file stay as they were. A
-file it cannot edit that way is refused, never rewritten.
+``bounce_keys_ms``, ``slow_keys_ms`` and ``mouse_keys`` there, in place: the
+other keys of that table, comments and every other byte of the file stay as
+they were. A file it cannot edit that way is refused, never rewritten.
 
     keyboard_access_settings.py get
     keyboard_access_settings.py set '{"sticky_keys": true, "bounce_keys_ms": 300}' [--expected REVISION]
@@ -16,9 +16,10 @@ Every reply is one JSON object on one line. A change is staged beside the
 file, checked with ``marshmallow-compositor --check-config``, renamed into
 place and followed by ``msg reload``; when the reload fails the previous file
 comes back. None of the settings can leave the keyboard or pointer unusable
-(slow keys at its longest still types a key that is held for two seconds, and
-the pointer and the on-screen keyboard are never delayed), so there is no
-confirm-or-revert step.
+(slow keys at its longest still types a key that is held for two seconds, the
+pointer and the on-screen keyboard are never delayed, and mouse keys take
+only the numeric keypad, never the mouse or the rest of the keyboard), so
+there is no confirm-or-revert step.
 
 Reading the TOML text and the file itself is done with the primitives of
 pointer_settings.py, used unchanged.
@@ -49,9 +50,9 @@ MAX_SLOW_MS = 2000
 MAX_REQUEST_CHARS = 4096
 TABLE = "accessibility"
 # setting -> kind
-KEYS = {"sticky_keys": "bool", "bounce_keys_ms": "interval", "slow_keys_ms": "interval"}
+KEYS = {"sticky_keys": "bool", "bounce_keys_ms": "interval", "slow_keys_ms": "interval", "mouse_keys": "bool"}
 # What the compositor uses while a key is absent, and what `reset` asks for.
-DEFAULTS = {"sticky_keys": False, "bounce_keys_ms": 0, "slow_keys_ms": 0}
+DEFAULTS = {"sticky_keys": False, "bounce_keys_ms": 0, "slow_keys_ms": 0, "mouse_keys": False}
 # The longest interval the compositor accepts for each "interval" setting.
 LIMITS = {"bounce_keys_ms": MAX_BOUNCE_MS, "slow_keys_ms": MAX_SLOW_MS}
 
@@ -83,7 +84,7 @@ def _render(kind, value):
 
 
 class _Layout:
-    """Where the two keys are, or could be added, in one config text."""
+    """Where the settings are, or could be added, in one config text."""
 
     def __init__(self, text):
         self.lines = base._lines(text)
@@ -201,7 +202,7 @@ class _Layout:
 
 
 def read_settings(text):
-    """``(values, sources)`` of both settings in ``text``."""
+    """``(values, sources)`` of every setting in ``text``."""
     return _Layout(text).read()
 
 

@@ -4,7 +4,7 @@ import QtTest
 import "../../companion-shell" as Shell
 
 // The keyboard accessibility card of the control center: sticky keys,
-// bounce keys and slow keys. Its helper is the Process stand-in here, so no file is read or
+// bounce keys, slow keys and mouse keys. Its helper is the Process stand-in here, so no file is read or
 // written and no compositor is asked; the tests print what
 // standalone/keyboard_access_settings.py would print. The helper itself is
 // tests/test_keyboard_access_settings.py, how its lines are read and worded
@@ -12,7 +12,7 @@ import "../../companion-shell" as Shell
 Item {
     id: root
     width: 480
-    height: 900
+    height: 1040
 
     Shell.Config { id: config }
     Component {
@@ -44,14 +44,17 @@ Item {
         function readerOf(card) { return part(part(card, "keyboardAccessReader"), "bridgeWorker"); }
         function writerOf(card) { return part(part(card, "keyboardAccessWriter"), "bridgeWorker"); }
         function values(change) {
-            return Object.assign({sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0}, change || {});
+            return Object.assign({sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: false},
+                                 change || {});
         }
         // What a new install leaves: no key is written down.
         function sources(change) {
-            return Object.assign({sticky_keys: "default", bounce_keys_ms: "default", slow_keys_ms: "default"},
-                                 change || {});
+            return Object.assign({sticky_keys: "default", bounce_keys_ms: "default", slow_keys_ms: "default",
+                                  mouse_keys: "default"}, change || {});
         }
-        function written() { return {sticky_keys: "config", bounce_keys_ms: "config", slow_keys_ms: "config"}; }
+        function written() {
+            return {sticky_keys: "config", bounce_keys_ms: "config", slow_keys_ms: "config", mouse_keys: "config"};
+        }
         function reply(change) {
             return Object.assign({ok: true, values: values(), sources: sources(), revision: revision, writable: true,
                                   reason: "", accepted: true, path: "/test-config/marshmallow/compositor.toml"},
@@ -119,7 +122,8 @@ Item {
             verify(part(card, "keyboardAccessWaiting").visible);
             verify(!part(card, "keyboardAccessGroup").visible, "nothing is shown before it is known");
             verify(!part(card, "keyboardAccessReset").visible);
-            answerRead(card, reply({values: values({sticky_keys: true, bounce_keys_ms: 300, slow_keys_ms: 450}),
+            answerRead(card, reply({values: values({sticky_keys: true, bounce_keys_ms: 300, slow_keys_ms: 450,
+                                                    mouse_keys: true}),
                                     sources: written()}));
 
             verify(!part(card, "keyboardAccessWaiting").visible);
@@ -133,7 +137,10 @@ Item {
             const hold = part(card, "keyboardAccessSlowSlider");
             tryVerify(() => Math.abs(hold.value - 450) < 0.001, 2000, "the hold time of the file is shown");
             compare(part(card, "keyboardAccessSlow").valueLabel(hold.value), "0.45초");
-            verify(row.enabled && part(card, "keyboardAccessBounce").enabled);
+            const mouse = part(card, "keyboardAccessMouse");
+            compare(mouse.text, "마우스 키");
+            compare(mouse.current, true);
+            verify(row.enabled && part(card, "keyboardAccessBounce").enabled && mouse.enabled);
             verify(!part(card, "keyboardAccessBlocked").visible);
             verify(!part(card, "keyboardAccessMessage").visible);
             // What one, two and three presses do is said in plain words.
@@ -266,6 +273,65 @@ Item {
             compare(slow.valueLabel(slider.value), "끄기");
         }
 
+        function test_mouse_keys_have_a_switch_of_their_own() {
+            const card = shownCard();
+            const row = part(card, "keyboardAccessMouse");
+            const sticky = part(card, "keyboardAccessSticky");
+            const reset = part(card, "keyboardAccessReset");
+            compare(row.current, false);
+            verify(row.note.startsWith("숫자 키패드로"), row.note);
+            // Which key does what is said in plain words.
+            const help = part(card, "keyboardAccessMouseHelp");
+            verify(help.visible);
+            for (const words of ["숫자 대신 포인터를", "5는 클릭", "0은 누른 채", ".은 놓기"])
+                verify(help.text.indexOf(words) >= 0, words);
+            verify(!reset.enabled, "nothing to reset yet");
+
+            mouseClick(row);
+            compare(asked(card), ["set", '{"mouse_keys":true}', "--expected", revision]);
+            compare(row.current, true, "the switch does not wait for the helper");
+            compare(sticky.current, false, "the other switch is not touched");
+            verify(!row.enabled && !sticky.enabled, "nothing else changes meanwhile");
+            finish(card, applied({values: values({mouse_keys: true}), sources: sources({mouse_keys: "config"})}), 0);
+            compare(card.known.values.mouse_keys, true);
+            compare(card.known.sources.mouse_keys, "config");
+            compare(part(card, "keyboardAccessMessage").text, "바꿨어요.");
+            compare(row.current, true);
+            verify(row.enabled && reset.enabled, "and it can be reset now");
+
+            // Off again from the keyboard, held against the file as it is now.
+            press(row);
+            compare(asked(card), ["set", '{"mouse_keys":false}', "--expected", next]);
+            compare(row.current, false);
+            finish(card, applied({revision: revision}), 0);
+            compare(card.known.values.mouse_keys, false);
+            tryVerify(() => row.activeFocus, 2000, "focus returned to the switch");
+            wait(0);
+            verify(!readerOf(card).running, "a reported change is not read again");
+        }
+
+        function test_reset_switches_mouse_keys_off_with_the_rest() {
+            const card = shownCard(reply({values: values({mouse_keys: true}), sources: sources({mouse_keys: "config"})}));
+            const row = part(card, "keyboardAccessMouse");
+            const reset = part(card, "keyboardAccessReset");
+            compare(row.current, true);
+            verify(reset.enabled, "mouse keys alone are something to reset");
+            press(reset);
+            compare(asked(card), ["reset", "--expected", revision]);
+            compare(row.current, false, "the defaults are shown at once");
+            finish(card, applied(), 0);
+            compare(row.current, false);
+            verify(!reset.enabled, "nothing is left to reset");
+        }
+
+        function test_mouse_keys_the_file_states_wrongly_are_said_on_their_row() {
+            const card = shownCard(reply({sources: sources({mouse_keys: "invalid"})}));
+            const note = part(card, "keyboardAccessMouse").note;
+            verify(note.endsWith("파일에 적힌 값이 올바르지 않아요."), note);
+            verify(part(card, "keyboardAccessSticky").note.indexOf("올바르지 않아요") < 0, "only the row it is about");
+            verify(part(card, "keyboardAccessReset").enabled, "a wrong line can be put right");
+        }
+
         function test_a_hold_time_the_file_states_wrongly_is_said() {
             const card = shownCard(reply({sources: sources({slow_keys_ms: "invalid"})}));
             const help = part(card, "keyboardAccessSlowHelp").text;
@@ -388,7 +454,7 @@ Item {
             return [
                 {tag: "layout", reply: {writable: false, reason: "unsupported-layout",
                                         sources: {sticky_keys: "unknown", bounce_keys_ms: "unknown",
-                                                  slow_keys_ms: "unknown"}},
+                                                  slow_keys_ms: "unknown", mouse_keys: "unknown"}},
                  text: "설정 파일의 접근성 부분이"},
                 {tag: "safe mode", reply: {writable: false, reason: "safe-mode"}, text: "안전 모드에서는"},
                 {tag: "linked file", reply: {writable: false, reason: "symlink"}, text: "설정 파일을 안전하게 바꿀 수 없는"},
@@ -403,6 +469,7 @@ Item {
             verify(blocked.text.startsWith(data.text), blocked.text);
             verify(part(card, "keyboardAccessGroup").visible, "the values are still shown");
             verify(!part(card, "keyboardAccessSticky").enabled && !part(card, "keyboardAccessBounce").enabled);
+            verify(!part(card, "keyboardAccessMouse").enabled);
             const reset = part(card, "keyboardAccessReset");
             verify(!reset.enabled);
             compare(reset.disabledReason, blocked.text);
@@ -464,6 +531,13 @@ Item {
                                                            sources: {sticky_keys: "config", bounce_keys_ms: "config"},
                                                            revision: "missing", writable: true, reason: "",
                                                            accepted: true}},
+                {tag: "written before mouse keys",
+                 reply: {ok: true, values: {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0},
+                         sources: {sticky_keys: "config", bounce_keys_ms: "config", slow_keys_ms: "config"},
+                         revision: "missing", writable: true, reason: "", accepted: true}},
+                {tag: "mouse keys of the wrong kind", reply: {ok: true, values: values({mouse_keys: 1}),
+                                                               sources: written(), revision: "missing",
+                                                               writable: true, reason: "", accepted: true}},
             ];
         }
         function test_a_reply_that_cannot_be_read_guesses_nothing(data) {
@@ -518,7 +592,8 @@ Item {
         function test_every_control_is_large_enough_to_touch() {
             const card = shownCard(reply({values: values({sticky_keys: true}), sources: written()}));
             const bottom = item => item.mapToItem(root, 0, item.height).y;
-            for (const name of ["keyboardAccessSticky", "keyboardAccessBounceSlider", "keyboardAccessReset"]) {
+            for (const name of ["keyboardAccessSticky", "keyboardAccessBounceSlider", "keyboardAccessMouse",
+                                "keyboardAccessReset"]) {
                 const item = part(card, name);
                 verify(item.width >= 48 && item.height >= 48, name + " " + item.width + "x" + item.height);
             }

@@ -11,9 +11,9 @@ const Logic = require("./qml_js_loader")("KeyboardAccessLogic.js");
 const plain = value => JSON.parse(JSON.stringify(value));
 const revision = "ab".repeat(32);
 const next = "cd".repeat(32);
-const values = {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0};
-const unset = {sticky_keys: "default", bounce_keys_ms: "default", slow_keys_ms: "default"};
-const written = {sticky_keys: "config", bounce_keys_ms: "config", slow_keys_ms: "config"};
+const values = {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: false};
+const unset = {sticky_keys: "default", bounce_keys_ms: "default", slow_keys_ms: "default", mouse_keys: "default"};
+const written = {sticky_keys: "config", bounce_keys_ms: "config", slow_keys_ms: "config", mouse_keys: "config"};
 function reply(change) {
     return Object.assign({ok: true, values: Object.assign({}, values), sources: Object.assign({}, unset),
                           revision, writable: true, reason: "", accepted: true, path: "/c/marshmallow/compositor.toml"},
@@ -27,13 +27,13 @@ function applied(change) {
 
 test("a complete reply is kept as it is", () => {
     assert.deepEqual(plain(known()), {values, sources: unset, revision, writable: true, reason: "", accepted: true});
-    assert.deepEqual(plain(known({values: {sticky_keys: true, bounce_keys_ms: 2000, slow_keys_ms: 0}, sources: written})).values,
-                     {sticky_keys: true, bounce_keys_ms: 2000, slow_keys_ms: 0});
+    assert.deepEqual(plain(known({values: {sticky_keys: true, bounce_keys_ms: 2000, slow_keys_ms: 0, mouse_keys: false}, sources: written})).values,
+                     {sticky_keys: true, bounce_keys_ms: 2000, slow_keys_ms: 0, mouse_keys: false});
     assert.equal(known({accepted: null}).accepted, null);
     assert.equal(known({accepted: "yes"}).accepted, null, "only a plain true or false says what the compositor thinks");
     assert.equal(known({revision: "missing"}).revision, "missing");
     const blocked = known({writable: false, reason: "unsupported-layout", revision: "",
-                           sources: {sticky_keys: "unknown", bounce_keys_ms: "unknown", slow_keys_ms: "unknown"}});
+                           sources: {sticky_keys: "unknown", bounce_keys_ms: "unknown", slow_keys_ms: "unknown", mouse_keys: "unknown"}});
     assert.deepEqual([blocked.writable, blocked.revision, Logic.editable(blocked)], [false, "", false]);
     // Nothing else of the reply is kept.
     assert.deepEqual(Object.keys(plain(known({extra: "x"}))).sort(),
@@ -46,17 +46,17 @@ test("a reply that is incomplete or at odds with itself is not used", () => {
         reply({ok: false}), reply({ok: 1}),
         reply({writable: "yes"}), reply({reason: 5}), reply({reason: "x".repeat(65)}),
         reply({values: null}), reply({sources: []}),
-        reply({values: {sticky_keys: 1, bounce_keys_ms: 0, slow_keys_ms: 0}}),
-        reply({values: {sticky_keys: "true", bounce_keys_ms: 0, slow_keys_ms: 0}}),
+        reply({values: {sticky_keys: 1, bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: false}}),
+        reply({values: {sticky_keys: "true", bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: false}}),
         reply({values: {sticky_keys: false}}),
         reply({values: {bounce_keys_ms: 0}}),
-        reply({values: {sticky_keys: false, bounce_keys_ms: 2001, slow_keys_ms: 0}}),
-        reply({values: {sticky_keys: false, bounce_keys_ms: -1, slow_keys_ms: 0}}),
-        reply({values: {sticky_keys: false, bounce_keys_ms: 0.5, slow_keys_ms: 0}}),
-        reply({values: {sticky_keys: false, bounce_keys_ms: "300", slow_keys_ms: 0}}),
-        reply({values: {sticky_keys: false, bounce_keys_ms: null, slow_keys_ms: 0}}),
-        reply({sources: {sticky_keys: "file", bounce_keys_ms: "config", slow_keys_ms: "default"}}),
-        reply({sources: {sticky_keys: "device", bounce_keys_ms: "config", slow_keys_ms: "default"}}),
+        reply({values: {sticky_keys: false, bounce_keys_ms: 2001, slow_keys_ms: 0, mouse_keys: false}}),
+        reply({values: {sticky_keys: false, bounce_keys_ms: -1, slow_keys_ms: 0, mouse_keys: false}}),
+        reply({values: {sticky_keys: false, bounce_keys_ms: 0.5, slow_keys_ms: 0, mouse_keys: false}}),
+        reply({values: {sticky_keys: false, bounce_keys_ms: "300", slow_keys_ms: 0, mouse_keys: false}}),
+        reply({values: {sticky_keys: false, bounce_keys_ms: null, slow_keys_ms: 0, mouse_keys: false}}),
+        reply({sources: {sticky_keys: "file", bounce_keys_ms: "config", slow_keys_ms: "default", mouse_keys: "default"}}),
+        reply({sources: {sticky_keys: "device", bounce_keys_ms: "config", slow_keys_ms: "default", mouse_keys: "default"}}),
         reply({sources: {sticky_keys: "config"}}),
         reply({revision: "AB".repeat(32)}), reply({revision: "latest"}), reply({revision: 12}),
         reply({revision: ""}),  // writable, yet nothing to hold a change against
@@ -82,7 +82,7 @@ test("one setting becomes one request, and an unchanged one becomes none", () =>
     assert.equal(Logic.change(known(), "bounce_keys_ms", 0), null);
     assert.equal(Logic.change(known({sources: written}), "sticky_keys", false), null);
     // A value the file states wrongly is worth writing over, even with what is shown.
-    const invalid = known({sources: {sticky_keys: "invalid", bounce_keys_ms: "invalid", slow_keys_ms: "invalid"}, accepted: null});
+    const invalid = known({sources: {sticky_keys: "invalid", bounce_keys_ms: "invalid", slow_keys_ms: "invalid", mouse_keys: "invalid"}, accepted: null});
     assert.deepEqual(plain(Logic.change(invalid, "sticky_keys", false)), {sticky_keys: false});
     assert.deepEqual(plain(Logic.change(invalid, "bounce_keys_ms", 0)), {bounce_keys_ms: 0});
     for (const [key, value] of [["sticky_keys", 1], ["sticky_keys", "true"], ["sticky_keys", null], ["bounce_keys_ms", "300"],
@@ -96,7 +96,7 @@ test("a slider amount becomes whole milliseconds within the compositor's limit",
     assert.deepEqual(plain(Logic.change(known(), "bounce_keys_ms", 50.0000001)), {bounce_keys_ms: 50});
     assert.deepEqual(plain(Logic.change(known(), "bounce_keys_ms", 99999)), {bounce_keys_ms: 2000});
     assert.equal(Logic.change(known(), "bounce_keys_ms", -40), null, "below nothing is off, which it already is");
-    assert.deepEqual(plain(Logic.change(known({values: {sticky_keys: false, bounce_keys_ms: 75, slow_keys_ms: 0}, sources: written}),
+    assert.deepEqual(plain(Logic.change(known({values: {sticky_keys: false, bounce_keys_ms: 75, slow_keys_ms: 0, mouse_keys: false}, sources: written}),
                                         "bounce_keys_ms", -40)), {bounce_keys_ms: 0});
     assert.equal(Logic.bounceValue(1000), 1000);
     assert.ok(Number.isNaN(Logic.bounceValue("300")) && Number.isNaN(Logic.bounceValue(NaN)));
@@ -105,9 +105,9 @@ test("a slider amount becomes whole milliseconds within the compositor's limit",
 test("reset is offered only while something is on or wrongly written", () => {
     assert.equal(Logic.differs(known()), false, "absent keys are the defaults already");
     assert.equal(Logic.differs(known({sources: written})), false);
-    assert.equal(Logic.differs(known({values: {sticky_keys: true, bounce_keys_ms: 0, slow_keys_ms: 0}, sources: written})), true);
-    assert.equal(Logic.differs(known({values: {sticky_keys: false, bounce_keys_ms: 50, slow_keys_ms: 0}, sources: written})), true);
-    assert.equal(Logic.differs(known({sources: {sticky_keys: "default", bounce_keys_ms: "invalid", slow_keys_ms: "default"}})), true);
+    assert.equal(Logic.differs(known({values: {sticky_keys: true, bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: false}, sources: written})), true);
+    assert.equal(Logic.differs(known({values: {sticky_keys: false, bounce_keys_ms: 50, slow_keys_ms: 0, mouse_keys: false}, sources: written})), true);
+    assert.equal(Logic.differs(known({sources: {sticky_keys: "default", bounce_keys_ms: "invalid", slow_keys_ms: "default", mouse_keys: "default"}})), true);
     assert.equal(Logic.differs(null), false);
 });
 
@@ -133,9 +133,9 @@ test("the helper is asked with an exact command", () => {
 });
 
 test("the helper's one reply says how a change ended", () => {
-    const done = Logic.outcome(applied({values: {sticky_keys: true, bounce_keys_ms: 300, slow_keys_ms: 0}}));
+    const done = Logic.outcome(applied({values: {sticky_keys: true, bounce_keys_ms: 300, slow_keys_ms: 0, mouse_keys: false}}));
     assert.deepEqual(plain(done), {kind: "applied", reload: "confirmed",
-                                   snapshot: {values: {sticky_keys: true, bounce_keys_ms: 300, slow_keys_ms: 0}, sources: written, revision: next}});
+                                   snapshot: {values: {sticky_keys: true, bounce_keys_ms: 300, slow_keys_ms: 0, mouse_keys: false}, sources: written, revision: next}});
     assert.equal(Logic.outcome(applied({reload: "requested"})).reload, "requested");
     assert.equal(Logic.outcome(applied({reload: "unchanged", revision: "missing", sources: unset})).kind, "applied");
     assert.deepEqual(plain(Logic.outcome({ok: false, event: "failed", error: "conflict"})), {kind: "failed", error: "conflict"});
@@ -155,10 +155,10 @@ test("the helper's one reply says how a change ended", () => {
 
 test("a change replaces what is known and keeps what only a read can tell", () => {
     const seen = known({accepted: null});
-    const result = Logic.outcome(applied({values: {sticky_keys: true, bounce_keys_ms: 0, slow_keys_ms: 0},
-                                          sources: {sticky_keys: "config", bounce_keys_ms: "default", slow_keys_ms: "default"}}));
+    const result = Logic.outcome(applied({values: {sticky_keys: true, bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: false},
+                                          sources: {sticky_keys: "config", bounce_keys_ms: "default", slow_keys_ms: "default", mouse_keys: "default"}}));
     assert.deepEqual(plain(Logic.merged(seen, result)),
-                     {values: {sticky_keys: true, bounce_keys_ms: 0, slow_keys_ms: 0}, sources: {sticky_keys: "config", bounce_keys_ms: "default", slow_keys_ms: "default"},
+                     {values: {sticky_keys: true, bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: false}, sources: {sticky_keys: "config", bounce_keys_ms: "default", slow_keys_ms: "default", mouse_keys: "default"},
                       revision: next, writable: true, reason: "", accepted: null});
     assert.equal(Logic.merged(seen, Logic.outcome({ok: false, event: "failed", error: "busy"})), seen);
     assert.equal(Logic.merged(seen, null), seen);
@@ -197,7 +197,7 @@ test("every sentence is the card's own", () => {
 });
 
 test("a wrongly written value is said, not hidden", () => {
-    const seen = known({sources: {sticky_keys: "config", bounce_keys_ms: "invalid", slow_keys_ms: "default"}});
+    const seen = known({sources: {sticky_keys: "config", bounce_keys_ms: "invalid", slow_keys_ms: "default", mouse_keys: "default"}});
     assert.equal(Logic.sourceNote(seen, "bounce_keys_ms", ""), "파일에 적힌 값이 올바르지 않아요.");
     assert.equal(Logic.sourceNote(seen, "bounce_keys_ms", "설명."), "설명. 파일에 적힌 값이 올바르지 않아요.");
     assert.equal(Logic.sourceNote(seen, "sticky_keys", "설명."), "설명.");
@@ -247,11 +247,11 @@ test("slow keys are asked for, bounded and shown like the other interval", () =>
     assert.equal(Logic.change(known(), "slow_keys_ms", 0), null, "absent already means off");
     assert.deepEqual(plain(Logic.change(known(), "slow_keys_ms", 299.6)), {slow_keys_ms: 300});
     assert.deepEqual(plain(Logic.change(known(), "slow_keys_ms", 99999)), {slow_keys_ms: 2000});
-    const on = known({values: {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 250}, sources: written});
+    const on = known({values: {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 250, mouse_keys: false}, sources: written});
     assert.equal(Logic.change(on, "slow_keys_ms", 250), null, "already so");
     assert.deepEqual(plain(Logic.change(on, "slow_keys_ms", -40)), {slow_keys_ms: 0});
     assert.equal(Logic.differs(on), true);
-    const wrong = known({sources: {sticky_keys: "default", bounce_keys_ms: "default", slow_keys_ms: "invalid"}});
+    const wrong = known({sources: {sticky_keys: "default", bounce_keys_ms: "default", slow_keys_ms: "invalid", mouse_keys: "default"}});
     assert.deepEqual(plain(Logic.change(wrong, "slow_keys_ms", 0)), {slow_keys_ms: 0}, "a wrong line is put right");
     assert.equal(Logic.differs(wrong), true);
     for (const value of ["300", NaN, Infinity, true, null, undefined])
@@ -263,10 +263,10 @@ test("slow keys are asked for, bounded and shown like the other interval", () =>
         assert.equal(Logic.command("/s/keyboard_access_settings.py", "set", request, revision), null, JSON.stringify(request));
     // A reply has to carry it, within the limit.
     for (const broken of [reply({values: {sticky_keys: false, bounce_keys_ms: 0}}),
-                          reply({values: {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 2001}}),
+                          reply({values: {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 2001, mouse_keys: false}}),
                           reply({values: {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: true}}),
                           reply({sources: {sticky_keys: "default", bounce_keys_ms: "default"}}),
-                          reply({sources: {sticky_keys: "default", bounce_keys_ms: "default", slow_keys_ms: "device"}})])
+                          reply({sources: {sticky_keys: "default", bounce_keys_ms: "default", slow_keys_ms: "device", mouse_keys: "default"}})])
         assert.equal(Logic.state(broken), null, JSON.stringify(broken));
 
     assert.equal(Logic.slowValue(1000), 1000);
@@ -284,6 +284,38 @@ test("slow keys are asked for, bounded and shown like the other interval", () =>
         const maximum = Logic.slowMaximum(ms);
         assert.ok(maximum >= ms && maximum <= Logic.maxSlowMs && maximum % Logic.slowStep === 0, String(ms));
     }
+});
+
+test("mouse keys are a switch like sticky keys", () => {
+    assert.deepEqual(plain(Logic.change(known(), "mouse_keys", true)), {mouse_keys: true});
+    assert.equal(Logic.change(known(), "mouse_keys", false), null, "absent already means off");
+    const on = known({values: {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: true}, sources: written});
+    assert.equal(Logic.change(on, "mouse_keys", true), null, "already so");
+    assert.deepEqual(plain(Logic.change(on, "mouse_keys", false)), {mouse_keys: false});
+    assert.equal(Logic.differs(on), true);
+    const wrong = known({sources: {sticky_keys: "default", bounce_keys_ms: "default", slow_keys_ms: "default", mouse_keys: "invalid"}});
+    assert.deepEqual(plain(Logic.change(wrong, "mouse_keys", false)), {mouse_keys: false}, "a wrong line is put right");
+    assert.equal(Logic.differs(wrong), true);
+    assert.equal(Logic.sourceNote(wrong, "mouse_keys", "설명"), "설명 파일에 적힌 값이 올바르지 않아요.");
+    assert.equal(Logic.sourceNote(on, "mouse_keys", "설명"), "설명");
+    for (const value of [1, 0, "true", null, undefined, NaN])
+        assert.equal(Logic.change(known(), "mouse_keys", value), null, String(value));
+    // One setting to a request: the others are left out of it.
+    assert.deepEqual(plain(Logic.command("/s/keyboard_access_settings.py", "set", {mouse_keys: true}, revision)),
+                     ["python3", "-B", "/s/keyboard_access_settings.py", "set", '{"mouse_keys":true}', "--expected", revision]);
+    for (const request of [{mouse_keys: 1}, {mouse_keys: "true"}, {mouse_keys: null}, {mousekeys: true}])
+        assert.equal(Logic.command("/s/keyboard_access_settings.py", "set", request, revision), null, JSON.stringify(request));
+    // A reply has to carry it as a plain true or false.
+    for (const broken of [reply({values: {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0}}),
+                          reply({values: {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: 1}}),
+                          reply({values: {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: "false"}}),
+                          reply({sources: {sticky_keys: "default", bounce_keys_ms: "default", slow_keys_ms: "default"}}),
+                          reply({sources: {sticky_keys: "default", bounce_keys_ms: "default", slow_keys_ms: "default", mouse_keys: "device"}})])
+        assert.equal(Logic.state(broken), null, JSON.stringify(broken));
+    // "기본값으로" turns it off with the rest.
+    assert.equal(Logic.defaults.mouse_keys, false);
+    assert.deepEqual(plain(Logic.outcome(applied({values: {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: true}})).snapshot.values),
+                     {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: true});
 });
 
 test("names, defaults and the limit are the helper's", () => {

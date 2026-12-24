@@ -187,6 +187,7 @@ impl State {
         self.a11y.set_trust(config.accessibility.keyboard_monitor.clone());
         self.configure_a11y_keys(config.accessibility.keys);
         self.configure_slow_keys(config.accessibility.slow_keys_ms);
+        self.configure_mouse_keys(config.accessibility.mouse_keys);
         self.config = config;
         self.reapply_reduced_motion();
         if cursor_changed {
