@@ -74,7 +74,7 @@
 
 | 번호 | 우선 | 사용자 기능 | 상태와 근거 | 완료 기준 |
 | --- | --- | --- | --- | --- |
-| 01 | P0 | 설치와 첫 로그인 | 조건부 · [설치기](../laptop.py)가 두 실행 파일과 셸을 설치. 로그인 메뉴 등록은 별도 | 새 계정에서 필요한 패키지와 세션 선택 방법을 안내하고 기존 데스크톱도 선택 가능 |
+| 01 | P0 | 설치와 첫 로그인 | 조건부 · [설치기](../laptop.py)가 두 실행 파일과 셸을 설치. `session-entry`가 로그인 메뉴 파일 상태, 다른 세션, 디스플레이 관리자, 빠진 패키지를 보여 주고 `--plan`/`--apply`(pkexec 위임)로 정해진 두 파일만 등록·제거. 실제 로그인 화면과 pkexec 인증은 미확인 | 새 계정에서 필요한 패키지와 세션 선택 방법을 안내하고 기존 데스크톱도 선택 가능 |
 | 02 | P0 | 시작 실패와 안전 모드 | 연결 · [시작 보호](../companion-shell/standalone/compositor_start_guard.py)가 초기 실패 시 안전 모드로 한 번 재시도 | 잘못된 설정에서 한 화면으로 진입하고 원본과 실패 로그를 보존 |
 | 03 | P0 | 셸·데몬 장애 복구 | 부분 · [데몬 재시도](../companion-shell/standalone/StandaloneWindowMonitor.qml)는 있음. [셸 자식 종료](../compositor/src/spawn.rs) 후 자동 복구 경로는 미확인 | 데몬과 셸을 따로 종료해도 기존 앱과 창 유지. 재시도 한도 후 복구 메뉴 표시 |
 | 04 | P0 | 로그아웃·재시작·종료 | 부분 · [로그아웃](../companion-shell/standalone/rust/src/session_actions.rs)은 관리형 경로 우선, 비관리형은 `session logout --confirm`으로 logind에서 자기 세션만 종료. [종료·절전을 막는 앱 목록](../companion-shell/standalone/rust/src/session_end.rs)(`session-inhibitors`)을 [독립 셸 확인창](../companion-shell/Controls.qml)에 연결. 재시작·전원 끄기는 차단·지연·확인 불가를 구분하고 확정 직전에 `--check`로 재검사. 차단 앱이 없다고 문서 저장을 보장하지는 않음. [격리된 모의 logind 검사](../tests/test_power_confirmation.py)는 실제 전원 동작 없이 요청 여부만 확인. [기본 종료 키](../compositor/src/config.rs)는 관리 세션 로그아웃 확인과 즉시 비상 종료를 분리. [중첩 검사](../tests/test_quit_nested.py)는 실제 로그인 화면 복귀가 아닌 격리된 요청을 확인 | 저장 중인 앱을 확인하고 취소 가능. 확정하면 해당 세션만 끝나고 로그인 화면으로 복귀 |

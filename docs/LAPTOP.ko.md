@@ -186,10 +186,46 @@ python3 -B laptop.py report --output marshmallow-report.md
 
 ## 4. 선택적인 로그인 메뉴
 
-TTY 확인 후에만 사용하세요. 배포 폴더에서 아래 두 파일을 관리자 권한으로 설치하면
-해당 경로를 읽는 로그인 관리자에 **Marshmallow (Laptop Beta)** 항목이 추가됩니다.
-이 항목은 다른 사용자에게도 표시됩니다. 각 사용자에게 자체 설치본이 필요합니다.
-같은 이름의 기존 파일이 있으면 덮어쓰지 마세요.
+TTY 확인 후에만 사용하세요. 로그인 화면의 세션 선택에 **Marshmallow (Laptop Beta)** 항목을
+추가하려면 시스템 파일 두 개가 필요합니다. 이 항목은 다른 사용자에게도 표시되며 각 사용자에게
+자체 설치본이 필요합니다. 기본 로그인 세션은 바꾸지 않으므로 기존 데스크톱은 로그인 화면에서
+계속 고를 수 있습니다. 먼저 일반 사용자로 상태를 확인합니다. 아무것도 쓰지 않습니다.
+
+```sh
+python3 -B laptop.py session-entry
+python3 -B laptop.py session-entry --json
+```
+
+- 두 시스템 파일(`/usr/local/bin/marshmallow-laptop-session`,
+  `/usr/share/wayland-sessions/marshmallow-laptop.desktop`)이 **없음**, 배포본과 **같음**,
+  **권한만 다름**, **다름**(직접 고쳤거나 이전 버전, 심볼릭 링크 포함) 중 어디에 해당하는지 표시합니다.
+- 로그인 항목의 `Exec`가 가리키는 실행 파일이 실제로 있고 실행 가능한지, 이 계정에 설치본이 있는지 확인합니다.
+  새 계정은 먼저 `laptop.py install`로 자기 설치본을 만들어야 이 항목으로 로그인할 수 있습니다.
+- `/usr/share/wayland-sessions`와 `/usr/share/xsessions`의 다른 세션 목록을 보여 줍니다.
+  기존 데스크톱으로 돌아갈 때 로그인 화면에서 고를 항목입니다. 하나도 없으면 경고합니다.
+- systemd의 `display-manager.service` 링크(없으면 `/etc/X11/default-display-manager`)로
+  GDM·SDDM·LightDM·greetd 등을 감지합니다. greetd는 greeter 설정에 따라 세션 목록이 달라
+  확인 필요로 표시하고, XDM·LXDM처럼 Wayland 세션 파일을 읽지 않는 관리자는 메뉴에 나타나지 않을 수 있다고 알립니다.
+- `check`와 같은 실행 도구 점검으로 첫 로그인 전 빠진 필수·선택 패키지와 배포판별 설치 명령을 함께 요약합니다.
+
+등록이나 갱신에 필요한 정확한 명령은 `--plan`으로 출력만 하고, `--apply`로 실행합니다.
+`--apply`는 직접 파일을 쓰지 않고 `pkexec` 관리자 인증에 정해진 두 파일의 설치(`install -D -m ... -T`)나
+제거(`rm -f`)만 파일마다 한 번씩 맡깁니다. 끝나면 두 파일을 다시 읽어 배포본과 바이트 단위로 같은지 확인합니다.
+`pkexec`이 없으면 `sudo` 명령만 보여 주고 아무것도 바꾸지 않은 채 실패합니다.
+
+```sh
+python3 -B laptop.py session-entry --plan
+python3 -B laptop.py session-entry --apply
+python3 -B laptop.py session-entry --remove --plan
+python3 -B laptop.py session-entry --remove --apply
+```
+
+- 같은 경로에 배포본과 내용이 다른 파일이 있으면 설치·제거 모두 건너뛰고 아무것도 바꾸지 않습니다.
+  내용을 확인한 뒤에만 `--replace`를 함께 사용하세요. 디렉터리 같은 일반 파일이 아닌 대상은 `--replace`로도 바꾸지 않습니다.
+- 내용이 같고 권한만 다르면 `--replace` 없이 권한을 바로잡습니다.
+- 인증을 취소하면 그 뒤 단계는 실행하지 않고 이미 바뀐 파일을 알려 줍니다.
+
+수동으로 등록할 때는 배포 폴더에서 아래 명령을 사용하세요. 같은 이름의 기존 파일이 있으면 덮어쓰지 마세요.
 
 ```sh
 sudo install -Dm755 companion-shell/standalone/marshmallow-laptop-session /usr/local/bin/marshmallow-laptop-session
@@ -236,7 +272,8 @@ python3 -B laptop.py rollback --rollback-token 미리보기의_토큰 --apply
 - 안전 모드 대기 기록은 `sh companion-shell/standalone/marshmallow-session.sh --reset-recovery`로 지웁니다.
 - 되돌린 버전은 설치 경로에서 지워집니다. 다시 업데이트하려면 받은 배포 폴더를 보관하세요.
 
-로그인 메뉴를 등록했다면 위의 두 시스템 파일이 직접 설치한 것과 같은지 확인하고 먼저 제거하세요.
+로그인 메뉴를 등록했다면 `python3 -B laptop.py session-entry --remove --apply`로 먼저 제거하세요.
+배포본과 같은 파일만 지우며 내용이 다르면 멈춥니다.
 아래 사용자 설치 제거 명령은 시스템 파일, 사용자가 편집한 파일과 개인 설정을 보존합니다.
 
 ```sh
