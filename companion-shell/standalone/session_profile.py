@@ -352,7 +352,12 @@ update_private_display() {
         UpdateActivationEnvironment 'a{ss}' 1 WAYLAND_DISPLAY "$WAYLAND_DISPLAY" >/dev/null 2>&1
 }
 if [ -n "${MARSHMALLOW_PRIVATE_STARTUP_BUS:-}" ]; then
-    update_private_display || echo 'Wayland activation environment update failed; D-Bus apps may not open.' >&2
+    if update_private_display; then
+        # Names the display and the bus, so a copy inherited elsewhere is void.
+        export MARSHMALLOW_BUS_DISPLAY="$WAYLAND_DISPLAY@$DBUS_SESSION_BUS_ADDRESS"
+    else
+        echo 'Wayland activation environment update failed; D-Bus apps may not open.' >&2
+    fi
 fi
 unset MARSHMALLOW_PRIVATE_STARTUP_BUS
 """

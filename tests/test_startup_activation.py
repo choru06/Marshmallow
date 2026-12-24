@@ -75,12 +75,16 @@ class StartupActivationTests(unittest.TestCase):
             "DBUS_SYSTEM_BUS_ADDRESS": "disabled:", "GIO_USE_VFS": "local",
         }
 
-    def login(self, *requests):
+    def login(self, *requests, published=True):
         # Each helper is a fresh process; requests in this block share one
         # actual supervisor endpoint and a private bus, not a fake readiness flag.
         replies = self.home / "replies"
         replies.write_text("")
-        script = "\n".join(shlex.join([str(DAEMON), "--helper", *args]) + ' >> "$HOME/replies"'
+        # The generated shell.sh sets this once its own bus accepted the display.
+        display = ('export WAYLAND_DISPLAY=wayland-fixture\n'
+                   'export MARSHMALLOW_BUS_DISPLAY="wayland-fixture@$DBUS_SESSION_BUS_ADDRESS"\n') if published else (
+                   'export WAYLAND_DISPLAY=wayland-fixture MARSHMALLOW_BUS_DISPLAY=wayland-fixture@unix:path=/other\n')
+        script = display + "\n".join(shlex.join([str(DAEMON), "--helper", *args]) + ' >> "$HOME/replies"'
                            for args in requests)
         command = ["/usr/bin/dbus-run-session", "--dbus-daemon=/usr/bin/dbus-daemon", "--",
                    "/usr/bin/timeout", "60", "/bin/sh", "-ec", script]
@@ -147,6 +151,32 @@ class StartupActivationTests(unittest.TestCase):
             time.sleep(.02)
         time.sleep(.25)
         self.assertTrue(events.exists(), "no application received a startup request")
+        self.assertCountEqual([json.loads(row) for row in events.read_text().splitlines()], expected)
+
+    def test_inherited_bus_without_the_display_runs_the_apps_own_command_once(self):
+        mixed, only = "org.example.MallowMixed", "org.example.MallowOnly"
+        service = self.home / "service.py"
+        service.write_text(SERVICE)
+        services = self.home / "data/dbus-1/services"
+        services.mkdir(parents=True)
+        applications = self.home / "data/applications"
+        applications.mkdir(parents=True)
+        for name, fields in ((mixed, "Exec=record mixed\n"), (only, "")):
+            (services / f"{name}.service").write_text(
+                f"[D-BUS Service]\nName={name}\nExec=/usr/bin/python3 -B {shlex.quote(str(service))} {name}\n")
+            (applications / f"{name}.desktop").write_text(
+                "[Desktop Entry]\nType=Application\nName=Startup fixture\nDBusActivatable=true\n" + fields)
+        selected = self.home / "config/marshmallow-startup-apps.json"
+        selected.write_text(json.dumps([mixed + ".desktop", only + ".desktop"]))
+        selected.chmod(0o600)
+        run = ["startup-apps-run"]
+        started, restart = self.login(run, run, published=False)
+        self.assertEqual((started, restart["alreadyStarted"]), ({"alreadyStarted": False, "failed": []}, True))
+        events, expected = self.home / "events", [["record", "mixed"], ["Activate", only]]
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and not (events.exists() and events.read_bytes().count(b"\n") >= 2):
+            time.sleep(.02)
+        time.sleep(.25)
         self.assertCountEqual([json.loads(row) for row in events.read_text().splitlines()], expected)
 
     def test_generated_private_login_exposes_activated_window_on_its_own_display(self):
