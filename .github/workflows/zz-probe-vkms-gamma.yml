@@ -1,0 +1,114 @@
+name: zz probe vkms gamma
+on:
+  push:
+    branches: ['zz/probe-scanout-facts']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  RUSTFLAGS: -D warnings
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Install system libraries
+        run: |
+          bash .github/scripts/apt-update.sh
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
+            libseat-dev libinput-dev libudev-dev libgbm-dev jq
+      - name: Kernel
+        shell: bash
+        run: |
+          uname -r
+          sudo modprobe vkms
+      - name: Build the native-session unit test binary
+        shell: bash
+        run: |
+          cargo test --locked --features native-session --manifest-path compositor/Cargo.toml \
+            --bin marshmallow-compositor --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' | tail -n 1 > "$RUNNER_TEMP/binary"
+          test -x "$(cat "$RUNNER_TEMP/binary")"
+          "$(cat "$RUNNER_TEMP/binary")" --list --format terse --ignored | grep vkms
+      - name: Facts
+        shell: bash
+        run: |
+          binary=$(cat "$RUNNER_TEMP/binary")
+          sudo env PROBE_TRACE=1 "$binary" --ignored --exact --nocapture drm_probe::client_scanout::vkms::probe_gamma_facts 2>&1 | grep -a "FACT\|READ\|panicked\|test result" || true
+          echo "=== second process"
+          sudo env PROBE_TRACE=1 "$binary" --ignored --exact --nocapture drm_probe::client_scanout::vkms::probe_gamma_facts 2>&1 | grep -a "FACT\|READ\|panicked\|test result" || true
+          sudo dmesg | grep -i "vkms\|drm" | tail -20 || true
+          sudo apt-get install -y --no-install-recommends libdrm-tests >/dev/null 2>&1 || true
+          sudo modetest -M vkms -p 2>&1 | grep -a -i -B2 -A6 "gamma\|degamma\|ctm\|pipeline" | head -80 || true
+      - name: Gamma test 25 times as root
+        if: always()
+        shell: bash
+        run: |
+          binary=$(cat "$RUNNER_TEMP/binary")
+          passed=0; failed=0
+          for i in $(seq 1 25); do
+            if sudo "$binary" --ignored --exact --nocapture \
+                drm_probe::client_scanout::vkms::gamma_ramp_changes_the_pixels_on_screen_and_identity_restores_them > "$RUNNER_TEMP/run-$i.log" 2>&1 \
+                && grep -Fq "test result: ok. 1 passed;" "$RUNNER_TEMP/run-$i.log"; then
+              passed=$((passed + 1))
+            else
+              failed=$((failed + 1)); echo "=== run $i failed"; cat "$RUNNER_TEMP/run-$i.log"
+            fi
+          done
+          echo "GAMMA passed=$passed failed=$failed"
+          tail -8 "$RUNNER_TEMP/run-25.log"
+          test "$failed" -eq 0
+      - name: Unmasked variant 5 times (information only)
+        if: always()
+        shell: bash
+        run: |
+          binary=$(cat "$RUNNER_TEMP/binary")
+          passed=0; failed=0
+          for i in $(seq 1 5); do
+            if sudo env PROBE_UNMASKED=1 "$binary" --ignored --exact --nocapture \
+                drm_probe::client_scanout::vkms::gamma_ramp_changes_the_pixels_on_screen_and_identity_restores_them > "$RUNNER_TEMP/un-$i.log" 2>&1 \
+                && grep -Fq "test result: ok. 1 passed;" "$RUNNER_TEMP/un-$i.log"; then
+              passed=$((passed + 1))
+            else
+              failed=$((failed + 1))
+            fi
+          done
+          echo "UNMASKED passed=$passed failed=$failed"
+          grep -a "PROBE\|panicked\|left:\|right:\|must" "$RUNNER_TEMP/un-1.log" | head -12
+      - name: Both tests in a row, 10 times, and the hand-off test alone after the gamma test
+        shell: bash
+        run: |
+          binary=$(cat "$RUNNER_TEMP/binary")
+          passed=0; failed=0
+          for i in $(seq 1 10); do
+            if sudo "$binary" --ignored --exact --nocapture --test-threads=1 \
+                drm_probe::client_scanout::vkms::client_buffer_reaches_the_plane_and_is_held_until_replaced \
+                drm_probe::client_scanout::vkms::gamma_ramp_changes_the_pixels_on_screen_and_identity_restores_them > "$RUNNER_TEMP/both-$i.log" 2>&1 \
+                && grep -Fq "test result: ok. 2 passed;" "$RUNNER_TEMP/both-$i.log"; then
+              passed=$((passed + 1))
+            else
+              failed=$((failed + 1)); echo "=== both $i failed"; cat "$RUNNER_TEMP/both-$i.log"
+            fi
+          done
+          echo "BOTH passed=$passed failed=$failed"
+          sudo dmesg | tail -15
+          test "$failed" -eq 0
+      - name: The same step as the real workflow
+        shell: bash
+        run: |
+          sudo modprobe vkms
+          binary=$(cargo test --locked --features native-session --manifest-path compositor/Cargo.toml \
+            --bin marshmallow-compositor --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' | tail -n 1)
+          test -x "$binary"
+          log="$RUNNER_TEMP/marshmallow-vkms-scanout.log"
+          sudo "$binary" --ignored --exact --nocapture --test-threads=1 \
+            drm_probe::client_scanout::vkms::client_buffer_reaches_the_plane_and_is_held_until_replaced \
+            drm_probe::client_scanout::vkms::gamma_ramp_changes_the_pixels_on_screen_and_identity_restores_them 2>&1 | tee "$log"
+          grep -Fq "test result: ok. 2 passed;" "$log"

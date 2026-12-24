@@ -214,6 +214,9 @@ impl Crc {
                     if frame.wrapping_sub(now) as i32 <= 0 {
                         earlier += 1;
                     } else if last == Some(value) {
+                        if std::env::var_os("PROBE_TRACE").is_some() {
+                            eprintln!("READ now={now} earlier={earlier} frame={frame} line={:?}", text.trim());
+                        }
                         return value;
                     } else {
                         last = Some(value);
@@ -399,10 +402,13 @@ fn gamma_ramp_changes_the_pixels_on_screen_and_identity_restores_them() {
     // kernel rounds that step.
     output.set_gamma(&identity.red, &identity.green, &identity.blue).expect("set the identity ramp");
     let mut plain = picture(size, 0x00);
-    for pixel in plain.chunks_exact_mut(4) {
-        pixel[0] &= 0xfc;
-        pixel[1] &= 0xfc;
+    if std::env::var_os("PROBE_UNMASKED").is_none() {
+        for pixel in plain.chunks_exact_mut(4) {
+            pixel[0] &= 0xfc;
+            pixel[1] &= 0xfc;
+        }
     }
+    eprintln!("PROBE unmasked={} gamma_length={:?}", std::env::var_os("PROBE_UNMASKED").is_some(), output.gamma_length());
     output.present(&plain).expect("composited frame");
     finish_flip(&mut output);
     let crc_plain = crc.read(&output);
@@ -451,4 +457,93 @@ fn gamma_ramp_changes_the_pixels_on_screen_and_identity_restores_them() {
     output.present(&warmed).expect("composited frame after the ramps");
     finish_flip(&mut output);
     assert_eq!(crc.read(&output), crc_warmed);
+}
+
+#[test]
+#[ignore = "probe only"]
+fn probe_gamma_facts() {
+    use crate::handlers::gamma_control::GammaRamp;
+
+    let (_card, mut output) = open_vkms();
+    let ((width, height), _) = output.mode();
+    let size = (u32::try_from(width).expect("mode width"), u32::try_from(height).expect("mode height"));
+    let crc = Crc::locate(&output);
+    let count = (size.0 * size.1) as usize;
+    let solid = |b: u8, g: u8, r: u8| -> Vec<u8> {
+        let mut pixels = Vec::with_capacity(count * 4);
+        for _ in 0..count {
+            pixels.extend_from_slice(&[b, g, r, 0xff]);
+        }
+        pixels
+    };
+    let black = solid(0, 0, 0);
+    let white = solid(255, 255, 255);
+    let grey = solid(128, 128, 128);
+    let half = solid(64, 96, 128);
+    let mut plain = picture(size, 0x00);
+    for pixel in plain.chunks_exact_mut(4) {
+        pixel[0] &= 0xfc;
+        pixel[1] &= 0xfc;
+    }
+    let mut warmed = plain.clone();
+    for pixel in warmed.chunks_exact_mut(4) {
+        pixel[0] = warm_blue(pixel[0]);
+        pixel[1] = warm_green(pixel[1]);
+    }
+    let show = |output: &mut VkmsOutput, name: &str, pixels: &[u8]| -> u32 {
+        output.present(pixels).expect("composited frame");
+        finish_flip(output);
+        let value = crc.read(output);
+        eprintln!("FACT {name} crc={value:08x}");
+        value
+    };
+    eprintln!("FACT gamma_length={:?} mode={size:?}", output.gamma_length());
+    eprintln!("FACT --- before any ramp is set by this process");
+    show(&mut output, "black", &black);
+    show(&mut output, "white", &white);
+    show(&mut output, "grey", &grey);
+    show(&mut output, "half", &half);
+    show(&mut output, "plain", &plain);
+    show(&mut output, "warmed", &warmed);
+
+    let identity = GammaRamp::identity(256);
+    eprintln!("FACT identity[0..4]={:?} identity[252..]={:?}", &identity.red[..4], &identity.red[252..]);
+    let result = output.set_gamma(&identity.red, &identity.green, &identity.blue);
+    eprintln!("FACT --- identity ramp set: {result:?}");
+    eprintln!("FACT warmed-still-shown crc={:08x}", crc.read(&output));
+    show(&mut output, "black", &black);
+    show(&mut output, "white", &white);
+    show(&mut output, "grey", &grey);
+    show(&mut output, "half", &half);
+    show(&mut output, "plain", &plain);
+    show(&mut output, "warmed", &warmed);
+
+    let full = vec![u16::MAX; 256];
+    let result = output.set_gamma(&full, &full, &full);
+    eprintln!("FACT --- all-0xffff ramp set: {result:?}");
+    show(&mut output, "black", &black);
+    show(&mut output, "plain", &plain);
+
+    let inverted: Vec<u16> = channel(|value| 255 - value);
+    let result = output.set_gamma(&inverted, &inverted, &inverted);
+    eprintln!("FACT --- inverted ramp set: {result:?}");
+    show(&mut output, "black", &black);
+    show(&mut output, "white", &white);
+    show(&mut output, "plain", &plain);
+
+    let mut first_only = identity.red.clone();
+    first_only[0] = 0x8080;
+    let result = output.set_gamma(&first_only, &first_only, &first_only);
+    eprintln!("FACT --- identity with entry 0 = 0x8080: {result:?}");
+    show(&mut output, "black", &black);
+    show(&mut output, "white", &white);
+    show(&mut output, "plain", &plain);
+
+    let result = output.set_gamma(&identity.red, &channel(warm_green), &channel(warm_blue));
+    eprintln!("FACT --- warm ramp set: {result:?}");
+    show(&mut output, "plain", &plain);
+    show(&mut output, "half", &half);
+    let result = output.set_gamma(&identity.red, &identity.green, &identity.blue);
+    eprintln!("FACT --- identity ramp set again: {result:?}");
+    show(&mut output, "plain", &plain);
 }
