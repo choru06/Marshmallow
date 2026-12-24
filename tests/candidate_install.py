@@ -31,6 +31,10 @@ layout.session_bin_dir = bins
 payload = session.sources(layout, set())["bundle"]
 for binary in ("marshmallow-compositor", "marshmallow-daemon"):
     del payload["companion-shell/bin/" + binary]
+# The menu's icon fallbacks install beside the bundle, but a distribution has them.
+from apps.native.native_package import menu_icons
+for icon in menu_icons(session.SOURCE).values():
+    payload[str(icon.relative_to(session.SOURCE))] = icon
 session.copy_payload(payload, source)
 print(layout.bundle.relative_to(home))
 """

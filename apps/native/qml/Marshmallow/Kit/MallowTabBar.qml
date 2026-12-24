@@ -1,11 +1,13 @@
 import QtQuick
 import QtQuick.Controls
+import "../../../../../companion-shell/ThemeCatalog.js" as Catalog
 
 TabBar {
     id: control
     required property var theme
-    spacing: 4
-    padding: 4
+    readonly property real baseInset: Catalog.controlSpacing(theme.spacing)[0]
+    spacing: baseInset
+    padding: baseInset
     // Natural label widths are independent of the assigned visual widths.
     // Qt TabBar flicks automatically when the explicit tab widths overflow.
     readonly property var naturalWidths: {
@@ -30,9 +32,10 @@ TabBar {
     background: Rectangle {
         readonly property color edgeInk: control.theme.ink
         color: control.theme.card
-        // Concentric track: 12px outside, 9px active tab, 3px apart.
-        radius: Math.min(12, width / 2, height / 2)
-        border.width: 1
+        readonly property real inset: Math.min(control.leftPadding, control.rightPadding,
+                                              control.topPadding, control.bottomPadding)
+        radius: Catalog.controlFaceRadius(control.theme, width, height, inset)
+        border.width: Catalog.controlStroke(control.theme.spacing, false)
         border.color: control.theme.highContrast === true ? control.theme.ink
             : Qt.rgba(edgeInk.r, edgeInk.g, edgeInk.b, control.theme.dark === true ? 0.14 : 0.08)
     }

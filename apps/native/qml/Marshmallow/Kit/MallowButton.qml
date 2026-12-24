@@ -1,12 +1,15 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import "MallowKeys.js" as Activation
+import "../../../../../companion-shell/ThemeCatalog.js" as Catalog
+import "../../../../../companion-shell/mallow-kit" as Kit
 
-Button {
+Kit.MallowAction {
     id: control
     required property var theme
     property bool primary: false
+    // Secondary navigation can share the toolbar surface instead of a button face.
+    property bool plain: false
     readonly property color restingInk: !enabled ? theme.muted : primary ? theme.onAccent : checked ? theme.accent : theme.ink
     readonly property color pressedInk: primary ? (theme.onPressedStrong || theme.onAccent) : (theme.onPressed || theme.ink)
     // Custom contentItem delegates must use the same semantic state colors.
@@ -49,9 +52,6 @@ Button {
     padding: 12
     Layout.minimumWidth: theme.target
     Layout.minimumHeight: implicitHeight
-    focusPolicy: Qt.StrongFocus
-    Keys.onPressed: event => Activation.activate(control, event)
-    Keys.onReleased: event => Activation.release(event)
     hoverEnabled: true
     font.pixelSize: theme.body
     contentItem: Text {
@@ -72,10 +72,9 @@ Button {
         material: control.theme.controlMaterial || "milk"
         effectOpacity: control.theme.controlFxOpacity || 0
         // Do not alter semantic accent/hover/focus/disabled backgrounds.
-        preserveContentColor: control.primary || !control.enabled || control.down || control.hovered || control.checked || control.visualFocus
+        preserveContentColor: plainRest || control.primary || !control.enabled || control.down || control.hovered || control.checked || control.visualFocus
         decorative: false
-        // Concentric control radius (10..12px), never a full capsule.
-        inheritedRadius: Math.max(10, Math.min(12, control.theme.radius - 4))
+        radius: Catalog.controlFaceRadius(control.theme, width, height)
         // Calm frosted pastel face for a resting normal button.
         // Native themes arrive as string-valued maps; coerce before reading RGB.
         readonly property color restingBase: control.theme.controlSurface || control.theme.card
@@ -86,19 +85,25 @@ Button {
             const w = control.theme.dark === true ? 0.07 : 0.5;
             return Qt.rgba(c.r + (1 - c.r) * w, c.g + (1 - c.g) * w, c.b + (1 - c.b) * w, 1);
         }
-        readonly property bool quietNormal: control.theme.highContrast !== true
+        // Keep the high-contrast face and the selected, focused and pressed states.
+        readonly property bool plainRest: control.plain && control.theme.highContrast !== true
+            && !control.primary && !control.checked && !control.visualFocus
+            && (!control.enabled || (!control.down && !control.hovered))
+        readonly property bool quietNormal: !plainRest && control.theme.highContrast !== true
             && !control.primary && !control.checked && !control.visualFocus
             && !control.down
-        color: !control.enabled ? (control.theme.controlSurface || control.theme.card)
+        color: plainRest ? "transparent"
+              : !control.enabled ? (control.theme.controlSurface || control.theme.card)
               : control.down
               ? (control.primary ? (control.theme.pressedStrong || control.theme.accent) : (control.theme.pressed || control.theme.tint))
               : control.primary && control.enabled ? control.theme.accent
               : control.hovered || control.checked ? control.theme.tint : restingFace
         // A checked button stays distinguishable from a transient hover.
         // Strong actions use an inset outline for hover without changing fill.
-        // A quiet normal button keeps a 1px ink hairline (stronger on hover).
-        border.width: control.visualFocus ? 2
-            : control.checked || (control.enabled && control.primary && control.hovered && !control.down) || quietNormal ? 1 : 0
+        readonly property bool outlined: control.visualFocus || control.checked || quietNormal
+            || (control.plain && !control.primary && control.theme.highContrast === true)
+            || (control.enabled && control.primary && control.hovered && !control.down)
+        border.width: outlined ? Catalog.controlStroke(control.theme.spacing, control.visualFocus) : 0
         border.color: quietNormal ? Qt.rgba(edgeInk.r, edgeInk.g, edgeInk.b,
                                             !control.enabled ? 0.08 : control.hovered ? 0.18 : 0.12)
             : !control.enabled ? control.theme.muted

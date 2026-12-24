@@ -13,7 +13,7 @@ def prepare(home: Path, driver: str = "dock_activation.qml") -> Path:
     # Catch missing lazy dependencies before starting the session, rather than
     # waiting for the first click or the monitor's readiness timeout.
     for relative in ("DockState.qml", "DockScene.qml", "DockWindow.qml", "DockEntries.js",
-                     "AppPointerActions.qml", "SemanticKeys.js",
+                     "AppPointerActions.qml", "mallow-kit/SemanticKeys.js",
                      "standalone/StandaloneWindowMonitor.qml", "standalone/StandaloneLogic.js",
                      "app-launch/AppLauncher.qml", "AppLabTransport.qml", "../apps/lab/cli.py"):
         if not (shell / relative).is_file():

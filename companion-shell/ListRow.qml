@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "icons/Fluent.js" as Fluent
 import "RowCapsule.js" as Capsule
-import "SemanticKeys.js" as SemanticKeys
+import "mallow-kit/SemanticKeys.js" as SemanticKeys
 import "ThemeCatalog.js" as Catalog
 
 // A row inside a Group: an action with a chevron, or a switch when `toggle` is set.

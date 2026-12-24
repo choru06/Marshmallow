@@ -6,12 +6,12 @@ const path=require("node:path");
 const read=name=>fs.readFileSync(path.join(__dirname,"../companion-shell",name),"utf8");
 const Qt={Key_Return:1,Key_Enter:2,Key_Select:3,Key_Space:4,Key_Left:5,Key_Home:6,
     Key_End:7,KeypadModifier:1<<20,NoModifier:0};
-const SemanticKeys=new Function("Qt",read("SemanticKeys.js").replace(/^\.pragma library\s*/m,"")
+const SemanticKeys=new Function("Qt",read("mallow-kit/SemanticKeys.js").replace(/^\.pragma library\s*/m,"")
     +"\nreturn {press,release,buttonGuard:typeof buttonGuard==='function'?buttonGuard:undefined,buttonPress:typeof buttonPress==='function'?buttonPress:undefined,buttonRelease:typeof buttonRelease==='function'?buttonRelease:undefined};")(Qt);
 function fixture(name,enabled,on){
     const source=read(name);
     const calls=[];
-    const scope={Qt,SemanticKeys,row:{enabled,click(){calls.push("row")}},control:{enabled,click(){calls.push("button")}},
+    const scope={Qt,SemanticKeys,Activation:SemanticKeys,row:{enabled,click(){calls.push("row")}},control:{enabled,click(){calls.push("button")}},
         option:{enabled,on,modelData:["option","선택"]},
         choiceArmed:false,
         track:{options:[["a"],["b"]],chosen(value){calls.push(value)},chooseIndex(i){calls.push(i)},
@@ -29,7 +29,7 @@ function fixture(name,enabled,on){
     return {calls,press:e=>press(scope,e),release:e=>release(scope,e)};
 }
 test("rows and radio options share Return, Enter and controller Select without repeated activation",()=>{
-    for(const name of ["ListRow.qml","Segmented.qml","TouchButton.qml"])
+    for(const name of ["ListRow.qml","Segmented.qml","mallow-kit/MallowAction.qml"])
     for(const key of [Qt.Key_Return,Qt.Key_Enter,Qt.Key_Select,Qt.Key_Space,Qt.Key_Left])
     for(const modifiers of [0,Qt.KeypadModifier,1,Qt.KeypadModifier|1])
     for(const enabled of [false,true]) for(const on of [false,true]) for(const isAutoRepeat of [false,true]){
@@ -54,4 +54,12 @@ test("radio Home and End retain the navigation path; modified keys are not captu
         assert.equal(event.accepted,false);
     }
     assert.deepEqual(f.calls,[0,1]);
+});
+
+test("shell and native action buttons use the same MallowKit primitive",()=>{
+    assert.match(read("TouchButton.qml"), /import "mallow-kit" as Kit/);
+    assert.match(read("TouchButton.qml"), /^Kit[.]MallowAction \{/m);
+    const native=read("../apps/native/qml/Marshmallow/Kit/MallowButton.qml");
+    assert.match(native, /companion-shell\/mallow-kit" as Kit/);
+    assert.match(native, /^Kit[.]MallowAction \{/m);
 });

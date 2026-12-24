@@ -8,7 +8,7 @@ import "app-icons" as Artwork
 import "icons/Fluent.js" as Fluent
 import "app-launch" as AppLaunch
 import "LauncherLogic.js" as Logic
-import "SemanticKeys.js" as SemanticKeys
+import "mallow-kit/SemanticKeys.js" as SemanticKeys
 import "LauncherShelf.js" as Shelf
 import "DockEntries.js" as DockIdentity
 import "launcher-catalog" as Catalog

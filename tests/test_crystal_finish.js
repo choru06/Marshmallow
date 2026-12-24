@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const crystal = require("./qml_js_loader")("CrystalFinish.js");
+const crystal = require("./qml_js_loader")("mallow-kit/CrystalFinish.js");
 const plain = v => JSON.parse(JSON.stringify(v));
 
 test("crystals are deterministic, bounded and avoid rounded corners", () => {

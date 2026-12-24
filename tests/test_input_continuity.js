@@ -11,7 +11,7 @@ const nav = load("companion-shell/ShortcutsNavigation.js", ["target"]);
 const geo = load("companion-shell/FocusGeometry.js", ["focusPath"]);
 const check = load("companion-shell/InputCheckLogic.js", ["wheelDirections", "penPressure"]);
 const Qt = {Key_Return:1, Key_Enter:2, Key_Select:3, KeypadModifier:4, NoModifier:0};
-const activation = load("apps/native/qml/Marshmallow/Kit/MallowKeys.js", ["activate", "release"], Qt);
+const activation = load("companion-shell/mallow-kit/SemanticKeys.js", ["buttonPress", "buttonRelease"], Qt);
 test("page navigation retains the slot or clamps into the last short page, including RTL", () => {
     let cases = 0;
     for (let count=1;count<=64;count++) for (let size=1;size<=12;size++)
@@ -51,14 +51,15 @@ test("semantic Select, Return and Enter share one-shot activation and consume re
     for(const key of [Qt.Key_Return,Qt.Key_Enter,Qt.Key_Select,999])
     for(const mods of [0,4,8]) for(const enabled of [true,false]) for(const repeat of [true,false]) {
         let clicks=0;
-        const control={enabled,click:()=>clicks++}, event={key,modifiers:mods,isAutoRepeat:repeat,accepted:false};
+        const event={key,modifiers:mods,isAutoRepeat:repeat,accepted:false};
         const recognized=key!==999&&mods!==8;
-        activation.activate(control,event);
-        assert.equal(event.accepted,recognized);
+        const guarded=key!==999;
+        assert.equal(activation.buttonPress(event,enabled,()=>clicks++),guarded);
+        assert.equal(event.accepted,guarded);
         assert.equal(clicks,recognized&&enabled&&!repeat?1:0);
         event.accepted=false;
-        activation.release(event);
-        assert.equal(event.accepted,recognized);
+        assert.equal(activation.buttonRelease(event),guarded);
+        assert.equal(event.accepted,guarded);
         assert.equal(clicks,recognized&&enabled&&!repeat?1:0);
     }
 });

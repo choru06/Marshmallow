@@ -6,7 +6,7 @@ import QtQuick.Layouts
 import "ThemeCatalog.js" as Catalog
 import "motion.js" as Motion
 import "ListSync.js" as ListSync
-import "SemanticKeys.js" as SemanticKeys
+import "mallow-kit/SemanticKeys.js" as SemanticKeys
 import "DockCandy.js" as DockCandy
 import "DockEntries.js" as DockEntries
 import "app-icons" as Artwork

@@ -1,13 +1,13 @@
 import QtQuick
 import "ThemeCatalog.js" as Catalog
 import QtQuick.Controls
-import "SemanticKeys.js" as SemanticKeys
+import "mallow-kit" as Kit
 import QtQuick.Layouts
 import Quickshell
 import "design.js" as Design
 import "icons/Fluent.js" as Fluent
 
-Button {
+Kit.MallowAction {
     id: control
     required property var theme
     property string symbol: ""
@@ -40,7 +40,6 @@ Button {
     Layout.minimumHeight: Design.touchTarget
     leftPadding: 10
     rightPadding: 10
-    focusPolicy: Qt.StrongFocus
     Accessible.name: label
     Accessible.description: enabled ? "" : disabledReason
     // High contrast is a presentation boundary, not an animated dim.
@@ -74,14 +73,6 @@ Button {
         easing.type: Easing.OutCubic
     }
     z: (pressed || down || buttonSurface.pullActive) ? 20 : 0
-
-    // Return and keypad Enter activate the focused button, like Space. A held
-    // key repeats nothing; a page's own Keys.onReturnPressed still wins.
-    function handleActivationKey(event) {
-        return SemanticKeys.buttonPress(event, control.enabled, () => control.click());
-    }
-    Keys.onPressed: event => control.handleActivationKey(event)
-    Keys.onReleased: event => SemanticKeys.buttonRelease(event)
 
     background: PressSurface {
         id: buttonSurface

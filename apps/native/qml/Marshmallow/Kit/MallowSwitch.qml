@@ -2,7 +2,7 @@ import QtQuick
 import "../../../../../companion-shell/ThemeCatalog.js" as Catalog
 import QtQuick.Controls
 import QtQuick.Layouts
-import "MallowKeys.js" as Activation
+import "../../../../../companion-shell/mallow-kit/SemanticKeys.js" as Activation
 import "../../../../../companion-shell" as Shell
 
 Switch {
@@ -22,8 +22,8 @@ Switch {
     Layout.minimumWidth: minimumControlWidth
     Layout.minimumHeight: implicitHeight
     focusPolicy: Qt.StrongFocus
-    Keys.onPressed: event => Activation.activate(control, event)
-    Keys.onReleased: event => Activation.release(event)
+    Keys.onPressed: event => Activation.buttonPress(event, control.enabled, () => control.click())
+    Keys.onReleased: event => Activation.buttonRelease(event)
     font.pixelSize: theme.body
     readonly property real paintedPosition: Math.max(0, Math.min(1, thumbPosition))
     property real thumbPosition: 0
@@ -194,8 +194,8 @@ Switch {
     }
     background: Rectangle {
         color: control.theme.card
-        radius: Math.min(Catalog.roleRadius(control.theme,"control",control.theme.radius), width / 2, height / 2)
-        border.width: control.visualFocus ? 2 : 0
+        radius: Catalog.controlFaceRadius(control.theme, width, height)
+        border.width: control.visualFocus ? Catalog.controlStroke(control.theme.spacing, true) : 0
         border.color: control.theme.accent
     }
 }

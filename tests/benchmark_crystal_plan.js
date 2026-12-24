@@ -6,7 +6,7 @@ const load = require("./qml_js_loader");
 const path = require("node:path");
 if (!process.argv[2]) throw Error("usage: node tests/benchmark_crystal_plan.js /path/to/baseline/CrystalFinish.js");
 const old = load(path.resolve(process.argv[2]));
-const current = load("CrystalFinish.js");
+const current = load("mallow-kit/CrystalFinish.js");
 const geometries = [[260,150,24],[420,150,24],[1920,1080,24],[3840,2160,32]]
     .flatMap(g => [false,true].flatMap(d => [false,true].map(f => [...g,d,f])));
 function baseline(args) {

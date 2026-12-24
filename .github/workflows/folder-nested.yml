@@ -59,7 +59,7 @@ on:
       - 'companion-shell/DockEntries.js'
       - 'companion-shell/DockScene.qml'
       - 'companion-shell/AppPointerActions.qml'
-      - 'companion-shell/SemanticKeys.js'
+      - 'companion-shell/mallow-kit/SemanticKeys.js'
       - 'companion-shell/DockState.qml'
       - 'companion-shell/DockWindow.qml'
       - 'companion-shell/app-icons/AppIcons.qml'

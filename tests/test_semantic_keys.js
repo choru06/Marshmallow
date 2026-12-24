@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const Qt = { Key_Return: 1, Key_Enter: 2, Key_Select: 3, Key_Space: 4,
     Key_Left: 5, KeypadModifier: 1 << 20, NoModifier: 0 };
-const source = fs.readFileSync(path.join(__dirname, "../companion-shell/SemanticKeys.js"), "utf8").replace(/^\.pragma library\s*/m, "");
+const source = fs.readFileSync(path.join(__dirname, "../companion-shell/mallow-kit/SemanticKeys.js"), "utf8").replace(/^\.pragma library\s*/m, "");
 const K = new Function("Qt", source + "\nreturn {activation,press,release,searchPress};")(Qt);
 test("semantic activation matches every key/modifier/enabled/repeat combination", () => {
     let cases = 0;

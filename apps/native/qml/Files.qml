@@ -24,10 +24,12 @@ MallowWindow {
         ? rowHeight + thumbnailHeight + 2 * theme.spacing[1] : rowHeight
     readonly property real fileChrome: resultRow.implicitHeight + toolsRow.implicitHeight
         + 2 * theme.spacing[0] + fileDetails.implicitHeight
-    // Five navigation rows, the file pane and a one-line footer. Keep the
-    // existing short-window policy and fold earlier if a full tile won't fit.
-    readonly property real expandedSpace: height - 2 * theme.spacing[2] - 5 * commandHeight
-        - 6 * theme.spacing[1] - 2 * theme.spacing[1] - fileChrome
+    // Four navigation rows, the file pane and a one-line footer. The open
+    // filter band adds the hidden-file switch. Keep the existing short-window
+    // policy and fold earlier if a full tile won't fit.
+    readonly property int navigationRows: toolPanel === "filter" ? 5 : 4
+    readonly property real expandedSpace: height - 2 * theme.spacing[2] - navigationRows * commandHeight
+        - (navigationRows + 1) * theme.spacing[1] - 2 * theme.spacing[1] - fileChrome
     readonly property bool compactHeader: height < 2 * theme.spacing[2]
         + 5 * navigationHeight + 4 * theme.spacing[1] + 6 * (theme.target + theme.spacing[0])
         || expandedSpace < preferredCellHeight
@@ -392,7 +394,7 @@ MallowWindow {
     }
     function copyPath(path) {
         copyStatus = host.copyEntryPath(path)
-                   ? qsTr("경로를 복사했습니다.") : qsTr("복사하지 못했습니다.")
+                   ? qsTr("경로 복사됨") : qsTr("복사 실패")
         copyTimer.restart()
     }
     Timer {
@@ -858,6 +860,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesPlaces"
+                plain: true
                 theme: root.theme
                 visible: !root.widePlaces && !root.splitVisible
                 text: root.placesOpen ? qsTr("파일") : qsTr("장소")
@@ -866,6 +869,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesHome"
+                plain: true
                 theme: root.theme
                 text: qsTr("홈")
                 enabled: !root.host.busy
@@ -873,6 +877,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesSplit"
+                plain: true
                 theme: root.theme
                 visible: root.width >= 720 && root.height >= 720
                 enabled: root.canChangeTabs && !root.host.copySelectionMode && !root.splitComposing
@@ -883,6 +888,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesRefresh"
+                plain: true
                 theme: root.theme
                 text: qsTr("새로고침")
                 enabled: !root.host.busy
@@ -937,6 +943,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesNewTab"
+                plain: true
                 theme: root.theme
                 text: "+"
                 Accessible.name: qsTr("새 탐색 탭 (Ctrl+T)")
@@ -945,6 +952,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesTabActions"
+                plain: true
                 theme: root.theme
                 text: "…"
                 Accessible.name: qsTr("탭 관리")
@@ -980,6 +988,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesCloseTab"
+                plain: true
                 theme: root.theme
                 text: "×"
                 Accessible.name: qsTr("현재 탐색 탭 닫기 (Ctrl+W)")
@@ -995,6 +1004,7 @@ MallowWindow {
             spacing: 4
             MallowButton {
                 objectName: "filesBack"
+                plain: true
                 theme: root.theme
                 text: "←"
                 Accessible.name: qsTr("이전 폴더")
@@ -1003,6 +1013,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesForward"
+                plain: true
                 theme: root.theme
                 text: "→"
                 Accessible.name: qsTr("다음 폴더")
@@ -1011,6 +1022,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesUp"
+                plain: true
                 theme: root.theme
                 text: "↑"
                 Accessible.name: qsTr("상위 폴더")
@@ -1038,6 +1050,7 @@ MallowWindow {
             }
             MallowButton {
                 objectName: "filesGo"
+                plain: true
                 theme: root.theme
                 horizontalPadding: root.compactHeader ? theme.spacing[0] : padding
                 text: qsTr("이동")
@@ -1050,11 +1063,14 @@ MallowWindow {
             visible: !root.compactHeader || root.navigationRow === searchRow
             Layout.leftMargin: root.navigationInset
             Layout.fillWidth: true
+            spacing: root.theme.spacing[0]
             MallowField {
                 id: searchField
                 objectName: "filesSearch"
                 theme: root.theme
-                placeholderText: qsTr("단어 또는 초성으로 찾기")
+                Layout.minimumWidth: root.theme.target * 2
+                Layout.preferredWidth: root.theme.target * 3
+                placeholderText: qsTr("검색")
                 Accessible.name: qsTr("이 폴더의 이름 검색")
                 Accessible.description: qsTr("공백으로 구분한 단어와 한글 초성(예: ㄱㅅ)을 모두 찾습니다. 전체 검색어를 큰따옴표로 묶으면 초성 변환 없이 연속된 문구를 찾습니다.")
                 Layout.fillWidth: true
@@ -1073,7 +1089,9 @@ MallowWindow {
                 }
             }
             MallowButton {
+                id: clearSearchButton
                 objectName: "filesClearSearch"
+                plain: true
                 theme: root.theme
                 text: "×"
                 Accessible.name: qsTr("검색어 지우기")
@@ -1082,7 +1100,9 @@ MallowWindow {
                 onClicked: root.clearSearch(root.host.filterCategory)
             }
             MallowButton {
+                id: viewModeButton
                 objectName: "filesViewMode"
+                plain: true
                 theme: root.theme
                 text: root.gridMode ? qsTr("목록") : qsTr("격자")
                 Accessible.name: root.gridMode ? qsTr("목록 보기로 전환") : qsTr("격자 보기로 전환")
@@ -1092,7 +1112,8 @@ MallowWindow {
         }
         RowLayout {
             id: filterRow
-            visible: !root.compactHeader || root.navigationRow === filterRow
+            visible: root.compactHeader ? root.navigationRow === filterRow
+                : root.toolPanel === "filter" && !root.showingCompactPlaces
             Layout.leftMargin: root.navigationInset
             Layout.fillWidth: true
             spacing: root.theme.spacing[0]
@@ -1105,8 +1126,7 @@ MallowWindow {
                 // wrapping must not itself switch the header mode.
                 readonly property real fullWidth: Math.ceil(filterMetrics.advanceWidth(fullLabel))
                     + indicator.width + spacing + leftPadding + rightPadding
-                text: !root.compactHeader && filterRow.width >= fullWidth + filterRow.spacing + filterButton.implicitWidth
-                    ? fullLabel : qsTr("숨김")
+                text: !root.compactHeader && filterRow.width >= fullWidth ? fullLabel : qsTr("숨김")
                 Accessible.name: fullLabel
                 Layout.fillWidth: true
                 enabled: !root.host.tabRestoreBusy && !searchField.inputMethodComposing
@@ -1115,12 +1135,24 @@ MallowWindow {
             MallowButton {
                 id: filterButton
                 objectName: "filesFilterTools"
+                plain: true
                 theme: root.theme
-                text: root.compactHeader && root.host.filterCategory !== "all"
-                    ? root.filterLabel : qsTr("유형: %1").arg(root.filterLabel)
-                primary: root.toolPanel === "filter" || root.host.filterCategory !== "all"
+                // One button, never two: it leaves the search row only when the
+                // folded header gives the filters a row of their own.
+                parent: root.compactHeader ? filterRow : searchRow
+                readonly property string summary: root.host.filterCategory !== "all" ? root.filterLabel
+                    : root.host.showHidden ? qsTr("숨김 포함") : qsTr("필터")
+                // Measure against the window, not our assigned width: the label
+                // must not oscillate when the row reflows around the editor.
+                readonly property real summaryRowWidth: searchField.Layout.minimumWidth
+                    + clearSearchButton.implicitWidth + viewModeButton.implicitWidth + searchRow.spacing * 3
+                    + Math.max(theme.target, Math.ceil(filterMetrics.advanceWidth(summary)) + leftPadding + rightPadding)
+                text: root.compactHeader ? (root.host.filterCategory !== "all" ? root.filterLabel : qsTr("유형: %1").arg(root.filterLabel))
+                    : root.width - root.theme.spacing[2] * 2 >= summaryRowWidth ? summary : qsTr("필터")
+                primary: root.toolPanel === "filter" || root.host.filterCategory !== "all" || root.host.showHidden
                 enabled: !root.host.tabRestoreBusy && !searchField.inputMethodComposing && !root.showingCompactPlaces
-                Accessible.name: qsTr("파일 유형 필터, 현재 %1").arg(root.filterLabel)
+                Accessible.name: qsTr("유형과 숨김 파일 필터, 현재 %1").arg(root.filterLabel)
+                Accessible.description: root.host.showHidden ? qsTr("숨김 파일 표시 중") : qsTr("숨김 파일 제외")
                 onClicked: {
                     root.navigationRow = filterRow
                     root.toggleTools("filter")
@@ -1292,6 +1324,7 @@ MallowWindow {
                             spacing: 4
                             MallowButton {
                                 objectName: "placesRoot"
+                                plain: true
                                 theme: root.theme
                                 Layout.fillWidth: true
                                 text: qsTr("파일 시스템 /")
@@ -1302,6 +1335,7 @@ MallowWindow {
                             MallowButton {
                                 id: placesTrash
                                 objectName: "filesShowTrash"
+                                plain: true
                                 theme: root.theme
                                 Layout.fillWidth: true
                                 text: qsTr("휴지통")
@@ -1317,6 +1351,7 @@ MallowWindow {
                         }
                         MallowButton {
                             objectName: "filesToggleFavorite"
+                            plain: true
                             theme: root.theme
                             Layout.fillWidth: true
                             text: root.host.currentFavorite ? qsTr("현재 폴더 해제") : qsTr("현재 폴더 추가")
@@ -1389,6 +1424,7 @@ MallowWindow {
                         }
                         MallowButton {
                             objectName: "filesReloadPlaces"
+                            plain: true
                             theme: root.theme
                             Layout.fillWidth: true
                             text: qsTr("즐겨찾기 새로고침")
@@ -1421,26 +1457,13 @@ MallowWindow {
                             theme: root.theme
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
-                            visible: !root.copyStatus && root.host.currentPath.length > 0
+                            visible: root.host.currentPath.length > 0
                             text: root.host.currentPath
                             color: root.theme.muted
                             font.pixelSize: root.theme.caption
                             wrapMode: Text.NoWrap
                             elide: Text.ElideMiddle
                             Accessible.name: qsTr("현재 폴더: %1").arg(text)
-                        }
-                        MallowLabel {
-                            theme: root.theme
-                            Layout.fillWidth: !!root.copyStatus
-                            font.pixelSize: root.theme.caption
-                            objectName: "filesResultCount"
-                            text: root.copyStatus || (root.filtersActive
-                                ? qsTr("%1 / %2개 (조회)").arg(listing.count).arg(root.host.scannedCount)
-                                : qsTr("%1개 항목").arg(listing.count))
-                            Accessible.name: root.copyStatus || (root.filtersActive
-                                ? qsTr("조회한 %2개 항목 중 %1개 표시").arg(listing.count).arg(root.host.scannedCount)
-                                : qsTr("%1개 항목").arg(listing.count))
-                            color: root.theme.muted
                         }
                     }
                     MallowLabel {
@@ -1454,11 +1477,28 @@ MallowWindow {
                         id: toolsRow
                         Layout.fillWidth: true
                         spacing: 4
-                        MallowButton {
-                            objectName: "filesSortTools"
-                            visible: !root.host.copySelectionMode
+                        MallowLabel {
                             theme: root.theme
                             Layout.fillWidth: true
+                            objectName: "filesResultCount"
+                            visible: !root.host.copySelectionMode || root.copyStatus.length > 0
+                            font.pixelSize: root.theme.caption
+                            wrapMode: Text.NoWrap
+                            elide: Text.ElideRight
+                            text: root.copyStatus || (root.filtersActive
+                                ? qsTr("%1 / %2").arg(listing.count).arg(root.host.scannedCount)
+                                : qsTr("%1개").arg(listing.count))
+                            Accessible.name: root.copyStatus || (root.filtersActive
+                                ? qsTr("조회한 %2개 항목 중 %1개 표시").arg(listing.count).arg(root.host.scannedCount)
+                                : qsTr("%1개 항목").arg(listing.count))
+                            color: root.theme.muted
+                        }
+                        MallowButton {
+                            objectName: "filesSortTools"
+                            plain: true
+                            visible: !root.host.copySelectionMode
+                            theme: root.theme
+                            horizontalPadding: root.theme.spacing[1]
                             text: qsTr("정렬")
                             primary: root.toolPanel === "sort"
                             enabled: !root.host.busy
@@ -1469,10 +1509,11 @@ MallowWindow {
                             Layout.minimumWidth: root.host.trashBatchRunning || root.host.copying ? implicitWidth : theme.target
                             visible: !root.host.copySelectionMode
                             theme: root.theme
-                            Layout.fillWidth: true
+                            horizontalPadding: root.theme.spacing[1]
                             text: root.host.trashBatchRunning ? qsTr("휴지통 이동 중단")
                                 : root.host.copying ? (root.host.moving ? qsTr("이동 취소") : qsTr("복사 취소"))
-                                : qsTr("파일 작업")
+                                : qsTr("작업")
+                            Accessible.name: root.host.trashBatchRunning || root.host.copying ? text : qsTr("파일 작업")
                             primary: root.toolPanel === "actions"
                             enabled: root.host.trashBatchRunning ? !root.host.trashBatchCancelPending
                                 : root.host.copying ? !root.host.copyCancelPending : !root.host.busy
@@ -1484,9 +1525,10 @@ MallowWindow {
                         }
                         MallowButton {
                             objectName: "filesSelectCopy"
+                            plain: true
                             visible: !root.host.copySelectionMode
                             theme: root.theme
-                            Layout.fillWidth: true
+                            horizontalPadding: root.theme.spacing[1]
                             text: qsTr("선택")
                             Accessible.name: qsTr("작업할 파일 또는 폴더 선택")
                             enabled: root.canSelectCopy
@@ -1922,6 +1964,7 @@ MallowWindow {
                             required property int index
                             objectName: "fileEntry" + index
                             theme: root.theme
+                            plain: !root.gridMode
                             // The viewport owns each cell, not its wrapping content.
                             implicitWidth: listing.cellWidth - root.theme.spacing[0]
                             implicitHeight: listing.cellHeight - root.theme.spacing[0]
@@ -1951,6 +1994,8 @@ MallowWindow {
                                     : qsTr("파일 · %1").arg(Format.storageBytes(modelData.size) || qsTr("크기 표시 범위 초과")))
                                 : qsTr("특수 항목")
                             readonly property color ink: down && enabled ? pressedInk : restingInk
+                            readonly property color markerInk: enabled && !down && !primary
+                                && modelData.kind === "directory" ? theme.accent : ink
                             onClicked: {
                                 listing.currentIndex = index
                                 listing.forceActiveFocus()
@@ -1995,7 +2040,7 @@ MallowWindow {
                                         Rectangle {
                                             visible: entry.modelData.kind === "directory"
                                             x: 3; y: 2; width: 15; height: 9
-                                            radius: 3; color: entry.ink
+                                            radius: 3; color: entry.markerInk
                                         }
                                         Rectangle {
                                             x: entry.modelData.kind === "directory" ? 1 : entry.typeMarker ? 2 : 7
@@ -2005,7 +2050,7 @@ MallowWindow {
                                             radius: 4
                                             color: "transparent"
                                             border.width: 2
-                                            border.color: entry.ink
+                                            border.color: entry.markerInk
                                             Text {
                                                 anchors.centerIn: parent
                                                 width: parent.width - 6
@@ -2042,7 +2087,7 @@ MallowWindow {
                                         Layout.fillWidth: true
                                         text: entry.metadata
                                         textFormat: Text.PlainText
-                                        color: entry.ink
+                                        color: entry.secondaryContentInk
                                         font.family: entry.font.family
                                         font.pixelSize: root.theme.caption
                                         elide: Text.ElideRight
@@ -2108,18 +2153,11 @@ MallowWindow {
             text: root.host.openMessage
             Accessible.role: Accessible.AlertMessage
         }
-        // Keep secondary commands in one touch-sized strip on short windows.
+        // Keep one touch-sized strip. A file selection must not push the last
+        // row below the viewport after keyboard navigation has revealed it.
         // Reserve each label's natural width; scrolling must follow keyboard focus too.
         Flickable {
             id: footer
-            // Collapse the second command row before sacrificing a result.
-            // Both coordinates are relative to the inset layout. filePanes.y
-            // includes any open filter band and header messages.
-            readonly property bool compact: root.compactHeader
-                || parent.height - filePanes.y < root.preferredCellHeight + root.fileChrome
-                    + 3 * root.theme.spacing[1]
-                    + footerRows.rowSpacing + fileDetails.implicitHeight
-                || (receipt.visible && root.height - filePanes.y < root.preferredCellHeight + 6 * root.theme.target)
             visible: !root.showingCompactPlaces
             Layout.fillWidth: true
             Layout.preferredHeight: footerRows.implicitHeight
@@ -2168,9 +2206,7 @@ MallowWindow {
             GridLayout {
                 id: footerRows
                 width: Math.max(footer.width, implicitWidth)
-                columns: footer.compact || footer.width >= openActions.implicitWidth
-                    + fileDetails.implicitWidth + columnSpacing ? 2 : 1
-                rowSpacing: root.theme.spacing[1]
+                columns: 2
                 columnSpacing: root.theme.spacing[0]
                 RowLayout {
                     id: openActions
@@ -2178,13 +2214,16 @@ MallowWindow {
                     visible: !root.showingCompactPlaces && root.selectedFile && !root.host.copySelectionMode
                         && root.toolPanel !== "actions"
                     FontMetrics { id: actionMetrics; font: defaultOpen.font }
-                    readonly property bool compact: footer.compact || (footer.width - spacing) / 2 < Math.max(
-                        actionMetrics.advanceWidth(defaultOpen.label) + defaultOpen.leftPadding + defaultOpen.rightPadding,
-                        actionMetrics.advanceWidth(otherOpen.label) + otherOpen.leftPadding + otherOpen.rightPadding)
+                    spacing: root.theme.spacing[0]
+                    // Natural widths of the full labels, never the assigned ones.
+                    readonly property bool compact: footer.width < fileDetails.implicitWidth + footerRows.columnSpacing + spacing
+                        + actionMetrics.advanceWidth(defaultOpen.label) + defaultOpen.leftPadding + defaultOpen.rightPadding
+                        + actionMetrics.advanceWidth(otherOpen.label) + otherOpen.leftPadding + otherOpen.rightPadding
                     MallowButton {
                         id: defaultOpen
                         readonly property string label: qsTr("기본 앱으로 열기")
                         objectName: "filesOpen"
+                        horizontalPadding: root.theme.spacing[0]
                         theme: root.theme
                         Layout.fillWidth: true
                         visible: !root.showingCompactPlaces && root.selectedFile
@@ -2198,6 +2237,7 @@ MallowWindow {
                         id: otherOpen
                         readonly property string label: qsTr("다른 앱으로 열기")
                         objectName: "filesOpenWith"
+                        horizontalPadding: root.theme.spacing[0]
                         theme: root.theme
                         Layout.fillWidth: true
                         visible: root.openDocument
@@ -2209,6 +2249,7 @@ MallowWindow {
                     }
                     MallowButton {
                         objectName: "filesCompat"
+                        horizontalPadding: root.theme.spacing[0]
                         theme: root.theme
                         Layout.fillWidth: true
                         visible: !root.openDocument || root.canCompat
@@ -2222,8 +2263,11 @@ MallowWindow {
                 RowLayout {
                     id: fileDetails
                     Layout.fillWidth: true
+                    spacing: root.theme.spacing[0]
                     MallowButton {
                         objectName: "filesProperties"
+                        horizontalPadding: root.theme.spacing[0]
+                        plain: true
                         Layout.fillWidth: true
                         theme: root.theme
                         text: qsTr("속성")
@@ -2234,6 +2278,8 @@ MallowWindow {
                     }
                     MallowButton {
                         objectName: "filesPreview"
+                        horizontalPadding: root.theme.spacing[0]
+                        plain: true
                         Layout.fillWidth: true
                         theme: root.theme
                         text: qsTr("미리보기")
@@ -2242,6 +2288,8 @@ MallowWindow {
                     }
                     MallowButton {
                         objectName: "filesCopyPath"
+                        horizontalPadding: root.theme.spacing[0]
+                        plain: true
                         Layout.fillWidth: true
                         theme: root.theme
                         text: qsTr("경로 복사")
