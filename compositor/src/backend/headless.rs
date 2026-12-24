@@ -630,6 +630,12 @@ impl HeadlessBackend {
         self.vkms.as_mut().ok_or("missing KMS output")?.reprobe_native_connector()
     }
 
+    /// The EDID identity of the display this backend drives right now, if
+    /// it has one. `None` while the KMS output is closed (a VT switch).
+    pub(crate) fn monitor_identity(&self) -> Option<&crate::edid::MonitorIdentity> {
+        self.vkms.as_ref().and_then(VkmsOutput::monitor_identity)
+    }
+
     pub fn mark_failed(&mut self) {
         self.fatal = true;
         self.pending_presentation = None;
@@ -1005,21 +1011,34 @@ fn init_named_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, g
     };
     let leased = vkms.as_ref().is_some_and(VkmsOutput::is_leased);
     let native = vkms.as_ref().is_some_and(VkmsOutput::is_native);
+    let backend_kind = if gbm { "Native KMS GBM" } else if native { "Native KMS direct DMA-BUF" } else if leased { "Leased KMS direct DMA-BUF" } else { match (vkms.is_some(), gles, direct) {
+        (_, _, true) => "VKMS direct DMA-BUF",
+        (true, true, false) => "VKMS GLES readback",
+        (true, false, false) => "VKMS CPU scanout",
+        (false, true, false) => "Headless GLES",
+        (false, false, false) => "Headless",
+    }};
+    // A display with an EDID is named after the monitor; everything else
+    // keeps the compositor's name and the backend kind.
+    let monitor = vkms.as_ref().and_then(VkmsOutput::monitor_identity).cloned();
+    let (make, model) = match &monitor {
+        Some(monitor) => (monitor.make.clone(), monitor.model.clone()),
+        None => ("Marshmallow".to_owned(), backend_kind.to_owned()),
+    };
     let output = Output::new(
         name.unwrap_or_else(|| if native { "NATIVE-1" } else if leased { "LEASED-1" } else if vkms.is_some() { "VKMS-1" } else { "HEADLESS-1" }.to_owned()),
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
-            make: "Marshmallow".into(),
-            model: if gbm { "Native KMS GBM" } else if native { "Native KMS direct DMA-BUF" } else if leased { "Leased KMS direct DMA-BUF" } else { match (vkms.is_some(), gles, direct) {
-                (_, _, true) => "VKMS direct DMA-BUF",
-                (true, true, false) => "VKMS GLES readback",
-                (true, false, false) => "VKMS CPU scanout",
-                (false, true, false) => "Headless GLES",
-                (false, false, false) => "Headless",
-            }}.into(),
+            make,
+            model,
         },
     );
+    if let Some(monitor) = &monitor {
+        tracing::info!(output = %output.name(), backend = backend_kind, make = %monitor.make, model = %monitor.model,
+            "monitor identified from EDID");
+    }
+    crate::edid::remember(&output, monitor.as_ref());
     // A native display advertises every mode it offers; output management
     // can switch between them. Other KMS targets keep their one mode.
     if let Some(kms) = vkms.as_ref().filter(|kms| kms.is_native()) {

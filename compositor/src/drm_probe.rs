@@ -126,6 +126,23 @@ fn connector_name(info: &connector::Info) -> String {
     format!("{}-{}", info.interface().as_str(), info.interface_id())
 }
 
+/// The monitor identity in the connector's `EDID` blob, if the kernel has
+/// one and it parses. Any failure just means the identity is unknown.
+fn read_edid(device: &ProbeDevice, connector: connector::Handle) -> Option<crate::edid::MonitorIdentity> {
+    let properties = device.get_properties(connector).ok()?;
+    let mut blob_id = None;
+    for (&id, &value) in properties.iter() {
+        let Ok(info) = device.get_property(id) else { continue };
+        if info.name().to_bytes() == b"EDID" {
+            blob_id = Some(value);
+            break;
+        }
+    }
+    let blob_id = blob_id.filter(|id| *id != 0)?;
+    let blob = device.get_property_blob(blob_id).ok()?;
+    crate::edid::parse(&blob)
+}
+
 /// Largest framebuffer any mode may need; bounds allocations for malformed EDIDs.
 const MAX_MODE_PIXELS: u64 = 64 * 1024 * 1024;
 
@@ -1134,6 +1151,8 @@ pub struct VkmsOutput {
     connector_name: String,
     /// Display modes that can be requested through output management.
     offered_modes: Vec<Mode>,
+    /// The monitor's make, model and serial from its EDID, when it has one.
+    monitor: Option<crate::edid::MonitorIdentity>,
     buffers: [Option<ScanoutBuffer>; 2],
     front: usize,
     disable: Option<AtomicModeReq>,
@@ -1213,8 +1232,9 @@ impl VkmsOutput {
                 let info = device.get_connector(plan.connector, false)?;
                 let connector_name = connector_name(&info);
                 let offered_modes = offered_modes(&info);
+                let monitor = read_edid(&device, plan.connector);
                 let mut output = Self {
-                    device: ProbeDevice(device.0.try_clone()?), plan, connector_name, offered_modes,
+                    device: ProbeDevice(device.0.try_clone()?), plan, connector_name, offered_modes, monitor,
                     buffers: [None, None], front: 0, disable: None,
                     last_flip: None, extended_sequence: 0, monotonic, pending: None,
                     poisoned: false, parked: false, lease: None, vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(), client_front: None, client_pending: None,
@@ -1337,8 +1357,9 @@ impl VkmsOutput {
         let info = device.get_connector(plan.connector, false)?;
         let connector_name = connector_name(&info);
         let offered_modes = offered_modes(&info);
+        let monitor = read_edid(&device, plan.connector);
         let mut output = Self {
-            device, plan, connector_name, offered_modes, buffers: [None, None], front: 0, disable: None,
+            device, plan, connector_name, offered_modes, monitor, buffers: [None, None], front: 0, disable: None,
             last_flip: None, extended_sequence: 0, monotonic, pending: None, poisoned: false, parked: false, lease,
             vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(), client_front: None, client_pending: None,
             #[cfg(feature = "native-session")]
@@ -1448,6 +1469,12 @@ impl VkmsOutput {
         &self.connector_name
     }
 
+    /// The monitor's identity from its EDID, read when the output was opened
+    /// and again whenever the connector is probed after a hotplug.
+    pub fn monitor_identity(&self) -> Option<&crate::edid::MonitorIdentity> {
+        self.monitor.as_ref()
+    }
+
     /// Display modes this connector offers, as `((width, height), refresh in mHz)`.
     pub fn offered_mode_specs(&self) -> Vec<((i32, i32), i32)> {
         self.offered_modes.iter().filter_map(ModeCandidate::from_drm).map(|candidate| mode_spec(&candidate)).collect()
@@ -1548,6 +1575,8 @@ impl VkmsOutput {
             connector::State::Connected => {}
         }
         self.offered_modes = offered_modes(&info);
+        // Another monitor may now be on this connector.
+        self.monitor = read_edid(&self.device, self.plan.connector);
         Ok(if info.modes().contains(&self.plan.mode) {
             plan::ConnectorStatus::Ready
         } else {
