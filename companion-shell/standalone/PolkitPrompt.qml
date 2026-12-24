@@ -13,6 +13,11 @@ import "PolkitLogic.js" as Logic
 // The response never leaves the field except through flow.submit(): it is
 // not logged, not kept in a property and the field is cleared on submit,
 // failure, cancellation, completion and whenever the flow changes.
+//
+// The dialog has an on-screen keyboard of its own, like the lock screen. The
+// keyboard for ordinary apps cannot serve here: this dialog covers its
+// button and holds the keyboard focus. The keys edit the response field in
+// place, so what is typed with them takes the same one way out.
 FocusScope {
     id: prompt
     objectName: "polkitPrompt"
@@ -38,6 +43,13 @@ FocusScope {
                                        : Logic.feedback(0, "", false)
     readonly property bool settling: revealPose.running
     readonly property bool narrow: width < 400
+    // The dialog's own on-screen keyboard: opened by the button under the
+    // field, kept through wrong tries, closed with the request.
+    property bool keyboardOpen: false
+    readonly property bool keyboardUsable: responseRequired && !waiting
+    // What the open keyboard takes from the bottom of the dialog.
+    readonly property real keyboardInset: touchKeyboard.height > 0 ? touchKeyboard.height + 8 : 0
+    onKeyboardInsetChanged: Qt.callLater(prompt.revealResponse)
 
     function clearResponse() {
         field.clear();
@@ -58,8 +70,28 @@ FocusScope {
     }
     function focusField() {
         if (!liveRequest) return;
-        if (field.enabled) field.forceActiveFocus(Qt.OtherFocusReason);
-        else cancelButton.forceActiveFocus(Qt.OtherFocusReason);
+        const target = field.enabled ? field : cancelButton;
+        // A control that was unavailable can keep its focus flag without the
+        // keyboard focus itself; asking again would then change nothing.
+        if (target.focus && !target.activeFocus) target.focus = false;
+        target.forceActiveFocus(Qt.OtherFocusReason);
+    }
+    function toggleKeyboard() {
+        if (!liveRequest) return;
+        keyboardOpen = !keyboardOpen;
+        focusField();
+        // One keyboard at a time: an input method's own panel steps back.
+        if (keyboardOpen) Qt.inputMethod.hide();
+    }
+    // The keyboard takes room from the dialog; on a short screen the content
+    // scrolls, and the field being typed into has to stay in view.
+    function revealResponse() {
+        if (!scroller.interactive) return;
+        const top = field.mapToItem(content, 0, 0).y;
+        const bottom = top + field.height;
+        const limit = Math.max(0, scroller.contentHeight - scroller.height);
+        if (top < scroller.contentY) scroller.contentY = Math.max(0, top);
+        else if (bottom > scroller.contentY + scroller.height) scroller.contentY = Math.min(limit, bottom - scroller.height);
     }
     function challengeCurrent(current, revision, identity, inputPrompt, echo) {
         return liveRequest && prompt.flow === current && promptRevision === revision
@@ -139,7 +171,12 @@ FocusScope {
         if (shown) Qt.callLater(prompt.focusField);
         else retireResponse();
     }
-    onLiveRequestChanged: if (!liveRequest) retireResponse()
+    onLiveRequestChanged: {
+        if (liveRequest) return;
+        retireResponse();
+        // The next request starts without the keyboard, as the first one did.
+        keyboardOpen = false;
+    }
     Component.onDestruction: clearResponse()
 
     Connections {
@@ -187,9 +224,12 @@ FocusScope {
         theme: prompt.theme
         surfaceRole: "panel"
         readonly property real pad: prompt.narrow ? 18 : 24
+        // Centred in what the open keyboard leaves of the dialog.
+        readonly property real room: Math.max(0, prompt.height - prompt.keyboardInset)
         width: Math.min(460, prompt.width - 32)
-        height: Math.min(content.implicitHeight + 2 * pad, prompt.height - 32)
-        anchors.centerIn: parent
+        height: Math.min(content.implicitHeight + 2 * pad, Math.max(0, room - 32))
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: Math.round((room - height) / 2)
         radius: Math.min(28, prompt.theme.radius + 8)
         scale: motion.spatial ? revealPose.poseScale : 1
         transform: Translate {
@@ -218,6 +258,10 @@ FocusScope {
             contentHeight: content.implicitHeight
             clip: contentHeight > height
             interactive: contentHeight > height
+            onInteractiveChanged: if (!interactive) contentY = 0
+            // The room above the keys changes with the screen and the text.
+            onHeightChanged: if (prompt.keyboardOpen) Qt.callLater(prompt.revealResponse)
+            onContentHeightChanged: if (prompt.keyboardOpen) Qt.callLater(prompt.revealResponse)
             boundsBehavior: Flickable.StopAtBounds
 
             ColumnLayout {
@@ -314,9 +358,29 @@ FocusScope {
                     inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
                                       | (echoMode === TextInput.Password ? Qt.ImhHiddenText : 0)
                     selectByMouse: true
+                    // A new prompt and the field becoming available arrive in
+                    // no fixed order. Whichever is last, the field ends up
+                    // with the keyboard, not the button that held it meanwhile.
+                    onEnabledChanged: if (enabled) prompt.focusField()
                     // Enter submits from the field; the dialog's Esc cancels.
                     Keys.onReturnPressed: event => { event.accepted = true; prompt.submit(); }
                     Keys.onEnterPressed: event => { event.accepted = true; prompt.submit(); }
+                    KeyNavigation.tab: keyboardToggle.enabled ? keyboardToggle
+                                                              : (confirmButton.enabled ? confirmButton : cancelButton)
+                }
+
+                // For a device without a keyboard. A tap leaves the keyboard
+                // focus in the field; Tab still reaches the button.
+                Shell.TouchButton {
+                    id: keyboardToggle
+                    objectName: "polkitKeyboardToggle"
+                    theme: prompt.theme
+                    Layout.fillWidth: true
+                    plain: true
+                    focusPolicy: Qt.TabFocus
+                    enabled: prompt.keyboardUsable
+                    text: prompt.keyboardOpen ? "자판 닫기" : "화면 자판"
+                    onClicked: prompt.toggleKeyboard()
                     KeyNavigation.tab: confirmButton.enabled ? confirmButton : cancelButton
                 }
 
@@ -394,6 +458,30 @@ FocusScope {
                         KeyNavigation.tab: cancelButton
                     }
                 }
+            }
+        }
+    }
+
+    // Above the veil and below nothing: the keys are the last thing drawn.
+    Loader {
+        id: touchKeyboard
+        objectName: "polkitKeyboard"
+        // The response field under another name: inside the keyboard,
+        // `field` is the keyboard's own property.
+        readonly property TextInput target: field
+        active: prompt.keyboardOpen && prompt.liveRequest
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        width: Math.min(740, prompt.width)
+        // A short screen keeps room for the field; the keys scroll instead.
+        height: active && item ? Math.min(item.implicitHeight, Math.max(0, prompt.height - 200)) : 0
+        sourceComponent: Component {
+            TouchKeyboard {
+                theme: prompt.theme
+                field: touchKeyboard.target
+                enabled: prompt.keyboardUsable
+                onAccepted: prompt.submit()
+                onDismissed: prompt.keyboardOpen = false
             }
         }
     }

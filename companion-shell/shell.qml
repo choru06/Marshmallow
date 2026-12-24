@@ -8,6 +8,7 @@ import "app-launch" as AppLaunch
 import "weather" as Weather
 import "window-state/WindowStateLogic.js" as WindowLogic
 import "standalone/StandaloneLogic.js" as Standalone
+import "standalone/TouchKeyboardPolicy.js" as TouchKeyboardPolicy
 import "standalone" as StandaloneUi
 import "OutputTestLogic.js" as OutputTest
 
@@ -650,6 +651,37 @@ ShellRoot {
         function toggle(): string { return touchKeyboardChoice.item ? touchKeyboardChoice.item.request("toggle") : "disabled"; }
         function show(): string { return touchKeyboardChoice.item ? touchKeyboardChoice.item.request("show") : "disabled"; }
         function hide(): string { return touchKeyboardChoice.item ? touchKeyboardChoice.item.request("hide") : "disabled"; }
+    }
+    // 고정 키 표시: which modifiers sticky keys is holding, and which button
+    // mouse keys keep down or click, in the Marshmallow compositor's native
+    // session only. The reading comes over the compositor's
+    // one `msg subscribe` stream. 화면 자판 already keeps that stream while it
+    // follows touch use, and then its reader is the one read here; this reader
+    // runs only while that one does not, so there is one client either way.
+    readonly property bool keyboardReadsInput: touchKeyboardChoice.status !== Loader.Error
+        && TouchKeyboardPolicy.needsInput(palette.touchKeyboardMode, palette.touchKeyboardAutoShow === true)
+    StandaloneUi.CompositorInputState {
+        id: stickyKeysReader
+        wanted: root.standaloneMode && palette.settingsLoaded && !root.keyboardReadsInput
+    }
+    Loader {
+        id: stickyKeysChoice
+        active: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") === "marshmallow"
+        source: Quickshell.shellPath("standalone/StickyKeysHost.qml")
+        Binding { target: stickyKeysChoice.item; property: "theme"; value: palette; when: stickyKeysChoice.item !== null }
+        Binding { target: stickyKeysChoice.item; property: "outputName"; value: root.activeOutput; when: stickyKeysChoice.item !== null }
+        Binding {
+            target: stickyKeysChoice.item
+            property: "sticky"
+            value: root.keyboardReadsInput && touchKeyboardChoice.item ? touchKeyboardChoice.item.input.sticky : stickyKeysReader.sticky
+            when: stickyKeysChoice.item !== null
+        }
+        Binding {
+            target: stickyKeysChoice.item
+            property: "mouse"
+            value: root.keyboardReadsInput && touchKeyboardChoice.item ? touchKeyboardChoice.item.input.mouse : stickyKeysReader.mouse
+            when: stickyKeysChoice.item !== null
+        }
     }
     DisplayIdentifyState {
         id: displayIdentifyState

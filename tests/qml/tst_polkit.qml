@@ -107,6 +107,28 @@ Item {
         function typeText(value) {
             for (let i = 0; i < value.length; ++i) keyClick(value[i]);
         }
+        // One key of the dialog's own on-screen keyboard.
+        function tapKey(name) {
+            const cap = find("touchKey-" + name);
+            verify(cap.visible && cap.enabled, name);
+            verify(cap.width >= 48 && cap.height >= 48, name + " is a 48 px touch target");
+            // A layout switch replaces the grid's delegates on the next polish.
+            waitForPolish(cap.parent);
+            mouseClick(cap);
+        }
+        // Which item holds the keyboard focus, so that a failure names it.
+        function focusOwner() {
+            const item = prompt.Window.activeFocusItem;
+            if (!item) return "nothing";
+            return item.objectName !== "" ? item.objectName : String(item);
+        }
+        function openKeyboard() {
+            mouseClick(find("polkitKeyboardToggle"));
+            const keyboard = find("polkitKeyboard");
+            tryVerify(() => prompt.keyboardOpen && keyboard.item !== null && keyboard.height > 100, 2000,
+                      "the keyboard opened");
+            return keyboard;
+        }
         function init() {
             root.width = 720;
             root.height = 780;
@@ -455,6 +477,203 @@ Item {
             root.height = 300;
             const panel = find("polkitPanel");
             tryVerify(() => panel.height <= root.height - 32 + 0.5, 2000, "a short landscape screen keeps the dialog on screen");
+        }
+
+        function test_the_on_screen_keyboard_types_and_submits_the_response() {
+            open(false);
+            const toggle = find("polkitKeyboardToggle");
+            const panel = find("polkitPanel");
+            const field = find("polkitResponse");
+            compare(toggle.text, "화면 자판");
+            verify(toggle.enabled && toggle.height >= 48);
+            verify(!prompt.keyboardOpen, "closed until it is asked for");
+            compare(find("polkitKeyboard").item, null);
+            compare(panel.y, Math.round((root.height - panel.height) / 2));
+
+            const keyboard = openKeyboard();
+            compare(toggle.text, "자판 닫기");
+            verify(field.activeFocus, "the keyboard focus stays in the field");
+            compare(keyboard.y + keyboard.height, root.height);
+            tryVerify(() => panel.y === Math.round((root.height - prompt.keyboardInset - panel.height) / 2), 2000,
+                      "the dialog is centred above the keys");
+            verify(panel.y >= 0 && panel.y + panel.height <= keyboard.y, "nothing of the dialog is under the keys");
+
+            tapKey("p");
+            tapKey("w");
+            tapKey("shift");
+            tapKey("D");
+            compare(field.text, "pwD");
+            verify(find("touchKey-d"), "Shift holds for one letter");
+            tapKey("delete");
+            compare(field.text, "pw");
+            compare(field.echoMode, TextInput.Password);
+            verify(field.activeFocus);
+            verify(find("polkitConfirm").enabled);
+            tapKey("accept");
+            compare(flow.submitted, ["pw"]);
+            compare(field.text, "", "the response is not kept after submitting");
+            verify(prompt.waiting);
+            verify(prompt.keyboardOpen, "the keyboard stays for another try");
+
+            // While polkit checks, no key can be pressed.
+            verify(!toggle.enabled);
+            verify(!find("touchKey-x").enabled);
+
+            flow.fail();
+            tryVerify(() => field.enabled, 2000, "the field can be typed into again");
+            compare(focusOwner(), "polkitResponse", "focus returns to the field to retry");
+            verify(prompt.keyboardOpen);
+            compare(field.text, "");
+            tapKey("x");
+            compare(field.text, "x");
+
+            // The keyboard's own "닫기" key puts it away and keeps what was typed.
+            tapKey("hide");
+            tryVerify(() => !prompt.keyboardOpen && keyboard.item === null && keyboard.height === 0, 2000);
+            compare(toggle.text, "화면 자판");
+            compare(field.text, "x");
+            tryVerify(() => panel.y === Math.round((root.height - panel.height) / 2), 2000, "the dialog is centred again");
+            typeText("y");
+            keyClick(Qt.Key_Return);
+            compare(flow.submitted, ["pw", "xy"]);
+        }
+
+        function test_focus_returns_to_the_field_whatever_held_it_before() {
+            // An earlier request ended on the Cancel button, which kept the keyboard focus.
+            open(false);
+            mouseClick(find("polkitCancel"));
+            compare(flow.cancelCount, 1);
+
+            open(false);
+            compare(focusOwner(), "polkitResponse");
+            typeText("wrong");
+            keyClick(Qt.Key_Return);
+            verify(prompt.waiting);
+            flow.fail();
+            tryVerify(() => find("polkitResponse").enabled, 2000, "the field can be typed into again");
+            compare(focusOwner(), "polkitResponse", "focus returns to the field to retry");
+            typeText("right");
+            keyClick(Qt.Key_Return);
+            compare(flow.submitted, ["wrong", "right"]);
+
+            // And the same after a try sent with the Confirm button.
+            flow.fail();
+            tryVerify(() => find("polkitResponse").enabled, 2000);
+            typeText("again");
+            mouseClick(find("polkitConfirm"));
+            compare(flow.submitted, ["wrong", "right", "again"]);
+            flow.fail();
+            tryVerify(() => find("polkitResponse").enabled, 2000);
+            compare(focusOwner(), "polkitResponse", "focus returns to the field after the button was used");
+        }
+
+        function test_a_stray_tap_leaves_the_keyboard_focus_in_the_field() {
+            open(false);
+            typeText("a");
+            // Beside the card: the veil takes the tap and nothing happens.
+            mouseClick(prompt, 12, 12);
+            compare(flow.cancelCount, 0);
+            compare(focusOwner(), "polkitResponse", "a tap beside the card took the keyboard focus");
+            typeText("b");
+            compare(find("polkitResponse").text, "ab");
+        }
+
+        function test_a_tap_on_the_keys_while_polkit_checks_changes_nothing() {
+            open(false);
+            openKeyboard();
+            const field = find("polkitResponse");
+            tapKey("p");
+            tapKey("accept");
+            compare(flow.submitted, ["p"]);
+            verify(prompt.waiting);
+            const before = focusOwner();
+            mouseClick(find("touchKey-x"));
+            compare(field.text, "");
+            compare(flow.submitted, ["p"]);
+            compare(focusOwner(), before, "a tap on an unavailable key moved the keyboard focus");
+            flow.fail();
+            tryVerify(() => field.enabled, 2000, "the field can be typed into again");
+            compare(focusOwner(), "polkitResponse", "focus returns to the field to retry");
+            tapKey("x");
+            compare(field.text, "x");
+        }
+
+        function test_an_empty_response_is_not_submitted_from_the_on_screen_keyboard() {
+            open(false);
+            openKeyboard();
+            tapKey("accept");
+            compare(flow.submitted, []);
+            verify(!prompt.waiting);
+            tapKey("a");
+            tapKey("delete");
+            tapKey("accept");
+            compare(flow.submitted, []);
+        }
+
+        function test_the_on_screen_keyboard_closes_with_the_request() {
+            open(false);
+            const keyboard = openKeyboard();
+            tapKey("s");
+            compare(find("polkitResponse").text, "s");
+            flow.succeed();
+            tryVerify(() => !prompt.keyboardOpen && keyboard.item === null && keyboard.height === 0, 2000,
+                      "no key is left once the request is over");
+            compare(find("polkitResponse").text, "");
+
+            // The next request starts as the first one did.
+            open(false);
+            verify(!prompt.keyboardOpen);
+            compare(find("polkitKeyboardToggle").text, "화면 자판");
+            compare(keyboard.item, null);
+
+            // Cancelling puts it away as well.
+            openKeyboard();
+            mouseClick(find("polkitCancel"));
+            compare(flow.cancelCount, 1);
+            tryVerify(() => !prompt.keyboardOpen && keyboard.item === null, 2000);
+        }
+
+        function test_the_keyboard_button_is_reached_with_tab() {
+            open(false);
+            const toggle = find("polkitKeyboardToggle");
+            keyClick(Qt.Key_Tab);
+            verify(toggle.activeFocus, "Tab goes from the field to the keyboard button");
+            keyClick(Qt.Key_Space);
+            tryVerify(() => prompt.keyboardOpen, 2000);
+            tryVerify(() => find("polkitResponse").activeFocus, 2000, "opening hands the keyboard focus back to the field");
+            typeText("k");
+            compare(find("polkitResponse").text, "k");
+        }
+
+        function test_a_small_screen_keeps_the_field_above_the_keys() {
+            open(false);
+            root.width = 360;
+            root.height = 640;
+            const panel = find("polkitPanel");
+            const field = find("polkitResponse");
+            const keyboard = find("polkitKeyboard");
+            // The button itself may have scrolled out of reach of a pointer here.
+            prompt.toggleKeyboard();
+            tryVerify(() => keyboard.item !== null && keyboard.height > 100, 2000, "the keyboard opened");
+            verify(keyboard.height <= root.height - 200, "the keys leave room for the dialog");
+            tryVerify(() => panel.y >= 0 && panel.y + panel.height <= keyboard.y, 2000, "the dialog stays above the keys");
+            tryVerify(() => {
+                const top = field.mapToItem(root, 0, 0).y;
+                return top >= panel.y && top + field.height <= panel.y + panel.height;
+            }, 2000, "the field being typed into is in view");
+            tapKey("a");
+            compare(field.text, "a");
+
+            // Shorter still: the keys give way and scroll, the field stays in view.
+            root.width = 780;
+            root.height = 320;
+            tryVerify(() => keyboard.height > 0 && keyboard.height <= root.height - 200, 2000);
+            tryVerify(() => panel.y >= 0 && panel.y + panel.height <= keyboard.y, 2000);
+            tryVerify(() => {
+                const top = field.mapToItem(root, 0, 0).y;
+                return top >= panel.y - 1 && top + field.height <= panel.y + panel.height + 1;
+            }, 2000, "the field is scrolled into view");
+            compare(field.text, "a");
         }
 
         function test_no_agent_outside_the_standalone_session() {

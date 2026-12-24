@@ -189,6 +189,7 @@ Item {
         function test_standalone_settings_links_data() {
             return [{tag: "mouse", query: "설정: 마우스", target: "pointerSettingsToggle"},
                     {tag: "touchpad", query: "설정: 터치패드", target: "pointerSettingsToggle"},
+                    {tag: "sticky-keys", query: "설정: 고정 키", target: "keyboardAccessToggle"},
                     {tag: "backup", query: "설정: 파일 백업", target: "fileBackupToggle"},
                     {tag: "disk", query: "설정: 공간 부족", target: "diskSpaceToggle"},
                     {tag: "disk-en", query: "settings: low disk space", target: "diskSpaceToggle"},
@@ -213,7 +214,7 @@ Item {
             }
             verify(!page.diskHealthExpanded && !findChild(page, "diskHealthRequest"),
                    "searching or focusing settings must not load the health helper");
-            verify(!page.pointerSettingsExpanded && !page.systemUpdatesExpanded);
+            verify(!page.pointerSettingsExpanded && !page.keyboardAccessExpanded && !page.systemUpdatesExpanded);
             compare(scene.pendingSettingTarget, "");
             compare(scene.actions.length, 0);
         }

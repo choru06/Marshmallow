@@ -321,6 +321,9 @@ pub struct Binding {
     pub allow_when_locked: bool,
 }
 
+/// The xkb option `[keyboard] right_alt_hangul` stands for.
+pub const RIGHT_ALT_HANGUL: &str = "korean:ralt_hangul";
+
 /// xkb keymap settings; empty strings mean the libxkbcommon defaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -330,6 +333,9 @@ pub struct KeyboardConfig {
     pub layout: String,
     pub variant: String,
     pub options: Option<String>,
+    /// Makes Right Alt the Hangul key by adding [`RIGHT_ALT_HANGUL`] to the
+    /// xkb options, for keyboards whose 한/영 key is a Right Alt.
+    pub right_alt_hangul: bool,
     pub repeat_delay: Option<i32>,
     pub repeat_rate: Option<i32>,
 }
@@ -340,6 +346,20 @@ impl KeyboardConfig {
         self.rules == other.rules && self.model == other.model
             && self.layout == other.layout && self.variant == other.variant
             && self.options == other.options
+            && self.right_alt_hangul == other.right_alt_hangul
+    }
+
+    /// `options` as xkb gets them: the user's own, with [`RIGHT_ALT_HANGUL`]
+    /// added once at the end while `right_alt_hangul` is set.
+    pub fn xkb_options(&self) -> Option<String> {
+        if !self.right_alt_hangul {
+            return self.options.clone();
+        }
+        match self.options.as_deref() {
+            Some(options) if options.split(',').any(|option| option.trim() == RIGHT_ALT_HANGUL) => Some(options.to_owned()),
+            Some(options) if !options.trim().is_empty() => Some(format!("{options},{RIGHT_ALT_HANGUL}")),
+            _ => Some(RIGHT_ALT_HANGUL.to_owned()),
+        }
     }
 
     pub fn xkb_config(&self) -> smithay::input::keyboard::XkbConfig<'_> {
@@ -348,7 +368,7 @@ impl KeyboardConfig {
             model: &self.model,
             layout: &self.layout,
             variant: &self.variant,
-            options: self.options.clone(),
+            options: self.xkb_options(),
         }
     }
 
@@ -603,6 +623,10 @@ struct RawAccessibilityConfig {
     sticky_keys: bool,
     #[serde(default)]
     bounce_keys_ms: u32,
+    #[serde(default)]
+    slow_keys_ms: u32,
+    #[serde(default)]
+    mouse_keys: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -920,11 +944,17 @@ fn parse_accessibility(raw: RawAccessibilityConfig) -> Result<crate::a11y_keyboa
         return Err(ConfigError::Toml(format!(
             "accessibility.bounce_keys_ms must be 0..={} milliseconds", crate::a11y_keys::MAX_BOUNCE_MS)));
     }
+    if raw.slow_keys_ms > crate::a11y_slow_keys::MAX_SLOW_MS {
+        return Err(ConfigError::Toml(format!(
+            "accessibility.slow_keys_ms must be 0..={} milliseconds", crate::a11y_slow_keys::MAX_SLOW_MS)));
+    }
     Ok(crate::a11y_keyboard::AccessibilityConfig {
         keyboard_monitor,
         screen_reader,
         screen_reader_autostart: raw.screen_reader_autostart,
         keys: crate::a11y_keys::Settings { sticky: raw.sticky_keys, bounce_ms: raw.bounce_keys_ms },
+        slow_keys_ms: raw.slow_keys_ms,
+        mouse_keys: raw.mouse_keys,
     })
 }
 
@@ -2782,6 +2812,56 @@ action = "snap-group-move-to-workspace-3""#,
     }
 
     #[test]
+    fn right_alt_hangul_adds_the_xkb_option_once() {
+        assert!(!Config::default().keyboard.right_alt_hangul);
+        assert_eq!(Config::default().keyboard.xkb_options(), None);
+        let on = parse("[keyboard]\nright_alt_hangul = true\n").unwrap().keyboard;
+        assert!(on.right_alt_hangul);
+        assert_eq!(on.xkb_options().as_deref(), Some("korean:ralt_hangul"));
+        // After the user's own options, which stay as they were written.
+        let with = parse("[keyboard]\noptions = \"ctrl:nocaps\"\nright_alt_hangul = true\n").unwrap().keyboard;
+        assert_eq!(with.xkb_options().as_deref(), Some("ctrl:nocaps,korean:ralt_hangul"));
+        assert_eq!(with.options.as_deref(), Some("ctrl:nocaps"));
+        // Never twice, and an empty list is no list.
+        let already = parse("[keyboard]\noptions = \"korean:ralt_hangul, korean:rctrl_hanja\"\nright_alt_hangul = true\n")
+            .unwrap().keyboard;
+        assert_eq!(already.xkb_options().as_deref(), Some("korean:ralt_hangul, korean:rctrl_hanja"));
+        let empty = parse("[keyboard]\noptions = \"\"\nright_alt_hangul = true\n").unwrap().keyboard;
+        assert_eq!(empty.xkb_options().as_deref(), Some("korean:ralt_hangul"));
+        // Off, the options are the user's own and nothing else.
+        let off = parse("[keyboard]\noptions = \"ctrl:nocaps\"\nright_alt_hangul = false\n").unwrap().keyboard;
+        assert_eq!(off.xkb_options().as_deref(), Some("ctrl:nocaps"));
+        assert_eq!(off.xkb_config().options.as_deref(), Some("ctrl:nocaps"));
+        assert_eq!(with.xkb_config().options.as_deref(), Some("ctrl:nocaps,korean:ralt_hangul"));
+        // Switching it is a new keymap; a repeat-only change still is not.
+        assert!(!on.same_keymap(&KeyboardConfig::default()));
+        assert!(on.same_keymap(&KeyboardConfig { repeat_rate: Some(30), ..on.clone() }));
+        for bad in ["right_alt_hangul = 1", "right_alt_hangul = \"yes\"", "right_alt_hangul = [true]", "rightalt_hangul = true"] {
+            assert!(parse(&format!("[keyboard]\n{bad}")).is_err(), "{bad}");
+        }
+        // The shipped example lists the key at its default.
+        assert!(!parse(include_str!("../compositor.example.toml")).unwrap().keyboard.right_alt_hangul);
+    }
+
+    #[test]
+    fn right_alt_is_the_hangul_key_in_the_keymap_only_when_asked() {
+        // The kernel's KEY_RIGHTALT (100) as an xkb keycode.
+        let right_alt = xkb::Keycode::new(108);
+        let name_of = |keyboard: &KeyboardConfig| {
+            let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+            let keymap = xkb::Keymap::new_from_names(&context, &keyboard.rules, &keyboard.model, &keyboard.layout,
+                &keyboard.variant, keyboard.xkb_options(), xkb::KEYMAP_COMPILE_NO_FLAGS).expect("a keymap");
+            xkb::keysym_get_name(xkb::State::new(&keymap).key_get_one_sym(right_alt))
+        };
+        let on = parse("[keyboard]\nright_alt_hangul = true\n").unwrap().keyboard;
+        assert_eq!(name_of(&on), "Hangul");
+        // Beside the user's own options too.
+        let with = parse("[keyboard]\noptions = \"ctrl:nocaps\"\nright_alt_hangul = true\n").unwrap().keyboard;
+        assert_eq!(name_of(&with), "Hangul");
+        assert_ne!(name_of(&KeyboardConfig::default()), "Hangul", "off, Right Alt stays what the layout makes it");
+    }
+
+    #[test]
     fn input_section_is_parsed_and_rejects_bad_methods() {
         use crate::input_config::{ClickMethod, ScrollMethod, TapButtonMap};
         let config = parse(
@@ -2851,6 +2931,43 @@ action = "snap-group-move-to-workspace-3""#,
         let error = parse("[accessibility]\nbounce_keys_ms = 2001").unwrap_err();
         assert!(error.to_string().contains("accessibility.bounce_keys_ms must be 0..=2000 milliseconds"), "{error}");
         for bad in ["bounce_keys_ms = -1", "bounce_keys_ms = 1.5", "bounce_keys_ms = \"fast\"", "sticky_keys = 1"] {
+            assert!(parse(&format!("[accessibility]\n{bad}")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn slow_keys_are_off_by_default_and_bounded() {
+        use crate::a11y_slow_keys::MAX_SLOW_MS;
+        assert_eq!(parse("").unwrap().accessibility.slow_keys_ms, 0);
+        assert_eq!(parse("[accessibility]\n").unwrap().accessibility.slow_keys_ms, 0);
+        // The shipped example lists the key at its default.
+        assert_eq!(parse(include_str!("../compositor.example.toml")).unwrap().accessibility.slow_keys_ms, 0);
+
+        let config = parse("[accessibility]\nslow_keys_ms = 300\nsticky_keys = true\n").unwrap();
+        assert_eq!(config.accessibility.slow_keys_ms, 300);
+        assert!(config.accessibility.keys.sticky, "the other keyboard help is untouched");
+        let limit = parse(&format!("[accessibility]\nslow_keys_ms = {MAX_SLOW_MS}")).unwrap();
+        assert_eq!(limit.accessibility.slow_keys_ms, 2000);
+
+        let error = parse("[accessibility]\nslow_keys_ms = 2001").unwrap_err();
+        assert!(error.to_string().contains("accessibility.slow_keys_ms must be 0..=2000 milliseconds"), "{error}");
+        for bad in ["slow_keys_ms = -1", "slow_keys_ms = 1.5", "slow_keys_ms = \"slow\"", "slow_keys_ms = true"] {
+            assert!(parse(&format!("[accessibility]\n{bad}")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn mouse_keys_are_off_by_default_and_a_plain_switch() {
+        assert!(!parse("").unwrap().accessibility.mouse_keys);
+        assert!(!parse("[accessibility]\n").unwrap().accessibility.mouse_keys);
+        // The shipped example lists the key at its default.
+        assert!(!parse(include_str!("../compositor.example.toml")).unwrap().accessibility.mouse_keys);
+
+        let config = parse("[accessibility]\nmouse_keys = true\nslow_keys_ms = 300\n").unwrap();
+        assert!(config.accessibility.mouse_keys);
+        assert_eq!(config.accessibility.slow_keys_ms, 300, "the other keyboard help is untouched");
+        assert!(!config.accessibility.keys.sticky);
+        for bad in ["mouse_keys = 1", "mouse_keys = \"on\"", "mouse_keys = [true]", "mousekeys = true"] {
             assert!(parse(&format!("[accessibility]\n{bad}")).is_err(), "{bad}");
         }
     }

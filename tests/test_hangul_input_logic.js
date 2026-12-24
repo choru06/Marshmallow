@@ -76,6 +76,11 @@ test('a request names the list exactly as the report showed it', () => {
     assert.deepEqual(JSON.parse(list), {group: '기본', ids: ['keyboard-us', 'mozc']});
     assert.deepEqual(plain(Logic.command('/d', 'add', list)), ['/d', '--helper', 'hangul-input', 'add', list]);
     assert.deepEqual(plain(Logic.command('/d', 'restore', list)), ['/d', '--helper', 'hangul-input', 'restore', list]);
+    // Switching fcitx5 on names nothing: there is no list yet.
+    assert.deepEqual(plain(Logic.command('/d', 'start', null)), ['/d', '--helper', 'hangul-input', 'start']);
+    assert.deepEqual(plain(Logic.command('/d', 'start')), ['/d', '--helper', 'hangul-input', 'start']);
+    assert.equal(Logic.command('/d', 'start', list), null, 'and takes nothing');
+    assert.equal(Logic.command('', 'start', null), null);
     assert.equal(Logic.expected(Logic.status(stopped())), null, 'nothing to describe without a list');
     assert.equal(Logic.expected(null), null);
     for (const [daemon, verb, text] of [['', 'status', null], [null, 'status', null], ['/d\0', 'status', null], ['/d', 'install', list],
@@ -106,7 +111,10 @@ test('each state has its own words and at most one action', () => {
     assert.deepEqual([manual.title, manual.action], ['한글 입력이 아직 없어요', 'check']);
     assert.match(manual.body, /Fcitx5 설정에서 한글을 직접 추가/);
     const off = shown(stopped());
-    assert.deepEqual([off.title, off.action], ['입력기가 실행되고 있지 않아요', 'check']);
+    assert.deepEqual([off.title, off.action, off.actionLabel, off.actionName, off.note],
+                     ['입력기가 실행되고 있지 않아요', 'start', 'Fcitx5 켜기', '한글 입력기 Fcitx5 켜기', '']);
+    assert.match(off.body, /Fcitx5가 꺼져 있어서.*여기서 바로 켤 수 있어요/);
+    assert.doesNotMatch(off.body, /로그아웃/, 'no longer a dead end');
     const absent = shown(stopped({installed: false}));
     assert.deepEqual([absent.title, absent.action], ['한글 입력기가 설치되어 있지 않아요', 'check']);
     assert.match(absent.body, /Fcitx5와 한글 엔진\(fcitx5-hangul\)/);
@@ -114,8 +122,23 @@ test('each state has its own words and at most one action', () => {
     assert.deepEqual([other.title, other.action, other.actionLabel], ['다른 입력기를 쓰고 있어요', '', '']);
     const fine = shown(ready({toggleKeys: ['Control+space', 'Hangul']}));
     assert.deepEqual([fine.title, fine.action], ['한글 입력이 준비되어 있어요', '']);
-    assert.equal(fine.body, '한글을 입력할 수 있어요. 한영 전환은 Ctrl+Space 또는 한/영 키예요.');
-    assert.equal(shown(ready()).body, '한글을 입력할 수 있어요.', 'keys the settings file does not list are never guessed');
+    // Where 한/영 is a switch key, the card also says where a keyboard that
+    // sends Right Alt for it can be put right.
+    assert.equal(fine.body, '한글을 입력할 수 있어요. 한영 전환은 Ctrl+Space 또는 한/영 키예요. ' + Logic.hangulKeyHint);
+    assert.match(Logic.hangulKeyHint, /설정의 키보드 접근성에서 ‘오른쪽 Alt를 한\/영 키로 쓰기’를 켜 보세요\.$/);
+    // Keys the settings file does not list are never guessed; fcitx5's own
+    // defaults include 한/영, so the same pointer is given.
+    assert.equal(shown(ready()).body, '한글을 입력할 수 있어요. ' + Logic.hangulKeyHint);
+    // Keys that are known and do not include 한/영: the switch would change nothing.
+    assert.equal(shown(ready({toggleKeys: ['Control+space']})).body, '한글을 입력할 수 있어요. 한영 전환은 Ctrl+Space 키예요.');
+    assert.equal(Logic.hangulHint(['Ctrl+Space', 'Shift+Space']), '');
+    assert.equal(Logic.hangulHint(['한/영']), Logic.hangulKeyHint);
+    assert.equal(Logic.hangulHint([]), Logic.hangulKeyHint);
+    // The card it points to has that switch under that name.
+    const access = fs.readFileSync(path.join(__dirname, '../companion-shell/KeyboardAccessCard.qml'), 'utf8');
+    assert.match(access, /objectName: "keyboardAccessHangul"[\s\S]{0,160}text: "오른쪽 Alt를 한\/영 키로 쓰기"/);
+    const launcher = fs.readFileSync(path.join(__dirname, '../companion-shell/LauncherLogic.js'), 'utf8');
+    assert.match(launcher, /\{id:"keyboard-access", name:"키보드 접근성", keywords:\[[^\]]*"한영 키"[^\]]*"오른쪽 Alt"/);
 });
 
 test('adding offers the way back, and taking it back offers adding again', () => {
@@ -126,7 +149,7 @@ test('adding offers the way back, and taking it back offers adding again', () =>
     const shown = plain(Logic.notice(added));
     assert.deepEqual([shown.title, shown.action, shown.actionLabel, shown.actionName],
                      ['한글 입력을 추가했어요', 'restore', '되돌리기', '한글 입력 추가 되돌리기']);
-    assert.equal(shown.body, '이제 한글을 입력할 수 있어요. 한영 전환은 한/영 키예요.');
+    assert.equal(shown.body, '이제 한글을 입력할 수 있어요. 한영 전환은 한/영 키예요. ' + Logic.hangulKeyHint);
     // Looking again keeps the way back while the list is still that one.
     assert.deepEqual(plain(Logic.reduce(added, 'status', ok(ready())).undo), plain(added.undo));
     for (const moved of [ready({ids: ['keyboard-us', 'hangul', 'mozc']}), ready({ids: ['keyboard-us', 'mozc', 'hangul', 'pinyin']}),
@@ -204,8 +227,65 @@ test('the way back is dropped once the list is no longer the one it would restor
     assert.equal(Logic.reduce(added, 'restore', refused('hangul-unconfirmed', moved)).undo, null);
 });
 
-test('only a look the user asked for says that it failed', () => {
+test('an installed input method that is not running can be switched on', () => {
     const offered = after(['status', ok(stopped())]);
+    assert.equal(Logic.notice(offered).action, 'start');
+    // It came up with a list that has no hangul yet: say so, and offer the next step.
+    const up = Logic.reduce(offered, 'start', ok({started: true, status: missing()}));
+    assert.deepEqual([up.status.state, up.failure, up.look, up.undo], ['engine-missing', 'hangul-started', false, null]);
+    const next = plain(Logic.notice(up));
+    assert.deepEqual([next.title, next.action], ['한글 입력이 아직 없어요', 'add']);
+    assert.match(next.note, /^Fcitx5를 켰어요\./);
+    assert.match(next.note, /이미 열려 있던 앱은 다시 열어야/);
+    assert.match(next.note, /다음에 로그인할 때는 자동으로 켜지지 않을 수 있어요/);
+    // Or straight to ready.
+    const done = Logic.reduce(offered, 'start', ok({started: true, status: ready({toggleKeys: ['Hangul']})}));
+    assert.deepEqual([Logic.notice(done).title, done.failure], ['한글 입력이 준비되어 있어요', 'hangul-started']);
+    assert.match(Logic.notice(done).body, /한\/영 키/);
+    // The news is gone once the guide has looked again.
+    const later = Logic.reduce(done, 'status', ok(ready()));
+    assert.deepEqual([later.failure, Logic.notice(later).note], ['', '']);
+
+    // Someone else had started it meanwhile: true, but not this tap's doing.
+    const already = Logic.reduce(offered, 'start', ok({started: false, status: ready()}));
+    assert.deepEqual([already.status.state, already.failure], ['ready', '']);
+
+    // Its name is there but its list cannot be read yet: look once more.
+    const early = Logic.reduce(offered, 'start', ok({started: true, status: report('unknown')}));
+    assert.deepEqual([early.status.state, early.failure, early.look], ['unknown', 'hangul-started', true]);
+    assert.equal(Logic.notice(early).action, 'check');
+    const settled = Logic.reduce(early, 'after', ok(ready()));
+    assert.deepEqual([settled.status.state, settled.look, settled.failure], ['ready', false, 'hangul-started']);
+    assert.match(Logic.notice(settled).note, /^Fcitx5를 켰어요\./, 'the news outlives the second look');
+    // If it was gone again by then, there is no news to tell.
+    const fell = Logic.reduce(early, 'after', ok(stopped()));
+    assert.deepEqual([fell.status.state, fell.failure, Logic.notice(fell).action], ['framework-missing', '', 'start']);
+
+    // It did not come up: the reason, and the same offer again.
+    const failed = Logic.reduce(offered, 'start', refused('hangul-start', stopped()));
+    assert.deepEqual([failed.status.state, failed.failure, failed.look], ['framework-missing', 'hangul-start', false]);
+    const again = plain(Logic.notice(failed));
+    assert.deepEqual([again.action, again.note], ['start', 'Fcitx5를 켜지 못했어요. 로그아웃했다가 다시 로그인해 보세요.']);
+    // Another input method turned out to be in charge: the state says it, without a second line.
+    const other = Logic.reduce(offered, 'start', refused('hangul-other-framework', report('other-framework', {framework: 'not-running'})));
+    assert.deepEqual([Logic.notice(other).title, Logic.notice(other).note, Logic.notice(other).action], ['다른 입력기를 쓰고 있어요', '', '']);
+    const gone = Logic.reduce(offered, 'start', refused('hangul-not-installed', stopped({installed: false})));
+    assert.deepEqual([Logic.notice(gone).title, Logic.notice(gone).note, Logic.notice(gone).action],
+                     ['한글 입력기가 설치되어 있지 않아요', '', 'check']);
+    // A reply that says nothing confirms nothing, and is followed by a look.
+    for (const reply of [null, {}, {ok: true}, ok({started: true}), ok({started: true, status: {state: 'ready'}}),
+                         {ok: false, error: 'timeout'}, {ok: false, error: 'hangul-unconfirmed'}]) {
+        const unsure = Logic.reduce(offered, 'start', reply);
+        assert.deepEqual([unsure.status.state, unsure.failure, unsure.look], ['framework-missing', 'hangul-unconfirmed', true],
+                         JSON.stringify(reply));
+    }
+    // A claim to have started something that is still not running is not news.
+    const hollow = Logic.reduce(offered, 'start', ok({started: true, status: stopped()}));
+    assert.deepEqual([hollow.status.state, hollow.failure], ['framework-missing', '']);
+});
+
+test('only a look the user asked for says that it failed', () => {
+    const offered = after(['status', ok(stopped({installed: false}))]);
     const quiet = Logic.reduce(offered, 'status', {ok: false, error: 'timeout'});
     assert.deepEqual([quiet.status, quiet.failure], [offered.status, '']);
     const asked = Logic.reduce(offered, 'check', {ok: false, error: 'timeout'});
@@ -240,6 +320,9 @@ test('the shell knows every state and refusal the helper can send', () => {
         assert.ok(Logic.failureText(code) && Logic.failureText(code) !== Logic.failureText('hangul-bus'), code);
     assert.equal(Logic.failureText(''), '');
     // The helper is asked with the same words it parses.
-    for (const verb of ['status', 'add', 'restore']) assert.ok(helper.includes('["hangul-input", "' + verb + '"'), verb);
+    for (const verb of ['status', 'add', 'restore', 'start']) assert.ok(helper.includes('["hangul-input", "' + verb + '"'), verb);
+    // Each way a start can end has words or a state of its own.
+    for (const code of ['hangul-start', 'hangul-other-framework', 'hangul-not-installed']) assert.ok(codes.includes(code), code);
+    assert.ok(Logic.failureText('hangul-start') && Logic.failureText('hangul-start') !== Logic.failureText('hangul-bus'));
     assert.ok(rust('shell_helpers.rs').includes('["hangul-input", ..] => return hangul_input::dispatch(&args)'));
 });
