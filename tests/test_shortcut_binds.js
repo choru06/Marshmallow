@@ -89,9 +89,12 @@ test("a reply is read into rows, and only what the guide shows is kept", () => {
     const live = plain(binds.parse(reply(profileBinds(), {action: "spawn", shell: "toggleApps"})));
     assert.equal(live.rows.length, profileBinds().length);
     assert.equal(live.skipped, 0);
-    assert.deepEqual(live.rows[0], {caps: ["Super", "Q"], id: "super+q", action: "close", shell: "", builtIn: true});
+    assert.deepEqual(live.rows[0],
+        {caps: ["Super", "Q"], id: "super+q", keys: "Super+Q", action: "close", shell: "", builtIn: true});
     assert.deepEqual(live.rows.find(row => row.id === "super+a"),
-        {caps: ["Super", "A"], id: "super+a", action: "spawn", shell: "toggleApps", builtIn: false});
+        {caps: ["Super", "A"], id: "super+a", keys: "Super+A", action: "spawn", shell: "toggleApps", builtIn: false});
+    // The compositor's own spelling of a key is kept beside its caps, to name the key back to it.
+    assert.equal(live.rows.find(row => row.id === "super+pgup").keys, "Super+Prior");
     assert.deepEqual(live.superTap, {shell: "toggleApps"});
     assert.equal(plain(binds.parse(reply(profileBinds()))).superTap, null);
     // A command that is not one of the shell's functions has no name here.
@@ -100,7 +103,8 @@ test("a reply is read into rows, and only what the guide shows is kept", () => {
     // Nothing else a row carries is copied, whatever a reply holds.
     const extra = plain(binds.parse(reply([{keys: "Super+T", action: "spawn", shell: "toggleApps", command: ["sh", "-c", "secret"],
         title: "private", default: false}])));
-    assert.deepEqual(Object.keys(extra.rows[0]).sort(), ["action", "builtIn", "caps", "id", "shell"]);
+    assert.deepEqual(Object.keys(extra.rows[0]).sort(), ["action", "builtIn", "caps", "id", "keys", "shell"]);
+    assert.equal(extra.rows[0].keys, "Super+T");
     assert.ok(!JSON.stringify(extra).includes("secret") && !JSON.stringify(extra).includes("private"));
     // `shell` means something only on a command.
     assert.equal(plain(binds.parse(reply([{keys: "Super+Q", action: "close", shell: "toggleApps"}]))).rows[0].shell, "");
@@ -289,6 +293,119 @@ test("every listed window action is one the compositor has, with its own label",
     }
     const ids = catalog.groups.map(item => item.id);
     assert.ok(!ids.includes(binds.windowGroup.id), "the live group does not reuse a catalog group id");
+});
+
+// --- 한영 전환 ---------------------------------------------------------------
+const hangul = load("HangulInputLogic.js");
+// The daemon's `hangul-input status` report as the guide keeps it.
+function hangulSeen(state, toggleKeys) {
+    const listed = state === "ready" || state === "engine-missing";
+    return hangul.status({
+        schema: 1, state, framework: "running", installed: true, available: true, canAdd: false,
+        configured: listed ? state === "ready" : null,
+        group: listed ? "기본" : null,
+        ids: listed ? (state === "ready" ? ["keyboard-us", "hangul"] : ["keyboard-us"]) : null,
+        toggleKeys
+    });
+}
+
+test("한영 전환 is a row of its own with the input method's keys", () => {
+    const entry = plain(binds.hangulEntry(hangulSeen("ready", ["Control+space", "Hangul", "Alt_R"])));
+    assert.deepEqual(entry.keys, [["Ctrl", "Space"], ["한/영"], ["오른쪽 Alt"]]);
+    assert.equal(entry.id, "hangul-toggle");
+    assert.equal(entry.label, "한영 전환");
+    assert.equal(entry.needs, "standalone");
+    assert.match(entry.note, /입력기\(Fcitx5\)가 받는 키예요/);
+    assert.match(entry.note, /자판 배열 바꾸기/, "the row says how it differs from the layout switch");
+    assert.equal(entry.spokenNote, entry.note);
+    assert.equal(catalog.accessibleName(entry),
+        "한영 전환, Ctrl + Space 또는 한영 또는 오른쪽 Alt 키. " + entry.note);
+    // No more chords than any other row shows.
+    const many = plain(binds.hangulEntry({state: "ready", keys: ["A", "B", "C", "D", "E", "F"]}));
+    assert.equal(many.keys.length, binds.maxChords);
+});
+
+test("keys the input method did not list are not guessed", () => {
+    for (const keys of [null, []]) {
+        const entry = plain(binds.hangulEntry(hangulSeen("ready", keys)));
+        assert.deepEqual(entry.keys, []);
+        assert.match(entry.note, /Fcitx5 설정에서 볼 수 있어요/);
+        assert.doesNotMatch(entry.note, /Ctrl|Space|한\/영/, "no key is named");
+        assert.equal(catalog.accessibleName(entry), "한영 전환, " + entry.note);
+    }
+    // A name that is not a key chord is left out, not shown broken.
+    const odd = plain(binds.hangulEntry({state: "ready", keys: ["Ctrl+", "", 7, "x".repeat(200), "한/영"]}));
+    assert.deepEqual(odd.keys, [["한/영"]]);
+});
+
+test("the row is there only while Korean can be typed", () => {
+    for (const state of ["framework-missing", "engine-missing", "other-framework"]) {
+        const seen = hangulSeen(state, ["Control+space"]);
+        if (seen) assert.equal(binds.hangulEntry(seen), null, state);
+    }
+    for (const value of [null, undefined, "ready", [], {}, {state: "ready "}, {keys: ["Ctrl+Space"]}])
+        assert.equal(binds.hangulEntry(value), null);
+});
+
+test("글자 입력 sits after 창 관리 and is not confused with the layout switch", () => {
+    const visible = catalog.visibleGroups({standalone: true, profileShortcuts: true});
+    const live = binds.parse(reply(profileBinds()));
+    const merged = binds.merge(catalog.groups, visible, live, catalog.spokenChord);
+    const seen = hangulSeen("ready", ["Control+space", "Hangul"]);
+    const groups = plain(binds.withInput(merged, seen));
+    const ids = groups.map(group => group.id);
+    assert.equal(ids.indexOf("input"), ids.indexOf("window") + 1);
+    assert.equal(groups.length, merged.length + 1);
+    const input = groups[ids.indexOf("input")];
+    assert.equal(input.title, "글자 입력");
+    assert.deepEqual(input.entries.map(entry => entry.id), ["hangul-toggle"]);
+    // The layout switch keeps its own row, key and name.
+    const layout = groups[ids.indexOf("window")].entries.find(entry => entry.id === "switch-keyboard-layout");
+    assert.equal(layout.label, "자판 배열 바꾸기");
+    assert.deepEqual(layout.keys, [["Super", "Space"]]);
+    assert.ok(!ids.slice(0, ids.indexOf("input")).includes("input") && ids.filter(id => id === "input").length === 1);
+    assert.ok(!catalog.groups.map(group => group.id).includes(binds.inputGroup.id), "no catalog group has this id");
+
+    // Without the live keys there is no 창 관리 group: after 어디서나 then.
+    const plainGroups = plain(binds.withInput(visible, seen));
+    assert.deepEqual(plainGroups.map(group => group.id).slice(0, 2), ["global", "input"]);
+    // Nothing to list leaves the very same list.
+    assert.equal(binds.withInput(merged, null), merged);
+    assert.equal(binds.withInput(merged, hangulSeen("framework-missing", null)), merged);
+    assert.equal(binds.withInput(null, seen), null);
+    // The list that came in is not changed.
+    assert.equal(merged.length, groups.length - 1);
+});
+
+test("the row is found by its name and by its keys, and cannot be edited", () => {
+    const visible = catalog.visibleGroups({standalone: true, profileShortcuts: true});
+    const groups = binds.withInput(visible, hangulSeen("ready", ["Control+space", "Hangul"]));
+    const found = text => plain(catalog.filterGroups(groups, text))
+        .filter(group => group.id === "input").map(group => group.entries.map(entry => entry.id)).flat();
+    for (const text of ["한영", "한영 전환", "글자 입력", "Ctrl+Space", "한/영"])
+        assert.deepEqual(found(text), ["hangul-toggle"], text);
+    assert.deepEqual(found("Super+Space"), []);
+    // Without known keys it is still found by name.
+    const unnamed = binds.withInput(visible, hangulSeen("ready", null));
+    assert.equal(plain(catalog.filterGroups(unnamed, "한영")).filter(group => group.id === "input").length, 1);
+
+    const edit = load("ShortcutEditLogic.js");
+    const live = binds.parse(reply(profileBinds()));
+    const entry = binds.hangulEntry(hangulSeen("ready", ["Control+space"]));
+    assert.deepEqual(plain(edit.movable("input", entry, live, {commands: [], managed: []})), []);
+});
+
+test("the guide asks the daemon only in the standalone session and only reads", () => {
+    const guideQml = fs.readFileSync(path.join(root, "companion-shell/ShortcutGuide.qml"), "utf8");
+    assert.match(guideQml, /property string daemon: Quickshell\.env\("MARSHMALLOW_DAEMON"\) \|\| ""/);
+    assert.match(guideQml, /readonly property bool inputSupported: daemon\.length > 0 && stateModel\.standaloneMode !== false/);
+    assert.match(guideQml, /Binds\.withInput\(keyGroups, inputSupported \? inputSeen : null\)/);
+    // The one request it ever makes is `status`.
+    const asks = guideQml.match(/Hangul\.command\([^)]*\)/g);
+    assert.deepEqual(asks, ['Hangul.command(daemon, "status", null)']);
+    assert.match(guideQml, /if \(!visible \|\| !inputSupported \|\| inputReader\.running\) return;/);
+    const start = fs.readFileSync(path.join(root, "companion-shell/start.sh"), "utf8");
+    assert.match(start, /HangulInputLogic\.js/);
 });
 
 test("the guide ships the reader and shows what it read", () => {

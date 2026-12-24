@@ -6,10 +6,11 @@ import Quickshell.Io
 import "ShortcutBinds.js" as Binds
 
 // The keys the Marshmallow compositor matches right now, for the shortcut
-// guide. Asked once each time the guide comes into view, with the
-// compositor's own client (`msg binds`), so a key the user changed in the
-// compositor's settings is what the guide shows. Other compositors have no
-// such request and are never asked.
+// guide. Asked once each time the guide comes into view, and again when the
+// guide itself has changed a key (refresh), with the compositor's own client
+// (`msg binds`), so a key the user changed in the compositor's settings is
+// what the guide shows. Other compositors have no such request and are never
+// asked.
 //
 // Read only: nothing is written to the compositor, and nothing it prints is
 // logged. Whenever there is no usable answer (an older compositor, no reply in
@@ -52,6 +53,19 @@ Scope {
         // An answer nobody waited for is on its way out; ask after it.
         if (client.busy) client.again = true;
         else launch();
+    }
+    // Asks again now: the guide itself has just changed a key. An answer that
+    // is still on its way was read before the change, so it is not used.
+    function refresh() {
+        if (!active) return;
+        if (!client.busy) {
+            ask();
+            return;
+        }
+        phase = "asking";
+        client.discard = true;
+        client.again = true;
+        if (client.running) client.running = false;
     }
     function launch() {
         const command = Binds.command(source.program);

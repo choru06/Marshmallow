@@ -148,7 +148,8 @@ function replyLine(text) {
 
 // The reply as rows, or null when it is not a usable reply. A row the guide
 // cannot show (a key it cannot read) is counted in `skipped`, never guessed.
-//   rows:     [{caps, id, action, shell, builtIn}], in the compositor's order
+//   rows:     [{caps, id, keys, action, shell, builtIn}], in the compositor's order;
+//             `keys` is the compositor's own spelling, for asking it to move the key
 //   superTap: null, or {shell} for what a tap on Super alone runs
 function parse(text) {
     if (typeof text !== "string" || text.length === 0 || text.length > maxLineLength) return null;
@@ -170,7 +171,7 @@ function parse(text) {
             continue;
         }
         seen[id] = true;
-        rows.push({caps: chord, id: id, action: action,
+        rows.push({caps: chord, id: id, keys: bind.keys, action: action,
                    shell: action === "spawn" ? word(bind.shell) : "", builtIn: bind["default"] === true});
     }
     var tap = plainObject(value.super_tap) ? {shell: word(value.super_tap.shell)} : null;
@@ -307,6 +308,50 @@ function merge(all, visible, live, speak) {
             if (windows.length > 0) result.push({id: windowGroup.id, title: windowGroup.title, entries: windows});
         }
     }
+    return result;
+}
+
+// --- 한영 전환 ---------------------------------------------------------------
+// Switching between Korean and English is not a key of the compositor or of
+// the shell: the input method (fcitx5) takes it. It gets a row of its own,
+// in a group of its own, so that it is not mistaken for "자판 배열 바꾸기"
+// (switch-keyboard-layout), which changes the xkb layout.
+var inputGroup = {id: "input", title: "글자 입력"};
+var hangulLabel = "한영 전환";
+var hangulNote = "입력기(Fcitx5)가 받는 키예요. ‘자판 배열 바꾸기’와는 다른 동작이에요.";
+// fcitx5's settings file does not list the keys: its built-in ones are not guessed.
+var hangulNoKeysNote = "입력기(Fcitx5)가 받는 키예요. 어떤 키인지는 Fcitx5 설정에서 볼 수 있어요.";
+
+// The row for HangulInputLogic.status() of the daemon's report, or null.
+// Only while Korean can really be typed (state "ready"). `seen.keys` are the
+// names printed on keys ("Ctrl+Space", "한/영"); each becomes one chord.
+function hangulEntry(seen) {
+    if (!plainObject(seen) || seen.state !== "ready") return null;
+    var keys = [];
+    var named = Array.isArray(seen.keys) ? seen.keys : [];
+    for (var i = 0; i < named.length && keys.length < maxChords; i++) {
+        var name = named[i];
+        if (typeof name !== "string" || name === "" || name.length > maxKeysLength) continue;
+        var chord = name.split("+");
+        if (chord.indexOf("") >= 0) continue;
+        keys.push(chord);
+    }
+    var note = keys.length > 0 ? hangulNote : hangulNoKeysNote;
+    return {id: "hangul-toggle", keys: keys, label: hangulLabel, needs: "standalone", note: note, spokenNote: note};
+}
+
+// `groups` with the 글자 입력 group after 창 관리, or after 어디서나 where
+// there is none, when there is a row to list. Otherwise `groups` itself.
+function withInput(groups, seen) {
+    var entry = hangulEntry(seen);
+    if (!entry || !Array.isArray(groups)) return groups;
+    var at = -1;
+    for (var g = 0; g < groups.length; g++)
+        if (plainObject(groups[g]) && (groups[g].id === windowGroup.id || (groups[g].id === "global" && at < 0))) at = g;
+    var result = groups.slice();
+    var group = {id: inputGroup.id, title: inputGroup.title, entries: [entry]};
+    if (at < 0) result.push(group);
+    else result.splice(at + 1, 0, group);
     return result;
 }
 

@@ -88,7 +88,9 @@ var groups = [
 // How a screen reader says a key cap that is a symbol or abbreviation.
 var spokenKeys = {
     "←": "왼쪽 화살표", "→": "오른쪽 화살표", "↑": "위쪽 화살표", "↓": "아래쪽 화살표",
-    "PgUp": "Page Up", "PgDn": "Page Down", "PrtSc": "Print Screen", "Esc": "Escape"
+    "PgUp": "Page Up", "PgDn": "Page Down", "PrtSc": "Print Screen", "Esc": "Escape",
+    // Keys of a Korean or Japanese keyboard, as the input method's row names them.
+    "한/영": "한영", "반각/전각": "반각 전각"
 };
 
 function chordText(chord) {
