@@ -250,6 +250,9 @@ pub struct State {
     pub(crate) ssd_pending_move: Option<(Window, smithay::utils::Point<f64, Logical>)>,
     /// Consumed SSD presses retain ownership until their physical releases.
     pub(crate) ssd_buttons: Vec<u32>,
+    /// Presses withheld from a parent blocked by its modal dialog, so their
+    /// releases are withheld too.
+    pub(crate) modal_blocked_buttons: Vec<u32>,
     pub(crate) last_titlebar_click: Option<(Window, std::time::Instant)>,
     /// Captured once so an unset config theme follows the session environment.
     pub(crate) inherited_cursor_theme: Option<String>,
@@ -668,6 +671,7 @@ impl State {
             ssd_pressed_button: None,
             ssd_pending_move: None,
             ssd_buttons: Vec::new(),
+            modal_blocked_buttons: Vec::new(),
             last_titlebar_click: None,
             inherited_cursor_theme: std::env::var("XCURSOR_THEME").ok().filter(|theme| !theme.is_empty()),
             constraint_cursor_paint: Default::default(),

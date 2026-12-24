@@ -390,7 +390,8 @@ impl State {
         if !self.ssd_input_allowed() || pointer.is_grabbed() { return false; }
         let Some((window, hit)) = self.ssd_hit_test(location) else { return false; };
         self.activate_window(&window);
-        if self.focused_window().as_ref() != Some(&window) {
+        // A blocked parent's titlebar only raises its modal dialog.
+        if self.focused_window().as_ref() != Some(&window) || self.modal_target(&window) != window {
             self.ssd_buttons.push(button);
             return true;
         }
@@ -1532,6 +1533,12 @@ impl State {
             self.on_ssd_button(button, button_state, time);
             return;
         }
+        if button_state == ButtonState::Released {
+            if let Some(index) = self.modal_blocked_buttons.iter().position(|held| *held == button) {
+                self.modal_blocked_buttons.swap_remove(index);
+                return;
+            }
+        }
         if self.assist_pointer.forget_orphan(button) && button_state == ButtonState::Released { return; }
         if consume_discarded(&mut self.discarded_overview_buttons, button, button_state == ButtonState::Pressed) {
             return;
@@ -1648,8 +1655,13 @@ impl State {
                         );
                     }
                 }
-            } else if let Some((hit, _, _)) = &hit {
+            } else if let Some((hit, surface, _)) = &hit {
                 self.focus_on_press(hit);
+                // A parent blocked by its modal dialog only raises the dialog.
+                if self.input_blocked_by_modal(surface) {
+                    if !self.modal_blocked_buttons.contains(&button) { self.modal_blocked_buttons.push(button); }
+                    return;
+                }
             }
         }
         pointer.button(
@@ -1739,13 +1751,14 @@ impl State {
                 frame = frame.stop(axis);
             }
         }
-        if nonempty {
+        // Scrolling over a parent blocked by its modal dialog does nothing.
+        if nonempty && !pointer.current_focus().is_some_and(|surface| self.input_blocked_by_modal(&surface)) {
             pointer.axis(self, frame);
             pointer.frame(self);
         }
     }
 
-    fn on_touch_down(&mut self, slot: smithay::backend::input::TouchSlot, location: Point<f64, Logical>, time: u32) {
+    pub(crate) fn on_touch_down(&mut self, slot: smithay::backend::input::TouchSlot, location: Point<f64, Logical>, time: u32) {
         if !location.x.is_finite() || !location.y.is_finite() { return; }
         let Some(touch) = self.seat.get_touch() else {
             return;
@@ -1770,7 +1783,10 @@ impl State {
                 self.focus_on_press(target);
             }
         }
-        let under = hit.map(|(_, surface, loc)| (surface, loc));
+        // A touch on a parent blocked by its modal dialog has no client target.
+        let under = hit
+            .filter(|(_, surface, _)| !self.input_blocked_by_modal(surface))
+            .map(|(_, surface, loc)| (surface, loc));
         let serial = SERIAL_COUNTER.next_serial();
         self.touch_input.set_contact_serial(slot, serial);
         let activation_focus = if touch.is_grabbed() { None } else { under.as_ref().map(|(surface, _)| surface.clone()) };
