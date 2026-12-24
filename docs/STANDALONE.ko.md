@@ -324,6 +324,16 @@ Rust `--helper`에 로그아웃·재시작·종료 전에 쓸 동사를 추가�
 
 관리 세션에서 `Super+Shift+E`는 제어 센터의 로그아웃 확인을 엽니다. 초점은 **취소**에 놓입니다. Esc 또는 15초 경과 시 취소하며, 직접 로그아웃을 선택해야 관리 세션에 요청합니다. 셸이 없거나 관리 세션을 확인하지 못하면 즉시 종료나 logind 호출로 우회하지 않습니다. [비상 종료와 사용자 지정 키](COMPOSITOR.ko.md)는 별도입니다. 비관리형 로그아웃과 저장하지 않은 문서 감지는 보장하지 않습니다. 판단 로직은 `session_end_tests.rs`의 단위 시험으로 고정했고, 실제 logind·polkit·로그인 관리자 복귀는 실기기에서 확인해야 합니다.
 
+### 사용자 전환 (제어 센터)
+
+제어 센터의 세션 줄에 **사용자 전환**이 잠금 옆에 있습니다([Controls.qml](../companion-shell/Controls.qml), [SwitchUserLogic.js](../companion-shell/standalone/SwitchUserLogic.js)). 데몬 쪽 경로와 오류는 아래 [사용자 전환](#사용자-전환)의 `session switch-user` 동사가 맡고, 셸은 그 동사만 부릅니다. KWin 세션에서는 보이지 않습니다.
+
+- 표시 조건: 독립 세션에서 제어 센터가 열릴 때마다 `--helper session switch-user --check`를 한 번 읽습니다. `localSession`과 `available`이 참이고, 데몬의 잠금 도구(`locker`)가 있거나 마시멜로 잠금이 실제 제공자일 때만 버튼을 보입니다. 답을 받기 전과 제어 센터가 닫힌 뒤에는 이전 답을 쓰지 않습니다. `capabilities`의 `session` 목록은 이 버튼을 넣지 않습니다. 숨긴 이유(활성 로컬 세션 아님, 로그인 관리자 경로 없음, 잠금 도구 없음, 확인 실패 시 데몬 문구)는 **연결 상태 점검**의 "사용자 전환" 줄에 나옵니다.
+- 확인: 누르면 "화면을 잠근 뒤 로그인 화면을 엽니다. 열린 앱은 이 세션에 그대로 남습니다."라는 확인이 먼저 나옵니다. 초점은 **취소**에 놓이고 Esc 또는 15초 경과 시 취소합니다.
+- 실행: 마시멜로 잠금이 제공자면 셸이 절전 보호와 같은 `lockForSleep`으로 먼저 잠그고 `lockState`가 `secure`가 될 때까지(8초) 기다린 뒤 `session switch-user-locked SHELL --confirm`을 한 번 부릅니다. 확인되지 않으면 데몬에 묻지 않고 "화면 잠금을 확인하지 못해 사용자를 전환하지 않았습니다."를 보이며, 이미 걸린 잠금은 풀지 않습니다. 그 밖에는 `session switch-user --confirm`을 한 번 불러 데몬이 swaylock으로 잠그게 합니다. 이 경로의 잠금 화면 색은 데몬 기본값이며 테마 색을 넘기지 않습니다.
+- 실패: 자동 재시도는 없습니다. 데몬이 준 한국어 문구를 그대로 보이고, 문구가 없을 때만 오류 코드별 문구를 씁니다. `switch-user-unavailable`, `switch-user-unsupported`, `switch-user-unchecked`, `switch-user-changed`, `lock-unavailable`을 받으면 동작이 아니라 `--check`만 다시 읽어 버튼을 숨기거나 유지합니다.
+- 검증: 버튼·확인·요청 인자·잠금 대기는 `tst_controls.qml`, 표시 판단·오류 문구는 `test_switch_user_logic.js`로 확인합니다. 실제 로그인 관리자 전환과 돌아온 뒤의 잠금 해제는 실기기에서 확인하지 않았습니다.
+
 ## 공용 실행기의 독립 세션 경계
 
 `MARSHMALLOW_STANDALONE=1`은 `XDG_CURRENT_DESKTOP`의 KDE/Plasma 문자열보다 우선한다. 독립 KWin이나 이전 데스크톱 환경 변수가 남은 세션에서도 Plasma 연동용 `org.marshmallow.Shell` D-Bus 호환 sidecar(`--shell-bus`)를 실행하지 않는다. 독립 프로필의 `qs ipc --path ...` 경로와 Rust 창·기기 스트림은 유지한다. 공용 `start.sh --check`/`--dry-run`은 독립 모드에서 필수 파일/명령과 Rust 데몬 존재만 확인하며 Plasma용 capabilities 조회를 실행하지 않는다. 실제 연결 확인은 `standalone/start.sh --probe`를 사용한다. 공용 `--restart`는 경로가 같은 다른 로그인 세션의 셸을 종료할 수 있으므로 독립 모드에서는 거절한다. 현재 관리 세션을 안전하게 종료한 뒤 다시 시작한다. Plasma 모드의 점검/재시작/호환 sidecar 동작은 유지한다. 이 경계는 사용자 D-Bus 전체나 다른 외부 서비스의 격리를 보장하지 않는다.
@@ -579,7 +589,7 @@ Rust 데몬의 `--helper`에 계정·키 저장소 관측 동사를 추가했습
 
 ### 사용자 전환
 
-Rust `--helper`의 세션 동사에 다른 사람이 로그인할 수 있도록 로그인 관리자의 로그인 화면으로 넘기는 경로를 추가했습니다([session_switch.rs](../companion-shell/standalone/rust/src/session_switch.rs)). KWin 세션은 기존처럼 bridge.py가 담당하며 이 동사를 받지 않습니다. 셸 연결은 남아 있습니다.
+Rust `--helper`의 세션 동사에 다른 사람이 로그인할 수 있도록 로그인 관리자의 로그인 화면으로 넘기는 경로를 추가했습니다([session_switch.rs](../companion-shell/standalone/rust/src/session_switch.rs)). KWin 세션은 기존처럼 bridge.py가 담당하며 이 동사를 받지 않습니다. 셸 연결은 [제어 센터의 사용자 전환](#사용자-전환-제어-센터)에 있습니다.
 
 - 경로: GDM(`org.gnome.DisplayManager`)이 실행 중이면 `/org/gnome/DisplayManager/LocalDisplayFactory`의 Introspect에 `org.gnome.DisplayManager.LocalDisplayFactory.CreateTransientDisplay`가 있을 때만 그 메서드로 새 로그인 화면을 요청합니다. GDM이 없고 `org.freedesktop.DisplayManager`(LightDM, SDDM)가 실행 중이면 이 세션에 알려진 `XDG_SEAT_PATH`(`/org/freedesktop/DisplayManager/SeatN` 형식만)의 `CanSwitch`가 참일 때 그 좌석의 `SwitchToGreeter`를 부릅니다. 다른 좌석을 추측하지 않고, 어느 서비스도 조회만을 위해 시작시키지 않으며, 그 밖의 로그인 관리자는 `switch-user-unsupported`입니다.
 - `session switch-user --check`: 읽기 전용입니다. `{"available","manager":"gdm"|"display-manager"|null,"localSession","locker"}`를 돌려줍니다. `available`은 이 프로세스의 logind 세션이 활성·로컬이고 경로가 있을 때만 참입니다. `locker`는 swaylock 잠금 도구가 있는지이며, 셸 자체 잠금으로 전환할 수도 있으므로 `available`에 넣지 않습니다.

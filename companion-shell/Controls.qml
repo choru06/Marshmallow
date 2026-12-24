@@ -18,6 +18,7 @@ import "BatteryLogic.js" as BatteryLogic
 import "ControlTileFinish.js" as TileFinish
 import "ThemeCatalog.js" as Catalog
 import "standalone/StandaloneLogic.js" as Standalone
+import "standalone/SwitchUserLogic.js" as SwitchUser
 
 // The standalone sheet and its settings page share the same live controls.
 // Embedded hosts keep the full, single-page presentation.
@@ -583,8 +584,12 @@ Item {
         return { snapshot, actions, blocked };
     }
     readonly property var powerActions: sessionPowerOptions.actions
-    readonly property var sessionActions: (stateModel.sessionActions || []).concat(powerActions)
-    readonly property var sessionMenu: Array.from(new Set((stateModel.sessionActions || [])
+    // 사용자 전환 is added only after this opening's own --check said so.
+    readonly property bool switchUserShellLock: stateModel.lockRouter?.nativeEffective === true
+    readonly property var baseSessionActions: SwitchUser.offeredActions(stateModel.sessionActions,
+        standaloneVisible && nativePower ? switchUserOffer : null, switchUserShellLock)
+    readonly property var sessionActions: baseSessionActions.concat(powerActions)
+    readonly property var sessionMenu: Array.from(new Set(baseSessionActions
         .concat(sessionPowerOptions.actions, sessionPowerOptions.blocked)))
     // A preview can be superseded while its process drains. Only queue a
     // replacement read, never a session action. All dispatch is user-driven.
@@ -693,15 +698,112 @@ Item {
         objectName: "standaloneSessionRequest"
         onFinished: result => {
             if (controls.sendingPower) controls.finishPower(result);
+            else if (!result.ok && controls.sessionRequestKind === "switch-user")
+                controls.stateModel.actionMessage = SwitchUser.failureMessage(result);
             else if (!result.ok) controls.stateModel.actionMessage = result.message || qsTr("세션 작업에 실패했습니다.");
+            // 사용자 전환 is not retried; only its offer is read again.
+            if (controls.sessionRequestKind === "switch-user" && SwitchUser.refreshAfter(result)) {
+                controls.switchUserOffer = null;
+                controls.checkSwitchUser();
+            }
+            controls.sessionRequestKind = "";
         }
     }
+    property string sessionRequestKind: ""
+    // The last `session switch-user --check` reply, read on every opening.
+    property var switchUserOffer: null
+    property int switchUserTicket: 0
+    function checkSwitchUser() {
+        if (!standaloneVisible || !nativePower || switchUserCheck.running) return;
+        const command = SwitchUser.checkCommand(sessionRequest.daemon);
+        if (!command) return;
+        switchUserCheck.ticket = ++switchUserTicket;
+        switchUserCheck.start(command);
+    }
+    onStandaloneVisibleChanged: {
+        // Never a stale offer: hide it until this opening's check answers.
+        switchUserTicket++;
+        switchUserOffer = null;
+        if (standaloneVisible) checkSwitchUser();
+    }
+    BridgeProcess {
+        id: switchUserCheck
+        objectName: "standaloneSwitchUserCheck"
+        timeoutMs: 10000
+        property int ticket: 0
+        onFinished: result => {
+            if (!controls.standaloneVisible) return;
+            // An answer from an earlier opening: ask once more for this one.
+            if (ticket !== controls.switchUserTicket) controls.checkSwitchUser();
+            else controls.switchUserOffer = result;
+        }
+    }
+    // With the Marshmallow lock the shell locks itself first (as the sleep
+    // guards do) and asks the daemon only once the compositor confirmed it.
+    property var switchUserRouter: null
+    property real switchUserLockStarted: 0
+    readonly property bool switchUserLocking: switchUserRouter !== null
+    Timer {
+        id: switchUserLockWait
+        objectName: "switchUserLockWait"
+        interval: 100
+        repeat: true
+        onTriggered: controls.pollSwitchUserLock()
+    }
+    function pollSwitchUserLock() {
+        const router = switchUserRouter;
+        if (!router) { switchUserLockWait.stop(); return; }
+        const state = router.lockState;
+        const elapsed = Date.now() - switchUserLockStarted;
+        if (state === "secure") {
+            finishSwitchUserLock();
+            const command = SwitchUser.command(sessionRequest.daemon, Quickshell.shellPath("shell.qml"), true);
+            sessionRequestKind = "switch-user";
+            if (!command || !sessionRequest.start(command)) {
+                sessionRequestKind = "";
+                stateModel.actionMessage = qsTr("사용자 전환을 시작하지 못했습니다. 화면은 잠긴 채로 남습니다.");
+            }
+        } else if (state !== "pending" || !(elapsed >= 0 && elapsed < 8000)) {
+            // Never unlocked here: a lock that did take stays.
+            finishSwitchUserLock();
+            stateModel.actionMessage = SwitchUser.failureMessage({ok:false, error:"switch-user-lock-unconfirmed"});
+        }
+    }
+    function finishSwitchUserLock() {
+        switchUserLockWait.stop();
+        switchUserRouter = null;
+    }
     function runSession(kind) {
-        if (!sessionActions.includes(kind) || sessionRequest.running) return;
+        if (!sessionActions.includes(kind) || sessionRequest.running || switchUserLocking) return;
         // These operations have only the checked confirmation path below.
         if (nativePower && ["reboot","poweroff"].includes(kind)) return;
-        if (standaloneVisible && idleInhibit && ["lock","suspend","logout","reboot","poweroff"].includes(kind))
+        if (standaloneVisible && idleInhibit && ["lock","switch-user","suspend","logout","reboot","poweroff"].includes(kind))
             idleInhibit.revoke();
+        // Lock first, confirm the lock, and only then ask the display manager
+        // for its login screen (the daemon checks both again).
+        if (kind === "switch-user") {
+            const router = standaloneVisible ? stateModel.lockRouter : null;
+            if (standaloneVisible && router && router.nativeEffective === true) {
+                let state = "unavailable";
+                try { state = router.lockForSleep(); } catch (_) { state = "unavailable"; }
+                if (state !== "secure" && state !== "pending") {
+                    stateModel.actionMessage = SwitchUser.failureMessage({ok:false, error:"switch-user-lock-unconfirmed"});
+                    return;
+                }
+                switchUserRouter = router;
+                switchUserLockStarted = Date.now();
+                switchUserLockWait.start();
+                pollSwitchUserLock();
+                return;
+            }
+            const command = standaloneVisible ? SwitchUser.command(sessionRequest.daemon, "", false) : null;
+            sessionRequestKind = "switch-user";
+            if (!command || !sessionRequest.start(command)) {
+                sessionRequestKind = "";
+                stateModel.actionMessage = qsTr("사용자 전환을 시작하지 못했습니다.");
+            }
+            return;
+        }
         // The Marshmallow lock (standalone/LockRouter.qml) when it is the
         // provider; swaylock keeps the direct bridge request below.
         const router = standaloneVisible ? stateModel.lockRouter : null;
@@ -1197,10 +1299,11 @@ Item {
     property bool logoutConfirmation: false
     readonly property string logoutFocus: confirmActions.item?.logoutFocus ?? "open"
     property bool suspendConfirmation: false
+    property bool switchUserConfirmation: false
     property bool powerConfirmation: false
-    readonly property bool confirming: logoutConfirmation || suspendConfirmation || powerConfirmation
-    readonly property string confirmLabel: ({logout:"로그아웃", suspend:"절전", reboot:"다시 시작", poweroff:"종료"})[confirmKind] || ""
-    readonly property string confirmSuffix: confirmKind[0].toUpperCase() + confirmKind.slice(1)
+    readonly property bool confirming: logoutConfirmation || suspendConfirmation || switchUserConfirmation || powerConfirmation
+    readonly property string confirmLabel: ({logout:"로그아웃", suspend:"절전", "switch-user":"사용자 전환", reboot:"다시 시작", poweroff:"종료"})[confirmKind] || ""
+    readonly property string confirmSuffix: confirmKind.split("-").map(part => part[0].toUpperCase() + part.slice(1)).join("")
     // The last confirmation kind, kept while the bar slides away.
     property string confirmKind: "logout"
     property var sessionOpener: null
@@ -1428,7 +1531,8 @@ Item {
             controls.diagnosticAccept=false;
             const rows=result.ok ? Standalone.diagnosticRows(result.value) : null;
             const owners = result.ok && result.value && result.value.ownership;
-            controls.diagnosticRows=rows ? rows.concat(owners ? Standalone.diagnosticOwnershipRows(owners) : []) : [];
+            controls.diagnosticRows=rows ? rows.concat(owners ? Standalone.diagnosticOwnershipRows(owners) : [],
+                SwitchUser.diagnosticRow(controls.switchUserOffer, controls.switchUserShellLock)) : [];
             controls.diagnosticReport=rows ? Standalone.diagnosticReport(result.value) : "";
             controls.diagnosticMessage=rows ? qsTr("지금 관측된 상태입니다. 실제 동작까지 보장하지는 않습니다.")
                 : qsTr("점검에 실패했습니다. 다시 확인하세요.");
@@ -1523,17 +1627,19 @@ Item {
     // 절전 always asks first; 로그아웃 asks in the managed session (Plasma shows
     // its own dialog). The confirmation replaces the session row in place and
     // keyboard users land on "취소", so Space/Enter backs out at once.
+    // 사용자 전환 asks first too: it locks this screen before the login screen.
     function needsSessionConfirmation(kind) {
-        return kind === "suspend" || (["logout","reboot","poweroff"].includes(kind) && stateModel.standaloneMode === true);
+        return kind === "suspend" || (["logout","switch-user","reboot","poweroff"].includes(kind) && stateModel.standaloneMode === true);
     }
     function openSessionConfirmation(kind, fromKeyboard, opener) {
-        if (!sessionMenu.includes(kind) || sessionRequest.running || sendingPower) return;
+        if (!sessionMenu.includes(kind) || sessionRequest.running || sendingPower || switchUserLocking) return;
         if (confirming) closeSessionConfirmation(false);
         confirmKind = kind;
         sessionOpener = opener || null;
         powerConfirmation = ["reboot","poweroff"].includes(kind);
         logoutConfirmation = kind === "logout";
         suspendConfirmation = kind === "suspend";
+        switchUserConfirmation = kind === "switch-user";
         if (logoutConfirmation) { suspendDeadline.stop(); logoutDeadline.restart(); }
         else { logoutDeadline.stop(); suspendDeadline.restart(); }
         if (inspectingPower) refreshPower();
@@ -1551,6 +1657,7 @@ Item {
         powerConfirmation = false;
         logoutConfirmation = false;
         suspendConfirmation = false;
+        switchUserConfirmation = false;
         logoutDeadline.stop();
         suspendDeadline.stop();
         const opener = sessionOpener;
@@ -7207,13 +7314,13 @@ Item {
                 columnSpacing: Design.spacing[0]
                 rowSpacing: Design.spacing[1]
                 uniformCellWidths: true
-                // Fit the widest Korean caption as well as the actual button.
-                readonly property real cellWidth: Math.max(Design.touchTarget, Math.ceil(4.5 * controls.theme.typeScale.caption))
+                // Fit the widest Korean caption ("사용자 전환") as well as the actual button.
+                readonly property real cellWidth: Math.max(Design.touchTarget, Math.ceil(5.5 * controls.theme.typeScale.caption))
                 readonly property int count: controls.sessionMenu.length
                 readonly property bool wrapActions: count > 3 && width < count * cellWidth + (count - 1) * columnSpacing
                 columns: wrapActions ? Math.ceil(count / 2) : Math.max(1, count)
                 Repeater {
-                    model: [["lock", "잠금", "lock"], ["suspend", "절전", "moon"], ["logout", "로그아웃", "logout"],
+                    model: [["lock", "잠금", "lock"], ["switch-user", "사용자 전환", "swap"], ["suspend", "절전", "moon"], ["logout", "로그아웃", "logout"],
                             ["reboot", "다시 시작", "restart"], [controls.stateModel.standaloneMode === true ? "poweroff" : "shutdown", "종료", "power"]]
                     Item {
                         id: leave
@@ -7302,6 +7409,7 @@ Item {
                     text: controls.confirmKind === "logout"
                         ? "로그아웃하면 열린 창이 모두 닫힙니다. 저장하지 않은 작업을 먼저 저장하세요."
                         : controls.confirmKind === "suspend" ? "화면을 잠그고 절전합니다."
+                        : controls.confirmKind === "switch-user" ? "화면을 잠근 뒤 로그인 화면을 엽니다. 열린 앱은 이 세션에 그대로 남습니다."
                         : controls.confirmKind === "reboot" ? "컴퓨터를 다시 시작할까요?" : "컴퓨터를 종료할까요?"
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
