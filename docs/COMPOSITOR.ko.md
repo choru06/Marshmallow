@@ -70,7 +70,7 @@ compositor/
 | 범주 | 전역 |
 | --- | --- |
 | 기본 | `wl_compositor` 5, `wl_subcompositor` 1, `wl_shm` 2, `wl_output` 4, `zxdg_output_manager_v1` 3, `wl_seat` 9(키보드·포인터·터치), `zwp_linux_dmabuf_v1` 5(winit와 GLES headless·네이티브 KMS, 렌더 노드를 찾으면 기본 피드백 포함, 모든 네이티브 KMS 출력(주 출력과 추가 출력)의 전체화면 창에는 그 출력의 스캔아웃 tranche 추가) |
-| 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(앱이 요청한 모드를 따름, 요청이 없으면 `decoration_mode` 기본값인 클라이언트 장식, [창 장식](#창-장식-모드-협상) 참고), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1(Overview·Alt+Tab 창 아이콘에 사용), `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1, `xdg_wm_dialog_v1` 1([모달 대화상자](#모달-대화상자-xdg-dialog-v1) 참고) |
+| 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(앱이 요청한 모드를 따름, 요청이 없으면 `decoration_mode` 기본값인 클라이언트 장식, [창 장식](#창-장식-모드-협상) 참고), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1(Overview·Alt+Tab 창 아이콘에 사용), `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1, `xdg_wm_dialog_v1` 1([모달 대화상자](#모달-대화상자-xdg-dialog-v1) 참고), `xdg_toplevel_drag_manager_v1` 1([탭 끌어내기](#탭-끌어내기-xdg-toplevel-drag-v1) 참고) |
 | 클립보드 | `wl_data_device_manager` 3, `zwp_primary_selection_device_manager_v1` 1, `zwlr_data_control_manager_v1` 2, `ext_data_control_manager_v1` 1 |
 | 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_fifo_manager_v1` 1·`wp_commit_timing_manager_v1` 1([프레임 장벽](#fifo와-commit-timing) 참고), `wp_cursor_shape_manager_v1` 2, `wp_linux_drm_syncobj_manager_v1` 1(GLES 렌더러의 DRM 렌더 노드가 timeline syncobj와 syncobj eventfd를 지원할 때만, [explicit sync](#explicit-sync-linux-drm-syncobj-v1) 참고) |
 | 포인터 | `zwp_relative_pointer_manager_v1` 1, `zwp_pointer_constraints_v1` 1(위치 잠금·영역 제한, [동작·검증 범위](archive/COMPOSITOR-RUNTIME-QUALITY.ko.md)) |
@@ -292,6 +292,17 @@ GTK 4와 Qt 앱은 `xdg_wm_dialog_v1`으로 부모가 지정된 창을 모달 �
 - 이미 열린 대화상자가 나중에 모달이 되면 그 순간 부모가 가진 키보드 포커스를 대화상자로 옮깁니다. 앱이 `unset_modal`을 보내거나 대화상자 객체를 없애면 부모는 다시 일반 창처럼 포커스를 받습니다.
 - 모달 대화상자는 처음 매핑될 때 부모 창의 중앙에 열리고, 부모가 있는 화면의 사용 가능 영역 안으로 맞춥니다. `smart_placement = false`여도 같으며, 창 규칙의 `center`, 최대화, 전체화면 상태가 있으면 그쪽을 따릅니다.
 - 한계: 포인터 입력 자체는 막지 않습니다. 부모 창 위의 포인터 이동과 버튼 이벤트는 여전히 부모 앱에 전달되며, 부모 앱이 스스로 무시합니다. 대화상자가 최소화되어 있으면 부모가 키보드 포커스를 잠시 가질 수 있고, 부모를 다시 활성화하면 대화상자를 복원합니다. 대화상자와 부모를 함께 최소화하거나 작업 공간을 함께 옮기지는 않습니다.
+
+### 탭 끌어내기 (xdg-toplevel-drag-v1)
+
+Firefox와 Chromium은 `xdg_toplevel_drag_manager_v1`으로 탭을 끌어 새 창으로 떼어 냅니다. 앱은 보통의 `wl_data_device` 끌어 놓기를 시작하고 그 끌기에 창 하나를 붙입니다.
+
+- 끄는 동안 포인터가 움직일 때마다 붙인 창을 옮겨, 앱이 지정한 잡은 지점(창 지오메트리 기준)이 포인터 아래에 오게 합니다. 지점이 창 밖이면 창 가장자리로 맞춥니다. 아직 매핑되지 않은 창은 매핑되는 순간 포인터 위치에 놓습니다. 스냅 미리보기와 자석 정렬은 쓰지 않습니다.
+- 붙인 창은 놓을 대상을 고를 때 빠집니다. 그래서 탭을 원래 창의 탭 줄로 되돌려 놓을 수 있습니다.
+- 놓거나 취소하면 창은 그 자리에 일반 떠 있는 창으로 남고 키보드 포커스를 받습니다. 자동 배치나 뷰포트 배치를 켠 작업 공간에서도 이 창은 떠 있는 창으로 바뀌어 타일에 다시 들어가지 않습니다.
+- 마지막 탭을 끌어 원래 창을 붙이면 그 창이 통째로 따라 움직입니다.
+- 프로토콜 오류: 이미 끌기가 있는 데이터 소스로 다시 만들면 `invalid_source`, 다른 창이 붙어 있는데 새 창을 붙이면 `toplevel_attached`, 끄는 중에 객체를 없애면 `ongoing_drag`를 보냅니다. 붙인 창을 매핑 해제하거나 없애면 자동으로 떨어집니다.
+- 한계: 포인터 끌기만 창을 옮기며 터치 끌기는 놓기만 정상 처리합니다. 최대화, 스냅, 전체화면, 숨김 상태이거나 다른 작업 공간에 있는 창은 옮기지 않습니다. 같은 창을 다시 붙이면 잡은 지점만 바꿉니다. 그 데이터 소스를 클립보드 선택에 쓰는 경우의 `invalid_source`는 검사하지 않습니다.
 
 ### Explicit sync (linux-drm-syncobj-v1)
 

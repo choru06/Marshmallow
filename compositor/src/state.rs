@@ -258,6 +258,8 @@ pub struct State {
     pub(crate) focus_ring_paint: crate::focus_ring::FocusRingPaint,
     pub(crate) super_tap_armed: Option<smithay::input::keyboard::Keycode>,
     pub dnd_icon: Option<WlSurface>,
+    /// `xdg_toplevel_drag_v1` objects and the window following a drag.
+    pub(crate) toplevel_drags: crate::handlers::toplevel_drag::ToplevelDrags,
     /// Wake-up for a held fifo or commit-timing barrier, with its monotonic time.
     pub(crate) barrier_wake: Option<(smithay::reexports::calloop::RegistrationToken, std::time::Duration)>,
     /// Key codes whose press was consumed by a compositor binding; their
@@ -552,6 +554,7 @@ impl State {
         crate::handlers::screencopy::register(&dh);
         crate::handlers::image_copy_capture::register(&dh);
         crate::handlers::foreign_toplevel::register(&dh);
+        crate::handlers::toplevel_drag::register(&dh);
         crate::handlers::output_management::register(&dh);
         // Do not advertise DPMS until a backend can commit an actual
         // power transition and wake without retaining stale scanout content.
@@ -675,6 +678,7 @@ impl State {
             wallpaper_paint: Default::default(),
             super_tap_armed: None,
             dnd_icon: None,
+            toplevel_drags: Default::default(),
             barrier_wake: None,
             suppressed_keys: Vec::new(),
             discarded_overview_buttons: Vec::new(),
@@ -874,6 +878,7 @@ impl State {
         crate::handlers::image_copy_capture::prune_closed(self);
         self.refresh_idle_inhibition();
         self.reconcile_window_screens();
+        self.refresh_toplevel_drags();
         self.refresh_auto_layout();
         self.advance_strip_reorder();
         self.advance_strip_settle();
