@@ -38,6 +38,7 @@ def _widget(app):
             # Installed after show(): any subsequent surface lifecycle event
             # means even a reused native ID cannot stand for the same surface.
             if watched is window and event.type() == QEvent.Type.PlatformSurface:
+                print("EDITOR-EXIT platform-surface", file=sys.stderr, flush=True)
                 app.exit(2)
             return super().eventFilter(watched, event)
 
@@ -53,9 +54,21 @@ def _widget(app):
 
         def report(self):
             if not self.retained():
+                print("EDITOR-EXIT not-retained handle=%s winid=%s doc=%s modified=%s edits=%s text_ok=%s" % (
+                    self.windowHandle() is window, int(window.winId()) == native, self.document() is document,
+                    document.isModified(), self.edits, self.toPlainText() == _KEYS[:self.edits]),
+                    file=sys.stderr, flush=True)
                 app.exit(2)
                 return
             flags = self.readiness()
+            now = time.monotonic()
+            last = getattr(self, "_probe_flags", None)
+            if last is not None and last[0] != flags and not all(last[0]):
+                print("EDITOR-GAP flags=%s lasted_ms=%d" % (
+                    "".join("1" if flag else "0" for flag in last[0]), (now - last[1]) * 1000),
+                    file=sys.stderr, flush=True)
+            if last is None or last[0] != flags:
+                self._probe_flags = (flags, now)
             # Fixed diagnostic bits: exposed, active, keyboard focus. Never
             # include the text of the document or change the ready receipt.
             detail = "" if all(flags) else "".join("1" if flag else "0" for flag in flags)
@@ -65,6 +78,10 @@ def _widget(app):
             if event.text() and event.text().isprintable():
                 if (not all(self.readiness()) or not self.retained() or event.isAutoRepeat()
                         or event.text() != _KEYS[self.edits:self.edits + 1]):
+                    print("EDITOR-EXIT key readiness=%s retained=%s autorepeat=%s text_ok=%s edits=%s" % (
+                        "".join("1" if flag else "0" for flag in self.readiness()), self.retained(),
+                        event.isAutoRepeat(), event.text() == _KEYS[self.edits:self.edits + 1], self.edits),
+                        file=sys.stderr, flush=True)
                     app.exit(2)
                     return
                 self.edits += 1
