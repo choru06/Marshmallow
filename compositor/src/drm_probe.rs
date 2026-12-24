@@ -311,8 +311,9 @@ pub(crate) fn is_primary<D: ControlDevice>(device: &D, handle: plane::Handle) ->
 /// which keeps the previous behaviour.
 pub(crate) fn connector_is_non_desktop<D: ControlDevice>(device: &D, handle: connector::Handle) -> bool {
     let Ok(properties) = device.get_properties(handle) else { return false };
-    properties.iter().any(|(&id, &value)| value == 1
-        && device.get_property(id).is_ok_and(|info| info.name().to_bytes() == b"non-desktop"))
+    let non_desktop = properties.iter().any(|(&id, &value)| value == 1
+        && device.get_property(id).is_ok_and(|info| info.name().to_bytes() == b"non-desktop"));
+    non_desktop
 }
 
 fn is_virtual_test_driver(name: &OsStr) -> bool {
