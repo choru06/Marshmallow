@@ -144,11 +144,110 @@ pub struct ResumeConfig {
     pub input_auto: bool,
 }
 
+use smithay::reexports::calloop::{self, EventIterator, EventSource, Poll, PostAction, Readiness, Token, TokenFactory};
+
+/// Takes out the events libinput queued while its context was set up. Both
+/// `udev_assign_seat` and `path_add_device` queue a device-added event per
+/// device, but the libinput fd only turns readable with the next real input
+/// or udev event, so calloop would not call the source until then and the
+/// `[input]` settings would wait for that first input. No dispatch has run
+/// yet, so only what libinput posts while adding a device can be queued: the
+/// device, the initial switch state and a tablet tool already in proximity.
+/// They are forwarded unchanged, as Smithay's own backend forwards them.
+fn queued_input_events(context: &mut Libinput) -> std::collections::VecDeque<InputEvent<LibinputInputBackend>> {
+    use smithay::reexports::input::event::{DeviceEvent, Event as LibinputEvent, EventTrait, SwitchEvent, TabletToolEvent};
+    let mut queued = std::collections::VecDeque::new();
+    for event in context {
+        queued.push_back(match event {
+            LibinputEvent::Device(DeviceEvent::Added(event)) => InputEvent::DeviceAdded { device: EventTrait::device(&event) },
+            LibinputEvent::Device(DeviceEvent::Removed(event)) => InputEvent::DeviceRemoved { device: EventTrait::device(&event) },
+            LibinputEvent::Switch(SwitchEvent::Toggle(event)) => InputEvent::SwitchToggle { event },
+            LibinputEvent::Tablet(TabletToolEvent::Axis(event)) => InputEvent::TabletToolAxis { event },
+            LibinputEvent::Tablet(TabletToolEvent::Proximity(event)) => InputEvent::TabletToolProximity { event },
+            LibinputEvent::Tablet(TabletToolEvent::Tip(event)) => InputEvent::TabletToolTip { event },
+            LibinputEvent::Tablet(TabletToolEvent::Button(event)) => InputEvent::TabletToolButton { event },
+            other => {
+                tracing::debug!(event = ?other, "libinput event queued before the first dispatch is not forwarded");
+                continue;
+            }
+        });
+    }
+    queued
+}
+
+/// An event source that first hands out events taken before it was
+/// inserted, then behaves exactly like `inner`. Calloop calls a source only
+/// when its fd turns readable, so while anything is still queued
+/// `before_sleep` reports a synthetic event under this wrapper's own token.
+/// That also makes the loop poll without waiting. Once the queue is empty
+/// it reports nothing, so the loop sleeps as before.
+struct Primed<S: EventSource> {
+    inner: S,
+    queued: std::collections::VecDeque<S::Event>,
+    token: Option<Token>,
+}
+
+impl<S: EventSource> Primed<S> {
+    fn new(inner: S, queued: impl IntoIterator<Item = S::Event>) -> Self {
+        Self { inner, queued: queued.into_iter().collect(), token: None }
+    }
+}
+
+impl<S: EventSource<Metadata = (), Ret = ()>> EventSource for Primed<S> {
+    type Event = S::Event;
+    type Metadata = ();
+    type Ret = ();
+    type Error = S::Error;
+
+    const NEEDS_EXTRA_LIFECYCLE_EVENTS: bool = true;
+
+    fn process_events<F>(&mut self, readiness: Readiness, token: Token, mut callback: F) -> Result<PostAction, Self::Error>
+    where
+        F: FnMut(Self::Event, &mut Self::Metadata) -> Self::Ret,
+    {
+        if Some(token) == self.token {
+            while let Some(event) = self.queued.pop_front() {
+                callback(event, &mut ());
+            }
+            return Ok(PostAction::Continue);
+        }
+        self.inner.process_events(readiness, token, callback)
+    }
+
+    fn register(&mut self, poll: &mut Poll, token_factory: &mut TokenFactory) -> calloop::Result<()> {
+        self.token = Some(token_factory.token());
+        self.inner.register(poll, token_factory)
+    }
+
+    fn reregister(&mut self, poll: &mut Poll, token_factory: &mut TokenFactory) -> calloop::Result<()> {
+        self.token = Some(token_factory.token());
+        self.inner.reregister(poll, token_factory)
+    }
+
+    fn unregister(&mut self, poll: &mut Poll) -> calloop::Result<()> {
+        self.token = None;
+        self.inner.unregister(poll)
+    }
+
+    fn before_sleep(&mut self) -> calloop::Result<Option<(Readiness, Token)>> {
+        match self.token {
+            Some(token) if !self.queued.is_empty() => Ok(Some((Readiness::EMPTY, token))),
+            _ => self.inner.before_sleep(),
+        }
+    }
+
+    fn before_handle_events(&mut self, events: EventIterator<'_>) {
+        self.inner.before_handle_events(events);
+    }
+}
+
 fn install_input(handle: &LoopHandle<'static, State>, session: LibSeatSession,
     source: Option<LibinputInputBackend>, tracker: Rc<RefCell<InputTracker>>) -> Result<Option<RegistrationToken>, String> {
     let Some(source) = source else { return Ok(None); };
     let generation = tracker.borrow().generation;
-    handle.insert_source(source, move |event, _, state| {
+    // The context is shared, so draining a clone empties the backend's queue.
+    let queued = queued_input_events(&mut source.context().clone());
+    handle.insert_source(Primed::new(source, queued), move |event, _, state| {
         if session.is_active() && matches!(&state.backend, Backend::Headless(backend) if !backend.failed() && !backend.is_suspended()) {
             let mut tracker = tracker.borrow_mut();
             if tracker.generation == generation { tracker.route(event, state); }
@@ -855,5 +954,29 @@ mod tests {
         assert!(held.update("a".into(), 1, true));
         assert_eq!(held.remove("b"), vec![2]);
         assert_eq!(held.remove("a"), vec![1]);
+    }
+
+    #[test]
+    fn primed_source_hands_out_its_queue_once_without_fd_activity() {
+        use smithay::reexports::calloop::{ping::make_ping, EventLoop};
+        use std::time::{Duration, Instant};
+        let mut event_loop = EventLoop::<usize>::try_new().unwrap();
+        let (ping, source) = make_ping().unwrap();
+        event_loop.handle().insert_source(super::Primed::new(source, [(), ()]), |(), _, seen: &mut usize| *seen += 1).unwrap();
+        let mut seen = 0;
+        // Nothing made the ping readable: the queue alone must wake the loop.
+        let started = Instant::now();
+        event_loop.dispatch(Duration::from_secs(5), &mut seen).unwrap();
+        assert_eq!(seen, 2);
+        assert!(started.elapsed() < Duration::from_secs(4), "queued events must not wait for the timeout");
+        // An empty queue lets the loop sleep again instead of spinning.
+        let started = Instant::now();
+        event_loop.dispatch(Duration::from_millis(50), &mut seen).unwrap();
+        assert_eq!(seen, 2);
+        assert!(started.elapsed() >= Duration::from_millis(40));
+        // Real readiness still reaches the wrapped source.
+        ping.ping();
+        event_loop.dispatch(Duration::from_millis(500), &mut seen).unwrap();
+        assert_eq!(seen, 3);
     }
 }
