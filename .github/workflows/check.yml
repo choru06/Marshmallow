@@ -88,6 +88,7 @@ jobs:
           python3 -B tests/test_kimpanel_bridge.py
           python3 -B tests/test_remote.py
           python3 -B tests/test_remote_storage.py
+          python3 -B tests/test_keyring_secret_leak.py
           python3 -B tests/test_system_surfaces.py
           python3 -B tests/test_start_here.py
           python3 -B tests/test_perf_probe.py

@@ -158,7 +158,12 @@ fn only_exact_requests_are_dispatched() {
                 &["wifi-hotspot", "start", "--confirm", "--password", "secret123"], &["wifi-hotspot", "start", "--confirm", "--ssid"],
                 &["wifi-hotspot", "start", "--confirm", "--confirm"], &["wifi-hotspot", "start", "--ssid", "Cafe"],
                 &["accounts", "x"], &["account-tools", "passwd"], &["keyring-status", "login"], &["keyring-lock", "login"],
-                &["keyring-lock", "login", "--yes"], &["keyring-unlock", "login", "--confirm"]] {
+                &["keyring-lock", "login", "--yes"], &["keyring-unlock", "login", "--confirm"],
+                &["keyring-items", "rdp"], &["keyring-items", "--purpose"], &["keyring-store", "rdp", "RDP"],
+                &["keyring-store", "rdp", "RDP", "--secret", "hunter2", "--confirm"], &["keyring-store", "rdp", "RDP", "--confirm", "hunter2"],
+                &["keyring-store", "rdp", "RDP", "hunter2", "--confirm"], &["keyring-store", "rdp", "RDP", "--confirm", "--replace"],
+                &["keyring-delete", "login/1"], &["keyring-delete", "--purpose", "rdp"], &["keyring-delete", "login/1", "--yes"],
+                &["keyring-get", "login/1", "--confirm"]] {
         assert!(dispatch(&bad.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()).is_none(), "{bad:?}");
     }
 }

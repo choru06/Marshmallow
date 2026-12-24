@@ -955,6 +955,13 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["keyring-status"] => keyring::keyring_status(),
         // Lock only, never unlock: unlocking stays with the service's own prompt.
         ["keyring-lock", id, "--confirm"] => keyring::keyring_lock(id),
+        // Marshmallow's own items only. The secret is stdin only, never an argument.
+        ["keyring-items"] => keyring::keyring_items(None),
+        ["keyring-items", "--purpose", purpose] => keyring::keyring_items(Some(purpose)),
+        ["keyring-store", purpose, label, "--confirm"] => keyring::keyring_store(purpose, label, false),
+        ["keyring-store", purpose, label, "--replace", "--confirm"] => keyring::keyring_store(purpose, label, true),
+        ["keyring-delete", "--purpose", purpose, "--confirm"] => keyring::keyring_delete_purpose(purpose),
+        ["keyring-delete", item, "--confirm"] => keyring::keyring_delete(item),
         _ => return None,
     })
 }
