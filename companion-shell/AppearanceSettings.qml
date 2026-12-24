@@ -674,6 +674,40 @@ ColumnLayout {
                         theme: settings.theme
                         text: "마시멜로 알림에 적용되며 다시 시작해도 유지됩니다. 앱이 알려 준 표시 이름 기준이라 같은 이름의 다른 앱에도 적용될 수 있습니다. 중요 알림은 계속 표시하고, 알림 이력은 지우지 않습니다."
                     }
+                    // History retention and lock-screen privacy (NotifyCenter).
+                    // Private choices, never part of an appearance profile.
+                    Caption { text: "알림 보관 기간" }
+                    Segmented {
+                        objectName: "notificationRetentionSelector"
+                        theme: settings.theme
+                        Layout.fillWidth: true
+                        label: "알림 보관 기간"
+                        Accessible.description: "알림 센터에 지난 알림을 남겨 두는 기간"
+                        options: [[0, "세션 동안"], [60, "1시간"], [1440, "1일"], [10080, "7일"]]
+                        current: NotificationPolicy.retentionMinutes(settings.optionsSnapshot.notificationRetentionMinutes)
+                        onChosen: value => settings.theme.setOption("notificationRetentionMinutes", value)
+                    }
+                    Group {
+                        theme: settings.theme
+                        border.width: theme.highContrast ? 2 : 0
+                        border.color: theme.stroke || theme.berry
+                        ListRow {
+                            objectName: "notificationLockPrivacyToggle"
+                            theme: settings.theme
+                            toggle: true
+                            text: "잠금 중 알림 내용 숨기기"
+                            note: "앱 이름과 ‘새 알림’만 표시"
+                            Accessible.description: "화면이 잠겨 있는 동안 알림의 제목·본문·그림·동작 버튼을 숨기고 앱 이름만 표시합니다"
+                            current: settings.optionsSnapshot.notificationLockPrivacy !== false
+                            divider: false
+                            onClicked: settings.theme.toggleOption("notificationLockPrivacy")
+                        }
+                    }
+                    ToolLabel {
+                        objectName: "notificationRetentionNote"
+                        theme: settings.theme
+                        text: "알림 기록은 메모리에만 두고 파일에 저장하지 않아 다시 시작하면 비워집니다. 기간이 지난 알림은 알림 센터를 열 때와 다음 확인 때 지웁니다. 중요 알림, 앱이 유지를 요청한 알림, 화면에 떠 있는 팝업은 남겨 둡니다. 잠금을 풀면 알림 내용이 다시 보입니다."
+                    }
                 }
 
                 Section {

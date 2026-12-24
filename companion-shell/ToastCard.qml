@@ -59,7 +59,16 @@ FocusScope {
         if (markOneUnread.activeFocus) visual.forceActiveFocus(Qt.TabFocusReason);
         return center.markUnread([target]) === true;
     }
-    readonly property string copyableText: historyCopyEnabled && !floating ? Policy.copyText(note) : ""
+    // Lock-screen privacy (NotifyCenter.contentHidden): only the app name and
+    // a generic line; no summary, body, sender image, action labels or copy.
+    readonly property bool contentHidden: !!center && center.contentHidden === true
+    readonly property string summaryText: contentHidden ? Policy.lockedSummary : center.clean(note.summary)
+    readonly property string bodyTextValue: contentHidden ? "" : center.clean(note.body)
+    onContentHiddenChanged: {
+        resetCopyFeedback();
+        resetBodySession();
+    }
+    readonly property string copyableText: historyCopyEnabled && !floating ? Policy.presentedCopyText(note, contentHidden) : ""
     property bool copied: false
     function resetCopyFeedback() {
         copied = false;
@@ -150,7 +159,7 @@ FocusScope {
     signal swiped()
     signal expired()
 
-    readonly property string icon: center.iconFor(note)
+    readonly property string icon: contentHidden ? center.iconFor(note, true) : center.iconFor(note)
     // Whether a tap opens something in the app ("default" action).
     readonly property bool hasDefaultAction: !!note && !!note.actions
         && Array.from(note.actions).some(action => action && action.identifier === "default")
@@ -323,6 +332,8 @@ FocusScope {
             || sameActionTarget(expected, current));
     }
     function activate(expected) {
+        // A hidden card opens nothing: the app would show what the card hides.
+        if (contentHidden) return false;
         const main = defaultAction();
         if (!deliveryAllowed(expected, main)) return false;
         if (main) main.invoke();
@@ -330,7 +341,7 @@ FocusScope {
         return true;
     }
     function invokeAction(action, expected) {
-        if (!action || !deliveryAllowed(expected, action)) return false;
+        if (contentHidden || !action || !deliveryAllowed(expected, action)) return false;
         action.invoke();
         activated();
         return true;
@@ -449,7 +460,7 @@ FocusScope {
         Accessible.role: Accessible.Button
         Accessible.name: [card.critical ? "중요 알림" : "",
             card.historyReadState === "read" ? "읽은 알림" : "",
-            card.note.appName || "", card.when, card.center.clean(card.note.summary), card.center.clean(card.note.body)].filter(Boolean).join(". ")
+            card.note.appName || "", card.when, card.summaryText, card.bodyTextValue].filter(Boolean).join(". ")
         Accessible.description: (card.keepsInHistory ? "옆으로 밀어 보관하거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
             : card.floating ? "옆으로 밀거나 닫기 버튼 또는 Delete 키로 닫을 수 있습니다." : "옆으로 밀거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다.")
             + (card.popupReadingDescription ? " " + card.popupReadingDescription : "")
@@ -538,7 +549,7 @@ FocusScope {
                         id: picture
                         transform: Translate { x: card.iconLag }
                         anchors.fill: parent
-                        anchors.margins: card.note.image ? 0 : 6
+                        anchors.margins: card.note.image && !card.contentHidden ? 0 : 6
                         visible: status === Image.Ready
                         source: card.icon
                         sourceSize: Qt.size(64, 64)
@@ -642,7 +653,8 @@ FocusScope {
                     Text {
                         Layout.fillWidth: true
                         visible: text !== ""
-                        text: card.center.clean(card.note.summary)
+                        objectName: "notificationSummary"
+                        text: card.summaryText
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         maximumLineCount: 2
@@ -670,7 +682,7 @@ FocusScope {
                                 id: bodyText
                                 objectName: "notificationBody"
                                 width: parent.width
-                                text: card.center.clean(card.note.body)
+                                text: card.bodyTextValue
                                 textFormat: Text.PlainText
                                 wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                                 maximumLineCount: card.bodyExpanded ? 24 : card.floating ? 3 : 6
@@ -817,10 +829,7 @@ FocusScope {
                     id: actions
                     // Positions, not objects: a JS array model can hand delegates a
                     // copy, while press-time consent compares the delivered action.
-                    model: Array.from(card.note.actions).reduce((rows, action, index) => {
-                        if (action.identifier !== "default" && action.text) rows.push(index);
-                        return rows;
-                    }, [])
+                    model: Policy.presentedActionIndexes(card.note, card.contentHidden)
                     TouchButton {
                         required property int modelData
                         readonly property var noteAction: card.note.actions[modelData] || null

@@ -51,6 +51,21 @@ TestCase {
         compare(store.writeCount, 0);
         verify(config.loadSettings("{}", "loaded"));
     }
+    function test_notification_retention_and_lock_privacy_load_with_safe_defaults() {
+        verify(config.loadSettings(JSON.stringify({schemaVersion: 5, notificationRetentionMinutes: 10080,
+            notificationLockPrivacy: false}), "loaded"));
+        compare(config.notificationRetentionMinutes, 10080);
+        compare(config.notificationLockPrivacy, false);
+        verify(config.loadSettings(JSON.stringify({schemaVersion: 5, notificationRetentionMinutes: 99,
+            notificationLockPrivacy: "no"}), "loaded"));
+        compare(config.notificationRetentionMinutes, 0, "unknown periods keep the session-only history");
+        compare(config.notificationLockPrivacy, true, "content stays hidden unless explicitly turned off");
+        verify(config.loadSettings(JSON.stringify({schemaVersion: 5, flavour: "Mint"}), "loaded"));
+        compare(config.notificationRetentionMinutes, 0);
+        compare(config.notificationLockPrivacy, true);
+        compare(store.writeCount, 0, "loading never rewrites the settings file");
+        verify(config.loadSettings("{}", "loaded"));
+    }
     function test_legacy_aliases_share_one_queued_contract() {
         config.setOptions({accentMode: "custom", customAccent: "#3978ba", surfaceRadius: 8,
             tasks: [{id: "private", text: "남겨 둘 할 일", done: true}], touchGesturesEnabled: false});

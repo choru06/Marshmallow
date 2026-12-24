@@ -105,6 +105,78 @@ function temporaryQuietMinutes(until, now, duration = 60) {
     return remaining > 0 && remaining <= duration * 60000 ? Math.ceil(remaining / 60000) : 0;
 }
 
+// History retention. The shell keeps notifications in memory only, so
+// "session" (0) is the default and the longer choices only age entries out
+// of a long-running session. Minutes since the last presentation.
+var retentionChoices = [0, 60, 1440, 10080];
+function retentionMinutes(value) {
+    return retentionChoices.includes(value) ? value : 0;
+}
+// Resident and critical notifications, and anything still on screen as a
+// popup, keep their lifetime, as with the history size limit. A note that has
+// not been presented yet (no arrival time) or whose time lies in the future
+// (a clock moved backwards) is never treated as expired.
+function retentionEligible(note, arrived, popups, criticalUrgency) {
+    return !!note && !note.transient && !note.resident && note.urgency !== criticalUrgency
+        && !(Array.isArray(popups) && popups.includes(note))
+        && !!arrived && Object.prototype.hasOwnProperty.call(arrived, note.id)
+        && Number.isFinite(arrived[note.id]) && arrived[note.id] > 0;
+}
+function retentionExpired(notes, arrived, popups, minutes, criticalUrgency, now) {
+    const kept = retentionMinutes(minutes);
+    if (!kept || !Number.isFinite(now)) return [];
+    const limit = kept * 60000;
+    return Array.from(notes || []).filter(note => retentionEligible(note, arrived, popups, criticalUrgency)
+        && arrived[note.id] <= now && now - arrived[note.id] >= limit);
+}
+// Milliseconds until the next entry could age out, or -1 when none can.
+function nextRetentionDelay(notes, arrived, popups, minutes, criticalUrgency, now) {
+    const kept = retentionMinutes(minutes);
+    if (!kept || !Number.isFinite(now)) return -1;
+    const limit = kept * 60000;
+    let next = -1;
+    for (const note of Array.from(notes || [])) {
+        if (!retentionEligible(note, arrived, popups, criticalUrgency)) continue;
+        const delay = Math.max(0, arrived[note.id] + limit - now);
+        if (next < 0 || delay < next) next = delay;
+    }
+    return next;
+}
+// A single light timer: wake at the next deadline, but at least a minute
+// apart and at most an hour, so a suspended or skewed clock is re-checked.
+function retentionCheckInterval(delay) {
+    if (!Number.isFinite(delay) || delay < 0) return -1;
+    return Math.max(60000, Math.min(3600000, Math.ceil(delay)));
+}
+
+// Lock-screen privacy: while the session is locked, a notification shows its
+// app name and this generic line only. Never its summary, body, image or
+// action labels (a label such as "Reply to Mina" can reveal content too).
+var lockedSummary = "새 알림";
+function presentedSummary(note, hidden) {
+    if (hidden) return lockedSummary;
+    return note ? cleanText(note.summary) : "";
+}
+function presentedBody(note, hidden) {
+    return hidden || !note ? "" : cleanText(note.body);
+}
+// Icon candidates in preference order. The sender's image is content; the
+// app icon and desktop entry only identify the app already named.
+function presentedImageCandidates(note, hidden) {
+    if (!note) return [];
+    return hidden ? [note.appIcon, note.desktopEntry] : [note.image, note.appIcon, note.desktopEntry];
+}
+function presentedActionIndexes(note, hidden) {
+    if (hidden || !note || !note.actions) return [];
+    return Array.from(note.actions).reduce((rows, action, index) => {
+        if (action && action.identifier !== "default" && action.text) rows.push(index);
+        return rows;
+    }, []);
+}
+function presentedCopyText(note, hidden) {
+    return hidden ? "" : copyText(note);
+}
+
 function popupAllowed(note, criticalUrgency, quiet, mutedApps) {
     if (note.urgency === criticalUrgency) return true;
     const key = muteKey(note.appName);

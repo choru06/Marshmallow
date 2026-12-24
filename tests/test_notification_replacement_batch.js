@@ -71,18 +71,19 @@ test("reused action text signals are observed once and retired labels cannot red
 
 function historyFixture(){
     const policySource=fs.readFileSync(path.join(__dirname,"../companion-shell/NotificationPolicy.js"),"utf8");
-    const Policy=new Function(policySource.replace(/^\.pragma library\s*$/m,"")+";return {expiredHistory,historyNewestFirst,retainedTimes};")();
+    const Policy=new Function(policySource.replace(/^\.pragma library\s*$/m,"")+";return {expiredHistory,historyNewestFirst,retainedTimes,retentionExpired,nextRetentionDelay,retentionCheckInterval};")();
     const queue=new Set(),expired=[];
     const s={Policy,NotificationUrgency:{Critical:2},historyLimit:2,popups:[],arrived:{1:10,2:20},
         arrivalOrder:{1:1,2:2},readOrder:{},updateBatch:{pending:new Set(),flushing:false},
-        server:{trackedNotifications:{values:[]}},Qt:{callLater(fn){queue.add(fn)}},flushPopupExpirations(){}};
+        server:{trackedNotifications:{values:[]}},Qt:{callLater(fn){queue.add(fn)}},flushPopupExpirations(){},
+        retentionMinutes:0,retentionCheck:{interval:0,stop(){},restart(){}}};
     const note=id=>({id,tracked:true,urgency:1,expire(){expired.push(id);this.tracked=false;s.server.trackedNotifications.values=s.server.trackedNotifications.values.filter(n=>n!==this);}});
     const first=note(1),second=note(2),newest=note(3);
     s.server.trackedNotifications.values=[first,second,newest];
     Object.defineProperty(s,"list",{get:()=>Policy.historyNewestFirst(s.server.trackedNotifications.values,s.arrivalOrder)});
     s.present=n=>{s.arrivalOrder={...s.arrivalOrder,[n.id]:Math.max(...Object.values(s.arrivalOrder))+1};};
     s.center=s;
-    const names=["pruneHistory","noteUpdated","enqueueNote","flushNoteUpdates"];
+    const names=["pruneHistory","applyRetention","noteUpdated","enqueueNote","flushNoteUpdates"];
     const funcs=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6)}).join("\n");
     Object.assign(s,new Function("s","with(s){"+funcs+";return {"+names.join(",")+"};}")(s));
     return {s,first,second,newest,expired,queue};

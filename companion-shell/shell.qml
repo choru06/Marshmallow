@@ -294,6 +294,18 @@ ShellRoot {
             value: palette
             when: notifyCenter.item !== null
         }
+        // The session lock as the shell knows it: the Marshmallow lock while
+        // it is being taken or held, or logind's LockedHint (swaylock path).
+        // Cards then show only the app name (잠금 중 알림 내용 숨기기).
+        Binding {
+            target: notifyCenter.item
+            property: "locked"
+            value: ["pending", "secure"].includes(lockRouter.lockState)
+                || lockRouter.pending !== ""
+                || (!!root.taskMonitor && !!root.taskMonitor.sessionLifecycle
+                    && root.taskMonitor.sessionLifecycle.lockedHint === true)
+            when: notifyCenter.item !== null
+        }
     }
     SystemClock { id: minuteClock; precision: SystemClock.Minutes }
     // ---- Marshmallow lock screen (standalone only, opt-in) ------------------

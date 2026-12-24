@@ -890,6 +890,35 @@ TestCase {
         tryVerify(() => findChild(appearance, "shellNotificationsToggle").activeFocus, 1000,
                   "focus falls back to the notification switch");
     }
+    function test_notification_retention_and_lock_privacy_are_saved() {
+        appearance.selectedSection = "behavior";
+        appearance.visible = true;
+        waitForRendering(appearance);
+        const retention = findChild(appearance, "notificationRetentionSelector");
+        const privacy = findChild(appearance, "notificationLockPrivacyToggle");
+        verify(retention && privacy);
+        compare(retention.current, 0, "session-only history by default");
+        compare(retention.options.map(option => option[1]), ["세션 동안", "1시간", "1일", "7일"]);
+        verify(retention.height >= 48);
+        verify(privacy.height >= 48 && privacy.width >= 48);
+        verify(privacy.toggle && privacy.current, "hiding content while locked is on by default");
+        retention.chosen(1440);
+        store.finishSave();
+        compare(JSON.parse(store.persistedText).notificationRetentionMinutes, 1440);
+        compare(config.notificationRetentionMinutes, 1440);
+        tryCompare(retention, "current", 1440);
+        privacy.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Space);
+        store.finishSave();
+        compare(JSON.parse(store.persistedText).notificationLockPrivacy, false);
+        compare(config.notificationLockPrivacy, false);
+        tryCompare(privacy, "current", false);
+        // Private choices: a look reset leaves them alone.
+        verify(config.resetCustomization());
+        flushAll();
+        compare(config.notificationRetentionMinutes, 1440);
+        compare(config.notificationLockPrivacy, false);
+    }
     function test_keyboard_reorder_keeps_focus_on_the_arrow() {
         appearance.selectedSection = "widgets";
         appearance.visible = true;

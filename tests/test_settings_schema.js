@@ -528,4 +528,24 @@ equal(schema.preset("unknown"), null);
     for (const id of ["soft", "focus", "evening", "minimal"])
         equal(Object.hasOwn(schema.preset(id) || {}, "notificationMutedApps"), false);
 }
+// Notification retention and lock-screen privacy: older files keep the
+// session-only history and hide notification text while locked.
+{
+    equal(defaults.notificationRetentionMinutes, 0);
+    equal(defaults.notificationLockPrivacy, true);
+    for (const minutes of [0, 60, 1440, 10080])
+        equal(schema.normalize({notificationRetentionMinutes:minutes}).notificationRetentionMinutes, minutes);
+    for (const invalid of [-1, 30, 43200, "60", null, true, 60.5, Infinity])
+        equal(schema.normalize({notificationRetentionMinutes:invalid}).notificationRetentionMinutes, 0);
+    equal(schema.normalize({notificationLockPrivacy:false}).notificationLockPrivacy, false);
+    for (const invalid of [0, "false", null, {}])
+        equal(schema.normalize({notificationLockPrivacy:invalid}).notificationLockPrivacy, true);
+    const saved = schema.normalize({notificationRetentionMinutes:1440, notificationLockPrivacy:false});
+    for (const key of ["notificationRetentionMinutes", "notificationLockPrivacy"]) {
+        equal(schema.profileKeys.includes(key), false);
+        equal(Object.hasOwn(JSON.parse(schema.exportProfile(saved)).settings, key), false);
+        for (const id of ["soft", "focus", "evening", "minimal"])
+            equal(Object.hasOwn(schema.preset(id) || {}, key), false);
+    }
+}
 console.log(`PASS settings schema: ${assertions} migration, validation, privacy, schedule, and preset assertions`);

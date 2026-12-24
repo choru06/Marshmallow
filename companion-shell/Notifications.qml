@@ -240,10 +240,18 @@ Item {
             searchField.selectAll();
         }
     }
+    // Opening the history drops entries older than the chosen retention
+    // (알림 보관 기간) before they are shown, even after a suspended timer.
+    function checkRetention() {
+        if (historyReady && visible && center && typeof center.checkRetention === "function")
+            center.checkRetention();
+    }
+    onVisibleChanged: checkRetention()
     Component.onCompleted: {
         syncHistory();
         historyReady = true;
         emptyPose.settle();
+        checkRetention();
     }
     ListModel { id: rows }
     ListModel { id: filters }
