@@ -3783,15 +3783,17 @@ Item {
             }
 
             // Saved VPN and WireGuard profiles from NetworkManager. Shown only
-            // where the standalone daemon reads them and at least one exists.
+            // where the standalone daemon reads them, and when at least one
+            // exists or a file can be imported (VpnImportRow).
             // A tap sends one request for the row as it was pressed; nothing
             // queues or retries, and secrets stay with the session's agent.
             AcrylicSection {
                 id: vpnCard
                 objectName: "vpnCard"
-                readonly property var profiles: controls.stateModel.standaloneMode === true && controls.stateModel.vpnReady === true
+                readonly property bool daemonReady: controls.stateModel.standaloneMode === true && controls.stateModel.vpnReady === true
+                readonly property var profiles: daemonReady
                     && !!controls.device && Array.isArray(controls.device.vpnProfiles) ? controls.device.vpnProfiles : []
-                visible: !controls.compact && controls.network && profiles.length > 0
+                visible: !controls.compact && controls.network && (profiles.length > 0 || vpnImport.available)
                 property string pendingUuid: ""
                 property string pendingVerb: ""
                 property string failedUuid: ""
@@ -3863,6 +3865,7 @@ Item {
                     Accessible.name: text
                 }
                 Repeater {
+                    id: vpnRows
                     model: vpnCard.profiles
                     delegate: DrawerRow {
                         required property var modelData
@@ -3903,6 +3906,19 @@ Item {
                     color: controls.theme.ink
                     Accessible.role: Accessible.AlertMessage
                     Accessible.name: text
+                }
+                // A new profile is connected from its row, like any other.
+                VpnImportRow {
+                    id: vpnImport
+                    theme: controls.theme
+                    active: vpnCard.daemonReady && !controls.compact && controls.network
+                    profiles: vpnCard.profiles
+                    onProfileReady: uuid => Qt.callLater(() => {
+                        for (let at = 0; at < vpnRows.count; at++) {
+                            const item = vpnRows.itemAt(at);
+                            if (item && item.modelData.uuid === uuid) { item.forceActiveFocus(Qt.TabFocusReason); return; }
+                        }
+                    })
                 }
             }
 

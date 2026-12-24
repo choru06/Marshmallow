@@ -931,6 +931,8 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["vpn-connect", uuid] => vpn_helpers::connect(uuid),
         ["vpn-disconnect", uuid] => vpn_helpers::disconnect(uuid),
         ["vpn-import", kind, path] => vpn_helpers::import(kind, path),
+        ["vpn-import-check"] => vpn_helpers::import_check(),
+        ["vpn-pick-file"] => vpn_helpers::pick_file(),
         ["system-updates"] => system_updates::status(),
         ["file-backup-status"] => super::file_backup::status(),
         ["wired-status"] => wired::status(),

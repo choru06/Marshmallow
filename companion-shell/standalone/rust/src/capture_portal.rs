@@ -320,6 +320,8 @@ enum Ask<'a> {
     Screenshot,
     /// One picture: the window title, and whether SVG is a picture too.
     Image(&'a str, bool),
+    /// One file: the window title, the filter's label and its globs.
+    File(&'a str, &'a str, &'a [String]),
 }
 
 impl Ask<'_> {
@@ -334,7 +336,13 @@ impl Ask<'_> {
 
 /// Literal upper and lower case globs: both portals and Zenity match case.
 pub(crate) fn image_patterns(svg: bool) -> Vec<String> {
-    ["png", "jpg", "jpeg", "webp", "bmp", "gif", "svg"].into_iter().filter(|name| svg || *name != "svg").flat_map(|name| {
+    let names: Vec<&str> = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "svg"].into_iter().filter(|name| svg || *name != "svg").collect();
+    case_patterns(&names)
+}
+
+/// `*.ext` in every mix of upper and lower case, for each extension.
+pub(crate) fn case_patterns(extensions: &[&str]) -> Vec<String> {
+    extensions.iter().copied().flat_map(|name| {
         (0..1u32 << name.len()).map(move |upper| {
             let cased = name.chars().enumerate().map(|(at, c)| if upper >> at & 1 == 1 { c.to_ascii_uppercase() } else { c });
             format!("*.{}", cased.collect::<String>())
@@ -372,7 +380,7 @@ fn parse(ask: Ask<'_>, response: &Response) -> Result<PathBuf, Stop> {
     };
     let uri = match ask {
         Ask::Screenshot => response.1.get("uri").and_then(|value| text(value)),
-        Ask::Image(..) => response.1.get("uris").and_then(|value| match &**value {
+        Ask::Image(..) | Ask::File(..) => response.1.get("uris").and_then(|value| match &**value {
             Variant::Array(uris) if uris.len() == 1 => text(uris.first()?),
             _ => None,
         }),
@@ -406,6 +414,11 @@ impl Request<'_> {
             Ask::Image(title, svg) => {
                 let globs: Vec<(u32, String)> = image_patterns(svg).into_iter().map(|glob| (0, glob)).collect();
                 options.extend([("multiple", Variant::from(false)), ("modal", Variant::from(false)), ("filters", Variant::from(vec![("Images", globs)]))]);
+                call(self.conn, self.owner, DESKTOP, interface, "OpenFile", &("", title, options), CALL_TIMEOUT * 2).await?
+            }
+            Ask::File(title, label, patterns) => {
+                let globs: Vec<(u32, String)> = patterns.iter().map(|glob| (0, glob.clone())).collect();
+                options.extend([("multiple", Variant::from(false)), ("modal", Variant::from(false)), ("filters", Variant::from(vec![(label, globs)]))]);
                 call(self.conn, self.owner, DESKTOP, interface, "OpenFile", &("", title, options), CALL_TIMEOUT * 2).await?
             }
         };
@@ -529,6 +542,11 @@ pub(crate) fn request_screenshot(address: Option<&str>, cancelled: &dyn Fn() -> 
 /// Let the user choose one picture through the portal on `address`.
 pub(crate) fn request_image(address: Option<&str>, title: &str, svg: bool, timeout: Duration) -> Outcome<PathBuf> {
     request(address, Ask::Image(title, svg), &|| false, timeout)
+}
+
+/// Let the user choose one local file matching `patterns` through the portal on `address`.
+pub(crate) fn request_file(address: Option<&str>, title: &str, label: &str, patterns: &[String], timeout: Duration) -> Outcome<PathBuf> {
+    request(address, Ask::File(title, label, patterns), &|| false, timeout)
 }
 
 fn request(address: Option<&str>, ask: Ask<'_>, cancelled: &dyn Fn() -> bool, timeout: Duration) -> Outcome<PathBuf> {

@@ -1000,6 +1000,60 @@ Item {
             verify(!card.visible);
             compare(card.message, "");
         }
+        function test_vpn_card_offers_an_import_without_saved_profiles_and_focuses_the_new_one() {
+            Quickshell.testDaemon = "fixture-daemon";
+            const wifi = {enabled: true, name: "Cafe", state: "connected"};
+            const uuid = "0b3e1c2a-1d2f-4e5a-8b6c-7d8e9f0a1b2c";
+            const card = findChild(controls, "vpnCard");
+            const importRow = findChild(controls, "vpnImport");
+            verify(card !== null && importRow !== null);
+            const request = findChild(importRow, "vpnImportRequest");
+            const worker = findChild(request, "bridgeWorker");
+            // A picked .ovpn starts its import from the reply, so wait for the next stage.
+            const reply = (value, next) => {
+                verify(worker.running);
+                worker.stdout.text = JSON.stringify({ok: true, value: value});
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(0, 0);
+                tryVerify(() => importRow.pending === next);
+                wait(0);
+            };
+            scene.device = {wifi: wifi, vpnProfiles: []};
+            scene.standaloneMode = true;
+            verify(!card.visible);
+            compare(worker.running, false, "nothing is asked without the daemon's VPN control");
+            scene.vpnReady = true;
+            tryVerify(() => worker.running);
+            compare(worker.command, ["fixture-daemon", "--helper", "vpn-import-check"]);
+            verify(!card.visible, "hidden until nmcli is known to exist");
+            reply({schemaVersion: 1, nmcli: true}, "");
+            tryVerify(() => card.visible);
+            verify(findChild(controls, "vpnImportEmpty").visible);
+            const pick = button("vpnImportPick");
+            pick.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryVerify(() => worker.running);
+            compare(worker.command, ["fixture-daemon", "--helper", "vpn-pick-file"]);
+            reply({schemaVersion: 1, path: "/home/u/office.ovpn", cancelled: false}, "import");
+            compare(worker.command, ["fixture-daemon", "--helper", "vpn-import", "openvpn", "/home/u/office.ovpn"]);
+            reply({schemaVersion: 1, uuid: uuid, kind: "openvpn", autoconnect: false, stoppedActivation: false}, "");
+            const message = findChild(controls, "vpnImportMessage");
+            verify(message.text.includes("처음 연결할 때"), message.text);
+            compare(scene.actions, [], "an import connects nothing");
+            scene.device = {wifi: wifi, vpnProfiles: [{uuid: uuid, name: "Office", kind: "openvpn", state: "inactive"}]};
+            tryVerify(() => { const row = findChild(controls, "vpnProfile_" + uuid); return !!row && row.activeFocus; });
+            verify(!findChild(controls, "vpnImportEmpty").visible);
+            verify(message.text.startsWith("‘Office’ 프로필을 가져왔습니다."), message.text);
+            // The usual connect flow takes over from the focused row.
+            keyClick(Qt.Key_Space);
+            compare(scene.actions, [{action: "vpn-connect", value: uuid}]);
+            scene.vpnActionFinished("vpn-connect", true, "", "");
+            scene.vpnReady = false;
+            verify(!card.visible);
+            compare(importRow.message, "");
+            importRow.nmcli = null;
+        }
         function test_quick_accessibility_uses_shared_pending_settings_and_keyboard() {
             config.applyOptions(config.normalized({animationsEnabled:true,reducedMotion:false,highContrast:false,
                 reduceTransparency:false,textScale:1}));

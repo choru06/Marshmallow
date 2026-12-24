@@ -1283,7 +1283,7 @@ pub fn run(args: &[String]) -> io::Result<u8> {
 
 #[path = "capture_portal.rs"]
 mod portal;
-pub(crate) use portal::{image_patterns, local_uri, request_image, REQUEST_TIMEOUT as PORTAL_TIMEOUT};
+pub(crate) use portal::{case_patterns, image_patterns, local_uri, request_file, request_image, REQUEST_TIMEOUT as PORTAL_TIMEOUT};
 
 #[cfg(test)]
 #[path = "capture_tests.rs"]

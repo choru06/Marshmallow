@@ -7,6 +7,8 @@
 //! secret agent for passwords, and GetSettings never returns secrets. Profile
 //! names are user data: they are returned to the shell and never logged.
 use super::shell_helpers::{hidden, on_bus, tool, which, Refusal, Reply};
+use super::file_preview;
+use crate::capture::case_patterns;
 use super::{boolean, string, unique_owner, Settings, NM, NM_PATH, SETTINGS, SETTINGS_PATH};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -245,6 +247,10 @@ pub(super) fn message(code: &str) -> &'static str {
         "disconnect-failed" => "VPN 연결을 해제하지 못했습니다.",
         "import-kind" => "지원하지 않는 VPN 파일 종류입니다. OpenVPN 또는 WireGuard 파일을 선택하세요.",
         "import-path" => "가져올 파일을 읽을 수 없습니다. 파일 위치와 권한을 확인하세요.",
+        "import-too-large" => "VPN 프로필 파일이 너무 큽니다. 1MiB 이하의 파일만 가져올 수 있습니다.",
+        "import-not-file" => "일반 파일이 아닙니다. 폴더나 장치가 아닌 VPN 프로필 파일을 선택하세요.",
+        "picker-unavailable" => "파일 선택 창을 열 수 없습니다. XDG 데스크톱 포털이나 Zenity를 설치하세요.",
+        "picker-failed" => "파일 선택 창에서 결과를 받지 못했습니다. 다시 시도하세요.",
         "import-file-name" => "파일 이름을 확인하세요. OpenVPN은 .ovpn 또는 .conf, WireGuard는 15자 이하 인터페이스 이름의 .conf 파일이어야 합니다.",
         "import-invalid" => "파일 내용을 VPN 프로필로 읽지 못했습니다.",
         "import-failed" => "VPN 프로필을 가져오지 못했습니다.",
@@ -594,7 +600,9 @@ pub(super) fn import(kind: &str, path: &str) -> Reply<Value> {
     if !import_path_text(path) { return Err(refuse("import-path", None)); }
     let file = Path::new(path).canonicalize().map_err(|_| refuse("import-path", None))?;
     // Checked before opening, so a FIFO or device is never read.
-    if !fs::metadata(&file).is_ok_and(|info| info.is_file() && info.len() <= MAX_IMPORT) { return Err(refuse("import-path", None)); }
+    let info = fs::metadata(&file).map_err(|_| refuse("import-path", None))?;
+    if !info.is_file() { return Err(refuse("import-not-file", None)); }
+    if info.len() > MAX_IMPORT { return Err(refuse("import-too-large", None)); }
     let name = file.file_name().and_then(|name| name.to_str()).ok_or_else(|| refuse("import-path", None))?;
     if !import_file_name(kind, name) { return Err(refuse("import-file-name", None)); }
     let text = file.to_str().filter(|text| import_path_text(text)).ok_or_else(|| refuse("import-path", None))?;
@@ -622,6 +630,28 @@ pub(super) fn import(kind: &str, path: &str) -> Reply<Value> {
     Ok(json!({"schemaVersion": SCHEMA, "uuid": uuid, "kind": kind,
               "autoconnect": if autoconnect_off { json!(false) } else { Value::Null },
               "stoppedActivation": stopped}))
+}
+
+/// `vpn-import-check`: whether `vpn-import` can run here, without asking anything.
+pub(super) fn import_check() -> Reply<Value> {
+    Ok(json!({"schemaVersion": SCHEMA, "nmcli": which("nmcli").is_some()}))
+}
+
+/// `*.ovpn` and `*.conf` in any case: what `vpn-import` accepts.
+pub(super) fn import_patterns() -> Vec<String> { case_patterns(&["ovpn", "conf"]) }
+
+/// `vpn-pick-file`: one OpenVPN or WireGuard file chosen by the user, to pass
+/// to `vpn-import`. Only the path is returned; the file is not read here.
+pub(super) fn pick_file() -> Reply<Value> {
+    match file_preview::pick_file("VPN 프로필 가져오기", "VPN 프로필", &import_patterns()) {
+        Ok(path) => {
+            let text = path.to_str().filter(|text| import_path_text(text)).ok_or_else(|| refuse("import-path", None))?;
+            Ok(json!({"schemaVersion": SCHEMA, "path": text, "cancelled": false}))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => Ok(json!({"schemaVersion": SCHEMA, "path": null, "cancelled": true})),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(refuse("picker-unavailable", None)),
+        Err(_) => Err(refuse("picker-failed", None)),
+    }
 }
 
 #[cfg(test)]
