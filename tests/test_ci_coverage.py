@@ -104,22 +104,84 @@ class CoverageTests(unittest.TestCase):
         self.assertIn("if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')", check)
         self.assertIn("format('main-{0}', github.run_id)", check)
 
-    def test_installed_candidate_is_a_required_live_step(self):
+    def test_private_session_suites_are_required_steps(self):
         # A trigger mentioning the test alone is not evidence that it runs.
         workflow = (WORKFLOWS / "folder-nested.yml").read_text(encoding="utf-8")
         steps = workflow.split("      - name: ")
-        for suite, prerequisite in (("test_candidate_install.py", "prepare"),
-                                    ("test_installed_candidate.py", "native_build"),
-                                    ("test_quit_nested.py", "native_build")):
+        suites = {
+            "tests/test_candidate_install.py -v": ("prepare",),
+            "tests/test_installed_candidate.py -v": ("native_build",),
+            "tests/test_quit_nested.py -v": ("native_build",),
+            "tests/test_output_panel_unit.py -v": ("prepare",),
+            'tests/test_output_panel.py -v | tee "$receipt"': ("native_build", "recovery_fixture", "panel_fixture"),
+            'tests/test_panel_retirement.py -v | tee "$receipt"': ("native_build", "recovery_fixture", "panel_fixture"),
+            "tests/test_recovery_login.py -v": ("prepare",),
+            "tests/test_recovery_loss.py -v": ("prepare",),
+            "tests/test_recovery_editor.py -v": ("prepare",),
+            "-m unittest -v test_recovery_preview.PreviewUnitTests": ("prepare",),
+            "tests/test_recovery_nested.py -v": ("native_build", "recovery_fixture"),
+            'tests/test_recovery_preview.py -v | tee "$receipts"': ("native_build", "recovery_fixture"),
+        }
+        for suite, prerequisites in suites.items():
             with self.subTest(suite=suite):
-                command = "          /usr/bin/python3 -B tests/" + suite + " -v"
+                command = "          /usr/bin/python3 -B " + suite
                 matches = [step for step in steps if command in step.splitlines()]
                 self.assertEqual(len(matches), 1)
                 step = matches[0]
-                self.assertIn("!cancelled() && steps." + prerequisite + ".outcome == 'success'", step)
+                guard = "".join(f" && steps.{name}.outcome == 'success'" for name in prerequisites)
+                self.assertIn("        if: ${{ !cancelled()" + guard + " }}", step.splitlines())
+                if prerequisites == ("prepare",) and "test_recovery_" in suite:
+                    self.assertIn("        id: recovery_fixture", step.splitlines())
+                if "test_output_panel_unit.py" in suite:
+                    self.assertIn("        id: panel_fixture", step.splitlines())
+                if "test_output_panel.py" in suite:
+                    marker = "PASS nested panel: pointer opened windows, activated original draft, new edit received"
+                    self.assertIn(f"""test "$(grep -Fxc '{marker}' "$receipt")" -eq 1""", step)
+                if "test_panel_retirement.py" in suite:
+                    marker = "PASS headless retirement: surviving panel activated original draft, new edit, fresh second output"
+                    self.assertIn(f"""test "$(grep -Fxc '{marker}' "$receipt")" -eq 1""", step)
                 self.assertIn("runuser -u nested -- env -i ", step)
                 self.assertIn("/bin/bash -euo pipefail", step)
                 self.assertNotIn("continue-on-error", step)
+
+    def test_live_preview_requires_both_controls_and_all_three_decisions(self):
+        steps = (WORKFLOWS / "folder-nested.yml").read_text().split("      - name: ")
+        step, = (s for s in steps if "tests/test_recovery_preview.py -v" in s)
+        loop = step.split('tests/test_recovery_preview.py -v | tee "$receipts"')[1]
+        names = loop.split("for case_name in ")[1].split("; do")[0]
+        self.assertCountEqual(shlex.split(names.replace("\\\n", " ")), [
+            "test_untouched_first_keys", "test_settings_close_without_apply", "test_lost_owner_reverts",
+            "test_unanswered_preview_expires", "test_explicit_keep_persists",
+        ])
+        self.assertIn('test "$(grep -Fxc "PASS headless: $case_name" "$receipts")" -eq 1', loop)
+
+    def test_recovery_changes_trigger_the_private_wayland_checks(self):
+        source = (WORKFLOWS / "folder-nested.yml").read_text(encoding="utf-8")
+        pr = re.search(r"^  pull_request:\n((?:    .*\n)+)", source, re.MULTILINE).group(1)
+        patterns = re.findall(r"^      - '([^']+)'$", pr, re.MULTILINE)
+        for path in ("tests/test_output_panel_unit.py", "tests/test_output_panel.py", "companion-shell/Windows.qml",
+                     "tests/test_panel_retirement.py", "tests/panel_retirement.rs",
+                     "companion-shell/WindowSearchLogic.js", "companion-shell/WindowSearchTool.qml",
+                     "tests/recovery_login.py", "tests/recovery_loss.py", "tests/recovery_editor.py",
+                     "tests/recovery_preview.py", "tests/test_recovery_login.py", "tests/test_recovery_editor.py",
+                     "tests/test_recovery_loss.py", "tests/test_recovery_nested.py", "tests/test_recovery_preview.py",
+                     "companion-shell/Controls.qml", "companion-shell/Surface.qml", "companion-shell/ScreenShell.qml",
+                     "companion-shell/standalone/marshmallow-session.sh",
+                     "companion-shell/standalone/compositor_start_guard.py",
+                     "companion-shell/standalone/session_start_guard.py",
+                     "companion-shell/standalone/session_supervisor.py",
+                     "companion-shell/standalone/StandaloneWindowMonitor.qml",
+                     "companion-shell/standalone/NativeSwitcher.qml",
+                     "companion-shell/standalone/recovery_ui.py",
+                     "companion-shell/standalone/rust/src/output_control.rs",
+                     "companion-shell/standalone/rust/src/virtual_keyboard.rs",
+                     "companion-shell/standalone/rust/src/virtual_keymap.rs",
+                     "protocols/virtual-keyboard-unstable-v1.xml",
+                     "compositor/src/main.rs", "compositor/src/shell.rs", "compositor/src/wm/focus.rs",
+                     "compositor/src/handlers/layer.rs", "compositor/src/handlers/output_management.rs",
+                     "compositor/src/spawn.rs"):
+            with self.subTest(path=path):
+                self.assertTrue(any(PurePosixPath("/" + path).match("/" + p) for p in patterns))
 
     def test_session_actions_recheck_wake_and_installed_rollback(self):
         path = "companion-shell/standalone/rust/src/session_actions.rs"

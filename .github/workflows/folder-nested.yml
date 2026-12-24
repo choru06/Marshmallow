@@ -7,6 +7,19 @@ on:
       - 'tests/candidate_*'
       - 'tests/test_installed_candidate.py'
       - 'tests/test_candidate_install.py'
+      - 'tests/recovery_*.py'
+      - 'tests/test_recovery_login.py'
+      - 'tests/test_recovery_loss.py'
+      - 'tests/test_recovery_editor.py'
+      - 'tests/test_recovery_nested.py'
+      - 'tests/test_recovery_preview.py'
+      - 'tests/test_output_panel_unit.py'
+      - 'tests/test_output_panel.py'
+      - 'tests/test_panel_retirement.py'
+      - 'tests/panel_retirement.rs'
+      - 'companion-shell/Windows.qml'
+      - 'companion-shell/WindowSearchLogic.js'
+      - 'companion-shell/WindowSearchTool.qml'
       - 'touch_session.py'
       - 'touch_rollback.py'
       - 'apps/native/native_package.py'
@@ -15,10 +28,33 @@ on:
       - 'apps/native/qml/Files*.qml'
       - 'companion-shell/standalone/rust/src/open_with.rs'
       - 'companion-shell/standalone/rust/src/desktop_apps.rs'
+      - 'companion-shell/standalone/rust/src/output_control.rs'
+      - 'companion-shell/standalone/rust/src/virtual_keyboard.rs'
+      - 'companion-shell/standalone/rust/src/virtual_keymap.rs'
+      - 'protocols/virtual-keyboard-unstable-v1.xml'
+      - 'companion-shell/standalone/rust/src/auto_lock.rs'
+      - 'companion-shell/standalone/rust/src/main.rs'
+      - 'companion-shell/standalone/compositor_start_guard.py'
+      - 'companion-shell/standalone/marshmallow-session.sh'
+      - 'companion-shell/standalone/session_start_guard.py'
+      - 'companion-shell/standalone/NativeSwitcher.qml'
+      - 'companion-shell/standalone/recovery_ui*.py'
+      - 'companion-shell/standalone/RecoveryWindow.qml'
       - 'companion-shell/standalone/session_supervisor.py'
       - 'companion-shell/standalone/start.sh'
+      - 'companion-shell/bridge.py'
       - 'companion-shell/start.sh'
       - 'compositor/src/ipc.rs'
+      - 'compositor/src/spawn.rs'
+      - 'compositor/src/state.rs'
+      - 'compositor/src/main.rs'
+      - 'compositor/src/shell.rs'
+      - 'compositor/src/wm/focus.rs'
+      - 'compositor/src/handlers/layer.rs'
+      - 'compositor/src/handlers/mod.rs'
+      - 'compositor/src/backend/winit.rs'
+      - 'compositor/src/backend/headless.rs'
+      - 'compositor/src/handlers/output_management.rs'
       - 'compositor/src/handlers/foreign_toplevel.rs'
       - 'companion-shell/DockEntries.js'
       - 'companion-shell/DockScene.qml'
@@ -49,6 +85,8 @@ on:
       - 'companion-shell/standalone/LogoutShortcut.qml'
       - 'companion-shell/Controls.qml'
       - 'companion-shell/Surface.qml'
+      - 'companion-shell/ScreenShell.qml'
+      - 'companion-shell/TouchButton.qml'
       - 'tests/launch_wayland_qs.py'
       - 'companion-shell/Launcher.qml'
       - 'companion-shell/shell.qml'
@@ -100,7 +138,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev \
             libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libgl1 libxkbcommon-x11-0 \
             libxcursor1 libxi6 libxrandr2 libx11-xcb1 libxcb-cursor0 \
-            xvfb xauth xdotool x11-utils x11-xkb-utils xkb-data \
+            xvfb xauth xdotool x11-utils x11-xkb-utils xkb-data wlr-randr \
             dbus-daemon dbus-bin systemd libglib2.0-bin fonts-noto-cjk \
             xdg-utils shared-mime-info file desktop-file-utils \
             python3 python3-venv python3-pyside6.qtcore python3-pyside6.qtgui \
@@ -197,6 +235,28 @@ jobs:
           cd "$HOME/src"
           /usr/bin/python3 -B tests/test_candidate_install.py -v
           TEST
+      - name: Check ownership, recovery, editor and preview witnesses before live checks
+        id: recovery_fixture
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_recovery_login.py -v
+          /usr/bin/python3 -B tests/test_recovery_loss.py -v
+          /usr/bin/python3 -B tests/test_recovery_editor.py -v
+          cd tests
+          /usr/bin/python3 -B -m unittest -v test_recovery_preview.PreviewUnitTests
+          TEST
+      - name: Check the nested panel pointer witnesses
+        id: panel_fixture
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_output_panel_unit.py -v
+          TEST
       - name: Build the shared compositor and daemon for live checks
         id: native_build
         # A focused test failure must not leave the other routes without binaries.
@@ -226,6 +286,56 @@ jobs:
             PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
           cd "$HOME/src"
           /usr/bin/python3 -B tests/test_quit_nested.py -v
+          TEST
+      - name: Check unsaved editor input across daemon and shell loss in a private nested session
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' && steps.recovery_fixture.outcome == 'success' }}
+        timeout-minutes: 4
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_recovery_nested.py -v
+          TEST
+      - name: Verify both focus controls, preview rollback and Keep on private Wayland
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' && steps.recovery_fixture.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          receipts=$(mktemp)
+          trap 'rm -f "$receipts"' EXIT
+          /usr/bin/python3 -B tests/test_recovery_preview.py -v | tee "$receipts"
+          for case_name in test_untouched_first_keys test_settings_close_without_apply \
+            test_lost_owner_reverts test_unanswered_preview_expires test_explicit_keep_persists; do
+            test "$(grep -Fxc "PASS headless: $case_name" "$receipts")" -eq 1
+          done
+          TEST
+      # A real shell panel on one nested display. No connector is removed here.
+      - name: Click the nested panel and resume typing in the same unsaved editor
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' && steps.recovery_fixture.outcome == 'success' && steps.panel_fixture.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          receipt=$(mktemp)
+          trap 'rm -f "$receipt"' EXIT
+          /usr/bin/python3 -B tests/test_output_panel.py -v | tee "$receipt"
+          test "$(grep -Fxc 'PASS nested panel: pointer opened windows, activated original draft, new edit received' "$receipt")" -eq 1
+          TEST
+      # An instrumented CPU-headless copy, not native KMS or host input.
+      - name: Retire a virtual display, click the surviving panel and reconnect
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' && steps.recovery_fixture.outcome == 'success' && steps.panel_fixture.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          receipt=$(mktemp)
+          trap 'rm -f "$receipt"' EXIT
+          /usr/bin/python3 -B tests/test_panel_retirement.py -v | tee "$receipt"
+          test "$(grep -Fxc 'PASS headless retirement: surviving panel activated original draft, new edit, fresh second output' "$receipt")" -eq 1
           TEST
       - name: Verify both routes with live nested Super+E input
         if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}

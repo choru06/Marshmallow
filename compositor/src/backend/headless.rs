@@ -79,6 +79,9 @@ pub struct HeadlessBackend {
     pacer: FramePacer,
     /// Last frame's direct-scanout planner verdict (telemetry only).
     pub(crate) direct_scanout: bool,
+    /// Dmabuf feedback with this output's own scanout tranche. Used for a
+    /// secondary output; the primary's feedback lives in `State`.
+    scanout_feedback: super::output_features::OutputScanoutFeedback,
 }
 
 /// Independent demand-driven clock. A clean output has no timer armed.
@@ -486,6 +489,31 @@ impl HeadlessBackend {
 
     pub(crate) fn plane_formats(&self) -> &[(u32, u64)] {
         self.vkms.as_ref().map_or(&[], VkmsOutput::plane_formats)
+    }
+
+    /// Dmabuf feedback whose scanout tranche targets this output's own
+    /// primary plane on its own KMS device. Rebuilt when that device, the
+    /// mode or the plane formats change; `None` unless the output is a
+    /// native KMS output rendered with GLES.
+    pub(crate) fn scanout_feedback(&mut self) -> Option<&super::ScanoutFeedback> {
+        let renderer = match &self.target {
+            RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } => Some(renderer),
+            RenderTarget::Pixman { .. } => None,
+        };
+        let kms = self.vkms.as_ref().filter(|kms| kms.is_native());
+        let key = renderer.and(kms).and_then(|kms| Some(super::output_features::ScanoutFeedbackKey {
+            kms_node: kms.kms_node()?,
+            mode: kms.mode(),
+            plane_formats: super::output_features::plane_formats_key(kms.plane_formats()),
+        }));
+        let plane_formats = kms.map_or(&[][..], VkmsOutput::plane_formats);
+        self.scanout_feedback.get(
+            key,
+            || renderer.and_then(|renderer| EGLDevice::device_for_display(renderer.egl_context().display())
+                .and_then(|device| device.try_get_render_node()).ok().flatten()),
+            || renderer.map(|renderer| renderer.dmabuf_formats()),
+            plane_formats,
+        )
     }
 
     /// Offer the fullscreen client's own buffer to the primary plane of a
@@ -1010,6 +1038,7 @@ fn init_named_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, g
             buffer_ages: BufferAges::default(),
             watchdog_armed: false,
             direct_scanout: false,
+            scanout_feedback: Default::default(),
             pacer: FramePacer::new(refresh),
             virtual_gamma: if vkms_is_none { virtual_gamma_from_env() } else { None },
             vkms,

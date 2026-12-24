@@ -327,6 +327,89 @@ pub(crate) fn scanout_feedback(render_node: &DrmNode, kms_node: &DrmNode, render
     Some(ScanoutFeedback { render, scanout })
 }
 
+/// A value built from a key, rebuilt only when the key changes. A missing
+/// key drops the value, for example when the output stops being native.
+pub(crate) struct FeedbackCache<K, V> {
+    key: Option<K>,
+    value: Option<V>,
+}
+
+impl<K, V> Default for FeedbackCache<K, V> {
+    fn default() -> Self {
+        Self { key: None, value: None }
+    }
+}
+
+impl<K: PartialEq, V> FeedbackCache<K, V> {
+    pub(crate) fn refresh(&mut self, key: Option<K>, build: impl FnOnce(&K) -> Option<V>) -> Option<&V> {
+        match key {
+            None => {
+                self.key = None;
+                self.value = None;
+            }
+            Some(key) if self.key.as_ref() != Some(&key) => {
+                self.value = build(&key);
+                self.key = Some(key);
+            }
+            Some(_) => {}
+        }
+        self.value.as_ref()
+    }
+}
+
+/// What the feedback of a secondary output is built from: its own KMS
+/// device, its mode and the formats its primary plane still shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScanoutFeedbackKey {
+    pub(crate) kms_node: DrmNode,
+    pub(crate) mode: ((i32, i32), i32),
+    pub(crate) plane_formats: u64,
+}
+
+/// Fingerprint of a plane format list. A format the plane gave up on leaves
+/// the list, which changes the fingerprint and rebuilds the feedback.
+pub(crate) fn plane_formats_key(plane_formats: &[(u32, u64)]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    plane_formats.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Scanout feedback of one secondary output, built from that output's own
+/// render node, KMS device and primary plane formats. It lives in the
+/// output's backend, so it goes away with the output.
+#[derive(Default)]
+pub(crate) struct OutputScanoutFeedback {
+    /// The renderer's render node, looked up once.
+    render_node: Option<Option<DrmNode>>,
+    cache: FeedbackCache<ScanoutFeedbackKey, ScanoutFeedback>,
+}
+
+impl OutputScanoutFeedback {
+    /// `key` is `None` while the output has no native KMS plane.
+    pub(crate) fn get(
+        &mut self,
+        key: Option<ScanoutFeedbackKey>,
+        render_node: impl FnOnce() -> Option<DrmNode>,
+        renderer_formats: impl FnOnce() -> Option<FormatSet>,
+        plane_formats: &[(u32, u64)],
+    ) -> Option<&ScanoutFeedback> {
+        let render_node = match key {
+            Some(_) => self.render_node.get_or_insert_with(render_node).as_ref(),
+            None => None,
+        };
+        let key = key.filter(|_| render_node.is_some());
+        self.cache.refresh(key, |key| scanout_feedback(render_node?, &key.kms_node, &renderer_formats()?, plane_formats))
+    }
+}
+
+/// The feedback a secondary output sends, as (every other window, its
+/// fullscreen window). Its own scanout feedback when it has one. Otherwise
+/// the primary's default feedback for every window, so a window that left a
+/// fullscreen on the primary does not keep the primary's scanout tranche.
+pub(crate) fn secondary_output_feedback<'a, F>(own: Option<(&'a F, &'a F)>, primary_default: Option<&'a F>) -> Option<(&'a F, &'a F)> {
+    own.or_else(|| primary_default.map(|default| (default, default)))
+}
+
 /// Identity of a client buffer. The object id includes the protocol
 /// object's serial, so a destroyed buffer whose number is reused differs.
 #[cfg_attr(not(feature = "native-session"), allow(dead_code))]
@@ -368,6 +451,48 @@ mod tests {
         assert_eq!(tranche, vec![Format { code: Fourcc::Xrgb8888, modifier: Modifier::Linear }]);
         assert!(scanout_tranche(&plane, |_| false).is_empty());
         assert!(scanout_tranche(&[], |_| true).is_empty());
+    }
+
+    #[test]
+    fn secondary_output_uses_its_own_feedback_then_the_primary_default() {
+        let (own_default, own_scanout, primary_default) = (1, 2, 3);
+        // Its own scanout tranche for the fullscreen window, its own default
+        // for every other window.
+        let chosen = secondary_output_feedback(Some((&own_default, &own_scanout)), Some(&primary_default)).unwrap();
+        assert!(std::ptr::eq(chosen.0, &own_default) && std::ptr::eq(chosen.1, &own_scanout));
+        // Without one, even its fullscreen window gets the primary's default,
+        // never the primary's scanout tranche.
+        let chosen = secondary_output_feedback(None, Some(&primary_default)).unwrap();
+        assert!(std::ptr::eq(chosen.0, &primary_default) && std::ptr::eq(chosen.1, &primary_default));
+        assert!(secondary_output_feedback(Some((&own_default, &own_scanout)), None).is_some());
+        assert!(secondary_output_feedback::<i32>(None, None).is_none());
+    }
+
+    #[test]
+    fn feedback_cache_rebuilds_only_when_its_key_changes() {
+        let mut cache = FeedbackCache::<u32, u32>::default();
+        let mut builds = 0;
+        assert_eq!(cache.refresh(Some(1), |key| { builds += 1; Some(key * 10) }), Some(&10));
+        assert_eq!(cache.refresh(Some(1), |key| { builds += 1; Some(key * 10) }), Some(&10));
+        assert_eq!(cache.refresh(Some(2), |key| { builds += 1; Some(key * 10) }), Some(&20));
+        // The output went away or stopped being native.
+        assert_eq!(cache.refresh(None, |key| { builds += 1; Some(key * 10) }), None);
+        assert_eq!(cache.refresh(Some(2), |key| { builds += 1; Some(key * 10) }), Some(&20));
+        assert_eq!(builds, 3);
+        // A key whose build failed stays without feedback until it changes.
+        let mut cache = FeedbackCache::<u32, u32>::default();
+        assert_eq!(cache.refresh(Some(1), |_| None), None);
+        assert_eq!(cache.refresh(Some(1), |_| Some(1)), None);
+        assert_eq!(cache.refresh(Some(2), |_| Some(2)), Some(&2));
+    }
+
+    #[test]
+    fn plane_formats_key_changes_when_the_plane_gives_up_a_format() {
+        let xrgb = Fourcc::Xrgb8888 as u32;
+        let linear = u64::from(Modifier::Linear);
+        let full = [(xrgb, linear), (xrgb, 7)];
+        assert_eq!(plane_formats_key(&full), plane_formats_key(&full.to_vec()));
+        assert_ne!(plane_formats_key(&full), plane_formats_key(&full[..1]));
     }
 
     #[test]

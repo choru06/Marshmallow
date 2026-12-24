@@ -300,7 +300,7 @@ impl Catalog {
         let (mut seen, mut apps) = (HashSet::new(), HashMap::new());
         for (id, entry) in self.roots.iter().flatten() {
             if !seen.insert(id) || !valid_id(id) || wanted.is_some_and(|wanted| !wanted.contains(id)) { continue; }
-            if let Some(app) = self.place.app(&entry.path, entry.ambiguous).filter(|app| startup_target(app).is_some()) {
+            if let Some(app) = self.place.app(&entry.path, entry.ambiguous).filter(|app| startup_target(app, false).is_some()) {
                 apps.insert(id.clone(), app);
             }
         }
@@ -514,12 +514,23 @@ fn startup_edit(config: &Path, session: &Path, catalog: &Catalog, action: &str, 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StartupTarget<'a> { Activate(&'a str), Exec(&'a Path) }
 
+/// The generated profile sets this only after its bus accepted the display.
+fn bus_has_display() -> bool {
+    let (display, bus) = (text_var("WAYLAND_DISPLAY"), text_var("DBUS_SESSION_BUS_ADDRESS"));
+    !display.is_empty() && !bus.is_empty() && text_var("MARSHMALLOW_BUS_DISPLAY") == format!("{display}@{bus}")
+}
+
 /// Use the same rule for listing, editing and starting. A flat/nested
 /// collision must not select a different launch route by directory order.
-fn startup_target(app: &App) -> Option<StartupTarget<'_>> {
+/// An activated app gets the bus's environment, so an entry with its own
+/// command keeps using it unless the bus is known to have this display.
+fn startup_target(app: &App, bus_has_display: bool) -> Option<StartupTarget<'_>> {
     if app.hidden || !app.shown || app.ambiguous { return None; }
-    if app.dbus { return bus_name(app).map(StartupTarget::Activate); }
-    app.runs.then_some(StartupTarget::Exec(&app.path))
+    let name = if app.dbus { bus_name(app) } else { None };
+    match name {
+        Some(name) if bus_has_display || !app.runs => Some(StartupTarget::Activate(name)),
+        _ => app.runs.then_some(StartupTarget::Exec(&app.path)),
+    }
 }
 
 const LAUNCH_LIMIT: Duration = Duration::from_secs(10);
@@ -530,7 +541,7 @@ fn startup_budget(remaining: Duration, entries: usize) -> Duration {
 }
 
 /// Once per login: a restarted shell must not start everything again.
-fn startup_run(config: &Path, session: &Path, catalog: impl FnOnce() -> Catalog,
+fn startup_run(config: &Path, session: &Path, catalog: impl FnOnce() -> Catalog, bus_has_display: bool,
                launch: impl Fn(StartupTarget<'_>, Duration) -> bool, alive: impl Fn() -> bool) -> Reply<Value> {
     // Leave headroom for the shell's 60-second bridge deadline.
     let deadline = Instant::now() + Duration::from_secs(50);
@@ -549,7 +560,7 @@ fn startup_run(config: &Path, session: &Path, catalog: impl FnOnce() -> Catalog,
             if !alive() { failed.extend_from_slice(&ids[index..]); break; }
             let budget = startup_budget(deadline.saturating_duration_since(Instant::now()), ids.len() - index);
             if budget.is_zero() { failed.extend_from_slice(&ids[index..]); break; }
-            let started = match apps.get(id).and_then(startup_target) {
+            let started = match apps.get(id).and_then(|app| startup_target(app, bus_has_display)) {
                 // Two distinct IDs can address the same service. An error or
                 // missing reply is not permission to send another Activate.
                 Some(target @ StartupTarget::Activate(name)) => *activated.entry(name).or_insert_with(|| launch(target, budget)),
@@ -622,7 +633,7 @@ pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {
             startup_edit(&config, &session, &Catalog::current(), action, id, expected)
         }),
         ["startup-apps-run"] =>
-            startup_context().and_then(|(config, session)| startup_run(&config, &session, Catalog::current, launch_startup, managed)),
+            startup_context().and_then(|(config, session)| startup_run(&config, &session, Catalog::current, bus_has_display(), launch_startup, managed)),
         _ => return None,
     })
 }

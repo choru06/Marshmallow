@@ -97,6 +97,8 @@ def defaults(config=None):
                 print("셸이 응답하지 않을 때만 Super+Ctrl+Alt+Escape로 비상 종료하세요. 저장하지 않은 작업을 잃을 수 있습니다.")
             else:
                 print("단축키와 입력기 자동 시작은 기존 compositor.toml 설정을 확인하세요.")
+                print("기본 단축키를 쓰면 Super+Shift+E는 이제 즉시 종료가 아니라 로그아웃 확인입니다.")
+                print("셸이 응답하지 않을 때만 Super+Ctrl+Alt+Escape로 비상 종료하세요. 저장하지 않은 작업을 잃을 수 있습니다.")
 
 
 def build(directory):
