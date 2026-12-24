@@ -1311,6 +1311,26 @@ impl State {
             return;
         }
         self.snap_groups.detach(&window);
+        // Its modal group travels along. The switch below remaps members
+        // from this screen; one shown on another screen is hidden here.
+        for member in self.modal_group(&window) {
+            if member == window {
+                continue;
+            }
+            let was_visible = self.stack.is_visible(&member);
+            let moved = if was_visible {
+                self.stack.move_visible_to_workspace(&member, workspace)
+            } else {
+                self.stack.move_to_workspace(&member, workspace)
+            };
+            if !moved {
+                continue;
+            }
+            self.snap_groups.detach(&member);
+            if was_visible && !old.contains(&member) {
+                self.hide_workspace_window(&member);
+            }
+        }
         // The resolver and move policy both guarantee a different valid
         // workspace. No external event can interleave these stack mutations.
         let from = self.stack.active_on(screen);
@@ -1332,6 +1352,28 @@ impl State {
             return false;
         }
         self.reconcile_window_screens();
+        // The requested window decides whether the move happens at all. Its
+        // modal group follows in group order, so the stacking rule keeps
+        // each dialog above its parent on the destination.
+        if !self.relocate_to_workspace(window, workspace) {
+            return false;
+        }
+        for member in self.modal_group(window) {
+            if member != *window {
+                self.relocate_to_workspace(&member, workspace);
+            }
+        }
+        self.refit_windows();
+        self.update_focus();
+        self.refresh_workspace_pointer();
+        self.refresh_membership_subscribers();
+        debug!(workspace, "window moved to workspace");
+        true
+    }
+
+    /// Move one window's workspace membership and its Space mapping. A
+    /// visible window never moves to the workspace its screen shows.
+    fn relocate_to_workspace(&mut self, window: &Window, workspace: u8) -> bool {
         let was_visible = self.stack.is_visible(window);
         let moved = if was_visible {
             self.stack.move_visible_to_workspace(window, workspace)
@@ -1352,11 +1394,6 @@ impl State {
             self.space.map_element(window.clone(), location, false);
         }
         if is_viewport_tile(window) { self.unsnap_window(window); }
-        self.refit_windows();
-        self.update_focus();
-        self.refresh_workspace_pointer();
-        self.refresh_membership_subscribers();
-        debug!(workspace, "window moved to workspace");
         true
     }
 
@@ -2184,8 +2221,10 @@ impl State {
             }
             AppWindowAction::SwitchOther => self.activate_window(&targets[0]),
             AppWindowAction::MinimizePeers => {
-                for window in &targets {
-                    self.minimize_individual_window(window);
+                // The anchor's own modal group stays; a peer leaves with its group.
+                let keep = self.modal_group(&anchor);
+                for window in targets.iter().filter(|window| !keep.contains(window)) {
+                    self.minimize_modal_group(window);
                 }
                 self.needs_redraw = true;
                 self.update_focus();
@@ -2195,7 +2234,7 @@ impl State {
                 // Restore least recent first, and keep the original active
                 // window on top. No intermediate keyboard focus changes.
                 for window in targets.iter().rev() {
-                    self.restore_stacked_window(window);
+                    self.restore_modal_group(window);
                 }
                 self.stack.raise(&anchor);
                 self.requested_window_focus = Some(anchor);
@@ -4077,8 +4116,18 @@ impl State {
         true
     }
 
+    /// Minimize `window` with its modal group. The topmost member goes
+    /// first, so the blocked parent is the most recently minimized one.
+    fn minimize_modal_group(&mut self, window: &Window) -> bool {
+        let mut changed = false;
+        for member in self.modal_group(window).iter().rev() {
+            changed |= self.minimize_individual_window(member);
+        }
+        changed
+    }
+
     pub fn minimize(&mut self, window: &Window) {
-        if self.minimize_individual_window(window) {
+        if self.minimize_modal_group(window) {
             self.needs_redraw = true;
             self.update_focus();
         }
@@ -4104,9 +4153,22 @@ impl State {
         true
     }
 
+    /// Restore `window` with its modal group, the blocked parent first so
+    /// its dialogs stay above it. When a member was mapped, return the window
+    /// that should take focus: the group's topmost modal dialog.
+    fn restore_modal_group(&mut self, window: &Window) -> Option<Window> {
+        let group = self.modal_group(window);
+        let mut restored = false;
+        for member in &group {
+            restored |= self.restore_stacked_window(member);
+        }
+        let root = group.first()?;
+        if restored { Some(self.modal_target(root)) } else { None }
+    }
+
     pub fn restore(&mut self, window: &Window) {
-        if self.restore_stacked_window(window) {
-            self.requested_window_focus = Some(window.clone());
+        if let Some(focus) = self.restore_modal_group(window) {
+            self.requested_window_focus = Some(focus);
             self.requested_layer = None;
             self.refit_windows();
             self.update_focus();

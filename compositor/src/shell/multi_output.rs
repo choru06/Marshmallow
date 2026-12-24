@@ -586,9 +586,35 @@ impl State {
             .get_pointer()
             .map(|pointer| pointer.current_location())
             .filter(|point| contains(&visual_frame_rect(rect, window_has_ssd(&window, false)), *point));
+        // Floating members of its modal group on the same output move by the
+        // same offset, so a dialog centred on its parent stays centred.
+        // Tiled, maximized and fullscreen members keep their place.
+        let target_usable = self.usable_area_of(&outputs[target].0);
+        let followers: Vec<_> = self
+            .modal_group(&window)
+            .into_iter()
+            .filter(|member| *member != window && self.can_move_floating(member))
+            .filter_map(|member| {
+                let rect = self.space.element_geometry(&member)?;
+                let location = self.space.element_location(&member)?;
+                let center = center_of(rect);
+                let output = (0..outputs.len()).min_by_key(|&i| distance_sq(&outputs[i].1, center))?;
+                if output != current {
+                    return None;
+                }
+                let area = ssd_client_rect(&member, target_usable, false);
+                let shift = clamp_into(rect.loc + delta, rect.size, area) - rect.loc;
+                Some((member, location + shift))
+            })
+            .collect();
         crate::grabs::clear_resize_tracking(&window);
         self.clear_drag_snap_for(&window);
         self.space.map_element(window, location + delta, false);
+        for (member, location) in followers {
+            crate::grabs::clear_resize_tracking(&member);
+            self.clear_drag_snap_for(&member);
+            self.space.map_element(member, location, false);
+        }
         self.sync_space();
         // The window now belongs to another output with its own bounds.
         self.refresh_toplevel_bounds();
