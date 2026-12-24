@@ -1483,6 +1483,7 @@ impl State {
             pointer.relative_motion(self, relative_focus, &event);
         }
         pointer.frame(self);
+        self.follow_toplevel_drag(location);
         self.refresh_pointer_constraints();
         self.refresh_overview_cursor();
         self.update_hot_corner(location);

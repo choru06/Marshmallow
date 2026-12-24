@@ -992,6 +992,8 @@ impl State {
             self.sync_space();
         }
         self.update_focus_after_window_lifecycle();
+        // A tab dragged out with xdg-toplevel-drag maps under the pointer.
+        self.place_toplevel_drag_on_map(&window);
     }
 
     /// Resolves ownership by surface tree, including popups and subsurfaces.
@@ -2606,6 +2608,15 @@ impl State {
         with_extra(window, |extra| extra.placement.side().is_some())
     }
 
+    /// A window moved by an xdg-toplevel-drag floats where it is dropped,
+    /// even in a workspace that tiles its windows.
+    pub(crate) fn float_dragged_window(&mut self, window: &Window) {
+        if self.stack.auto_layout_enabled() || self.stack.viewport_enabled() || self.stack.strip_enabled() {
+            with_extra(window, |extra| extra.rule_floating = true);
+            self.request_auto_layout();
+        }
+    }
+
     /// A move grab must not remap a window that closed, hid or became fixed.
     pub fn can_move_floating(&self, window: &Window) -> bool {
         !self.lock.is_locked()
@@ -4151,6 +4162,8 @@ impl State {
         let primary_offset = self.viewport_offset_on(&self.layout_primary());
         let strips = self.secondary_strips();
         let settle_offsets = self.strip_settle_render_offsets();
+        // The window following an xdg-toplevel-drag is not a drop target.
+        let dragged = self.toplevel_drag_window();
         let map = layer_map_for_output(output);
         let layer_hit = |layer: Layer| {
             let surface = map.layer_under(layer, point - output_loc.to_f64())?;
@@ -4167,6 +4180,7 @@ impl State {
                 })
         };
         let window_hit = |window: &Window| {
+            if dragged.as_ref() == Some(window) { return None; }
             let extra = settle_offsets.iter().find(|(candidate, _)| candidate == window).map_or(0, |(_, offset)| *offset);
             // A tile of another output's scrolling layout is clipped to and
             // moved with that layout.

@@ -117,13 +117,17 @@ impl DataDeviceHandler for State {
 }
 
 impl ClientDndGrabHandler for State {
-    fn started(&mut self, _source: Option<WlDataSource>, icon: Option<WlSurface>, _seat: Seat<Self>) {
+    fn started(&mut self, source: Option<WlDataSource>, icon: Option<WlSurface>, _seat: Seat<Self>) {
         self.dnd_icon = icon;
+        self.toplevel_drags.drag_started(source.as_ref());
         self.needs_redraw = true;
     }
 
+    // Smithay calls this for every end of a client drag (drop, cancel or a
+    // replaced grab), inside its pointer lock.
     fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
         self.dnd_icon = None;
+        self.toplevel_drags.drag_ended();
         self.needs_redraw = true;
     }
 }
@@ -422,3 +426,4 @@ pub mod foreign_toplevel;
 pub mod output_management;
 pub mod output_power;
 pub mod gamma_control;
+pub(crate) mod toplevel_drag;
