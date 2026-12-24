@@ -7,8 +7,13 @@
 // same four members end the `msg status` reply and fill the `input` event of
 // `msg subscribe`.
 //
+// The same two sources also say which modifiers sticky keys is holding: the
+// `sticky_keys` member of the status reply and the `sticky_keys` event. That
+// reading is kept apart from the four values above (stickyOff, sticky,
+// stickyStatus), and a compositor that does not send it reads as "off".
+//
 // Pure: no QML and no processes; CompositorInputState.qml runs the client.
-// Only these four values are read. Whatever else is on a line (window titles,
+// Only these values are read. Whatever else is on a line (window titles,
 // app ids) is never kept or passed on.
 
 var pointingKinds = ["pointer", "touch", "pen"];
@@ -17,6 +22,9 @@ var maxLineLength = 262144;
 // Waits before the subscription is started again, in milliseconds. The last
 // one repeats for a report that has worked before.
 var retryDelays = [1000, 3000, 10000, 30000];
+// The modifiers sticky keys can hold, as the compositor names them and in the
+// order it lists them (a11y_keys.rs).
+var modifierNames = ["shift", "ctrl", "alt", "super", "altgr", "meta", "hyper"];
 
 function initial() {
     return {available: false, tabletMode: false, touchPresent: false, pointing: "pointer", textInputActive: false};
@@ -79,16 +87,62 @@ function parse(text) {
     return plainObject(value) ? value : null;
 }
 
+// Sticky keys off: the reading before the compositor has said anything, and
+// for a compositor that never does.
+function stickyOff() {
+    return {enabled: false, latched: [], locked: []};
+}
+
+// The known modifier names in `value`, each once and in the fixed order.
+function modifiers(value) {
+    var found = [];
+    if (!Array.isArray(value)) return found;
+    for (var i = 0; i < modifierNames.length; i++)
+        if (value.indexOf(modifierNames[i]) >= 0) found.push(modifierNames[i]);
+    return found;
+}
+
+// A checked sticky keys reading from an event, the `sticky_keys` member of
+// the status reply, or an earlier reading. Whatever is missing or of the
+// wrong type means "off" or "not held": while the setting is off nothing is
+// held, and a modifier is latched or locked, never both.
+function sticky(object) {
+    if (!plainObject(object) || !own(object, "enabled") || object.enabled !== true) return stickyOff();
+    var locked = own(object, "locked") ? modifiers(object.locked) : [];
+    var latched = [];
+    var named = own(object, "latched") ? modifiers(object.latched) : [];
+    for (var i = 0; i < named.length; i++)
+        if (locked.indexOf(named[i]) < 0) latched.push(named[i]);
+    return {enabled: true, latched: latched, locked: locked};
+}
+
+// The sticky keys reading of a `msg status` reply. An older compositor
+// answers without the member: off.
+function stickyStatus(line) {
+    var value = parse(line);
+    if (!value || value.ok !== true || !own(value, "sticky_keys")) return stickyOff();
+    return sticky(value.sticky_keys);
+}
+
+function sameSticky(a, b) {
+    var left = sticky(a);
+    var right = sticky(b);
+    return left.enabled === right.enabled && left.latched.join(",") === right.latched.join(",")
+        && left.locked.join(",") === right.locked.join(",");
+}
+
 // One line of `msg subscribe`:
 // - "subscribed": the acknowledgement; events follow.
 // - "refused": the compositor answered with an error instead (too many subscribers).
 // - "input": the input facts changed. `values` holds the members that were
 //   readable and `complete` says whether all four were.
+// - "sticky": what sticky keys holds changed; `sticky` is the whole reading.
 // - "ignored": another event (focus, workspace, ...) or not a record at all.
 function event(line) {
     var value = parse(line);
     if (!value) return {kind: "ignored"};
     if (own(value, "event")) {
+        if (value.event === "sticky_keys") return {kind: "sticky", sticky: sticky(value)};
         if (value.event !== "input") return {kind: "ignored"};
         var found = read(value);
         return found.count > 0 ? {kind: "input", values: found.values, complete: found.complete} : {kind: "ignored"};

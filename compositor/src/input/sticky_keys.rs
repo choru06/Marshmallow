@@ -15,6 +15,11 @@
 //! Releases the compositor makes for the user go through the same
 //! `dispatch_key` path as real ones, so every one of those sees them too.
 //! Virtual-keyboard keys do not pass through `on_key` and are not filtered.
+//!
+//! IPC: after every transition the reading of [`a11y_keys::StickySnapshot`]
+//! is compared with the one last sent, and a `sticky_keys` event goes to
+//! `subscribe` clients when it differs. `status` carries the same reading.
+//! It names the latched and locked modifiers and nothing about other keys.
 
 use smithay::{
     backend::input::{ButtonState, KeyState},
@@ -22,7 +27,8 @@ use smithay::{
 };
 
 use crate::{
-    a11y_keys::{self, KeyClass, Settings},
+    a11y_keys::{self, KeyClass, Settings, StickySnapshot},
+    ipc::IpcEvent,
     state::State,
 };
 
@@ -47,6 +53,7 @@ impl State {
             self.super_tap_armed = None;
         }
         self.release_a11y_keys(outcome.release_after, time);
+        self.publish_sticky_keys();
     }
 
     /// Entry point for every pointer-button event. A click uses up latched
@@ -56,6 +63,7 @@ impl State {
         self.dispatch_pointer_button(button, button_state, time);
         let keys = self.a11y_keys.pointer_button(button_state == ButtonState::Pressed);
         self.release_a11y_keys(keys, time);
+        self.publish_sticky_keys();
     }
 
     /// Releases every modifier the compositor holds down for the user. Called
@@ -64,12 +72,43 @@ impl State {
     pub(crate) fn reset_a11y_keys(&mut self) {
         let keys = self.a11y_keys.reset();
         self.release_a11y_keys_now(keys);
+        self.publish_sticky_keys();
     }
 
     /// Applies `[accessibility] sticky_keys` and `bounce_keys_ms`.
     pub(crate) fn configure_a11y_keys(&mut self, settings: Settings) {
         let keys = self.a11y_keys.configure(settings);
         self.release_a11y_keys_now(keys);
+        self.publish_sticky_keys();
+    }
+
+    /// What sticky keys hold, as IPC reports it. While the session is locked
+    /// only the setting is reported: which modifiers go with a password stays
+    /// behind the lock, as `text_input_active` does.
+    pub(crate) fn sticky_keys_snapshot(&self) -> StickySnapshot {
+        let snapshot = self.a11y_keys.snapshot();
+        if self.lock.is_locked() {
+            snapshot.without_modifiers()
+        } else {
+            snapshot
+        }
+    }
+
+    /// Sends a `sticky_keys` event when the reading differs from the one
+    /// subscribers were last sent. Runs after every transition here and once
+    /// per event-loop turn (`sync_ipc_events`).
+    pub(crate) fn publish_sticky_keys(&mut self) {
+        let snapshot = self.sticky_keys_snapshot();
+        if snapshot == self.a11y_keys_published {
+            return;
+        }
+        // `poll_ipc` lends the server out while it answers a request. A
+        // change made then stays unpublished until the next call.
+        let Some(ipc) = &self.ipc_server else {
+            return;
+        };
+        ipc.broadcast(&IpcEvent::StickyKeys(snapshot));
+        self.a11y_keys_published = snapshot;
     }
 
     fn release_a11y_keys_now(&mut self, keys: Vec<u32>) {
