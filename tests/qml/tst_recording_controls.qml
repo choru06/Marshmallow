@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import QtTest
+import Quickshell
 import "../../companion-shell" as Shell
 
 Item {
@@ -229,6 +230,7 @@ Item {
             verify(folder.visible && folder.height >= 48);
             folder.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
+            compare(Quickshell.testDetached.slice(-1)[0], ["xdg-open", "/test-home/Videos/Recordings"]);
             compare(recording.lastResult, null);
             tryVerify(() => !chip.visible);
         }
