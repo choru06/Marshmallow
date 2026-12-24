@@ -49,6 +49,11 @@ Item {
         property var readOrder: null
         property var mutedApps: []
         property var setAppMuted: null
+        // Lock-screen privacy and retention, as NotifyCenter publishes them.
+        property bool contentHidden: false
+        property int retentionChecks: 0
+        property var iconRequests: []
+        function checkRetention() { retentionChecks++; return 0; }
         function markRead(targets) { readOrder = Policy.markRead(list, arrivalOrder, readOrder, targets); }
         function markUnread(targets) {
             const next = Policy.markUnread(list, arrivalOrder, readOrder, targets);
@@ -57,7 +62,7 @@ Item {
             return true;
         }
         function clean(text) { return text || ""; }
-        function iconFor(note) { return ""; }
+        function iconFor(note, withoutImage) { iconRequests.push(withoutImage === true); return ""; }
         function age(note, date) { return "방금"; }
         function clearAll() { root.clearAllCalls++; list = []; }
     }
@@ -176,6 +181,9 @@ Item {
             notificationCenter.readOrder = null;
             notificationCenter.mutedApps = [];
             notificationCenter.setAppMuted = null;
+            notificationCenter.contentHidden = false;
+            notificationCenter.retentionChecks = 0;
+            notificationCenter.iconRequests = [];
             notificationState.page = "notifications";
             swiped.clear();
             expired.clear();
@@ -911,6 +919,55 @@ Item {
             tryVerify(() => Math.abs(card.height - collapsed) < 1);
             compare(root.defaultCalls, 0);
             compare(swiped.count, 0);
+        }
+        function test_locked_card_shows_only_the_app_name_until_unlock() {
+            const value = root.note(70);
+            value.image = "file:///tmp/sender-photo.png";
+            const card = makeCard();
+            card.note = value;
+            const summary = findChild(card, "notificationSummary");
+            const body = findChild(card, "notificationBody");
+            const meta = findChild(card, "notificationHeaderMeta");
+            const actions = findChild(card, "notificationActions");
+            const surface = findChild(card, "notificationSurface");
+            verify(summary && body && meta && actions && surface);
+            compare(summary.text, "완료한 작업");
+            verify(body.text.length > 0);
+            verify(actions.visible);
+            compare(notificationCenter.iconRequests[notificationCenter.iconRequests.length - 1], false);
+
+            notificationCenter.contentHidden = true;
+            compare(summary.text, "새 알림");
+            compare(body.text, "");
+            verify(meta.text.includes("알림 테스트"), "the app name stays visible");
+            tryCompare(actions, "visible", false);
+            compare(notificationCenter.iconRequests[notificationCenter.iconRequests.length - 1], true,
+                    "only the app's own icon, never the sender's picture");
+            const spoken = surface.Accessible.name;
+            verify(spoken.includes("알림 테스트") && spoken.includes("새 알림"));
+            verify(!spoken.includes("완료한 작업") && !spoken.includes("스크롤"), spoken);
+            compare(card.copyableText, "");
+            // A hidden card opens nothing in the app.
+            verify(!card.activate());
+            mouseClick(surface, 60, 20);
+            compare(root.defaultCalls, 0);
+
+            notificationCenter.contentHidden = false;
+            compare(summary.text, "완료한 작업");
+            verify(body.text.length > 0);
+            tryCompare(actions, "visible", true);
+            compare(notificationCenter.iconRequests[notificationCenter.iconRequests.length - 1], false);
+            verify(surface.Accessible.name.includes("완료한 작업"));
+        }
+        function test_history_page_checks_retention_when_it_opens() {
+            const history = createTemporaryObject(historyComponent, root, {width: 380, height: 480});
+            verify(history !== null);
+            waitForRendering(history);
+            compare(notificationCenter.retentionChecks, 1, "checked once when first shown");
+            history.visible = false;
+            compare(notificationCenter.retentionChecks, 1, "hiding checks nothing");
+            history.visible = true;
+            compare(notificationCenter.retentionChecks, 2, "checked again on every open");
         }
         function test_read_seal_distinguishes_current_delivery_and_critical_status() {
             const value = root.note(90);

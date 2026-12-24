@@ -75,6 +75,10 @@ Scope {
     // Display names whose ordinary popups the user turned off (NotifyCenter).
     // Changed only by an explicit choice; never part of an appearance profile.
     property var notificationMutedApps: []
+    // Notification history retention in minutes (0 = this session only) and
+    // lock-screen privacy (only the app name while locked). Private choices.
+    property int notificationRetentionMinutes: 0
+    property bool notificationLockPrivacy: true
     // Shared by the widget board, control center, and dynamic island.
     property bool desktopWidget: true
     property var controlCenterShortcuts: SettingsSchema.defaultShortcuts.slice()

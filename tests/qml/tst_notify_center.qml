@@ -453,6 +453,75 @@ Item {
             compare(settings.writes, 0);
         }
 
+        // 알림 보관 기간: in-memory history ages out by the saved period.
+        function test_retention_ages_out_history_and_session_keeps_it() {
+            const settings = createTemporaryObject(settingsComponent, root);
+            center.settings = settings;
+            const timer = findChild(center, "notificationRetentionCheck");
+            verify(timer !== null);
+            const old = deliver();
+            const fresh = deliver();
+            const urgent = deliver({urgency: 2});
+            const kept = deliver({resident: true});
+            const onScreen = deliver();
+            for (const note of [old, fresh, urgent, kept]) center.forgetPopup(note);
+            verify(center.popups.includes(onScreen));
+            const times = Object.assign({}, center.arrived);
+            // 40 minutes old now, 70 minutes old at `later`; fresh is 30 minutes old then.
+            for (const note of [old, urgent, kept, onScreen]) times[note.id] -= 40 * 60000;
+            center.arrived = times;
+            const later = Date.now() + 30 * 60000;
+            // The default keeps everything for the session and never wakes.
+            compare(center.retentionMinutes, 0);
+            compare(center.checkRetention(later + 365 * 86400000), 0);
+            verify(!timer.running, "session retention schedules no check");
+            compare(center.count, 5);
+
+            settings.editingOptions = {notificationMutedApps: [], notificationRetentionMinutes: 60};
+            compare(center.retentionMinutes, 60);
+            tryVerify(() => timer.running, 1000, "one light check is scheduled");
+            verify(timer.interval >= 60000 && timer.interval <= 3600000, String(timer.interval));
+            verify(!timer.repeat);
+            compare(center.checkRetention(later), 1);
+            compare(old.expireCalls, 1);
+            verify(!center.list.includes(old));
+            for (const note of [fresh, urgent, kept, onScreen])
+                verify(center.list.includes(note), "fresh, critical, resident and on-screen notes stay");
+            // A popup that leaves the screen ages out at the next check.
+            center.forgetPopup(onScreen);
+            compare(center.checkRetention(later), 1);
+            verify(!center.list.includes(onScreen));
+
+            settings.editingOptions = {notificationMutedApps: [], notificationRetentionMinutes: 0};
+            tryVerify(() => !timer.running, 1000, "back to the session: no more wakeups");
+            compare(center.checkRetention(later + 365 * 86400000), 0);
+            verify(center.list.includes(fresh));
+            // An invalid stored value falls back to the session.
+            settings.editingOptions = {notificationMutedApps: [], notificationRetentionMinutes: 5};
+            compare(center.retentionMinutes, 0);
+        }
+        // 잠금 중 알림 내용 숨기기: on by default, follows the lock and the setting.
+        function test_lock_privacy_follows_the_session_lock_and_setting() {
+            verify(center.hideContentWhileLocked, "on without saved settings");
+            verify(!center.contentHidden);
+            center.locked = true;
+            verify(center.contentHidden);
+            const settings = createTemporaryObject(settingsComponent, root);
+            settings.editingOptions = {notificationMutedApps: [], notificationLockPrivacy: false};
+            center.settings = settings;
+            verify(!center.hideContentWhileLocked);
+            verify(!center.contentHidden, "turned off: locked cards keep their text");
+            settings.editingOptions = {notificationMutedApps: [], notificationLockPrivacy: true};
+            verify(center.contentHidden);
+            center.locked = false;
+            verify(!center.contentHidden, "unlocking restores the text");
+            // While hidden, the icon lookup skips the sender's picture.
+            const note = deliver({image: "file:///tmp/sender-photo.png"});
+            compare(center.iconFor(note), "file:///tmp/sender-photo.png");
+            compare(center.iconFor(note, true), "");
+            verify(center.list.includes(note), "locking never drops history");
+        }
+
         // C15
         function test_numeric_entities_are_decoded() {
             compare(center.clean("Don&#39;t &#x2603; &amp;lt; <b>x</b>"), "Don't ☃ &lt; x");

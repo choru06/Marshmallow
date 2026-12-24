@@ -406,6 +406,11 @@ function normalize(data, design) {
         shellNotifications: flag(data.shellNotifications, false),
         doNotDisturb: flag(data.doNotDisturb, false),
         notificationMutedApps: notificationMutedApps(data.notificationMutedApps),
+        // How long the in-memory notification history keeps an entry (minutes
+        // since its last presentation; 0 = this session) and whether locked
+        // sessions hide notification text. Private, never part of a profile.
+        notificationRetentionMinutes: NotificationPolicy.retentionMinutes(data.notificationRetentionMinutes),
+        notificationLockPrivacy: flag(data.notificationLockPrivacy, true),
         desktopWidget: flag(data.desktopWidget, true),
         controlCenterShortcuts: Array.isArray(data.controlCenterShortcuts) ? unique(data.controlCenterShortcuts, shortcutIds) : defaultShortcuts.slice(),
         controlCenterHidden: Array.isArray(data.controlCenterHidden) ? unique(data.controlCenterHidden, shortcutIds).filter(function (id) {

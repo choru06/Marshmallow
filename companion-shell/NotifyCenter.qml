@@ -81,6 +81,49 @@ Scope {
         return true;
     }
     onMutedAppsChanged: suppressOrdinaryPopups()
+    // History retention ("알림 보관 기간"): 0 keeps entries for the session,
+    // as before. History lives in memory only and is never written to disk.
+    readonly property var storedOptions: settings && settings.settingsLoaded === true
+        && settings.editingOptions && typeof settings.editingOptions === "object" ? settings.editingOptions : null
+    readonly property int retentionMinutes: storedOptions
+        ? Policy.retentionMinutes(storedOptions.notificationRetentionMinutes) : 0
+    onRetentionMinutesChanged: Qt.callLater(pruneHistory)
+    // Lock-screen privacy ("잠금 중 알림 내용 숨기기", on unless turned off).
+    // shell.qml reports the session lock; cards then show only the app name.
+    property bool locked: false
+    readonly property bool hideContentWhileLocked: !(storedOptions && storedOptions.notificationLockPrivacy === false)
+    readonly property bool contentHidden: locked && hideContentWhileLocked
+    // The history page asks for a check when it opens; arrivals and removals
+    // already prune. Returns how many entries aged out.
+    function checkRetention(at) {
+        if (updateBatch.pending.size !== 0 || updateBatch.flushing || updateBatch.expiring) {
+            Qt.callLater(pruneHistory);
+            return 0;
+        }
+        return applyRetention(at === undefined ? Date.now() : at);
+    }
+    function applyRetention(now) {
+        const expired = Policy.retentionExpired(server.trackedNotifications.values.slice(), arrived, popups,
+            retentionMinutes, NotificationUrgency.Critical, now);
+        for (const note of expired) if (note.tracked !== false) note.expire();
+        const delay = Policy.nextRetentionDelay(server.trackedNotifications.values, arrived, popups,
+            retentionMinutes, NotificationUrgency.Critical, now);
+        const interval = Policy.retentionCheckInterval(delay);
+        if (interval < 0) retentionCheck.stop();
+        else {
+            retentionCheck.interval = interval;
+            retentionCheck.restart();
+        }
+        return expired.length;
+    }
+    // One single-shot wakeup at the next deadline (bounded to 1 min–1 h);
+    // stopped whenever nothing can age out, so session retention never wakes.
+    Timer {
+        id: retentionCheck
+        objectName: "notificationRetentionCheck"
+        repeat: false
+        onTriggered: center.checkRetention()
+    }
     readonly property var tracked: server.trackedNotifications.values.slice()
     // Newest presentation first, including in-place updates.
     readonly property var list: Policy.historyNewestFirst(tracked, arrivalOrder)
@@ -129,6 +172,7 @@ Scope {
         if (retainedPopups.length !== popups.length) popups = retainedPopups;
         for (const note of Policy.expiredHistory(live, popups, historyLimit, NotificationUrgency.Critical, arrivalOrder))
             note.expire();
+        applyRetention(Date.now());
         // Expiry can synchronously change trackedNotifications; read again.
         const nextArrived = Policy.retainedTimes(server.trackedNotifications.values, arrived);
         if (nextArrived !== arrived) arrived = nextArrived;
@@ -257,8 +301,9 @@ Scope {
         for (const note of server.trackedNotifications.values.slice()) note.dismiss();
     }
     function clean(text) { return Policy.cleanText(text); }
-    function iconFor(note) {
-        for (const value of [note.image, note.appIcon, note.desktopEntry]) {
+    // withoutImage: only the app's own icon, never the sender's picture.
+    function iconFor(note, withoutImage) {
+        for (const value of Policy.presentedImageCandidates(note, withoutImage === true)) {
             const local = Policy.safeImageSource(value);
             if (local) return local;
             if (Policy.isIconName(value)) {
