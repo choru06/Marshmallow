@@ -575,7 +575,7 @@ Rust 데몬의 `--helper`에 활성 유선 프로필의 NetworkManager `proxy` �
 - `keep`만 `Save`로 디스크에 저장합니다. 검사 실패, `revert`, 20초 무응답, stdin 종료는 보관한 프로필을 되쓰고(이전에 저장된 프로필이면 디스크에도) 장치에 다시 적용한 뒤, 프로필을 다시 읽어 이전 프록시 값과 같은지 확인합니다. 같으면 `reverted`, 다르거나 되쓰기가 거절되면 `revert-failed`(`revert-unconfirmed` 등)입니다. 줄 형식, `result`(`kept`·`kept-unsaved`·`reverted`·`revert-failed`·`unchanged`), 권한(polkit 대화형 인증, 거절·취소는 다시 시도하지 않음)은 `wired-settings`와 같습니다.
 - 바꾸는 범위는 이 유선 프로필의 NetworkManager `proxy` 설정뿐입니다. `/etc/environment` 같은 시스템 전역 파일, 세션 환경 변수, `gsettings`·KDE 등 데스크톱 프록시, 다른 앱 설정은 건드리지 않습니다. NetworkManager의 프록시 설정은 PacRunner 같은 소비자가 있어야 실제 통신에 쓰이며, 데스크톱 설정만 따르는 앱에는 효과가 없을 수 있습니다.
 - 한계: 원복은 helper가 살아 있어야 합니다(확인 중 helper가 죽어도 디스크의 프로필은 그대로). 되돌리기 쓰기에도 polkit 인증이 다시 필요할 수 있습니다. 연결 검사는 호스트 전체 상태라 같은 시각 다른 연결의 변화도 실패로 볼 수 있고, NetworkManager의 연결성 검사는 프록시를 거치지 않으므로 PAC이 고른 프록시 자체가 동작하는지는 보지 않습니다. 퍼센트 인코딩이 필요한 경로(공백·한글 등)의 PAC 파일은 받지 않습니다.
-- 검증 상태: `wired_proxy_tests.rs`의 순수 함수 검사(PAC 주소·요청·프록시 그룹·주소 표시·gsettings 문자열·연결 회귀·PAC 파일)는 crates.io 없이 대체 크레이트로 실행했습니다. 사설 dbus-daemon의 가짜 NetworkManager 검사(`private_bus_wired_proxy_*`, `--ignored`)는 작성만 했고 아직 실행하지 못했습니다. 실제 NetworkManager·PacRunner·유선 장치에서는 확인하지 않았습니다.
+- 검증 상태: `wired_proxy_tests.rs`의 순수 함수 검사(PAC 주소·요청·프록시 그룹·주소 표시·gsettings 문자열·연결 회귀·PAC 파일)는 crates.io 없이 대체 크레이트로 실행했습니다. 사설 dbus-daemon의 가짜 NetworkManager 검사(`private_bus_wired_proxy_*` 6개, `--ignored`)는 CI의 runtime-recovery `rust-daemon` 작업("Private D-Bus radio write regression" 단계)에서 실행되어 통과합니다. 실제 NetworkManager·PacRunner·유선 장치에서는 확인하지 않았습니다.
 
 ### 계정 목록과 키 저장소 상태 helper
 
