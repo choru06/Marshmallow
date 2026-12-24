@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import QtTest
-import "shell" as Shell
+import "../../companion-shell" as Shell
 
 Item {
     id: root
@@ -93,6 +93,10 @@ Item {
             recording.lastPath = "";
             recording.lastResult = null;
             chip.resultTimeout = 12000;
+            // Signals accumulate on the shared worker stand-in; count per test.
+            worker().sentSignals = [];
+            root.forceActiveFocus(Qt.OtherFocusReason);
+            mouseMove(root, 5, root.height - 5);
             sheet.plan = null;
             sheet.planState = "idle";
             sheet.plannedAt = 0;
@@ -255,6 +259,12 @@ Item {
             line({phase: "error", message: "이미 다른 녹화가 진행 중입니다."});
             finish(1);
             tryVerify(() => chip.visible);
+            // Not while someone is on it with the keyboard.
+            const close = findChild(chip, "recordingResultClose");
+            close.forceActiveFocus(Qt.TabFocusReason);
+            wait(200);
+            verify(recording.lastResult !== null);
+            root.forceActiveFocus(Qt.OtherFocusReason);
             tryCompare(recording, "lastResult", null);
             tryVerify(() => !chip.visible);
 

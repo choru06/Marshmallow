@@ -52,7 +52,7 @@ FocusScope {
         interval: chip.resultTimeout
         onTriggered: {
             // Never pull a report away from someone reading or using it.
-            if (card.hovered || chip.activeFocus) restart();
+            if (card.engaged) restart();
             else chip.dismiss();
         }
     }
@@ -164,7 +164,8 @@ FocusScope {
     Rectangle {
         id: card
         objectName: "recordingResultCard"
-        readonly property bool hovered: cardHover.hovered
+        // Pointed at, or one of its buttons has keyboard focus.
+        readonly property bool engaged: cardHover.hovered || folderButton.activeFocus || closeButton.activeFocus
         visible: !!chip.result
         y: chip.pillY
         width: 300
@@ -201,6 +202,7 @@ FocusScope {
                 Layout.fillWidth: true
                 spacing: 8
                 TouchButton {
+                    id: folderButton
                     objectName: "recordingOpenFolder"
                     theme: chip.theme
                     Layout.fillWidth: true
@@ -210,6 +212,7 @@ FocusScope {
                     onClicked: chip.openFolder()
                 }
                 TouchButton {
+                    id: closeButton
                     objectName: "recordingResultClose"
                     theme: chip.theme
                     Layout.fillWidth: true
