@@ -216,7 +216,14 @@ where
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 
-// Sticky and bounce keys: owns `on_key` and `on_pointer_button`.
+// Mouse keys: the keypad keys slow keys accepted, before sticky and bounce keys.
+#[path = "input/mouse_keys.rs"]
+mod mouse_keys;
+// Slow keys: owns `on_key`, in front of mouse, sticky and bounce keys.
+#[path = "input/slow_keys.rs"]
+mod slow_keys;
+
+// Sticky and bounce keys: owns `on_accepted_key` and `on_pointer_button`.
 #[path = "input/sticky_keys.rs"]
 mod sticky_keys;
 

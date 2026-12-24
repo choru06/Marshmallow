@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // How the shell reads the compositor's input report: the four members at the
-// end of `msg status` and in the `input` event of `msg subscribe`. Everything
+// end of `msg status` and in the `input` event of `msg subscribe`, and what
+// sticky keys is holding (the `sticky_keys` member and event). Everything
 // else on those lines, and every line that is not such a record, is ignored.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -184,6 +185,104 @@ test("the subscription is retried with growing waits", () => {
     for (const reached of ["true", 1, null, undefined]) assert.equal(facts.retryDelay(delays.length, reached), -1);
 });
 
+// The exact lines of the compositor's own tests (compositor/src/ipc.rs).
+const stickyStatusLine = '{"ok":true,"version":"0.1.0","socket":"wayland-0","backend":"winit","locked":false,"workspace":2,'
+    + '"focused_app_id":"org.test","focused_title":null,"window_count":3,"output_count":1,"keyboard_layout":"English (US)",'
+    + '"sticky_keys":{"enabled":true,"latched":["shift"],"locked":["ctrl"]},'
+    + '"tablet_mode":true,"touch_present":true,"pointing":"touch","text_input_active":false}';
+const stickyLine = '{"event":"sticky_keys","enabled":true,"latched":["shift"],"locked":["ctrl"]}';
+const held = {enabled: true, latched: ["shift"], locked: ["ctrl"]};
+const off = {enabled: false, latched: [], locked: []};
+
+test("sticky keys is off until the compositor says otherwise", () => {
+    assert.deepEqual(plain(facts.stickyOff()), off);
+    assert.notEqual(facts.stickyOff(), facts.stickyOff(), "each caller gets its own copy");
+    assert.notEqual(facts.stickyOff().latched, facts.stickyOff().latched);
+});
+
+test("the sticky keys event and the status member give the same reading", () => {
+    assert.deepEqual(plain(facts.event(stickyLine)), {kind: "sticky", sticky: held});
+    assert.deepEqual(plain(facts.stickyStatus(stickyStatusLine)), held);
+    // The four input values of the same reply are read as before.
+    assert.deepEqual(plain(facts.status(stickyStatusLine)), {kind: "facts", values: reading});
+    assert.equal(JSON.stringify(facts.stickyStatus(stickyStatusLine)).includes("org.test"), false);
+    // Enabled with nothing held, and the setting off.
+    assert.deepEqual(plain(facts.event('{"event":"sticky_keys","enabled":true,"latched":[],"locked":[]}')),
+                     {kind: "sticky", sticky: {enabled: true, latched: [], locked: []}});
+    assert.deepEqual(plain(facts.event('{"event":"sticky_keys","enabled":false,"latched":[],"locked":[]}')),
+                     {kind: "sticky", sticky: off});
+    // Every modifier the compositor can name, in its order.
+    const all = '["shift","ctrl","alt","super","altgr","meta","hyper"]';
+    assert.deepEqual(plain(facts.event('{"event":"sticky_keys","enabled":true,"latched":' + all + ',"locked":[]}').sticky.latched),
+                     JSON.parse(all));
+    assert.deepEqual(plain(facts.modifierNames), JSON.parse(all));
+});
+
+test("a compositor without the sticky keys member reads as off and still reports input", () => {
+    assert.deepEqual(plain(facts.stickyStatus(statusLine)), off);
+    assert.deepEqual(plain(facts.status(statusLine)), {kind: "facts", values: reading});
+    for (const line of ['{"ok":true}', '{"ok":false,"error":"locked"}', "", "not json", "[]", "null", 7, null, undefined,
+                        '{"ok":true,"sticky_keys":null}', '{"ok":true,"sticky_keys":[]}', '{"ok":true,"sticky_keys":true}',
+                        '{"ok":true,"sticky_keys":"shift"}', '{"ok":true,"sticky_keys":{}}',
+                        // Without `ok` it is not a status reply.
+                        '{"sticky_keys":{"enabled":true,"latched":["shift"],"locked":[]}}',
+                        // An event line is not a status reply either.
+                        stickyLine])
+        assert.deepEqual(plain(facts.stickyStatus(line)), off, String(line).slice(0, 60));
+});
+
+test("missing or unknown sticky keys fields mean off or not held", () => {
+    // Without a true `enabled` nothing is held, whatever the lists say.
+    for (const head of ['', '"enabled":false,', '"enabled":"true",', '"enabled":1,', '"enabled":null,'])
+        assert.deepEqual(plain(facts.event('{"event":"sticky_keys",' + head + '"latched":["shift"],"locked":["ctrl"]}').sticky), off, head);
+    assert.deepEqual(plain(facts.event('{"event":"sticky_keys"}')), {kind: "sticky", sticky: off});
+    // A missing or malformed list is an empty one.
+    assert.deepEqual(plain(facts.event('{"event":"sticky_keys","enabled":true}').sticky), {enabled: true, latched: [], locked: []});
+    assert.deepEqual(plain(facts.event('{"event":"sticky_keys","enabled":true,"latched":"shift","locked":{"0":"ctrl"}}').sticky),
+                     {enabled: true, latched: [], locked: []});
+    assert.deepEqual(plain(facts.event('{"event":"sticky_keys","enabled":true,"latched":["shift"]}').sticky),
+                     {enabled: true, latched: ["shift"], locked: []});
+    // Unknown names, other types and repeats are dropped; the order is the compositor's.
+    assert.deepEqual(plain(facts.event('{"event":"sticky_keys","enabled":true,'
+        + '"latched":["alt","fn","Shift","shift",7,null,["ctrl"],"shift","a","KEY_A"],"locked":["hyper","capslock","ctrl","ctrl"]}').sticky),
+                     {enabled: true, latched: ["shift", "alt"], locked: ["ctrl", "hyper"]});
+    // Locked wins over latched: a modifier is one or the other.
+    assert.deepEqual(plain(facts.event('{"event":"sticky_keys","enabled":true,"latched":["shift","alt"],"locked":["shift"]}').sticky),
+                     {enabled: true, latched: ["alt"], locked: ["shift"]});
+    // Members inherited from a prototype are not the compositor's.
+    assert.deepEqual(plain(facts.event('{"event":"sticky_keys","__proto__":{"enabled":true,"latched":["shift"]}}').sticky), off);
+    // Anything else on the line is not kept.
+    const extra = facts.event('{"event":"sticky_keys","enabled":true,"latched":["shift"],"locked":[],"key":"a","title":"secret"}');
+    assert.deepEqual(Object.keys(plain(extra.sticky)).sort(), ["enabled", "latched", "locked"]);
+    assert.equal(JSON.stringify(extra).includes("secret"), false);
+});
+
+test("sticky keys names on another event are not a sticky keys reading", () => {
+    for (const line of ['{"event":"input","enabled":true,"latched":["shift"],"locked":[]}',
+                        '{"event":"focus","enabled":true,"latched":["shift"],"locked":[]}',
+                        '{"event":"STICKY_KEYS","enabled":true,"latched":["shift"]}',
+                        '{"event":"sticky-keys","enabled":true,"latched":["shift"]}',
+                        '{"enabled":true,"latched":["shift"],"locked":[]}'])
+        assert.deepEqual(plain(facts.event(line)), {kind: "ignored"}, line);
+    // And a sticky keys event says nothing about the four input values.
+    assert.equal(Object.hasOwn(plain(facts.event(stickyLine)), "values"), false);
+    assert.deepEqual(plain(facts.event('{"event":"sticky_keys","tablet_mode":true,"touch_present":true,"pointing":"touch","text_input_active":true}')),
+                     {kind: "sticky", sticky: off});
+});
+
+test("sticky keys readings are checked and compare by value", () => {
+    assert.deepEqual(plain(facts.sticky(held)), held);
+    assert.notEqual(facts.sticky(held), held, "a checked copy, not the object handed in");
+    for (const junk of [null, undefined, 7, "shift", [], true, {latched: ["shift"]}, {enabled: "yes", latched: ["shift"]}])
+        assert.deepEqual(plain(facts.sticky(junk)), off, JSON.stringify(junk));
+    assert.equal(facts.sameSticky(held, {enabled: true, latched: ["shift"], locked: ["ctrl"]}), true);
+    assert.equal(facts.sameSticky(null, facts.stickyOff()), true);
+    assert.equal(facts.sameSticky({enabled: false, latched: ["shift"]}, off), true, "nothing is held while it is off");
+    for (const other of [off, {enabled: true, latched: [], locked: []}, {enabled: true, latched: ["shift"], locked: []},
+                         {enabled: true, latched: ["ctrl"], locked: ["shift"]}, {enabled: true, latched: ["shift", "alt"], locked: ["ctrl"]}])
+        assert.equal(facts.sameSticky(held, other), false, JSON.stringify(other));
+});
+
 test("the shell-side reader matches what the compositor branch prints", () => {
     // The member names are the compositor's wire format; a rename there must
     // be made here too. They are spelled out once, in read().
@@ -199,4 +298,28 @@ test("the shell-side reader matches what the compositor branch prints", () => {
                      ['Facts.command(source.program, "subscribe")', 'Facts.command(source.program, "status")']);
     assert.equal(state.includes("stdinEnabled"), false);
     assert.equal(/console\.(log|warn|info|error)/.test(state), false, "lines from the compositor are never logged");
+});
+
+test("the sticky keys names match the compositor's, and the reader follows one subscription", () => {
+    const root = path.join(__dirname, "..");
+    // The names and their order are the compositor's wire format (a11y_keys.rs).
+    const keys = fs.readFileSync(path.join(root, "compositor/src/a11y_keys.rs"), "utf8");
+    const names = /const MODIFIER_NAMES: \[&str; MODIFIERS\] = \[([^\]]+)\];/.exec(keys);
+    assert.ok(names, "MODIFIER_NAMES");
+    assert.deepEqual(JSON.parse("[" + names[1] + "]"), plain(facts.modifierNames));
+    assert.match(keys, /"\\"enabled\\":\{\},\\"latched\\":\{\},\\"locked\\":\{\}"/);
+    const ipc = fs.readFileSync(path.join(root, "compositor/src/ipc.rs"), "utf8");
+    assert.ok(ipc.includes('{{\\"event\\":\\"sticky_keys\\",{}}}'), "the event name");
+    assert.ok(ipc.includes('\\"sticky_keys\\":{{{}}},'), "the status member");
+    const source = fs.readFileSync(path.join(root, "companion-shell/standalone/CompositorInputFacts.js"), "utf8");
+    assert.ok(source.includes('value.event === "sticky_keys"'));
+    assert.ok(source.includes('own(value, "sticky_keys")'));
+    // The state object keeps the reading only while its subscription confirms it.
+    const state = fs.readFileSync(path.join(root, "companion-shell/standalone/CompositorInputState.qml"), "utf8");
+    assert.match(state, /property var sticky: Facts\.stickyOff\(\)/);
+    assert.match(state, /record\.kind === "sticky" && subscribed\) \{\s+stickySeen = true;\s+adoptSticky\(record\.sticky\);/);
+    assert.match(state, /if \(!stickySeen\) adoptSticky\(Facts\.stickyStatus\(line\)\);/);
+    assert.equal(state.split("adoptSticky(Facts.stickyOff());").length - 1, 3, "retired, failed and unsupported");
+    // Still the same two clients and no third.
+    assert.equal(state.split("Process {").length - 1, 2);
 });

@@ -62,6 +62,9 @@ pub enum Modifier {
 
 const MODIFIERS: usize = 7;
 
+/// The modifiers as IPC names them, in the order of [`Modifier`].
+const MODIFIER_NAMES: [&str; MODIFIERS] = ["shift", "ctrl", "alt", "super", "altgr", "meta", "hyper"];
+
 /// What a key is to sticky keys, from its unshifted keysym.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyClass {
@@ -168,6 +171,48 @@ pub struct KeyFilter {
     down: Vec<DownKey>,
 }
 
+/// What sticky keys hold right now, for IPC and an on-screen indicator.
+///
+/// It names modifiers only. Which ordinary key was pressed, a keycode or an
+/// event time is never part of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StickySnapshot {
+    /// `[accessibility] sticky_keys`.
+    enabled: bool,
+    /// Held for the next ordinary key or click; indexed like [`Modifier`].
+    latched: [bool; MODIFIERS],
+    /// Held until tapped again.
+    locked: [bool; MODIFIERS],
+}
+
+impl StickySnapshot {
+    /// The same setting with no modifier named.
+    pub fn without_modifiers(self) -> Self {
+        Self { enabled: self.enabled, ..Self::default() }
+    }
+
+    /// The three members without surrounding braces, shared by the `status`
+    /// reply and the `sticky_keys` event. Every value is a JSON literal or a
+    /// fixed word, so nothing needs escaping.
+    pub fn json_fields(&self) -> String {
+        format!(
+            "\"enabled\":{},\"latched\":{},\"locked\":{}",
+            self.enabled,
+            names_json(&self.latched),
+            names_json(&self.locked),
+        )
+    }
+}
+
+/// A JSON array of the marked modifiers' names, in the fixed order.
+fn names_json(marked: &[bool; MODIFIERS]) -> String {
+    let names: Vec<String> = MODIFIER_NAMES.iter().zip(marked.iter())
+        .filter(|(_, on)| **on)
+        .map(|(name, _)| format!("\"{name}\""))
+        .collect();
+    format!("[{}]", names.join(","))
+}
+
 impl KeyFilter {
     pub fn new(settings: Settings) -> Self {
         Self { settings, ..Self::default() }
@@ -176,6 +221,17 @@ impl KeyFilter {
     /// True when every event can go straight to the seat.
     pub fn is_idle(&self) -> bool {
         !self.settings.sticky && self.settings.bounce_ms == 0 && self.swallowed.is_empty()
+    }
+
+    /// Which modifiers are latched and which are locked. Reading it changes
+    /// nothing. A modifier that is merely held down is neither.
+    pub fn snapshot(&self) -> StickySnapshot {
+        let mut snapshot = StickySnapshot { enabled: self.settings.sticky, ..StickySnapshot::default() };
+        for (index, slot) in self.slots.iter().enumerate() {
+            snapshot.latched[index] = slot.stage == Stage::Latched;
+            snapshot.locked[index] = slot.stage == Stage::Locked;
+        }
+        snapshot
     }
 
     /// Applies new settings. Returns the keys to release on the seat.
@@ -890,6 +946,111 @@ mod tests {
         }
         assert_eq!(classify([]), KeyClass::Other);
         assert_eq!(classify([0x61, 0xffe1]), KeyClass::Modifier(Modifier::Shift));
+    }
+
+    /// The snapshot as the JSON members IPC sends.
+    fn reported(rig: &Rig) -> String {
+        rig.filter.snapshot().json_fields()
+    }
+
+    #[test]
+    fn the_snapshot_names_latched_and_locked_modifiers_in_a_fixed_order() {
+        let mut rig = Rig::new(STICKY);
+        assert_eq!(reported(&rig), r#""enabled":true,"latched":[],"locked":[]"#);
+        // Held down is neither latched nor locked.
+        rig.press(SHIFT_L);
+        assert_eq!(reported(&rig), r#""enabled":true,"latched":[],"locked":[]"#);
+        rig.release(SHIFT_L);
+        assert_eq!(reported(&rig), r#""enabled":true,"latched":["shift"],"locked":[]"#);
+        rig.tap(SUPER_L);
+        rig.tap(CTRL_L);
+        rig.press(CTRL_L);
+        assert_eq!(
+            reported(&rig),
+            r#""enabled":true,"latched":["shift","ctrl","super"],"locked":[]"#,
+            "it locks once the second tap is let go"
+        );
+        rig.release(CTRL_L);
+        assert_eq!(reported(&rig), r#""enabled":true,"latched":["shift","super"],"locked":["ctrl"]"#);
+        // An ordinary key uses up the latches and leaves the lock.
+        rig.press(A);
+        assert_eq!(reported(&rig), r#""enabled":true,"latched":[],"locked":["ctrl"]"#);
+        rig.release(A);
+        rig.tap(CTRL_L);
+        assert_eq!(reported(&rig), r#""enabled":true,"latched":[],"locked":[]"#);
+        assert!(rig.seat.is_empty());
+    }
+
+    #[test]
+    fn the_snapshot_has_a_name_for_every_modifier() {
+        let all = [
+            Modifier::Hyper, Modifier::Meta, Modifier::AltGr, Modifier::Super,
+            Modifier::Alt, Modifier::Ctrl, Modifier::Shift,
+        ];
+        let mut filter = KeyFilter::new(STICKY);
+        for (key, modifier) in (100_u32..).zip(all) {
+            filter.key_pressed(key, 0, KeyClass::Modifier(modifier));
+            filter.key_released(key, 0);
+        }
+        assert_eq!(
+            filter.snapshot().json_fields(),
+            r#""enabled":true,"latched":["shift","ctrl","alt","super","altgr","meta","hyper"],"locked":[]"#
+        );
+        for (key, modifier) in (100_u32..).zip(all) {
+            filter.key_pressed(key, 0, KeyClass::Modifier(modifier));
+            filter.key_released(key, 0);
+        }
+        assert_eq!(
+            filter.snapshot().json_fields(),
+            r#""enabled":true,"latched":[],"locked":["shift","ctrl","alt","super","altgr","meta","hyper"]"#
+        );
+    }
+
+    #[test]
+    fn the_snapshot_follows_clicks_resets_and_the_setting() {
+        let mut rig = Rig::new(STICKY);
+        rig.tap(SHIFT_L);
+        rig.tap(ALT_L);
+        rig.tap(ALT_L);
+        let held = rig.filter.snapshot();
+        assert_eq!(held.json_fields(), r#""enabled":true,"latched":["shift"],"locked":["alt"]"#);
+        assert_eq!(held.without_modifiers().json_fields(), r#""enabled":true,"latched":[],"locked":[]"#);
+        assert_eq!(held.without_modifiers(), KeyFilter::new(STICKY).snapshot());
+        // A click uses up the latch; a reset ends the lock as well.
+        rig.click();
+        assert_eq!(reported(&rig), r#""enabled":true,"latched":[],"locked":["alt"]"#);
+        rig.reset();
+        assert_eq!(rig.filter.snapshot(), KeyFilter::new(STICKY).snapshot());
+        // Off never names a modifier, whatever was held when it was turned off.
+        rig.tap(SHIFT_L);
+        rig.configure(bounce(40));
+        assert_eq!(reported(&rig), r#""enabled":false,"latched":[],"locked":[]"#);
+        assert_eq!(rig.filter.snapshot(), StickySnapshot::default());
+        rig.tap(SHIFT_L);
+        assert_eq!(rig.filter.snapshot(), StickySnapshot::default(), "nothing latches while it is off");
+        rig.configure(STICKY);
+        assert_eq!(reported(&rig), r#""enabled":true,"latched":[],"locked":[]"#);
+        assert!(rig.seat.is_empty());
+    }
+
+    #[test]
+    fn ordinary_keys_and_chords_never_show_in_the_snapshot() {
+        let mut rig = Rig::new(STICKY);
+        let quiet = rig.filter.snapshot();
+        for key in [A, B, DELETE, CAPS] {
+            rig.press(key);
+            assert_eq!(rig.filter.snapshot(), quiet, "key {key} down");
+            rig.release(key);
+            assert_eq!(rig.filter.snapshot(), quiet, "key {key} up");
+        }
+        rig.press(CTRL_L);
+        rig.tap(A);
+        rig.release(CTRL_L);
+        assert_eq!(rig.filter.snapshot(), quiet, "a chord is not a latch");
+        // The members are exactly these three.
+        let json = quiet.json_fields();
+        let keys: Vec<&str> = json.split(',').map(|member| member.split(':').next().unwrap_or("")).collect();
+        assert_eq!(keys, ["\"enabled\"", "\"latched\"", "\"locked\""]);
     }
 
     /// Whatever the user and the compositor do, the seat never sees an

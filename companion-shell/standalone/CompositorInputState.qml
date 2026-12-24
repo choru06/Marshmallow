@@ -17,8 +17,13 @@ import "CompositorInputFacts.js" as Facts
 // read again each time. Until then the last known values stay: a keyboard
 // must not flicker because a client reconnects.
 //
+// The same subscription also says which modifiers sticky keys is holding
+// (`sticky`). That reading is not kept across a lost subscription: a modifier
+// shown as held when nobody can confirm it would be worse than none.
+//
 // Nothing is written to the compositor and nothing it prints is logged. The
-// same lines carry window titles and app ids; only the four values are read.
+// same lines carry window titles and app ids; only the four values and the
+// names of held modifiers are read.
 Scope {
     id: source
     property bool standalone: Quickshell.env("MARSHMALLOW_STANDALONE") === "1"
@@ -40,6 +45,10 @@ Scope {
     // "pointer", "touch" or "pen".
     readonly property string pointing: facts.pointing
     readonly property bool textInputActive: facts.textInputActive
+    // Sticky keys: {enabled, latched: [names], locked: [names]}, replaced as a
+    // whole. Off until the compositor says otherwise; an older compositor
+    // never does.
+    property var sticky: Facts.stickyOff()
 
     // "idle", "connecting" (also while waiting to try again), "listening",
     // "unsupported" (an older compositor) or "unavailable" (never answered).
@@ -52,6 +61,8 @@ Scope {
     // An event of this subscription already carried all four values. It is
     // newer than a status reply that is still on its way.
     property bool eventSeen: false
+    // The same for a sticky keys event.
+    property bool stickySeen: false
     property bool replied: false
     property int handshakeMs: 5000
     property int stableMs: 30000
@@ -70,6 +81,9 @@ Scope {
 
     function adopt(next) {
         if (!Facts.same(facts, next)) facts = next;
+    }
+    function adoptSticky(next) {
+        if (!Facts.sameSticky(sticky, next)) sticky = next;
     }
     function stopClients() {
         if (probe.running) probe.running = false;
@@ -95,6 +109,7 @@ Scope {
         ++generation;
         subscribed = false;
         eventSeen = false;
+        stickySeen = false;
         replied = false;
         listener.command = command;
         handshake.restart();
@@ -124,12 +139,14 @@ Scope {
         stopClients();
         // A report nobody follows any more is not a report.
         adopt(Facts.initial());
+        adoptSticky(Facts.stickyOff());
     }
     // The subscription did not start, was refused or ended. The last known
-    // values stay while it is tried again.
+    // values stay while it is tried again; held modifiers do not.
     function failed() {
         handshake.stop();
         stable.stop();
+        adoptSticky(Facts.stickyOff());
         const delay = Facts.retryDelay(attempt, facts.available);
         if (delay < 0) {
             backoff.stop();
@@ -151,6 +168,7 @@ Scope {
         phase = "unsupported";
         stopClients();
         adopt(Facts.initial());
+        adoptSticky(Facts.stickyOff());
     }
     function exited(launched) {
         if (launched !== generation || listener.running || backoff.running) return;
@@ -175,6 +193,9 @@ Scope {
         } else if (record.kind === "input" && subscribed) {
             if (record.complete) eventSeen = true;
             adopt(Facts.merge(facts, record.values));
+        } else if (record.kind === "sticky" && subscribed) {
+            stickySeen = true;
+            adoptSticky(record.sticky);
         }
     }
     function ask() {
@@ -200,6 +221,7 @@ Scope {
             return;
         }
         if (!eventSeen) adopt(Facts.merge(facts, record.values));
+        if (!stickySeen) adoptSticky(Facts.stickyStatus(line));
         handshake.stop();
         phase = "listening";
         stable.restart();

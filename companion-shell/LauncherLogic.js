@@ -587,6 +587,8 @@ var settingPages = [
     {id:"audio-input", name:"소리 입력", keywords:["소리 입력","입력 장치","마이크 선택","audio input","input device"], page:"controls", hint:"제어 센터 · 소리 입력", feature:"audioInput", focusTarget:"audioInputPicker"},
     {id:"app-audio", name:"앱별 음량", keywords:["앱별 음량","앱 볼륨","볼륨 믹서","app volume","volume mixer","per app audio"], page:"controls", hint:"제어 센터 · 소리 장치와 앱 음량", feature:"audioDevices", focusTarget:"audioDevicesToggle"},
     {id:"pointer", name:"마우스·터치패드 설정", keywords:["마우스","터치패드","트랙패드","포인터 속도","마우스 감도","탭 클릭","자연스러운 스크롤","mouse","pointer speed","mouse sensitivity","touchpad","trackpad","tap to click","natural scrolling"], page:"settings", hint:"설정 · 기기 · 마우스와 터치패드", feature:"pointerSettings", focusTarget:"pointerSettingsToggle"},
+    {id:"keyboard-access", name:"키보드 접근성", keywords:["고정 키","바운스 키","느린 키","키 두 번 눌림","같은 키 다시 누름","길게 눌러야 입력","마우스 키","키패드로 포인터","입력 보조","sticky keys","bounce keys","slow keys","mouse keys","keyboard accessibility"],
+        page:"settings", hint:"설정 · 기기 · 키보드 접근성", feature:"pointerSettings", focusTarget:"keyboardAccessToggle"},
     {id:"file-backup", name:"파일 백업", keywords:["예약 백업","백업 예약","백업 상태","마지막 백업","file backup","scheduled backup","backup schedule"],
         page:"settings", hint:"설정 · 일반 · 파일 백업", feature:"standalone", focusTarget:"fileBackupToggle"},
     {id:"disk-space", name:"저장 장치별 여유 공간", keywords:["디스크별 여유 공간","공간 부족","디스크 부족","디스크별 용량","여유 공간","low disk space","mounted disks"],
@@ -723,7 +725,7 @@ function settingSuggestions(text, features, taken) {
 }
 
 // The only controls a settings result may ask the destination page to focus.
-var settingFocusTargets = ["displaySettingsHeading", "pointerSettingsToggle", "systemUpdatesToggle", "fileBackupToggle", "diskSpaceToggle", "diskHealthToggle",
+var settingFocusTargets = ["displaySettingsHeading", "pointerSettingsToggle", "keyboardAccessToggle", "systemUpdatesToggle", "fileBackupToggle", "diskSpaceToggle", "diskHealthToggle",
     "wifiToggle", "networkInfoToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
     "fontSelector", "backupSection", "reachHandSelector", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "magnifierToggle", "autoPowerModeToggle", "autoLockToggle", "systemTimeToggle", "startupAppsToggle",
     "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle",
