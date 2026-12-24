@@ -1,25 +1,46 @@
 // SPDX-License-Identifier: MIT
 //! `--helper keyring-status` and `--helper keyring-lock ID --confirm`: whether
 //! a Secret Service answers on the session bus, its collections and which of
-//! them are locked. No item, attribute or secret is ever listed or read, and no
-//! collection is created, deleted or unlocked here: unlocking stays with the
-//! service's own prompt.
-use super::{accounts::activatable, shell_helpers::{hidden, on_bus, refusal, Refusal, Reply}, unique_owner};
+//! them are locked. No item, attribute or secret is read for these two, and no
+//! collection is created, deleted or unlocked by them.
+//!
+//! `keyring-items`, `keyring-store` and `keyring-delete` work only on
+//! Marshmallow's own items (keyring_items.rs decides; `Bus` below only asks).
+//! A secret comes from stdin and goes to the service; it is never read back.
+//! A locked collection is opened only by the service's own prompt.
+use super::{accounts::activatable, shell_helpers::{hidden, on_bus, refusal, Refusal, Reply}, storage::Patient, unique_owner};
+use futures_util::StreamExt;
+use items::{Answer, Details, Fault, Found, ItemId, PromptEnd, Secret, Target, Vault};
 use serde_json::{json, Value};
-use std::{collections::HashSet, time::Duration};
-use tokio::time::timeout;
-use zbus::{Connection, Proxy, zvariant::{OwnedObjectPath, OwnedValue}};
+use std::{collections::{HashMap, HashSet}, fs::File, future::Future, io, os::fd::AsFd, time::{Duration, Instant}};
+use tokio::{runtime::Runtime, time::timeout};
+use zbus::{message::Type, Connection, MatchRule, MessageStream, Proxy, zvariant::{OwnedObjectPath, OwnedValue, Value as Variant}};
+
+#[path = "keyring_items.rs"]
+mod items;
 
 const SECRETS: &str = "org.freedesktop.secrets";
 const SECRETS_PATH: &str = "/org/freedesktop/secrets";
 const SERVICE: &str = "org.freedesktop.Secret.Service";
 const COLLECTION: &str = "org.freedesktop.Secret.Collection";
 const PROMPT: &str = "org.freedesktop.Secret.Prompt";
+const ITEM_INTERFACE: &str = "org.freedesktop.Secret.Item";
+const SESSION: &str = "org.freedesktop.Secret.Session";
+const LABEL_PROPERTY: &str = "org.freedesktop.Secret.Item.Label";
+const ATTRIBUTES_PROPERTY: &str = "org.freedesktop.Secret.Item.Attributes";
+const CONTENT_TYPE: &str = "text/plain; charset=utf8";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const PREFIX: &str = "/org/freedesktop/secrets/collection/";
 const MAX_COLLECTIONS: usize = 64;
 const ABSENT: Refusal = refusal("keyring-unavailable", "키 저장소 서비스가 실행 중이 아닙니다.");
 const UNCONFIRMED: Refusal = refusal("keyring-unconfirmed", "키 저장소 상태를 확인하지 못했습니다. 다시 확인하세요.");
+const CALL_LIMIT: Duration = Duration::from_secs(4);
+const WRITE_LIMIT: Duration = Duration::from_secs(10);
+/// Long enough to type a keyring password into the service's own prompt.
+const PROMPT_LIMIT: Duration = Duration::from_secs(120);
+/// All calls of one request between prompts; a hung service cannot hold it longer.
+const REQUEST_BUDGET: Duration = Duration::from_secs(30);
+const SECRET_WAIT: Duration = Duration::from_secs(10);
 const LOCK_UNCONFIRMED: Refusal = refusal("keyring-lock-unconfirmed", "잠금 결과를 확인하지 못했습니다. 다시 확인하세요.");
 
 #[derive(Clone, Debug, PartialEq)]
@@ -133,6 +154,197 @@ pub(super) fn keyring_lock(id: &str) -> Reply<Value> {
         let Some(owner) = unique_owner(&conn, SECRETS).await? else { return Ok(Err(ABSENT)) };
         Ok(lock_collection(&conn, &owner, id).await)
     }).unwrap_or(Err(UNCONFIRMED))
+}
+
+// ---- Marshmallow's own items -------------------------------------------------------
+
+/// The running Secret Service, pinned to the owner that answered first.
+struct Bus { runtime: Runtime, conn: Connection, owner: String, until: Instant }
+
+impl Bus {
+    /// Some(None) when no service runs (it is never started here); None when
+    /// the session bus could not be asked.
+    fn connect() -> Option<Option<Bus>> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+        let (conn, owner) = runtime.block_on(async {
+            let conn = timeout(CALL_LIMIT, Connection::session()).await.ok()?.ok()?;
+            let owner = timeout(CALL_LIMIT, unique_owner(&conn, SECRETS)).await.ok()?.ok()?;
+            Some((conn, owner))
+        })?;
+        Some(owner.map(|owner| Bus { runtime, conn, owner, until: Instant::now() + REQUEST_BUDGET }))
+    }
+
+    fn run<T>(&self, limit: Duration, work: impl Future<Output = zbus::Result<T>>) -> Result<T, Fault> {
+        let limit = limit.min(self.until.saturating_duration_since(Instant::now()));
+        if limit.is_zero() { return Err(Fault::Unanswered); }
+        match self.runtime.block_on(timeout(limit, work)) {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(zbus::Error::MethodError(name, _, _))) => Err(items::fault(name.as_str())),
+            _ => Err(Fault::Unanswered),
+        }
+    }
+
+    /// One plain method call on the pinned owner; nothing is cached.
+    fn call<B, R>(&self, path: &str, interface: &str, method: &str, body: &B, limit: Duration) -> Result<R, Fault>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+        R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
+    {
+        let (conn, owner) = (&self.conn, self.owner.as_str());
+        self.run(limit, async move { Proxy::new(conn, owner, path, interface).await?.call(method, body).await })
+    }
+
+    fn lock_call(&self, method: &str, collection: &str) -> Result<Answer, Fault> {
+        let path = OwnedObjectPath::try_from(format!("{PREFIX}{collection}")).map_err(|_| Fault::Unanswered)?;
+        let (_, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) = self.call(SECRETS_PATH, SERVICE, method, &(vec![path],), CALL_LIMIT)?;
+        Ok(items::answer(prompt.as_str()))
+    }
+
+    /// A "plain" transfer session: no new dependency here can do the
+    /// service's Diffie-Hellman/AES algorithm (see docs/STANDALONE.ko.md).
+    fn open_session(&self) -> Result<OwnedObjectPath, Fault> {
+        let (_, session): (OwnedValue, OwnedObjectPath) =
+            self.call(SECRETS_PATH, SERVICE, "OpenSession", &("plain", Variant::from("")), CALL_LIMIT)?;
+        if session.as_str() == "/" { Err(Fault::Unanswered) } else { Ok(session) }
+    }
+
+    fn close_session(&self, session: &OwnedObjectPath) {
+        let _ = self.call::<_, ()>(session.as_str(), SESSION, "Close", &(), Duration::from_secs(2));
+    }
+}
+
+/// Show the service's own prompt and wait for its Completed signal:
+/// Some(dismissed), or None when nobody answered in time.
+async fn wait_prompt(conn: &Connection, owner: &str, prompt: &str) -> zbus::Result<Option<bool>> {
+    // Subscribe before asking, so a quick answer cannot be missed.
+    let rule = MatchRule::builder().msg_type(Type::Signal).sender(owner)?.path(prompt)?
+        .interface(PROMPT)?.member("Completed")?.build();
+    let mut completed = MessageStream::for_match_rule(rule, conn, Some(4)).await?;
+    Proxy::new(conn, owner, prompt, PROMPT).await?.call::<_, _, ()>("Prompt", &("",)).await?;
+    let Ok(Some(message)) = timeout(PROMPT_LIMIT, completed.next()).await else { return Ok(None) };
+    let (dismissed, _) = message?.body().deserialize::<(bool, OwnedValue)>()?;
+    Ok(Some(dismissed))
+}
+
+impl Vault for Bus {
+    fn default_collection(&mut self) -> Result<Option<String>, Fault> {
+        let alias: OwnedObjectPath = self.call(SECRETS_PATH, SERVICE, "ReadAlias", &("default",), CALL_LIMIT)?;
+        match alias.as_str() {
+            "/" => Ok(None),
+            path => collection_id(path).map(|id| Some(id.to_owned())).ok_or(Fault::Unanswered),
+        }
+    }
+
+    fn locked(&mut self, collection: &str) -> Result<bool, Fault> {
+        let value: OwnedValue = self.call(&format!("{PREFIX}{collection}"), PROPERTIES, "Get", &(COLLECTION, "Locked"), CALL_LIMIT)?;
+        bool::try_from(value).map_err(|_| Fault::Unanswered)
+    }
+
+    fn search(&mut self, attributes: &[(&str, &str)]) -> Result<Found, Fault> {
+        let query: HashMap<&str, &str> = attributes.iter().copied().collect();
+        let (unlocked, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
+            self.call(SECRETS_PATH, SERVICE, "SearchItems", &(query,), CALL_LIMIT)?;
+        fn paths(list: &[OwnedObjectPath]) -> Vec<&str> { list.iter().map(|path| path.as_str()).collect() }
+        items::found(&paths(&unlocked), &paths(&locked))
+    }
+
+    /// Never GetSecret: only the label, two attributes and the creation time.
+    fn describe(&mut self, item: &ItemId) -> Details {
+        let path = item.path();
+        let read = |name: &str| self.call::<_, OwnedValue>(&path, PROPERTIES, "Get", &(ITEM_INTERFACE, name), CALL_LIMIT).ok();
+        let mut attributes = read("Attributes").and_then(|value| HashMap::<String, String>::try_from(value).ok());
+        let mut take = |key: &str| attributes.as_mut().and_then(|pairs| pairs.remove(key));
+        Details {
+            label: read("Label").and_then(|value| String::try_from(value).ok()),
+            created: read("Created").and_then(|value| u64::try_from(value).ok()),
+            schema: take(items::SCHEMA_KEY),
+            purpose: take(items::PURPOSE_KEY),
+        }
+    }
+
+    fn unlock(&mut self, collection: &str) -> Result<Answer, Fault> { self.lock_call("Unlock", collection) }
+
+    fn lock(&mut self, collection: &str) -> Result<Answer, Fault> { self.lock_call("Lock", collection) }
+
+    fn create(&mut self, collection: &str, label: &str, attributes: &[(&str, &str)], secret: &Secret, replace: bool) -> Result<Answer, Fault> {
+        let session = self.open_session()?;
+        let attributes: HashMap<&str, &str> = attributes.iter().copied().collect();
+        let properties = HashMap::from([(LABEL_PROPERTY, Variant::from(label)), (ATTRIBUTES_PROPERTY, Variant::from(attributes))]);
+        // The "plain" algorithm: no parameters, the value as is.
+        let value: (&OwnedObjectPath, &[u8], &[u8], &str) = (&session, &[], secret.bytes(), CONTENT_TYPE);
+        let created = self.call::<_, (OwnedObjectPath, OwnedObjectPath)>(
+            &format!("{PREFIX}{collection}"), COLLECTION, "CreateItem", &(properties, value, replace), WRITE_LIMIT);
+        self.close_session(&session);
+        Ok(items::answer(created?.1.as_str()))
+    }
+
+    fn delete(&mut self, item: &ItemId) -> Result<Answer, Fault> {
+        let prompt: OwnedObjectPath = self.call(&item.path(), ITEM_INTERFACE, "Delete", &(), WRITE_LIMIT)?;
+        Ok(items::answer(prompt.as_str()))
+    }
+
+    fn prompt(&mut self, prompt: &str) -> PromptEnd {
+        let waited = self.runtime.block_on(timeout(PROMPT_LIMIT + CALL_LIMIT * 2, wait_prompt(&self.conn, &self.owner, prompt)));
+        // The user's time in the prompt does not count against the calls around it.
+        self.until = Instant::now() + REQUEST_BUDGET;
+        match waited {
+            Ok(Ok(Some(false))) => PromptEnd::Completed,
+            Ok(Ok(Some(true))) => PromptEnd::Dismissed,
+            // Unanswered or never shown: withdraw it so it cannot act later.
+            _ => { self.dismiss(prompt); PromptEnd::Failed }
+        }
+    }
+
+    fn dismiss(&mut self, prompt: &str) {
+        let _ = self.call::<_, ()>(prompt, PROMPT, "Dismiss", &(), Duration::from_secs(2));
+    }
+
+    fn same_service(&mut self) -> bool {
+        matches!(self.run(CALL_LIMIT, unique_owner(&self.conn, SECRETS)), Ok(Some(owner)) if owner == self.owner)
+    }
+}
+
+/// The secret arrives on the shell's private stdin pipe, never in argv
+/// (visible in /proc) or the environment, and never from a terminal.
+fn stdin_secret() -> Option<Secret> {
+    // SAFETY: isatty only inspects the descriptor.
+    if unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 { return None; }
+    // A private unbuffered handle: std's stdin would keep a buffered copy.
+    let file = File::from(io::stdin().as_fd().try_clone_to_owned().ok()?);
+    items::read_secret(&mut Patient { file, until: Instant::now() + SECRET_WAIT })
+}
+
+/// One request against the running service; `absent` answers when none runs.
+fn on_vault(absent: Reply<Value>, work: impl FnOnce(&mut Bus) -> Reply<Value>) -> Reply<Value> {
+    match Bus::connect() {
+        Some(Some(mut bus)) => work(&mut bus),
+        Some(None) => absent,
+        None => Err(UNCONFIRMED),
+    }
+}
+
+/// Marshmallow's items only: label, purpose, creation time and lock state.
+pub(super) fn keyring_items(purpose: Option<&str>) -> Reply<Value> {
+    if purpose.is_some_and(|purpose| !items::valid_purpose(purpose)) { return Err(items::PURPOSE); }
+    // Never started just to look: a new service may create a keyring or ask for a password.
+    on_vault(Ok(items::absent()), |bus| items::list(bus, purpose))
+}
+
+pub(super) fn keyring_store(purpose: &str, label: &str, replace: bool) -> Reply<Value> {
+    if !items::valid_purpose(purpose) { return Err(items::PURPOSE); }
+    if !items::valid_label(label) { return Err(items::LABEL); }
+    let secret = stdin_secret().ok_or(items::SECRET_INPUT)?;
+    on_vault(Err(ABSENT), |bus| items::store(bus, purpose, label, secret, replace))
+}
+
+pub(super) fn keyring_delete(item: &str) -> Reply<Value> {
+    let item = ItemId::parse(item).ok_or(items::ITEM)?;
+    on_vault(Err(ABSENT), |bus| items::delete(bus, &Target::Item(item)))
+}
+
+pub(super) fn keyring_delete_purpose(purpose: &str) -> Reply<Value> {
+    if !items::valid_purpose(purpose) { return Err(items::PURPOSE); }
+    on_vault(Err(ABSENT), |bus| items::delete(bus, &Target::Purpose(purpose)))
 }
 
 #[cfg(test)]

@@ -52,3 +52,18 @@ fn an_unknown_collection_is_refused_before_the_bus() {
         assert_eq!(keyring_lock(bad).unwrap_err().code, "keyring-collection", "{bad:?}");
     }
 }
+
+#[test]
+fn item_requests_are_refused_before_the_bus_or_stdin() {
+    for bad in ["", "Rdp", "-x", "--confirm", "rdp--x", "로그인"] {
+        assert_eq!(keyring_items(Some(bad)).unwrap_err().code, "keyring-purpose", "{bad:?}");
+        assert_eq!(keyring_store(bad, "RDP", false).unwrap_err().code, "keyring-purpose", "{bad:?}");
+        assert_eq!(keyring_delete_purpose(bad).unwrap_err().code, "keyring-purpose", "{bad:?}");
+    }
+    for bad in ["", " RDP", "--replace", "a\u{202e}b"] {
+        assert_eq!(keyring_store("rdp", bad, true).unwrap_err().code, "keyring-label", "{bad:?}");
+    }
+    for bad in ["", "login", "login/", "../login/1", "login/1/2", "/org/freedesktop/secrets/collection/login/1"] {
+        assert_eq!(keyring_delete(bad).unwrap_err().code, "keyring-item", "{bad:?}");
+    }
+}

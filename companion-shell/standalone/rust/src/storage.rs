@@ -594,7 +594,7 @@ fn read_passphrase(input: &mut impl Read) -> Option<Passphrase> {
 }
 
 /// A pipe that is given up on after a deadline.
-struct Patient { file: File, until: Instant }
+pub(super) struct Patient { pub(super) file: File, pub(super) until: Instant }
 impl Read for Patient {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let remaining = self.until.saturating_duration_since(Instant::now());
