@@ -67,6 +67,18 @@ Item {
         }
     }
 
+    // The same guide where the daemon can say which key switches to Korean.
+    Component {
+        id: inputGuideComponent
+        Shell.ShortcutGuide {
+            width: 440
+            height: 560
+            stateModel: model
+            editScript: "/fixture/shortcut_settings.py"
+            daemon: "/fixture/marshmallow-daemon"
+        }
+    }
+
     TestCase {
         id: test
         name: "ShortcutEdit"
@@ -479,6 +491,28 @@ Item {
             tryVerify(() => !part(guide, "shortcutResetAllArea").visible, 2000);
         }
 
+        function test_the_input_methods_key_is_listed_but_cannot_be_changed_here() {
+            const guide = createTemporaryObject(inputGuideComponent, root);
+            verify(guide);
+            wait(20);
+            answerLive(guide);
+            answerRead(guide);
+            tryVerify(() => guide.editing, 2000, "keys can be changed");
+            const worker = part(part(guide, "shortcutInputReader"), "bridgeWorker");
+            tryVerify(() => worker.running, 2000, "the daemon is asked about Korean input");
+            compare(worker.command, ["/fixture/marshmallow-daemon", "--helper", "hangul-input", "status"]);
+            answer(worker, JSON.stringify({ok: true, value: {
+                schema: 1, state: "ready", framework: "running", installed: true, configured: true, available: true,
+                canAdd: false, group: "기본", ids: ["keyboard-us", "hangul"], toggleKeys: ["Control+space", "Hangul"]}}));
+            tryVerify(() => row(guide, "input", "hangul-toggle") !== null, 2000, "한영 전환 is listed");
+            tryVerify(() => editButton(guide, "window", "close") !== null, 2000, "a compositor key can be changed");
+            compare(editButton(guide, "input", "hangul-toggle"), null, "the input method's key cannot");
+            // 글자 입력 follows 창 관리, where 자판 배열 바꾸기 would be.
+            const y = item => item.mapToItem(guide, 0, 0).y;
+            const windows = part(guide, "shortcutGroup_window"), input = part(guide, "shortcutGroup_input");
+            const next = part(guide, "shortcutGroup_sheet");
+            verify(y(windows) < y(input) && y(input) < y(next), "the group order");
+        }
         function test_hiding_the_guide_closes_the_form() {
             const guide = editableGuide();
             openEditor(guide, "window", "close");

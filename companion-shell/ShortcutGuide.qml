@@ -6,6 +6,7 @@ import Quickshell
 import "ShortcutCatalog.js" as Catalog
 import "ShortcutBinds.js" as Binds
 import "ShortcutEditLogic.js" as Edit
+import "HangulInputLogic.js" as Hangul
 
 // The built-in keyboard controls, grouped by where they work. Every row can
 // take keyboard focus so a screen reader can walk the list.
@@ -17,6 +18,10 @@ import "ShortcutEditLogic.js" as Edit
 // that the user's compositor.toml can be edited, a row whose key belongs to
 // the compositor gets a "키 바꾸기" button that opens ShortcutEditSheet.qml.
 // Everywhere else the guide is read-only and nothing is asked of the helper.
+// In the standalone session the guide also lists the key that switches
+// between Korean and English, under "글자 입력": the input method takes that
+// key, not the compositor, and the standalone daemon's read-only
+// `hangul-input status` says which key it is.
 Item {
     id: guide
     required property var stateModel
@@ -32,8 +37,15 @@ Item {
     })
     // What the compositor answered, or null: then the built-in list stands.
     readonly property var liveKeys: liveSource.live
-    readonly property var groups: liveKeys
+    readonly property var keyGroups: liveKeys
         ? Binds.merge(Catalog.groups, catalogGroups, liveKeys, Catalog.spokenChord) : catalogGroups
+    // Set only in the standalone session, whose daemon answers about Korean input.
+    property string daemon: Quickshell.env("MARSHMALLOW_DAEMON") || ""
+    readonly property bool inputSupported: daemon.length > 0 && stateModel.standaloneMode !== false
+    // HangulInputLogic.status() of the daemon's last report, or null. While
+    // the guide asks again the previous answer stays, so the list does not jump.
+    property var inputSeen: null
+    readonly property var groups: Binds.withInput(keyGroups, inputSupported ? inputSeen : null)
     // Listed actions that have no key, or whose key a global key takes first.
     readonly property int issueCount: liveKeys ? Binds.issueCount(groups) : 0
     readonly property string liveStatus: liveKeys
@@ -244,15 +256,32 @@ Item {
     }
     // The row that was being edited is gone, or nothing can be edited any more.
     onEditOfferChanged: if (editTarget !== null && !editBusy && !editOffer.editable) closeEditor(true)
+    // Asks which key switches to Korean. Read only, and only while the guide
+    // is on screen; a request that is still out is not asked twice.
+    function askInput() {
+        if (!visible || !inputSupported || inputReader.running) return;
+        const command = Hangul.command(daemon, "status", null);
+        if (command) inputReader.start(command);
+    }
+    onInputSupportedChanged: {
+        if (inputSupported) askInput();
+        else inputSeen = null;
+    }
     onVisibleChanged: {
-        if (visible) return;
+        if (visible) {
+            askInput();
+            return;
+        }
         editTarget = null;
         editMessage = "";
         confirmResetAll = false;
         focusTarget = null;
         refocusAfterRefresh = false;
     }
-    Component.onCompleted: editReady = true
+    Component.onCompleted: {
+        editReady = true;
+        askInput();
+    }
 
     function handleEscape(event) {
         // Esc leaves the editor's key field, then the editor, before anything else.
@@ -311,6 +340,20 @@ Item {
         objectName: "shortcutLiveKeys"
         backend: guide.stateModel.standaloneMode !== false ? String(guide.stateModel.profileBackend || "") : ""
         wanted: guide.visible
+    }
+    // What the input method says about typing Korean; changes nothing. No
+    // answer, or one that is not a report, leaves the row out.
+    BridgeProcess {
+        id: inputReader
+        objectName: "shortcutInputReader"
+        // The helper bounds itself at 13 s; this only covers one that hangs.
+        timeoutMs: 20000
+        onFinished: result => {
+            const ok = result !== null && typeof result === "object" && result.ok === true;
+            const seen = ok ? Hangul.status(result.value) : null;
+            // The same answer again must not rebuild the list under the reader.
+            if (JSON.stringify(seen) !== JSON.stringify(guide.inputSeen)) guide.inputSeen = seen;
+        }
     }
     // Reads what the editor's block of compositor.toml holds; changes nothing.
     BridgeProcess {

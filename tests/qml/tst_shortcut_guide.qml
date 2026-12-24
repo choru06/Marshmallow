@@ -60,6 +60,18 @@ Item {
         stateModel: model
     }
 
+    // A guide in the standalone session, whose daemon can say which key
+    // switches between Korean and English.
+    Component {
+        id: inputGuideComponent
+        Shell.ShortcutGuide {
+            width: 440
+            height: 420
+            stateModel: model
+            daemon: "/fixture/marshmallow-daemon"
+        }
+    }
+
     TestCase {
         name: "ShortcutGuide"
         when: windowShown
@@ -79,6 +91,107 @@ Item {
         }
         function row(group, id) {
             return findChild(guide, "shortcut_" + group + "_" + id);
+        }
+
+        // --- 한영 전환 -------------------------------------------------------
+        readonly property string inputNote: "입력기(Fcitx5)가 받는 키예요. ‘자판 배열 바꾸기’와는 다른 동작이에요."
+        // The daemon's `hangul-input status` report.
+        function hangulReport(state, toggleKeys) {
+            const listed = state === "ready";
+            return {schema: 1, state: state, framework: listed ? "running" : "not-running", installed: true,
+                    configured: listed ? true : null, available: listed ? true : null, canAdd: false,
+                    group: listed ? "기본" : null, ids: listed ? ["keyboard-us", "hangul"] : null,
+                    toggleKeys: toggleKeys === undefined ? null : toggleKeys};
+        }
+        function inputWorker(owner) {
+            const reader = findChild(owner, "shortcutInputReader");
+            verify(reader, "shortcutInputReader");
+            const worker = findChild(reader, "bridgeWorker");
+            verify(worker, "bridgeWorker");
+            return worker;
+        }
+        // The daemon is asked, only to read, and answers `value`.
+        function answerInput(owner, value) {
+            const worker = inputWorker(owner);
+            tryVerify(() => worker.running, 2000, "the daemon is asked about Korean input");
+            compare(worker.command, ["/fixture/marshmallow-daemon", "--helper", "hangul-input", "status"]);
+            worker.stdout.text = JSON.stringify(value);
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(value.ok ? 0 : 1, 0);
+            tryVerify(() => !findChild(owner, "shortcutInputReader").running, 2000, "the answer was taken");
+        }
+        function inputGuide() {
+            const made = createTemporaryObject(inputGuideComponent, root);
+            verify(made);
+            return made;
+        }
+        function inputRow(owner) { return findChild(owner, "shortcut_input_hangul-toggle"); }
+
+        function test_hangul_switch_has_a_row_of_its_own_with_the_input_methods_keys() {
+            const made = inputGuide();
+            tryVerify(() => inputWorker(made).running, 2000);
+            compare(findChild(made, "shortcutGroup_input"), null, "nothing is listed before the answer");
+            answerInput(made, {ok: true, value: hangulReport("ready", ["Control+space", "Hangul"])});
+            tryVerify(() => inputRow(made) !== null, 2000, "한영 전환 is listed");
+            const found = inputRow(made);
+            compare(findChild(made, "shortcutGroupTitle_input").text, "글자 입력");
+            compare(found.Accessible.name, "한영 전환, Ctrl + Space 또는 한영 키. " + inputNote);
+            const note = findChild(found, "shortcutNote");
+            verify(note.visible, "the row says whose key it is");
+            compare(note.text, inputNote);
+            const caps = findChild(found, "shortcutKeys");
+            verify(caps.width > 0 && caps.height > 0, "key caps are drawn");
+            verify(found.height >= 48);
+            // Listed right after the keys that work everywhere.
+            const y = item => item.mapToItem(made, 0, 0).y;
+            const everywhere = findChild(made, "shortcutGroup_global"), next = findChild(made, "shortcutGroup_sheet");
+            verify(y(everywhere) < y(found) && y(found) < y(next), "글자 입력 follows 어디서나");
+            // The guide's own instance, with no daemon, asks nothing and lists nothing.
+            verify(!inputWorker(guide).running);
+            compare(findChild(guide, "shortcutGroup_input"), null);
+        }
+
+        function test_hangul_switch_names_no_key_the_input_method_did_not_list() {
+            const made = inputGuide();
+            answerInput(made, {ok: true, value: hangulReport("ready", null)});
+            tryVerify(() => inputRow(made) !== null, 2000);
+            const found = inputRow(made);
+            compare(found.Accessible.name, "한영 전환, 입력기(Fcitx5)가 받는 키예요. 어떤 키인지는 Fcitx5 설정에서 볼 수 있어요.");
+            compare(findChild(found, "shortcutKeys").width, 0, "no key is guessed");
+            verify(findChild(found, "shortcutNote").visible);
+            // Still found by its name.
+            findChild(made, "shortcutSearch").text = "한영";
+            tryVerify(() => inputRow(made) !== null && findChild(made, "shortcutGroup_sheet") === null, 2000);
+        }
+
+        function test_hangul_switch_is_listed_only_while_korean_can_be_typed() {
+            const made = inputGuide();
+            answerInput(made, {ok: true, value: hangulReport("framework-missing", null)});
+            wait(50);
+            compare(findChild(made, "shortcutGroup_input"), null, "a stopped input method has no key to show");
+            // Each time the guide is shown again it asks again.
+            made.visible = false;
+            wait(20);
+            verify(!inputWorker(made).running, "nothing is asked while hidden");
+            made.visible = true;
+            answerInput(made, {ok: true, value: hangulReport("ready", ["Hangul"])});
+            tryVerify(() => inputRow(made) !== null, 2000);
+            compare(inputRow(made).Accessible.name, "한영 전환, 한영 키. " + inputNote);
+            // A daemon that could not answer takes the row away again.
+            made.visible = false;
+            wait(20);
+            made.visible = true;
+            answerInput(made, {ok: false, error: "hangul-bus"});
+            tryVerify(() => inputRow(made) === null, 2000, "no answer, no row");
+            // Outside the Marshmallow session nothing is asked at all.
+            made.visible = false;
+            wait(20);
+            model.standaloneMode = false;
+            made.visible = true;
+            wait(50);
+            verify(!inputWorker(made).running, "Plasma sessions do not ask the daemon");
+            compare(findChild(made, "shortcutGroup_input"), null);
         }
 
         function test_rows_name_the_action_then_the_keys() {
