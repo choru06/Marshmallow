@@ -89,9 +89,12 @@ test("a reply is read into rows, and only what the guide shows is kept", () => {
     const live = plain(binds.parse(reply(profileBinds(), {action: "spawn", shell: "toggleApps"})));
     assert.equal(live.rows.length, profileBinds().length);
     assert.equal(live.skipped, 0);
-    assert.deepEqual(live.rows[0], {caps: ["Super", "Q"], id: "super+q", action: "close", shell: "", builtIn: true});
+    assert.deepEqual(live.rows[0],
+        {caps: ["Super", "Q"], id: "super+q", keys: "Super+Q", action: "close", shell: "", builtIn: true});
     assert.deepEqual(live.rows.find(row => row.id === "super+a"),
-        {caps: ["Super", "A"], id: "super+a", action: "spawn", shell: "toggleApps", builtIn: false});
+        {caps: ["Super", "A"], id: "super+a", keys: "Super+A", action: "spawn", shell: "toggleApps", builtIn: false});
+    // The compositor's own spelling of a key is kept beside its caps, to name the key back to it.
+    assert.equal(live.rows.find(row => row.id === "super+pgup").keys, "Super+Prior");
     assert.deepEqual(live.superTap, {shell: "toggleApps"});
     assert.equal(plain(binds.parse(reply(profileBinds()))).superTap, null);
     // A command that is not one of the shell's functions has no name here.
@@ -100,7 +103,8 @@ test("a reply is read into rows, and only what the guide shows is kept", () => {
     // Nothing else a row carries is copied, whatever a reply holds.
     const extra = plain(binds.parse(reply([{keys: "Super+T", action: "spawn", shell: "toggleApps", command: ["sh", "-c", "secret"],
         title: "private", default: false}])));
-    assert.deepEqual(Object.keys(extra.rows[0]).sort(), ["action", "builtIn", "caps", "id", "shell"]);
+    assert.deepEqual(Object.keys(extra.rows[0]).sort(), ["action", "builtIn", "caps", "id", "keys", "shell"]);
+    assert.equal(extra.rows[0].keys, "Super+T");
     assert.ok(!JSON.stringify(extra).includes("secret") && !JSON.stringify(extra).includes("private"));
     // `shell` means something only on a command.
     assert.equal(plain(binds.parse(reply([{keys: "Super+Q", action: "close", shell: "toggleApps"}]))).rows[0].shell, "");
