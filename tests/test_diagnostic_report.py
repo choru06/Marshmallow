@@ -112,6 +112,27 @@ class RedactionTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(r.text(text), text)
 
+    def test_secret_options_followed_by_their_value(self):
+        r = self.redactor()
+        cases = {
+            "cmd --password hunter2 --confirm": "cmd --password <비밀값> --confirm",
+            "nmcli --token abc.def-123": "nmcli --token <비밀값>",
+            "tool --secret 'two words' next": "tool --secret <비밀값> next",
+            'tool --client-secret "x y" -v': "tool --client-secret <비밀값> -v",
+            "app -password hunter2": "app -password <비밀값>",
+            "curl --auth Bearer abcdefgh12345 x": "curl --auth <비밀값> x",
+            "--PASSPHRASE\tqwerty": "--PASSPHRASE\t<비밀값>",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(r.text(text), expected)
+        self.assertEqual(r.counts["secret"], len(cases))
+        # Options that only name a secret, or are followed by another option, stay.
+        for text in ("--password --confirm", "--password-file /tmp/pw", "--keyboard us", "--helper keyring-store rdp",
+                     "--confirm yes", "x--token y", "--password=", "pass --token"):
+            with self.subTest(text=text):
+                self.assertEqual(r.text(text), text)
+
     def test_value_redacts_nested_keys_and_strings(self):
         r = self.redactor()
         data = {"/home/alice/a": ["alice@example.com", 3, None, {"ssid": "Cafe"}], "ok": True}

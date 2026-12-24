@@ -3,8 +3,10 @@
 """A keyring secret travels on stdin only and never reaches a diagnostic report.
 
 A fake secret-tool stands in for libsecret, so the user's real keyring is never
-touched. The Rust helpers (keyring-store and friends) are checked the same way
-in keyring_items_tests.rs with a fake Secret Service.
+touched. The Rust helpers (keyring-store and friends) are checked the same way:
+keyring_items_tests.rs with a fake Secret Service, and keyring_tests.rs with a
+fake secret-tool that records its argv, environment and stdin (the daemon hands
+the secret to secret-tool on stdin only, never over a plain bus session).
 """
 import importlib.util
 import json
@@ -98,6 +100,7 @@ class KeyringSecretLeakTests(unittest.TestCase):
             "keyring: password=%s" % MARKER,
             'keyring: {"secret": "%s"}' % MARKER,
             "keyring: token: %s" % MARKER,
+            "keyring: careless-tool --password %s --confirm" % MARKER,
         ]) + "\n", encoding="utf-8")
         environ = {"HOME": str(home), "PATH": self.path, "FAKE_DIR": str(self.record), "LANG": "C.UTF-8",
                    "XDG_SESSION_TYPE": "wayland", "MARSHMALLOW_KEYRING_SECRET": MARKER}
@@ -111,7 +114,7 @@ class KeyringSecretLeakTests(unittest.TestCase):
         # The request and the reply stay readable: only the secrets were masked.
         self.assertIn("--helper keyring-store rdp-login", text)
         self.assertIn("keyring-unlock-dismissed", text)
-        self.assertRegex(text, r"비밀값\(토큰·비밀번호·쿠키 등\) 3건")
+        self.assertRegex(text, r"비밀값\(토큰·비밀번호·쿠키 등\) 4건")
 
 
 if __name__ == "__main__":

@@ -33,6 +33,10 @@ SECRET_KEY = (r'[A-Za-z0-9_.-]*(?:key|secret|token|password|passwd|passphrase|ps
               r'credential|credentials|auth|authorization|session[_-]?id|private)')
 SECRET_PAIR = re.compile(r'(?i)(?P<key>["\']?\b' + SECRET_KEY + r')(?P<sep>' + _SEP + r')(?P<value>'
                          + r'(?:bearer|basic|token)\s+\S+|' + _VALUE + r')')
+# Command-line options whose next word is the value: --password VALUE, -token VALUE.
+# A following option ("--password --confirm") is not a value.
+SECRET_OPTION = re.compile(r'(?i)(?P<key>(?<![\w-])--?' + SECRET_KEY + r')(?P<sep>\s+)(?P<value>(?!--)(?:'
+                           + r'(?:bearer|basic|token)\s+\S+|' + _VALUE + r'))')
 BEARER = re.compile(r'(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}')
 JWT = re.compile(r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}')
 URL_CREDENTIALS = re.compile(r'(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@')
@@ -134,6 +138,7 @@ class Redactor:
         text = CONTROL.sub("", text)
         text = self._sub("secret", URL_CREDENTIALS, lambda m: m.group(1) + "<비밀값>@", text)
         text = self._sub("secret", SECRET_PAIR, self._pair("secret"), text)
+        text = self._sub("secret", SECRET_OPTION, self._pair("secret"), text)
         text = self._sub("secret", BEARER, lambda m: m.group(1) + " <비밀값>", text)
         text = self._sub("secret", JWT, MASK["secret"], text)
         text = self._sub("email", EMAIL, MASK["email"], text)

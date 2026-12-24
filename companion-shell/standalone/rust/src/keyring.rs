@@ -6,15 +6,19 @@
 //!
 //! `keyring-items`, `keyring-store` and `keyring-delete` work only on
 //! Marshmallow's own items (keyring_items.rs decides; `Bus` below only asks).
-//! A secret comes from stdin and goes to the service; it is never read back.
-//! A locked collection is opened only by the service's own prompt.
-use super::{accounts::activatable, shell_helpers::{hidden, on_bus, refusal, Refusal, Reply}, storage::Patient, unique_owner};
+//! A secret comes from stdin and goes on stdin to libsecret's `secret-tool`,
+//! which talks to the service over an encrypted session; it never crosses the
+//! bus from here and is never read back. A locked collection is opened only by
+//! the service's own prompt.
+use super::{accounts::activatable, shell_helpers::{hidden, on_bus, refusal, run_tool, Refusal, Reply}, storage::Patient, unique_owner};
 use futures_util::StreamExt;
-use items::{Answer, Details, Fault, Found, ItemId, PromptEnd, Secret, Target, Vault};
+use items::{Answer, Details, Fault, Found, ItemId, PromptEnd, Secret, Target, ToolEnd, ToolPlan, Vault};
 use serde_json::{json, Value};
-use std::{collections::{HashMap, HashSet}, fs::File, future::Future, io, os::fd::AsFd, time::{Duration, Instant}};
+use std::{collections::{HashMap, HashSet}, fs::File, future::Future, io::{self, Write},
+          os::{fd::{AsFd, AsRawFd, FromRawFd, OwnedFd}, unix::{fs::MetadataExt, process::CommandExt}},
+          path::Path, process::{Command, Stdio}, time::{Duration, Instant}};
 use tokio::{runtime::Runtime, time::timeout};
-use zbus::{message::Type, Connection, MatchRule, MessageStream, Proxy, zvariant::{OwnedObjectPath, OwnedValue, Value as Variant}};
+use zbus::{message::Type, Connection, MatchRule, MessageStream, Proxy, zvariant::{OwnedObjectPath, OwnedValue}};
 
 #[path = "keyring_items.rs"]
 mod items;
@@ -25,10 +29,6 @@ const SERVICE: &str = "org.freedesktop.Secret.Service";
 const COLLECTION: &str = "org.freedesktop.Secret.Collection";
 const PROMPT: &str = "org.freedesktop.Secret.Prompt";
 const ITEM_INTERFACE: &str = "org.freedesktop.Secret.Item";
-const SESSION: &str = "org.freedesktop.Secret.Session";
-const LABEL_PROPERTY: &str = "org.freedesktop.Secret.Item.Label";
-const ATTRIBUTES_PROPERTY: &str = "org.freedesktop.Secret.Item.Attributes";
-const CONTENT_TYPE: &str = "text/plain; charset=utf8";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const PREFIX: &str = "/org/freedesktop/secrets/collection/";
 const MAX_COLLECTIONS: usize = 64;
@@ -41,6 +41,10 @@ const PROMPT_LIMIT: Duration = Duration::from_secs(120);
 /// All calls of one request between prompts; a hung service cannot hold it longer.
 const REQUEST_BUDGET: Duration = Duration::from_secs(30);
 const SECRET_WAIT: Duration = Duration::from_secs(10);
+/// The store tool may wait on the service's own prompt meanwhile; killed after this.
+const TOOL_LIMIT: Duration = PROMPT_LIMIT;
+/// Output beyond this is not a message worth reading.
+const TOOL_OUTPUT: usize = 64 * 1024;
 const LOCK_UNCONFIRMED: Refusal = refusal("keyring-lock-unconfirmed", "잠금 결과를 확인하지 못했습니다. 다시 확인하세요.");
 
 #[derive(Clone, Debug, PartialEq)]
@@ -199,18 +203,41 @@ impl Bus {
         let (_, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) = self.call(SECRETS_PATH, SERVICE, method, &(vec![path],), CALL_LIMIT)?;
         Ok(items::answer(prompt.as_str()))
     }
+}
 
-    /// A "plain" transfer session: no new dependency here can do the
-    /// service's Diffie-Hellman/AES algorithm (see docs/STANDALONE.ko.md).
-    fn open_session(&self) -> Result<OwnedObjectPath, Fault> {
-        let (_, session): (OwnedValue, OwnedObjectPath) =
-            self.call(SECRETS_PATH, SERVICE, "OpenSession", &("plain", Variant::from("")), CALL_LIMIT)?;
-        if session.as_str() == "/" { Err(Fault::Unanswered) } else { Ok(session) }
-    }
+/// A regular executable file that only root can change.
+fn trusted(path: &Path) -> bool {
+    path.metadata().is_ok_and(|info| info.is_file() && info.uid() == 0 && info.mode() & 0o111 != 0 && info.mode() & 0o022 == 0)
+}
 
-    fn close_session(&self, session: &OwnedObjectPath) {
-        let _ = self.call::<_, ()>(session.as_str(), SESSION, "Close", &(), Duration::from_secs(2));
+/// A pipe that already holds the whole secret and is closed for writing, so
+/// nothing here waits on the child. A pipe holds at least one page, which
+/// SECRET_MAX fits; a write that would block fails instead.
+fn filled_pipe(bytes: &[u8]) -> io::Result<OwnedFd> {
+    let mut fds: [libc::c_int; 2] = [-1; 2];
+    // SAFETY: room for the two descriptors pipe2 writes.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 { return Err(io::Error::last_os_error()); }
+    // SAFETY: both descriptors are new and owned only here.
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    // SAFETY: F_SETFL takes integer status flags for this live descriptor.
+    if unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } != 0 { return Err(io::Error::last_os_error()); }
+    File::from(write).write_all(bytes)?;
+    Ok(read)
+}
+
+/// The one program this helper runs: the plan's fixed program and arguments,
+/// only the plan's environment, the secret on stdin alone, its messages on the
+/// pipe run_tool reads, and a kill at the deadline.
+fn run_store_tool(plan: &ToolPlan, secret: &Secret, limit: Duration) -> Option<(i32, Vec<u8>)> {
+    let input = filled_pipe(secret.bytes()).ok()?;
+    let mut command = Command::new(&plan.program);
+    command.args(&plan.args).env_clear().envs(plan.env.iter().map(|(name, value)| (*name, value))).stdin(Stdio::from(input));
+    // SAFETY: dup2 is async-signal-safe. Pre-exec hooks run after stdio is
+    // set up, so stderr joins the stdout pipe.
+    unsafe {
+        command.pre_exec(|| if libc::dup2(libc::STDOUT_FILENO, libc::STDERR_FILENO) == -1 { Err(io::Error::last_os_error()) } else { Ok(()) });
     }
+    run_tool(command, limit, TOOL_OUTPUT)
 }
 
 /// Show the service's own prompt and wait for its Completed signal:
@@ -248,7 +275,7 @@ impl Vault for Bus {
         items::found(&paths(&unlocked), &paths(&locked))
     }
 
-    /// Never GetSecret: only the label, two attributes and the creation time.
+    /// Never the secret value: only the label, two attributes and the creation time.
     fn describe(&mut self, item: &ItemId) -> Details {
         let path = item.path();
         let read = |name: &str| self.call::<_, OwnedValue>(&path, PROPERTIES, "Get", &(ITEM_INTERFACE, name), CALL_LIMIT).ok();
@@ -266,16 +293,16 @@ impl Vault for Bus {
 
     fn lock(&mut self, collection: &str) -> Result<Answer, Fault> { self.lock_call("Lock", collection) }
 
-    fn create(&mut self, collection: &str, label: &str, attributes: &[(&str, &str)], secret: &Secret, replace: bool) -> Result<Answer, Fault> {
-        let session = self.open_session()?;
-        let attributes: HashMap<&str, &str> = attributes.iter().copied().collect();
-        let properties = HashMap::from([(LABEL_PROPERTY, Variant::from(label)), (ATTRIBUTES_PROPERTY, Variant::from(attributes))]);
-        // The "plain" algorithm: no parameters, the value as is.
-        let value: (&OwnedObjectPath, &[u8], &[u8], &str) = (&session, &[], secret.bytes(), CONTENT_TYPE);
-        let created = self.call::<_, (OwnedObjectPath, OwnedObjectPath)>(
-            &format!("{PREFIX}{collection}"), COLLECTION, "CreateItem", &(properties, value, replace), WRITE_LIMIT);
-        self.close_session(&session);
-        Ok(items::answer(created?.1.as_str()))
+    fn can_write(&mut self) -> bool { items::find_tool(&items::TOOL_DIRS, trusted).is_some() }
+
+    fn write(&mut self, label: &str, attributes: &[(&str, &str)], secret: &Secret) -> ToolEnd {
+        let Some(program) = items::find_tool(&items::TOOL_DIRS, trusted) else { return ToolEnd::Failed };
+        // Only the bus names in TOOL_ENV are read, and only to be passed on.
+        let plan = items::tool_plan(&program, label, attributes, |name| std::env::var_os(name));
+        let ran = run_store_tool(&plan, secret, TOOL_LIMIT);
+        // Time the user spent in a prompt the tool waited on does not count against the calls after it.
+        self.until = Instant::now() + REQUEST_BUDGET;
+        items::tool_end(ran.as_ref().map(|(code, output)| (*code, output.as_slice())), secret)
     }
 
     fn delete(&mut self, item: &ItemId) -> Result<Answer, Fault> {

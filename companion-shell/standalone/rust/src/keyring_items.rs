@@ -7,9 +7,13 @@
 //! opened only through the service's own prompt and locked again afterwards;
 //! no password passes through here. The bus side lives in keyring.rs behind
 //! `Vault`, so every decision below is tested against a fake service.
+//!
+//! The secret itself is never put on the bus in a plain (unencrypted) transfer session:
+//! it goes on stdin to libsecret's `secret-tool`, which negotiates an
+//! encrypted session with the service. Without that tool nothing is stored.
 use super::{hidden, label as display, refusal, valid_id, Refusal, Reply, PREFIX, UNCONFIRMED};
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, fmt, io::{self, Read}};
+use std::{collections::BTreeSet, ffi::OsString, fmt, io::{self, Read}, path::{Path, PathBuf}};
 
 pub(super) const SCHEMA_KEY: &str = "xdg:schema";
 pub(super) const SCHEMA: &str = "org.marshmallow.Secret";
@@ -33,6 +37,9 @@ const EXISTS: Refusal = refusal("keyring-exists", "같은 용도의 항목이 �
 const AMBIGUOUS: Refusal = refusal("keyring-ambiguous", "같은 용도의 항목이 여러 개이거나 다른 보관함에 있습니다. 항목을 골라 지운 뒤 다시 하세요.");
 const STORE_DISMISSED: Refusal = refusal("keyring-store-dismissed", "저장을 취소했습니다.");
 const STORE_REFUSED: Refusal = refusal("keyring-store-refused", "키 저장소가 저장을 거절했습니다.");
+const STORE_FAILED: Refusal = refusal("keyring-store-failed", "저장 도구가 실패했습니다. 키 저장소 앱에서 확인하세요.");
+const TOOL_MISSING: Refusal = refusal("keyring-store-tool-missing",
+    "저장 도구(secret-tool)가 없어 저장하지 않았습니다. 배포판의 libsecret-tools(libsecret) 패키지를 설치하세요.");
 const STORE_UNCONFIRMED: Refusal = refusal("keyring-store-unconfirmed", "저장 결과를 확인하지 못했습니다. 목록을 다시 확인하세요.");
 const MISSING: Refusal = refusal("keyring-item-missing", "Marshmallow가 저장한 항목 중에 없습니다. 목록을 다시 확인하세요.");
 const DELETE_DISMISSED: Refusal = refusal("keyring-delete-dismissed", "삭제를 취소했습니다.");
@@ -161,6 +168,63 @@ pub(super) fn found(unlocked: &[&str], locked: &[&str]) -> Result<Found, Fault> 
 pub(super) struct Details { pub(super) label: Option<String>, pub(super) schema: Option<String>,
                             pub(super) purpose: Option<String>, pub(super) created: Option<u64> }
 
+// ---- the store tool ------------------------------------------------------------
+
+/// Where libsecret's tool may live: fixed system directories, never a search path.
+pub(super) const TOOL_DIRS: [&str; 2] = ["/usr/bin", "/bin"];
+/// The names the tool inherits: how to reach the session bus, nothing else.
+pub(super) const TOOL_ENV: [&str; 2] = ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"];
+/// Bytes of the tool's messages read, from the end.
+const TOOL_TAIL: usize = 512;
+
+/// The first `secret-tool` in `dirs` that `usable` accepts.
+pub(super) fn find_tool(dirs: &[&str], usable: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    dirs.iter().map(|dir| Path::new(dir).join("secret-tool")).find(|path| usable(path))
+}
+
+/// One run of the store tool: its program, arguments and whole environment.
+/// The secret is in none of them; it goes on stdin only.
+#[derive(Debug, PartialEq)]
+pub(super) struct ToolPlan { pub(super) program: PathBuf, pub(super) args: Vec<String>, pub(super) env: Vec<(&'static str, OsString)> }
+
+/// `secret-tool store --label=LABEL KEY VALUE...`: libsecret's own store with
+/// replace semantics, in the default collection. `inherited` is asked only
+/// for the names in TOOL_ENV.
+pub(super) fn tool_plan(program: &Path, label: &str, attributes: &[(&str, &str)], inherited: impl Fn(&str) -> Option<OsString>) -> ToolPlan {
+    let mut args = vec!["store".to_owned(), format!("--label={label}")];
+    args.extend(attributes.iter().flat_map(|(key, value)| [key.to_string(), value.to_string()]));
+    // Untranslated messages, and no program looked up through a caller's path.
+    let mut env: Vec<(&'static str, OsString)> = vec![("LC_ALL", "C".into()), ("PATH", "/usr/bin:/bin".into())];
+    env.extend(TOOL_ENV.iter().filter_map(|name| inherited(name).filter(|value| !value.is_empty()).map(|value| (*name, value))));
+    ToolPlan { program: program.to_owned(), args, env }
+}
+
+/// How the store tool ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ToolEnd { Done, Dismissed, Locked, Refused, Failed, Unfinished }
+
+/// The exit code and the end of the tool's messages, or None when it did not
+/// finish in time (it is killed then). The messages are only classified, never
+/// shown; output that holds the secret is not read at all.
+pub(super) fn tool_end(ran: Option<(i32, &[u8])>, secret: &Secret) -> ToolEnd {
+    let Some((code, output)) = ran else { return ToolEnd::Unfinished };
+    if code == 0 { return ToolEnd::Done; }
+    let tail = &output[output.len().saturating_sub(TOOL_TAIL)..];
+    let value = secret.bytes();
+    if value.is_empty() || tail.windows(value.len()).any(|window| window == value) { return ToolEnd::Failed; }
+    let text = String::from_utf8_lossy(tail).to_lowercase();
+    let says = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    if says(&["dismissed", "cancelled", "canceled"]) {
+        ToolEnd::Dismissed
+    } else if says(&["locked"]) {
+        ToolEnd::Locked
+    } else if says(&["denied", "not allowed", "not authorized", "permission"]) {
+        ToolEnd::Refused
+    } else {
+        ToolEnd::Failed
+    }
+}
+
 /// The running Secret Service, one request at a time. Every method is a
 /// fresh observation or one call; nothing is cached between them.
 pub(super) trait Vault {
@@ -173,7 +237,11 @@ pub(super) trait Vault {
     fn describe(&mut self, item: &ItemId) -> Details;
     fn unlock(&mut self, collection: &str) -> Result<Answer, Fault>;
     fn lock(&mut self, collection: &str) -> Result<Answer, Fault>;
-    fn create(&mut self, collection: &str, label: &str, attributes: &[(&str, &str)], secret: &Secret, replace: bool) -> Result<Answer, Fault>;
+    /// The store tool is installed where it may be run from.
+    fn can_write(&mut self) -> bool;
+    /// Hand the secret to the store tool on stdin; it writes to the default
+    /// collection and replaces an item with the same attributes.
+    fn write(&mut self, label: &str, attributes: &[(&str, &str)], secret: &Secret) -> ToolEnd;
     fn delete(&mut self, item: &ItemId) -> Result<Answer, Fault>;
     /// Show the service's own prompt and wait for the user.
     fn prompt(&mut self, prompt: &str) -> PromptEnd;
@@ -274,36 +342,63 @@ fn finish(vault: &mut dyn Vault, answer: Result<Answer, Fault>) -> Outcome {
 
 fn with_value(refusal: Refusal, value: Value) -> Refusal { Refusal { value: Some(value), ..refusal } }
 
+/// Items of this purpose that a store must not write over: any without
+/// `--replace`, and with it anything but one item in the default collection.
+fn in_the_way(vault: &mut dyn Vault, found: &Found, collection: &str, purpose: &str, replace: bool) -> Reply<usize> {
+    let ids = found.ids();
+    if !ids.is_empty() && !replace { return Err(with_value(EXISTS, listing(vault, found, Some(purpose)))); }
+    // A replace changes one known item in the default collection, never a guess among several.
+    if ids.len() > 1 || ids.iter().any(|id| id.collection != collection) {
+        return Err(with_value(AMBIGUOUS, listing(vault, found, Some(purpose))));
+    }
+    Ok(ids.len())
+}
+
+/// The last look before the tool runs, after any prompt: the same default
+/// collection, open, and nothing in the way. The tool itself would replace an
+/// item with the same attributes without asking.
+fn ready(vault: &mut dyn Vault, collection: &str, wanted: &[(&str, &str)], purpose: &str, replace: bool) -> Reply<usize> {
+    if vault.default_collection().map_err(|_| UNCONFIRMED)?.as_deref() != Some(collection) { return Err(UNCONFIRMED); }
+    if vault.locked(collection).map_err(|_| UNLOCK_UNCONFIRMED)? { return Err(LOCKED); }
+    let found = vault.search(wanted).map_err(|_| UNCONFIRMED)?;
+    in_the_way(vault, &found, collection, purpose, replace)
+}
+
 /// Store one secret in the default collection under Marshmallow's schema and
-/// `purpose`. The secret is dropped (and overwritten) right after the call.
+/// `purpose`, through the store tool only. The secret is dropped (and
+/// overwritten) right after the tool has read it.
 pub(super) fn store(vault: &mut dyn Vault, purpose: &str, text: &str, secret: Secret, replace: bool) -> Reply<Value> {
+    // Never a plain transfer instead; and no unlock prompt for a store that cannot happen.
+    if !vault.can_write() { return Err(TOOL_MISSING); }
     let collection = vault.default_collection().map_err(|_| UNCONFIRMED)?.ok_or(NO_DEFAULT)?;
     let wanted = attributes(Some(purpose));
     let before = vault.search(&wanted).map_err(|_| UNCONFIRMED)?;
-    let existing = before.ids().len();
-    if existing > 0 && !replace { return Err(with_value(EXISTS, listing(vault, &before, Some(purpose)))); }
-    // A replace changes one known item in the default collection, never a guess among several.
-    if existing > 1 || before.ids().iter().any(|id| id.collection != collection) {
-        return Err(with_value(AMBIGUOUS, listing(vault, &before, Some(purpose))));
-    }
+    in_the_way(vault, &before, &collection, purpose, replace)?;
     let opened = open(vault, &collection)?;
-    let answer = vault.create(&collection, text, &wanted, &secret, replace);
+    let existing = match ready(vault, &collection, &wanted, purpose, replace) {
+        Ok(existing) => existing,
+        Err(refusal) => {
+            if opened { relock(vault, &collection); }
+            return Err(refusal);
+        }
+    };
+    let ended = vault.write(text, &wanted, &secret);
     drop(secret);
-    let outcome = finish(vault, answer);
     let after = vault.search(&wanted).ok().filter(|_| vault.same_service());
     let relocked = opened && relock(vault, &collection);
-    // Without a replace nothing had this purpose before, so one item now is the new one.
+    // Nothing had this purpose right before a store without a replace, so one item now is the new one.
     let stored = after.as_ref().map(Found::ids).filter(|ids| ids.len() == 1)
         .and_then(|ids| ids.into_iter().next().cloned()).filter(|id| id.collection == collection);
-    let proven = match outcome { Outcome::Done => true, Outcome::Failed(_) => !replace, Outcome::Dismissed => false };
-    match (outcome, stored) {
+    let proven = match ended { ToolEnd::Done => true, ToolEnd::Dismissed => false, _ => !replace };
+    match (ended, stored) {
         (_, Some(id)) if proven => Ok(json!({
             "stored": {"id": id.text(), "purpose": purpose, "label": text, "locked": relocked},
             "replaced": existing > 0, "unlocked": opened, "relocked": relocked,
         })),
-        (Outcome::Dismissed, _) => Err(STORE_DISMISSED),
-        (Outcome::Failed(Fault::Locked), _) => Err(LOCKED),
-        (Outcome::Failed(Fault::Refused), _) => Err(STORE_REFUSED),
+        (ToolEnd::Dismissed, _) => Err(STORE_DISMISSED),
+        (ToolEnd::Locked, _) => Err(LOCKED),
+        (ToolEnd::Refused, _) => Err(STORE_REFUSED),
+        (ToolEnd::Failed, _) => Err(STORE_FAILED),
         _ => Err(STORE_UNCONFIRMED),
     }
 }
