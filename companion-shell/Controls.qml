@@ -1096,6 +1096,8 @@ Item {
     property bool audioDevicesExpanded: false
     property bool defaultAppsExpanded: false
     property bool magnifierExpanded: false
+    property bool accountsExpanded: false
+    property bool keyringExpanded: false
     property var storageSpace: null
     readonly property var storageOverview: Format.storageOverview(storageSpace)
     property string storageMessage: ""
@@ -1484,6 +1486,8 @@ Item {
         favoriteFoldersExpanded = false;
         defaultAppsExpanded = false;
         magnifierExpanded = false;
+        accountsExpanded = false;
+        keyringExpanded = false;
         editingShortcuts = false;
         timerCard.optionsOpen = false;
     }
@@ -1618,6 +1622,8 @@ Item {
         else if (["settingsAppearance", "settingsBrowseSearch", "quickAccessibilityToggle", "autoLockToggle",
                   "systemTimeToggle", "systemUpdatesToggle", "fileBackupToggle", "diskSpaceToggle", "diskHealthToggle", "defaultAppsToggle", "magnifierToggle",
                   "dndToggle", "nightLightToggle"].includes(name))
+            settingsCategory = "general";
+        else if (["accountsToggle", "keyringToggle"].includes(name))
             settingsCategory = "general";
         else if (["brightnessSlider", "volumeSlider", "audioOutputPicker", "audioInputPicker", "audioDevicesToggle",
                   "autoPowerModeToggle", "batteryInfoStatus", "keepAwakeCurrent", "deviceInfoToggle"].includes(name)
@@ -5466,6 +5472,47 @@ Item {
                 AutoLockCard {
                     theme: controls.theme
                     policy: controls.autoLock
+                }
+            }
+
+            DisclosureRow {
+                id: accountsToggle
+                objectName: "accountsToggle"
+                visible: controls.settings && controls.general
+                text: qsTr("계정")
+                label: expanded ? qsTr("계정 접기") : qsTr("현재 계정과 암호 변경 도구 보기")
+                symbol: "home"
+                expanded: controls.accountsExpanded
+                onClicked: controls.accountsExpanded = !controls.accountsExpanded
+            }
+            LazyReveal {
+                expanded: controls.accountsExpanded && accountsToggle.visible
+                opener: () => { controls.accountsExpanded = true; }
+                AccountsCard {
+                    objectName: "accountsCard"
+                    theme: controls.theme
+                    launcher: controls.stateModel.appLauncher || null
+                    requested: controls.visible && controls.accountsExpanded && accountsToggle.visible
+                }
+            }
+
+            DisclosureRow {
+                id: keyringToggle
+                objectName: "keyringToggle"
+                visible: controls.settings && controls.general
+                text: qsTr("키 저장소")
+                label: expanded ? qsTr("키 저장소 접기") : qsTr("키 저장소 잠김 상태 보기")
+                symbol: "lock"
+                expanded: controls.keyringExpanded
+                onClicked: controls.keyringExpanded = !controls.keyringExpanded
+            }
+            LazyReveal {
+                expanded: controls.keyringExpanded && keyringToggle.visible
+                opener: () => { controls.keyringExpanded = true; }
+                KeyringCard {
+                    objectName: "keyringCard"
+                    theme: controls.theme
+                    requested: controls.visible && controls.keyringExpanded && keyringToggle.visible
                 }
             }
 

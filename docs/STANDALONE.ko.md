@@ -566,7 +566,7 @@ Rust 데몬의 `--helper`에 유선 NetworkManager 프로필용 동사 두 개�
 
 ### 계정 목록과 키 저장소 상태 helper
 
-Rust 데몬의 `--helper`에 계정·키 저장소 관측 동사를 추가했습니다. 모두 `{"ok":true,"value":{...}}` 또는 `{"ok":false,"error":코드,"message":...}` 한 줄을 출력합니다. 셸 연결은 남아 있습니다.
+Rust 데몬의 `--helper`에 계정·키 저장소 관측 동사를 추가했습니다. 모두 `{"ok":true,"value":{...}}` 또는 `{"ok":false,"error":코드,"message":...}` 한 줄을 출력합니다. 셸에서는 설정 → 일반의 [계정](../companion-shell/AccountsCard.qml)과 [키 저장소](../companion-shell/KeyringCard.qml) 행이 이 동사를 씁니다(아래 ‘셸 화면’).
 
 - `accounts`: system bus의 AccountsService(`org.freedesktop.Accounts`)에서 일반 사용자의 `uid`, 이름(`name`), 실명(`realName`), 아이콘 경로(`icon`, 실제 파일일 때만), 관리자 여부(`admin`), 잠김(`locked`), 현재 사용자 여부(`current`), `lastAdmin`을 읽습니다. 관리자가 한 명이거나 잠기지 않은 관리자가 한 명뿐이면 그 관리자를 `lastAdmin`으로 표시합니다. logind에서 사용자별로 닫히는 중이 아닌 사용자 세션 수(`sessions`)를 붙이며, logind를 읽지 못하면 0이 아닌 `null`과 `sessionsKnown: false`를 돌려줍니다. `currentUser`, `adminCount`도 함께 줍니다. 시스템 계정은 제외합니다. 서비스가 실행 중이 아니면 시작시키지 않고 `accounts-unavailable`(값의 `activatable`은 요청 시 시작 가능 여부)를, 형식이 어긋나거나 이름·uid가 중복되면 `accounts-unconfirmed`를 돌려줍니다.
 - `account-tools`: 암호 변경·사용자 관리를 맡길 호스트 도구(`gnome-control-center user-accounts`, `systemsettings kcm_users`, `kcmshell6 kcm_users`, `lxqt-admin-user`, 터미널용 `passwd`)의 설치 여부와 고정 실행 인자, 맡는 작업(`password`, `users`)만 알려 줍니다. 아무것도 실행하지 않습니다.
@@ -574,6 +574,11 @@ Rust 데몬의 `--helper`에 계정·키 저장소 관측 동사를 추가했습
 - `keyring-lock ID --confirm`: 표시된 컬렉션 하나만 잠그고 같은 서비스 소유자에서 다시 읽어 잠김을 확인합니다. 서비스가 확인 창을 요구하면 그 창을 닫고 `keyring-lock-prompt`로 거절하며, 결과를 확인하지 못하면 `keyring-lock-unconfirmed`, 여전히 열려 있으면 `keyring-lock-failed`입니다. `--confirm`이 없으면 요청으로 받지 않습니다. 잠금 해제는 만들지 않으며 서비스 자체의 암호 창에 맡깁니다.
 
 이 helper는 암호를 받거나 바꾸지 않고, 사용자를 만들거나 지우거나 관리자 권한을 바꾸지 않습니다. 인증은 호스트 도구와 AccountsService·polkit, 키 저장소 서비스가 직접 묻습니다. 사용자 전환은 현재 [세션 동작](../companion-shell/standalone/rust/src/session_actions.rs)에 없어 추가하지 않았습니다. 파싱과 판정은 단위 테스트로 검사했으며, 실제 AccountsService·logind·gnome-keyring·KeePassXC와 GNOME 46 이후 설정 패널 이름은 실기기에서 확인하지 않았습니다.
+
+셸 화면: 두 행은 펼쳐서 화면에 보이는 동안 한 번, 그리고 ‘다시 확인’을 누를 때만 helper를 부르며, 접거나 다른 범주로 옮기면 읽은 내용과 진행 중인 응답을 버립니다. 설정 검색(‘계정’, ‘암호 변경’, ‘키 저장소’, ‘keyring’ 등)은 행에 초점만 옮기고 아무것도 읽지 않습니다.
+
+- [계정](../companion-shell/AccountsCard.qml)([판정](../companion-shell/AccountsLogic.js)): 현재 계정의 실명(로그인 이름), 계정 유형(관리자/표준 사용자), `lastAdmin`이면 ‘이 계정은 마지막 관리자입니다’ 안내, 다른 사용자 중 세션이 있는 사람 수만 보여 줍니다. 다른 사용자의 이름·실명은 화면에 옮기지 않으며 `sessionsKnown: false`이면 ‘확인하지 못함’으로 씁니다. ‘암호 변경’·‘사용자 관리’는 `account-tools`에서 설치되어 있고 터미널이 필요 없는 도구 가운데, 그 명령(프로그램 이름과 인자)을 그대로 실행하는 데스크톱 항목이 있는 첫 도구를 셸의 일반 앱 실행 경로로 엽니다. 그런 항목이 없으면 버튼을 숨기고 이유를 보이며, `passwd`만 있으면 터미널에서 쓰라고 안내만 합니다. `accounts-unavailable`이면 이유만 보이고 내용과 버튼을 숨깁니다.
+- [키 저장소](../companion-shell/KeyringCard.qml)([판정](../companion-shell/KeyringLogic.js)): 기본 저장소의 잠김/열림, 컬렉션별 이름·상태를 보여 줍니다. `state: "absent"`이면 이유(요청 시 시작 가능 여부 포함)만 보이고 목록을 숨깁니다. 열린 컬렉션의 ‘잠그기’는 같은 자리에서 ‘그대로 두기’/‘잠그기 확인’을 물은 뒤 `keyring-lock ID --confirm`을 보내고, 응답에 담긴 다시 읽은 상태를 표시합니다. 상태가 없는 거절이면 이전 목록을 지우고 ‘다시 확인’을 안내합니다. 잠금 해제·항목 목록은 없습니다.
 
 ### Wi-Fi 핫스팟
 

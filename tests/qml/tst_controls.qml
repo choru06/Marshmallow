@@ -4649,6 +4649,24 @@ Item {
         function test_disk_health_late_reply(data) {
             checkDiskLateReply("diskHealth", healthReport(), data.lock);
         }
+        function test_account_and_keyring_rows_read_only_when_opened() {
+            Quickshell.testDaemon = "fixture-daemon";
+            const sheet = controlPage(true, 320);
+            for (const [prefix, verbs] of [["accounts", ["accounts", "account-tools"]], ["keyring", ["keyring-status"]]]) {
+                verify(sheet.focusControl(prefix + "Toggle"), prefix);
+                compare(sheet.settingsCategory, "general");
+                verify(!sheet[prefix + "Expanded"] && !findChild(sheet, prefix + "Card"), "focusing builds and reads nothing");
+                verify(findChild(sheet, prefix + "Toggle").height >= 48);
+                keyClick(Qt.Key_Return);
+                tryVerify(() => findChild(sheet, prefix + "Request")?.running, 5000, prefix);
+                const card = findChild(sheet, prefix + "Card");
+                const requests = prefix === "accounts" ? ["accountsRequest", "accountToolsRequest"] : ["keyringRequest"];
+                compare(requests.map(name => findChild(findChild(card, name), "bridgeWorker").command[2]), verbs);
+                compare(findChild(findChild(card, requests[0]), "bridgeWorker").command[0], "fixture-daemon");
+            }
+            sheet.settingsCategory = "network";
+            verify(!sheet.accountsExpanded && !sheet.keyringExpanded, "another category closes both");
+        }
         function openDefaultGroups() {
             Quickshell.testDaemon = "fixture-daemon";
             const sheet = controlPage(true, 300);

@@ -194,7 +194,9 @@ Item {
                     {tag: "disk-en", query: "settings: low disk space", target: "diskSpaceToggle"},
                     {tag: "health", query: "설정: 디스크 상태", target: "diskHealthToggle"},
                     {tag: "health-en", query: "settings: SMART", target: "diskHealthToggle"},
-                    {tag: "updates", query: "settings: system updates", target: "systemUpdatesToggle"}];
+                    {tag: "updates", query: "settings: system updates", target: "systemUpdatesToggle"},
+                    {tag: "accounts", query: "설정: 암호 변경", target: "accountsToggle"},
+                    {tag: "keyring", query: "settings: keyring", target: "keyringToggle"}];
         }
         function test_standalone_settings_links(data) {
             Quickshell.testCompositor = "marshmallow";
@@ -214,6 +216,9 @@ Item {
             verify(!page.diskHealthExpanded && !findChild(page, "diskHealthRequest"),
                    "searching or focusing settings must not load the health helper");
             verify(!page.pointerSettingsExpanded && !page.systemUpdatesExpanded);
+            verify(!page.accountsExpanded && !findChild(page, "accountsRequest")
+                   && !page.keyringExpanded && !findChild(page, "keyringRequest"),
+                   "searching settings must not read accounts or the keyring");
             compare(scene.pendingSettingTarget, "");
             compare(scene.actions.length, 0);
         }
