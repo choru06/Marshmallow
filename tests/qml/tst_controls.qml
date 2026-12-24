@@ -818,6 +818,9 @@ Item {
             scene.standaloneScreens = [];
             controls.logoutConfirmation = false;
             controls.suspendConfirmation = false;
+            controls.switchUserConfirmation = false;
+            controls.finishSwitchUserLock();
+            controls.switchUserOffer = null;
             controls.diagnosticsExpanded = false;
             controls.systemTimeExpanded = false;
             controls.systemUpdatesExpanded = false;
@@ -5105,7 +5108,8 @@ Item {
             worker.running=false;
             worker.exited(0,0);
             tryVerify(()=>!request.running);
-            compare(controls.diagnosticRows.length,26);
+            compare(controls.diagnosticRows.length,27);
+            verify(controls.diagnosticRows.some(row=>row.label==="사용자 전환" && row.value==="숨김 · 확인하지 못했습니다"));
             verify(controls.diagnosticRows.some(row=>row.label==="시스템 트레이" && row.value==="외부 서비스 사용 중"));
             verify(controls.diagnosticRows.some(row=>row.label==="Fcitx5 현재 입력기" && row.value==="hangul"));
             verify(controls.diagnosticMessage.includes("관측"));
@@ -5773,6 +5777,118 @@ Item {
             verify(!arrange.visible);
             verify(!controls.stageDisplay("--place", "left:eDP-1"));
             controls.selectedDisplayName = "";
+        }
+        function answerSwitchUserCheck(value) {
+            const check = findChild(controls, "standaloneSwitchUserCheck");
+            tryVerify(() => check.running);
+            const worker = findChild(check, "bridgeWorker");
+            compare(worker.command, ["/test/marshmallow-daemon", "--helper", "session", "switch-user", "--check"]);
+            finishRequest(check, value);
+        }
+        function finishSessionReply(request, reply, code) {
+            const worker = findChild(request, "bridgeWorker");
+            worker.stdout.text = JSON.stringify(reply);
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(code, 0);
+            tryVerify(() => !request.running);
+        }
+        function test_switch_user_is_offered_only_after_the_check_and_asks_the_daemon_once() {
+            scene.standaloneMode = true;
+            // The capability list never offers it by itself.
+            scene.sessionActions = ["lock", "switch-user", "logout"];
+            wait(20);
+            const button = findChild(controls, "session_switch-user");
+            verify(button !== null);
+            verify(!button.visible, "hidden without the daemon's --check");
+            const request = findChild(controls, "standaloneSessionRequest");
+            request.daemon = "/test/marshmallow-daemon";
+            try {
+                // No display manager route: hidden, with the reason kept for 점검.
+                controls.checkSwitchUser();
+                answerSwitchUserCheck({available:false, manager:null, localSession:true, locker:true});
+                verify(!button.visible);
+                compare(controls.sessionActions.indexOf("switch-user"), -1);
+                // Without swaylock and without the Marshmallow lock there is nothing to lock with.
+                controls.checkSwitchUser();
+                answerSwitchUserCheck({available:true, manager:"gdm", localSession:true, locker:false});
+                verify(!button.visible);
+                controls.checkSwitchUser();
+                answerSwitchUserCheck({available:true, manager:"gdm", localSession:true, locker:true});
+                tryVerify(() => button.visible);
+                verify(button.width >= 48 && button.height >= 48);
+                compare(button.label, "사용자 전환");
+                activate("session_switch-user");
+                verify(controls.switchUserConfirmation);
+                compare(findChild(controls, "sessionConfirmMessage").text,
+                    "화면을 잠근 뒤 로그인 화면을 엽니다. 열린 앱은 이 세션에 그대로 남습니다.");
+                compare(findChild(controls, "confirmStandaloneSwitchUser").text, "사용자 전환");
+                verify(findChild(controls, "cancelStandaloneSwitchUser").activeFocus, "keyboard users land on 취소");
+                verify(!request.running, "nothing is sent before the confirmation");
+                keyClick(Qt.Key_Space);
+                verify(!controls.switchUserConfirmation);
+                verify(!request.running);
+                activate("session_switch-user");
+                activate("confirmStandaloneSwitchUser");
+                verify(!controls.switchUserConfirmation);
+                verify(request.running);
+                compare(findChild(request, "bridgeWorker").command,
+                    ["/test/marshmallow-daemon", "--helper", "session", "switch-user", "--confirm"]);
+                compare(scene.actions.length, 0, "never the generic session route");
+                // A refusal is shown as the daemon wrote it. Only --check is read again.
+                finishSessionReply(request, {ok:false, error:"switch-user-unsupported",
+                    message:"이 시스템의 로그인 관리자에서 사용자 전환 경로를 찾지 못해 잠그거나 전환하지 않았습니다."}, 1);
+                compare(scene.actionMessage, "이 시스템의 로그인 관리자에서 사용자 전환 경로를 찾지 못해 잠그거나 전환하지 않았습니다.");
+                tryVerify(() => !button.visible);
+                answerSwitchUserCheck({available:false, manager:null, localSession:true, locker:true});
+                wait(50);
+                verify(!request.running, "no automatic retry");
+                verify(!button.visible);
+            } finally {
+                request.daemon = "";
+            }
+        }
+        function test_switch_user_with_the_marshmallow_lock_waits_for_a_secure_lock() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "logout"];
+            const router = {nativeEffective:true, lockState:"unlocked", locks:0,
+                            lockForSleep() { this.locks++; if (this.lockState === "unlocked") this.lockState = "pending"; return this.lockState; }};
+            scene.lockRouter = router;
+            const request = findChild(controls, "standaloneSessionRequest");
+            request.daemon = "/test/marshmallow-daemon";
+            try {
+                const button = findChild(controls, "session_switch-user");
+                controls.checkSwitchUser();
+                // swaylock is not needed when the shell locks itself.
+                answerSwitchUserCheck({available:true, manager:"display-manager", localSession:true, locker:false});
+                tryVerify(() => button.visible);
+                activate("session_switch-user");
+                activate("confirmStandaloneSwitchUser");
+                compare(router.locks, 1);
+                verify(controls.switchUserLocking);
+                wait(250);
+                verify(!request.running, "the daemon is asked only after the compositor confirmed the lock");
+                router.lockState = "secure";
+                tryVerify(() => request.running);
+                verify(!controls.switchUserLocking);
+                const command = findChild(request, "bridgeWorker").command;
+                compare(command.slice(0, 4), ["/test/marshmallow-daemon", "--helper", "session", "switch-user-locked"]);
+                verify(command[4].endsWith("/companion-shell/shell.qml"), command[4]);
+                compare(command[5], "--confirm");
+                compare(command.length, 6);
+                finishSessionReply(request, {ok:true, value:{requested:true, manager:"display-manager", locked:true}}, 0);
+                compare(router.locks, 1, "locked once, never unlocked or retried");
+                // A lock that cannot be taken asks nothing.
+                router.lockState = "unavailable";
+                activate("session_switch-user");
+                activate("confirmStandaloneSwitchUser");
+                verify(!request.running);
+                verify(!controls.switchUserLocking);
+                compare(scene.actionMessage, "화면 잠금을 확인하지 못해 사용자를 전환하지 않았습니다.");
+            } finally {
+                request.daemon = "";
+                scene.lockRouter = null;
+            }
         }
         function test_suspend_requires_fresh_confirmation_and_capability() {
             scene.standaloneMode=true;
