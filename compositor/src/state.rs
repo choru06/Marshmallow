@@ -194,7 +194,7 @@ pub struct State {
     pub gamma_control: crate::handlers::gamma_control::GammaControlState,
     pub text_input_v1: crate::handlers::text_input_v1::TextInputV1State,
     pub vt_switcher: Option<Box<dyn FnMut(i32) -> Result<(), String>>>,
-    pub input_reloader: Option<Box<dyn FnMut(&crate::input_config::InputDeviceConfig)>>,
+    pub input_reloader: Option<crate::input_mapping::InputReloader>,
     pub ipc_server: Option<crate::ipc::IpcServer>,
     /// Per-output render and presentation times for the `stats` request.
     pub(crate) frame_stats: crate::frame_stats::FrameStats,
@@ -284,6 +284,9 @@ pub struct State {
     pub(crate) direct_input: crate::input_mapping::DirectInputDevices,
     /// Tablet mode, touch screens and the last pointing device kind, for IPC.
     pub(crate) input_state: crate::input_state::InputState,
+    /// What each connected device is and which pointer settings it can take,
+    /// for IPC `input-devices`. Only the native session records devices.
+    pub(crate) connected_inputs: crate::input_devices::ConnectedDevices,
     pub(crate) pointer_constraint_state: crate::pointer_constraints::ConstraintState,
     pub activation_ledger: crate::activation::ActivationLedger<
         ClientId, WlSurface, smithay::wayland::xdg_activation::XdgActivationToken,
@@ -686,6 +689,7 @@ impl State {
             physical_touches: Default::default(),
             direct_input: Default::default(),
             input_state: Default::default(),
+            connected_inputs: Default::default(),
             pointer_constraint_state: Default::default(),
             activation_ledger: crate::activation::ActivationLedger::default(),
             needs_redraw: true,
@@ -913,7 +917,7 @@ impl State {
 
     pub(crate) fn reapply_input_config(&mut self) {
         if let Some(mut reloader) = self.input_reloader.take() {
-            reloader(&self.config.input);
+            reloader(&self.config.input, &self.config.input_devices);
             self.input_reloader = Some(reloader);
         }
     }
@@ -1297,6 +1301,7 @@ impl State {
                 workspaces_to_json(&workspaces)
             }
             IpcRequest::Binds => crate::binds::BindsSnapshot::of(&self.config).to_json(),
+            IpcRequest::InputDevices => self.connected_inputs.reply(&self.config.input_devices),
             IpcRequest::Stats => {
                 let outputs: Vec<(String, i32)> = self
                     .outputs()

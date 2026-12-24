@@ -8,9 +8,10 @@ There is no separate shell-owned file for them, so this helper changes only
 those keys, in place: every other byte of the file, comments included, stays
 as it was. A file it cannot edit that way is refused, never rewritten.
 
-    pointer_settings.py get
-    pointer_settings.py set '{"left_handed": true}' [--expected REVISION] [--interactive]
-    pointer_settings.py reset [--expected REVISION] [--interactive]
+    pointer_settings.py get [--device NAME]
+    pointer_settings.py set '{"left_handed": true}' [--device NAME] [--expected REVISION] [--interactive]
+    pointer_settings.py reset [--device NAME] [--expected REVISION] [--interactive]
+    pointer_settings.py devices
 
 Every reply is one JSON object per line. A change is staged beside the file,
 checked with ``marshmallow-compositor --check-config``, renamed into place and
@@ -19,6 +20,16 @@ back. A change that can leave the pointer hard to use (swapped buttons, tap
 to click off, an extreme speed) is applied only with ``--interactive``: the
 helper prints ``{"event": "pending", ...}``, waits ``CONFIRM_SECONDS`` for
 ``KEEP`` on standard input and puts the earlier values back otherwise.
+
+``--device NAME`` is for one device. The six ``[input]`` settings are then
+read and written in the ``[[input_device]]`` entry whose ``name`` is exactly
+NAME: a setting the entry states wins over ``[input]`` for that device, one it
+does not state follows ``[input]``. ``set`` adds the entry at the end of the
+file when there is none, ``reset`` takes the settings out of it and removes
+the entry once only its ``name`` is left. ``map_to_output``, comments and
+every other entry stay as they are. ``touchpad_gestures`` is not a setting of
+one device. ``devices`` lists the connected touchpads and mice as the
+compositor names them (``msg input-devices``).
 """
 import errno
 import fcntl
@@ -34,6 +45,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 import uuid
 
 try:  # Python 3.11+: a second, independent reading of every edit.
@@ -96,12 +108,22 @@ UNSET = {
     "accel_speed": 0.0,
     "accel_profile": "adaptive",
 }
+# The [input] settings an [[input_device]] entry can state for one device
+# (input_mapping.rs, RawInputDeviceRule), in the order they are written.
+DEVICE_KEYS = tuple(setting for setting, (table, _) in KEYS.items() if table == "input")
+# The kinds of device `msg input-devices` reports that have pointer settings.
+DEVICE_KINDS = ("touchpad", "mouse")
+# input_mapping.rs: MAX_NAME_LEN bytes for a name, MAX_INPUT_DEVICE_RULES entries.
+MAX_DEVICE_NAME_BYTES = 256
+MAX_DEVICE_ROWS = 64
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 
 _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _HEADER = re.compile(r"^[ \t]*(\[\[|\[)[ \t]*(.*?)[ \t]*(\]\]|\])[ \t]*(?:#.*)?$")
 _NUMBER = re.compile(r"[+-]?(?:0|[1-9](?:_?[0-9])*)(?:\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?")
 _REVISION = re.compile(r"missing|[0-9a-f]{64}")
+_PLAIN_ESCAPES = re.compile(r'(?:[^\\]|\\["\\])*')
+_DEVICE_TABLE = "input_device"
 _INVALID = object()
 
 
@@ -298,10 +320,68 @@ def _render(kind, value):
     return '"' + value + '"'
 
 
-class _Layout:
-    """Where the managed keys are, or could be added, in one config text."""
+def _string(token):
+    """The text of a one-line TOML string, or None when it is not read here."""
+    if len(token) >= 2 and token[0] == token[-1] == "'":
+        return token[1:-1]
+    if len(token) < 2 or token[0] != '"' or token[-1] != '"':
+        return None
+    inner = token[1:-1]
+    # The two escapes this helper writes itself are read here. A TOML parser
+    # reads any other; without one such a name is not guessed at.
+    if _PLAIN_ESCAPES.fullmatch(inner):
+        return re.sub(r'\\(["\\])', r"\1", inner)
+    if tomllib is None:
+        return None
+    try:
+        value = tomllib.loads("name = " + token)["name"]
+    except (tomllib.TOMLDecodeError, RecursionError):
+        return None
+    return value if isinstance(value, str) else None
 
-    def __init__(self, text):
+
+def _quoted(text):
+    """``text`` as a TOML basic string. Control characters are refused before."""
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _device_name(name):
+    """``name`` when an entry can match it exactly, or PointerError.
+
+    The compositor trims an entry's name and refuses an empty one, one over
+    MAX_NAME_LEN bytes and control characters (input_mapping.rs, checked_name);
+    ``*`` is its entry for every device, which cannot carry these settings.
+    """
+    if (type(name) is not str or not name or name != name.strip() or name == "*"
+            or any(unicodedata.category(char) in ("Cc", "Cs") for char in name)
+            or len(name.encode("utf-8")) > MAX_DEVICE_NAME_BYTES):
+        raise PointerError("invalid-request")
+    return name
+
+
+class _Entry:
+    """One ``[[input_device]]`` table as the scan found it."""
+
+    def __init__(self, header):
+        self.header = header
+        self.name = None
+        self.name_line = None
+        # (first, last) of every key in the entry, its name included
+        self.statements = []
+        # setting -> (line, value start, value end)
+        self.found = {}
+        # False once it holds a managed key that cannot be edited in place
+        self.editable = True
+
+
+class _Layout:
+    """Where the managed keys are, or could be added, in one config text.
+
+    With ``device`` the ``[[input_device]]`` entries are followed too and
+    ``entry`` is the one whose name is exactly that device, or None.
+    """
+
+    def __init__(self, text, device=None):
         self.lines = _lines(text)
         self.newline = "\r\n" if self.lines and self.lines[0].endswith("\r\n") else "\n"
         self.first_header = None
@@ -310,6 +390,8 @@ class _Layout:
         self.statements = {"": [], "input": []}
         # setting -> (line, value start, value end)
         self.found = {}
+        self.device = device
+        self.entries = []
         table = ""
         for first, last in _statements(self.lines):
             body = _body(self.lines[first])
@@ -325,8 +407,19 @@ class _Layout:
                 continue
             if path is None:
                 raise PointerError("unsupported-layout")
+            if table == _DEVICE_TABLE:
+                self._entry_key(self.entries[-1], path, body, equals, first, last)
+                continue
             self.statements[table].append((first, last))
             self._key(table, path, body, equals, first, last)
+        self.entry = None
+        if device is not None:
+            own = [entry for entry in self.entries if entry.name == device]
+            # Two entries of one name, or a key that cannot be edited in
+            # place: which line to change is not something to guess.
+            if len(own) > 1 or (own and not own[0].editable):
+                raise PointerError("unsupported-layout")
+            self.entry = own[0] if own else None
 
     def _header(self, body, first, last):
         match = _HEADER.match(body) if first == last else None
@@ -335,6 +428,13 @@ class _Layout:
             raise PointerError("unsupported-layout")
         if self.first_header is None:
             self.first_header = first
+        if self.device is not None and path[0] == _DEVICE_TABLE:
+            # Only plain [[input_device]] entries are followed: a table of
+            # that name or one inside an entry is laid out another way.
+            if len(path) != 1 or match.group(1) != "[[":
+                raise PointerError("unsupported-layout")
+            self.entries.append(_Entry(first))
+            return _DEVICE_TABLE
         if path != ["input"]:
             return None
         # A second [input] or an [[input]] array is not something to edit.
@@ -347,6 +447,9 @@ class _Layout:
         # `input = {...}` or `input.left_handed = true` define the table another way.
         if table == "" and path[0] == "input":
             raise PointerError("unsupported-layout")
+        # So does `input_device = [...]`, once the entries are followed.
+        if table == "" and path[0] == _DEVICE_TABLE and self.device is not None:
+            raise PointerError("unsupported-layout")
         setting = path[0]
         if setting not in KEYS or KEYS[setting][0] != table:
             return
@@ -354,6 +457,22 @@ class _Layout:
         if value is None or setting in self.found:
             raise PointerError("unsupported-layout")
         self.found[setting] = (first, value[0], value[1])
+
+    def _entry_key(self, entry, path, body, equals, first, last):
+        entry.statements.append((first, last))
+        setting = path[0]
+        value = _scalar(body, equals) if first == last and len(path) == 1 else None
+        if setting == "name":
+            name = _string(body[value[0]:value[1]]) if value else None
+            # An entry whose name cannot be read could be any device's.
+            if name is None or entry.name_line is not None:
+                raise PointerError("unsupported-layout")
+            entry.name, entry.name_line = name.strip(), first
+        elif setting in DEVICE_KEYS:
+            if value is None or setting in entry.found:
+                entry.editable = False
+            else:
+                entry.found[setting] = (first, value[0], value[1])
 
     def read(self):
         values, sources = {}, {}
@@ -367,6 +486,80 @@ class _Layout:
                 else:
                     values[setting], sources[setting] = value, "config"
         return values, sources
+
+    def entry_values(self):
+        """What the device's entry states: setting -> value, ``_INVALID`` included."""
+        if self.entry is None:
+            return {}
+        return {setting: _parse(KEYS[setting][1], _body(self.lines[line])[start:end])
+                for setting, (line, start, end) in self.entry.found.items()}
+
+    def read_device(self):
+        """``(values, sources, overrides)`` that apply to the device.
+
+        ``overrides`` are the settings its entry states. Each other setting
+        has the value and source of ``[input]``.
+        """
+        values, sources = self.read()
+        stated = self.entry_values()
+        for setting, value in stated.items():
+            if value is _INVALID:
+                sources[setting] = "invalid"
+            else:
+                values[setting], sources[setting] = value, "config"
+        return values, sources, [setting for setting in DEVICE_KEYS if setting in stated]
+
+    def edited_device(self, changes, remove=()):
+        """The text with ``changes`` written to the device's entry and ``remove`` taken out."""
+        lines = list(self.lines)
+        entry = self.entry
+        written = [(setting, _render(KEYS[setting][1], changes[setting]))
+                   for setting in DEVICE_KEYS if setting in changes]
+        if entry is None:
+            if not written:
+                return "".join(lines)
+            if lines and not lines[-1].endswith("\n"):
+                lines[-1] += self.newline
+            if lines and _body(lines[-1]).strip(" \t"):
+                lines.append(self.newline)
+            lines.append("[[input_device]]" + self.newline)
+            lines.append("name = " + _quoted(self.device) + self.newline)
+            lines.extend(setting + " = " + text + self.newline for setting, text in written)
+            return "".join(lines)
+        added, dropped = [], set()
+        for setting, text in written:
+            if setting in entry.found:
+                line, start, end = entry.found[setting]
+                body = _body(lines[line])
+                lines[line] = body[:start] + text + body[end:] + lines[line][len(body):]
+            else:
+                added.append(setting + " = " + text + self.newline)
+        for setting in remove:
+            if setting in entry.found and setting not in changes:
+                dropped.add(entry.found[setting][0])
+        left = [first for first, _ in entry.statements if first not in dropped]
+        if dropped and not written and left == [entry.name_line]:
+            # Nothing but the name is left: the entry goes. When it was one
+            # block of lines, so does one of the blank lines that set it apart.
+            dropped.update((entry.header, entry.name_line))
+            after = max(dropped) + 1
+            blank = [index for index in (entry.header - 1, after)
+                     if 0 <= index < len(lines) and not _body(lines[index]).strip(" \t")]
+            if (dropped == set(range(entry.header, after)) and blank
+                    and (len(blank) == 2 or entry.header == 0 or after >= len(lines))):
+                dropped.add(blank[0])
+        first, last = entry.statements[-1]
+        body = _body(self.lines[first])
+        indent = body[:len(body) - len(body.lstrip(" \t"))]
+        result = []
+        for index, line in enumerate(lines):
+            if index not in dropped:
+                result.append(line)
+            if index == last and added:
+                if result and not result[-1].endswith("\n"):
+                    result[-1] += self.newline
+                result.extend(indent + line for line in added)
+        return "".join(result)
 
     def edited(self, changes):
         lines = list(self.lines)
@@ -461,6 +654,101 @@ def _same_document(text, edited, changes):
             return False
         target[setting] = value
     return actual == expected
+
+
+def read_device_settings(text, device):
+    """``(values, sources, overrides)`` of the settings that apply to ``device``."""
+    return _Layout(text, device).read_device()
+
+
+def edit_device_text(text, device, changes, remove=()):
+    """``text`` with only the ``[[input_device]]`` entry of ``device`` changed.
+
+    ``changes`` are written to the entry, which is added at the end when the
+    file has none; the settings in ``remove`` are taken out of it, and the
+    entry with them once only its name is left. Refuses what it cannot verify.
+    """
+    layout = _Layout(text, device)
+    before = layout.entry_values()
+    remove = [setting for setting in DEVICE_KEYS if setting in remove and setting not in changes]
+    if not changes and not any(setting in before for setting in remove):
+        return text
+    edited = layout.edited_device(changes, remove)
+    check = _Layout(edited, device)
+    expected = dict(before, **changes)
+    for setting in remove:
+        expected.pop(setting, None)
+    # The entry says what was asked for, and [input] and the gestures still
+    # read as they did.
+    if check.entry_values() != expected or check.read() != layout.read():
+        raise PointerError("unsupported-layout")
+    if tomllib is not None and not _same_entries(text, edited, device, changes, remove):
+        raise PointerError("unsupported-layout")
+    return edited
+
+
+def _same_entries(text, edited, device, changes, remove):
+    """True when a TOML parser sees exactly the requested difference in one entry."""
+    try:
+        expected, actual = tomllib.loads(text), tomllib.loads(edited)
+    except (tomllib.TOMLDecodeError, RecursionError):
+        return False
+    entries = expected.get(_DEVICE_TABLE, [])
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        return False
+    own = [entry for entry in entries
+           if isinstance(entry.get("name"), str) and entry["name"].strip() == device]
+    if len(own) > 1:
+        return False
+    if own:
+        own[0].update(changes)
+        for setting in remove:
+            own[0].pop(setting, None)
+        if not changes and set(own[0]) == {"name"}:
+            entries[:] = [entry for entry in entries if entry is not own[0]]
+            if not entries:
+                del expected[_DEVICE_TABLE]
+    elif changes:
+        expected.setdefault(_DEVICE_TABLE, entries).append(dict(changes, name=device))
+    return actual == expected
+
+
+def _device_plan(text, device, changes, missing=False):
+    """``(before, after, steps, undo)`` for one change to the entry of ``device``.
+
+    ``changes`` are the settings to write; None takes every setting out of the
+    entry. ``before`` and ``after`` are the values that apply to the device.
+    ``steps`` are the texts to publish in order, each followed by a reload, and
+    ``undo`` the texts that put the earlier values back the same way.
+
+    The compositor leaves a device as it is for a key that nothing states. So
+    wherever a setting stops being stated (its override goes and ``[input]``
+    does not state it), the value that then applies is written and loaded
+    first and taken out after that.
+    """
+    layout = _Layout(text, device)
+    stated = layout.read()[1]
+    before, sources, overrides = layout.read_device()
+    if changes is None:
+        final = edit_device_text(text, device, {}, overrides)
+        after = read_device_settings(final, device)[0]
+        first = {setting: after[setting] for setting in overrides if stated[setting] != "config"}
+        steps = [edit_device_text(text, device, first, overrides), final] if first else [final]
+        # A first step that changes nothing is what the device already has.
+        return before, after, [step for step in steps if step != text] or [final], [text]
+    final = edit_device_text(text, device, changes)
+    after = read_device_settings(final, device)[0]
+    # Going back, the original text reaches the device only for a setting it
+    # states validly, in the entry or in [input].
+    explicit = {setting: before[setting] for setting in changes
+                if sources[setting] == "invalid" or (setting not in overrides and stated[setting] != "config")}
+    if not explicit:
+        return before, after, [final], [text]
+    first = edit_device_text(text, device, explicit)
+    # A value that was not valid, or a file that did not exist, is not put back.
+    if missing or any(setting in overrides for setting in explicit):
+        return before, after, [final], [first]
+    return before, after, [final], [first, text]
 
 
 def guarded(before, after):
@@ -574,9 +862,13 @@ def _revision(data):
     return "missing" if data is None else hashlib.sha256(data).hexdigest()
 
 
-def _snapshot(data):
-    values, sources = read_settings(_decode(data))
-    return {"values": values, "sources": sources, "revision": _revision(data)}
+def _snapshot(data, device=None):
+    if device is None:
+        values, sources = read_settings(_decode(data))
+        return {"values": values, "sources": sources, "revision": _revision(data)}
+    values, sources, overrides = read_device_settings(_decode(data), device)
+    return {"values": values, "sources": sources, "revision": _revision(data),
+            "device": device, "overrides": overrides}
 
 
 class Compositor:
@@ -632,6 +924,10 @@ class Compositor:
                 watcher.kill()
                 watcher.wait()
 
+    def input_devices(self):
+        """The compositor's ``input-devices`` reply, or its ``{"ok": False, ...}``."""
+        return compositor_ipc.query(["input-devices"], timeout=IPC_TIMEOUT)
+
 
 class _Events:
     """JSON lines from a pipe, read against a deadline."""
@@ -660,10 +956,13 @@ class _Events:
 
 
 class Change:
-    """One edit of compositor.toml that can be put back."""
+    """One edit of compositor.toml that can be put back.
 
-    def __init__(self, path, compositor):
-        self.path, self.compositor = Path(path), compositor
+    With ``device`` it is an edit of that device's ``[[input_device]]`` entry.
+    """
+
+    def __init__(self, path, compositor, device=None):
+        self.path, self.compositor, self.device = Path(path), compositor, device
         self.directory = None
         self.guard = []
         self.reload = ""
@@ -686,50 +985,65 @@ class Change:
         if expected is not None and expected != _revision(self.data):
             raise PointerError("conflict")
         text = _decode(self.data)
-        before, sources = read_settings(text)
-        edited = edit_text(text, changes)
-        after, _ = read_settings(edited)
+        if self.device is None:
+            before, sources = read_settings(text)
+            edited = edit_text(text, changes)
+            after, _ = read_settings(edited)
+            # Reverting must reach the devices: an absent [input] key leaves a
+            # device as it is, and a missing file is not reloaded at all. Keys
+            # that were not valid in the file go back as explicit values.
+            explicit = {setting: before[setting] for setting in changes
+                        if self.data is None or sources[setting] in ("device", "invalid")}
+            steps, undo = [edited], [edit_text(text, explicit)]
+        else:
+            before, after, steps, undo = _device_plan(text, self.device, changes, self.data is None)
         self.guard = guarded(before, after)
         if self.guard and not interactive:
             raise PointerError("confirm-required")
-        # Reverting must reach the devices: an absent [input] key leaves a
-        # device as it is, and a missing file is not reloaded at all. Keys
-        # that were not valid in the file go back as explicit values.
-        explicit = {setting: before[setting] for setting in changes
-                    if self.data is None or sources[setting] in ("device", "invalid")}
-        self.undo = edit_text(text, explicit).encode("utf-8")
+        # Each step and each undo step is a whole file, loaded before the next.
+        self.undo = [step.encode("utf-8") for step in undo]
         self.mode = stat.S_IMODE(info.st_mode) if info else 0o600
-        self.written = edited.encode("utf-8")
+        self.written = self.data
         self.published = _stamp(info)
-        if self.written != self.data:
-            self._publish(self.written, check=True)
-        try:
-            self.reload = self.compositor.reload()
-        except PointerError as error:
-            if self.written != self.data:
-                self._restore(exact=error.code == "reload-failed")
-            raise
-        return _snapshot(self.written)
+        for done, step in enumerate(steps):
+            data = step.encode("utf-8")
+            try:
+                if data != (self.written or b""):
+                    self._publish(data, check=True)
+                    self.written = data
+                self.reload = self.compositor.reload()
+            except PointerError as error:
+                if self.written != self.data:
+                    # After a first step the compositor holds values the file
+                    # no longer has: only loading the earlier ones undoes that.
+                    self._restore(exact=error.code == "reload-failed" and done == 0)
+                raise
+        return _snapshot(self.written, self.device)
 
     def revert(self):
         """Put the earlier values back and reload; returns that snapshot."""
         try:
-            if self.undo != self.written:
-                self._publish(self.undo, check=False)
-            self.compositor.reload()
+            self._rewind(tolerant=False)
         except (PointerError, OSError) as error:
             raise PointerError("revert-failed") from error
-        return _snapshot(self.undo)
+        return _snapshot(self.written, self.device)
+
+    def _rewind(self, tolerant):
+        for data in self.undo:
+            if data != (self.written or b""):
+                self._publish(data, check=False)
+                self.written = data
+            try:
+                self.compositor.reload()
+            except PointerError:
+                if not tolerant:
+                    raise
 
     def _restore(self, exact):
         try:
             if not exact:
                 # The compositor may still apply the new file: leave values it can re-apply.
-                self._publish(self.undo, check=False)
-                try:
-                    self.compositor.reload()
-                except PointerError:
-                    pass
+                self._rewind(tolerant=True)
             elif self.data is None:
                 if _stamp(_stat_at(self.directory, self.path.name)) != self.published:
                     raise PointerError("conflict")
@@ -779,22 +1093,33 @@ class Change:
                     pass
 
 
-def current(environ=None, compositor=None):
-    """The ``get`` reply: what the file says and whether it can be changed here."""
+def current(environ=None, compositor=None, device=None):
+    """The ``get`` reply: what the file says and whether it can be changed here.
+
+    With ``device`` the values are the ones that apply to that device and
+    ``overrides`` names the settings its own entry states.
+    """
     environ = os.environ if environ is None else environ
     path = config_path(environ)
     reply = {"ok": True, "values": dict(UNSET), "path": str(path), "writable": False, "reason": "",
              "sources": {setting: "unknown" for setting in KEYS}, "revision": "", "accepted": None}
+    if device is not None:
+        reply.update(device=device, overrides=[])
     directory = None
     try:
         directory = _open_directory(path, create=False)
         data = _read_at(directory, path.name)[0] if directory is not None else None
         reply.update(_snapshot(data))
+        if device is not None:
+            reply.update(_snapshot(data, device))
         # Safe mode runs on built-in defaults and never reads this file.
         if environ.get("MARSHMALLOW_SESSION_SAFE_MODE") == "1":
             reply["reason"] = "safe-mode"
             return reply
-        edit_text(_decode(data), dict(DEFAULTS))
+        if device is None:
+            edit_text(_decode(data), dict(DEFAULTS))
+        else:
+            edit_device_text(_decode(data), device, {setting: DEFAULTS[setting] for setting in DEVICE_KEYS})
         reply["writable"] = True
         if data is None:
             reply["accepted"] = True
@@ -812,6 +1137,53 @@ def current(environ=None, compositor=None):
         if directory is not None:
             os.close(directory)
     return reply
+
+
+def devices(environ=None, compositor=None):
+    """The ``devices`` reply: the connected touchpads and mice by name.
+
+    A compositor that cannot be asked, or one from before ``input-devices``,
+    is not an error here: the list is empty and ``reason`` says why.
+    """
+    environ = os.environ if environ is None else environ
+    reply = {"ok": True, "devices": [], "reason": ""}
+    # Safe mode does not read the file, so no entry would take effect.
+    if environ.get("MARSHMALLOW_SESSION_SAFE_MODE") == "1":
+        reply["reason"] = "safe-mode"
+        return reply
+    try:
+        answer = (compositor or Compositor.find()).input_devices()
+    except PointerError:
+        answer = None
+    rows = answer.get("devices") if isinstance(answer, dict) and answer.get("ok") is True else None
+    if not isinstance(rows, list):
+        error = answer.get("error") if isinstance(answer, dict) else None
+        unknown = isinstance(error, str) and "unknown request" in error
+        reply["reason"] = "unsupported" if unknown else "unavailable"
+        return reply
+    names = set()
+    for row in rows:
+        device = _device_row(row)
+        if device is not None and device["name"] not in names and len(names) < MAX_DEVICE_ROWS:
+            names.add(device["name"])
+            reply["devices"].append(device)
+    return reply
+
+
+def _device_row(row):
+    """One touchpad or mouse of the compositor's list, or None for any other row."""
+    if not isinstance(row, dict) or row.get("kind") not in DEVICE_KINDS:
+        return None
+    supports = row.get("supports")
+    try:
+        name = _device_name(row.get("name"))
+    except PointerError:
+        return None
+    if not isinstance(supports, list):
+        return None
+    return {"name": name, "kind": row["kind"],
+            "supports": [setting for setting in DEVICE_KEYS if setting in supports],
+            "configured": row.get("configured") is True}
 
 
 # --- Command line ------------------------------------------------------------
@@ -865,6 +1237,31 @@ def parse_arguments(argv):
     raise PointerError("invalid-request")
 
 
+def parse_command(argv):
+    """``(verb, changes, expected, interactive, device)`` or PointerError.
+
+    ``--device NAME`` is taken out first and the rest is read by
+    ``parse_arguments``. For a device ``reset`` has no changes (None): it
+    removes the device's settings instead of writing the defaults.
+    """
+    args = list(argv)
+    if args == ["devices"]:
+        return "devices", None, None, False, None
+    device = None
+    if "--device" in args:
+        at = args.index("--device")
+        if at + 1 >= len(args):
+            raise PointerError("invalid-request")
+        device = _device_name(args[at + 1])
+        del args[at:at + 2]
+    verb, changes, expected, interactive = parse_arguments(args)
+    if device is not None and verb == "reset":
+        changes = None
+    elif device is not None and verb == "set" and any(setting not in DEVICE_KEYS for setting in changes):
+        raise PointerError("unknown-setting")
+    return verb, changes, expected, interactive, device
+
+
 def _decision(seconds, stdin=0):
     """``"keep"`` only for a ``KEEP`` line that arrives in time."""
     deadline = time.monotonic() + seconds
@@ -886,14 +1283,19 @@ def _stop(signum, frame):
     raise _Stopped()
 
 
-def change(changes, expected, interactive, environ=None, compositor=None, out=None, decide=_decision):
-    """Run ``set`` or ``reset``; prints its events and returns the exit status."""
+def change(changes, expected, interactive, environ=None, compositor=None, out=None, decide=_decision,
+           device=None):
+    """Run ``set`` or ``reset``; prints its events and returns the exit status.
+
+    With ``device`` the change is to that device's entry, and ``changes`` of
+    None removes its settings.
+    """
     environ = os.environ if environ is None else environ
     work = None
     try:
         if environ.get("MARSHMALLOW_SESSION_SAFE_MODE") == "1":
             raise PointerError("safe-mode")
-        work = Change(config_path(environ), compositor or Compositor.find())
+        work = Change(config_path(environ), compositor or Compositor.find(), device)
         snapshot = work.apply(changes, expected, interactive)
         if not work.guard:
             _emit(dict(snapshot, ok=True, event="applied", reload=work.reload), out)
@@ -950,24 +1352,27 @@ def _detached(run):
 
 def main(argv=None):
     try:
-        verb, changes, expected, interactive = parse_arguments(sys.argv[1:] if argv is None else argv)
+        verb, changes, expected, interactive, device = parse_command(sys.argv[1:] if argv is None else argv)
     except PointerError as error:
         _emit({"ok": False, "event": "failed", "error": error.code})
         return 2
+    if verb == "devices":
+        _emit(devices())
+        return 0
     if verb == "get":
         try:
             try:
                 compositor = Compositor.find()
             except PointerError:
                 compositor = None
-            _emit(current(compositor=compositor))
+            _emit(current(compositor=compositor, device=device))
             return 0
         except PointerError as error:
             _emit({"ok": False, "error": error.code})
             return 1
     if interactive:
-        return _detached(lambda: change(changes, expected, True))
-    return change(changes, expected, False)
+        return _detached(lambda: change(changes, expected, True, device=device))
+    return change(changes, expected, False, device=device)
 
 
 if __name__ == "__main__":

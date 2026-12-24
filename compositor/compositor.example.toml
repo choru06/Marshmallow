@@ -292,6 +292,20 @@ command = ["kitty"]
 # name = "ELAN9008:00 04F3:2C82"
 # map_to_output = "eDP-1"
 
+# An entry with an exact device name may also set these six [input] keys for
+# that device alone. A key it sets wins over [input]; a key it leaves out
+# follows [input]. name = "*" cannot carry them: settings for every device
+# belong in [input]. As in [input], a key set in neither place is not written,
+# so a removed key keeps its last value until the device is plugged in again.
+# [[input_device]]
+# name = "Logitech USB Optical Mouse"
+# natural_scroll = false
+# tap_to_click = true
+# disable_while_typing = true
+# left_handed = false
+# accel_speed = 0.0 # -1.0..=1.0
+# accel_profile = "flat" # or "adaptive"
+
 # The first matching rule wins by priority: published name, the native
 # primary's connector name (e.g. eDP-1 for NATIVE-1), then name = "*".
 # Rules aren't merged. Position coordinates are in -65536..=65536.

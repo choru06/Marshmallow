@@ -169,7 +169,10 @@ impl State {
             keyboard.change_repeat_info(new_repeat.0, new_repeat.1);
         }
         let membership_changed = self.config.workspace_window_control != config.workspace_window_control;
-        let input_changed = self.config.input != config.input;
+        // A device's own entry overrides [input], so either one changing
+        // means the pointer settings have to be applied again.
+        let input_changed = self.config.input != config.input
+            || crate::input_mapping::input_overrides_differ(&self.config.input_devices, &config.input_devices);
         let mappings_changed = self.config.input_devices != config.input_devices;
         let outputs_changed = self.config.outputs != config.outputs;
         let appearance_changed = self.config.appearance != config.appearance;
@@ -309,6 +312,50 @@ mod tests {
         config.appearance.outer_gap = 0;
         server.state.apply_config(config).unwrap();
         assert_eq!(server.state.space.element_location(&first.window).unwrap(), (0, 0).into());
+    }
+
+    #[test]
+    fn a_changed_device_entry_reapplies_pointer_settings_like_a_changed_input_table() {
+        use crate::{input_config::InputDeviceConfig, input_mapping::InputDeviceRule};
+        use std::{cell::RefCell, rc::Rc};
+
+        let mut server = TestServer::new();
+        // What a device named "Mouse" would be given at each apply.
+        let seen: Rc<RefCell<Vec<Option<bool>>>> = Rc::default();
+        let record = seen.clone();
+        server.state.input_reloader = Some(Box::new(move |global: &InputDeviceConfig, rules: &[InputDeviceRule]| {
+            let effective = crate::input_mapping::effective_input_config(global, rules, "Mouse");
+            record.borrow_mut().push(effective.natural_scroll);
+        }));
+        let entries = |text: &str| crate::config::parse(text).unwrap().input_devices;
+
+        let mut next = server.state.config.clone();
+        next.input.natural_scroll = Some(true);
+        server.state.apply_config(next).unwrap();
+        assert_eq!(*seen.borrow(), [Some(true)]);
+
+        // The device's own entry wins over [input] from the reload on.
+        let mut next = server.state.config.clone();
+        next.input_devices = entries("[[input_device]]\nname = \"Mouse\"\nnatural_scroll = false\n");
+        server.state.apply_config(next).unwrap();
+        assert_eq!(*seen.borrow(), [Some(true), Some(false)]);
+
+        // Output mapping alone, on this entry or a new one, is not a pointer setting.
+        let mut next = server.state.config.clone();
+        next.input_devices = entries(concat!(
+            "[[input_device]]\nname = \"Mouse\"\nnatural_scroll = false\nmap_to_output = \"DP-9\"\n",
+            "[[input_device]]\nname = \"Pen\"\nmap_to_output = \"DP-9\"\n",
+        ));
+        server.state.apply_config(next).unwrap();
+        let same = server.state.config.clone();
+        server.state.apply_config(same).unwrap();
+        assert_eq!(seen.borrow().len(), 2);
+
+        // Without its entry the device follows [input] again.
+        let mut next = server.state.config.clone();
+        next.input_devices.clear();
+        server.state.apply_config(next).unwrap();
+        assert_eq!(*seen.borrow(), [Some(true), Some(false), Some(true)]);
     }
 
     #[test]

@@ -1121,7 +1121,7 @@ fn second_output(server: &mut TestServer) -> smithay::output::Output {
 
 fn map_touch_to(server: &mut TestServer, output: &str) {
     server.state.config.input_devices = vec![crate::input_mapping::InputDeviceRule {
-        name: "test touch device".into(), map_to_output: Some(output.into()),
+        name: "test touch device".into(), map_to_output: Some(output.into()), input: Default::default(),
     }];
     send(server, InputEvent::DeviceAdded { device: TouchDevice("test-touch") });
 }

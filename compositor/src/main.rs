@@ -30,6 +30,7 @@ mod grabs;
 mod handlers;
 mod input;
 mod input_config;
+mod input_devices;
 mod input_mapping;
 mod input_state;
 mod ipc;

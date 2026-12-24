@@ -171,7 +171,7 @@ pub fn register(
     resume: Option<ResumeConfig>,
     controller: Option<crate::controller_device::Config>,
     hotplug: Rc<RefCell<Hotplug>>,
-) -> Result<Box<dyn FnMut(&crate::input_config::InputDeviceConfig)>, String> {
+) -> Result<crate::input_mapping::InputReloader, String> {
     let resume_hotplug = hotplug.clone();
     let tracker = Rc::new(RefCell::new(InputTracker::default()));
     let reload_tracker = tracker.clone();
@@ -272,13 +272,52 @@ pub fn register(
             _ => {}
         }
     }).map_err(|err| err.to_string())?;
-    let reloader: Box<dyn FnMut(&crate::input_config::InputDeviceConfig)> = Box::new(move |cfg| {
+    // Every device gets [input] overlaid by its own [[input_device]] entry.
+    // A device whose entry was removed follows [input] again here; a key that
+    // is set in neither place is not written and stays as the device has it.
+    let reloader: crate::input_mapping::InputReloader = Box::new(move |global, rules| {
         let mut tracker = reload_tracker.borrow_mut();
         for device in &mut tracker.devices {
-            crate::input_config::apply_libinput_device(device, cfg);
+            let name = device.name().to_owned();
+            let config = crate::input_mapping::effective_input_config(global, rules, &name);
+            crate::input_config::apply_libinput_device(device, &config);
         }
     });
     Ok(reloader)
+}
+
+/// What the shell may know about a device: its kind and which pointer
+/// settings it can take. The availability calls are the ones
+/// `apply_libinput_device` makes before it writes a setting.
+fn device_facts(device: &mut smithay::reexports::input::Device, name: String) -> crate::input_devices::DeviceFacts {
+    use crate::input_devices::{Capabilities, DeviceFacts, DeviceKind, Supports};
+    use smithay::backend::input::DeviceCapability as Capability;
+    use smithay::reexports::input::AccelProfile as LibAccel;
+
+    let tap = device.config_tap_finger_count() > 0;
+    let accel = device.config_accel_is_available();
+    let profiles = device.config_accel_profiles();
+    let capabilities = Capabilities {
+        pointer: Device::has_capability(&*device, Capability::Pointer),
+        keyboard: Device::has_capability(&*device, Capability::Keyboard),
+        touch: Device::has_capability(&*device, Capability::Touch),
+        tablet: Device::has_capability(&*device, Capability::TabletTool)
+            || Device::has_capability(&*device, Capability::TabletPad),
+        tap,
+    };
+    DeviceFacts {
+        name,
+        kind: DeviceKind::of(capabilities),
+        supports: Supports {
+            tap_to_click: tap,
+            natural_scroll: device.config_scroll_has_natural_scroll(),
+            disable_while_typing: device.config_dwt_is_available(),
+            left_handed: device.config_left_handed_is_available(),
+            accel_speed: accel,
+            // The card offers both profiles or none.
+            accel_profile: accel && profiles.contains(&LibAccel::Flat) && profiles.contains(&LibAccel::Adaptive),
+        },
+    }
 }
 
 /// Follows system sleep (see [`crate::sleep_watch`]). Before the system
@@ -487,6 +526,8 @@ impl InputTracker {
     fn reset(&mut self, state: &mut State) {
         self.generation = self.generation.wrapping_add(1);
         self.devices.clear();
+        // No removal event follows; a resume adds every device again.
+        state.connected_inputs.clear();
         self.release_all(state);
     }
 
@@ -553,6 +594,7 @@ impl InputTracker {
             InputEvent::DeviceRemoved { device } => {
                 let id = device.id();
                 self.devices.retain(|existing| existing.id() != id);
+                state.connected_inputs.removed(&id);
                 let time = std::time::Duration::from(state.clock.now()).as_millis() as u32;
                 for key in self.retire_key_device(state, &id, Device::has_capability(device, smithay::backend::input::DeviceCapability::Keyboard)) {
                     state.on_key(key, KeyState::Released, time);
@@ -564,7 +606,12 @@ impl InputTracker {
             InputEvent::DeviceAdded { device } => {
                 tracing::info!(device = %device.id(), "native input device connected");
                 let mut dev = device.clone();
-                crate::input_config::apply_libinput_device(&mut dev, &state.config.input);
+                let name = dev.name().to_owned();
+                // [input], with each key this device's own entry sets instead.
+                let config = crate::input_mapping::effective_input_config(
+                    &state.config.input, &state.config.input_devices, &name);
+                crate::input_config::apply_libinput_device(&mut dev, &config);
+                state.connected_inputs.connected(dev.id(), device_facts(&mut dev, name));
                 self.devices.retain(|existing| existing.id() != dev.id());
                 self.devices.push(dev);
                 // Forward topology so tablet-v2 clients see the actual device.

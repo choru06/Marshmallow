@@ -266,6 +266,7 @@ Smithay 0.7의 `xwayland` 기능(`XWayland` 실행, `X11Wm`)과 anvil `shell/x11
 - **입력 상태 IPC:** `status` 응답 끝에 `tablet_mode`(태블릿 모드 스위치가 켜짐), `touch_present`(터치 화면이 하나 이상 연결됨), `pointing`(마지막으로 가리킨 장치: `"pointer"`·`"touch"`·`"pen"`), `text_input_active`(키보드 포커스를 가진 앱이 글자 입력을 켜 둠)가 있습니다. 넷 중 하나라도 바뀌면 `subscribe` 스트림에 네 값을 모두 담은 `{"event":"input",...}` 한 줄이 나옵니다. 셸이 화면 키보드를 띄울 때를 정하는 데 씁니다. 입력한 글자, 주변 글, 커서 위치는 내보내지 않으며, 화면이 잠겨 있으면 `text_input_active`는 항상 `false`입니다. 한계: `tablet_mode`는 스위치가 처음 바뀔 때까지 `false`이고, text-input v3 앱(GTK·Qt)은 fcitx5 같은 입력기가 연결되어 있을 때만 `text_input_active`에 잡힙니다(text-input v1 앱은 입력기 없이도 잡힘). 키보드 입력과 컴포지터가 스스로 옮긴 포인터는 `pointing`을 바꾸지 않습니다.
 - **프레임 시간 계측:** IPC `stats`가 출력별 렌더 시간, 표시 지연, 표시된 프레임 사이 간격의 p50·p95·p99·최댓값과 놓친 vblank 수를 돌려주고 `stats reset`이 새 측정 구간을 시작합니다. 출력마다 최근 8192개 표본만 고정 크기로 보관합니다. 사용법과 한계는 [COMPOSITOR-EVALUATION.ko.md](compositor/COMPOSITOR-EVALUATION.ko.md#전용-컴포지터-프레임-시간)에 있습니다.
 - **현재 단축키 조회:** IPC `binds`(`marshmallow-compositor msg binds`)가 지금 적용된 키 바인딩을 JSON 한 줄로 돌려줍니다. 기본 바인딩과 `[[binding]]`을 합친 실제 목록이라 `reload` 뒤에는 새 설정을 따르고, `status`처럼 잠금 중에도 응답합니다. 형식은 `{"ok":true,"binds":[{"keys":"Super+Q","action":"close","default":true}, …],"super_tap":null}`이며 순서는 설정이 합쳐진 순서(기본 바인딩, 그다음 사용자 바인딩)입니다. `keys`와 `action`은 설정 파일에 그대로 다시 쓸 수 있는 표기로 `--list-bindings`와 같습니다(키 이름은 xkbcommon 표기라 Page Up은 `Prior`, Page Down은 `Next`). `default`는 기본 바인딩과 같은지를 뜻합니다. 명령을 실행하는 바인딩은 `"action":"spawn"`만 알려 주고 명령줄은 내보내지 않습니다. 명령이 정확히 마시멜로 셸 호출(`qs ipc [--path 파일] call marshmallow 함수 [인자]`)일 때만 함수 이름과 짧은 인자 하나를 `shell`(예: `"toggleApps"`, `"capture region"`)로 덧붙입니다. `super_tap`은 `super_tap_command`가 없으면 `null`, 있으면 `{"action":"spawn"}`이고 셸 호출이면 `shell`이 붙습니다. 셸의 [단축키 안내](../companion-shell/ShortcutGuide.qml)가 이 응답으로 실제 키를 보여 줍니다.
+- **연결된 입력 장치 조회:** IPC `input-devices`(`marshmallow-compositor msg input-devices`)가 네이티브 세션에 연결된 libinput 장치를 이름별로 JSON 한 줄로 돌려줍니다. 형식은 `{"ok":true,"devices":[{"name":"ELAN0001:00 04F3:3140 Touchpad","kind":"touchpad","supports":["tap_to_click","natural_scroll","disable_while_typing","left_handed","accel_speed","accel_profile"],"configured":false}]}`이고 이름순입니다. 이름이 같은 장치 여러 대는 한 줄로 합칩니다(설정 항목도 이름 하나를 같이 씁니다). `kind`는 `touchpad`·`mouse`·`touchscreen`·`tablet`·`keyboard`·`other` 가운데 하나로 libinput capability에서 정합니다(포인터이면서 탭을 지원하면 `touchpad`, 그 밖의 포인터는 트랙포인트·트랙볼도 `mouse`). `supports`는 여섯 가지 포인터 설정 가운데 그 장치가 받을 수 있는 것만 담고(`accel_profile`은 두 프로필을 모두 지원할 때만), `configured`는 그 이름의 `[[input_device]]` 항목에 포인터 설정이 하나라도 있는지입니다. 이름 말고는 장치에 대해 아무것도 내보내지 않으며(경로·일련번호·제조사 번호 없음), 이름은 `[[input_device]]`의 `name`으로 쓸 수 있는 것만 최대 64개까지 나옵니다. `status`처럼 잠금 중에도 응답하고, 중첩(winit)·headless 세션처럼 libinput 장치가 없으면 `devices`는 빈 배열입니다. VT를 떠난 동안에는 목록이 비고 돌아오면 다시 채워집니다. 셸의 [마우스·터치패드 설정](../companion-shell/PointerSettingsCard.qml)이 이 응답으로 기기 목록을 보여 줍니다. 설정 항목은 아래 [장치별 포인터 설정](#장치별-포인터-설정)을 참고하세요.
 - **입력기:** `text-input-v3`·`input-method-v2`·가상 키보드와 세션 검증. Chrome·Electron이 쓰는 `text-input-v1`은 `input-method-v2`(fcitx5)에 연결합니다([동작과 확인 방법](compositor/COMPOSITOR-TEXT-INPUT-V1.ko.md)).
 
 ### 핫 코너와 화면 확대
@@ -1019,6 +1020,56 @@ map_to_output = "eDP-1"          # DRM 커넥터 이름 또는 IPC outputs에 �
 그 밖에는 켜진 첫 외부 화면을 따릅니다. 특정 화면에 연결하려면 `map_to_output`을
 지정합니다. 보정 행렬과 출력 일부 영역에만 매핑하는 기능은
 없습니다. 실제 내장 터치·펜 장비에서의 확인은 아직 하지 않았습니다.
+
+## 장치별 포인터 설정
+
+`[input]` 표의 포인터 설정은 연결된 모든 libinput 장치에 같이 적용됩니다. 한 장치만
+다르게 하려면 그 장치의 정확한 이름으로 `[[input_device]]` 항목을 두고 아래 여섯 키
+가운데 필요한 것만 적습니다. 값의 종류와 범위는 `[input]`과 같습니다.
+
+| 키 | 값 |
+| --- | --- |
+| `natural_scroll` | `true`·`false` |
+| `tap_to_click` | `true`·`false` |
+| `disable_while_typing` | `true`·`false` |
+| `left_handed` | `true`·`false` |
+| `accel_speed` | `-1.0`~`1.0` |
+| `accel_profile` | `"adaptive"`·`"flat"` |
+
+```toml
+[input]
+natural_scroll = true            # 모든 장치
+
+[[input_device]]
+name = "Logitech USB Optical Mouse"   # libinput list-devices의 Device 이름, IPC input-devices의 name
+natural_scroll = false           # 이 마우스만 휠 방향을 그대로
+accel_speed = -0.3
+```
+
+- 장치에 실제로 쓰는 값은 키마다 정합니다. 그 장치 이름의 항목이 키를 적었으면 그 값,
+  아니면 `[input]`의 값입니다. 장치가 추가될 때와 설정을 다시 읽을 때마다 이 값을 다시
+  적용합니다. 이름은 대소문자까지 정확히 같아야 하고, 이름이 같은 장치 여러 대는 한
+  항목을 같이 씁니다.
+- **어디에도 적지 않은 키는 장치를 건드리지 않습니다.** libinput 기본값으로 되돌리지
+  않고 장치가 지금 가진 값을 그대로 둡니다(`[input]`만 있던 때와 같은 규칙). 그래서
+  항목에서 키를 지웠는데 `[input]`에도 그 키가 없으면, 장치는 다시 연결되거나 세션을
+  새로 시작할 때까지 지우기 전 값으로 남습니다. `[input]`에 그 키가 있으면 다시 읽는
+  즉시 그 값을 따릅니다. 셸의 설정 도우미는 이 때문에 키를 지우기 전에 지운 뒤 쓰일
+  값을 한 번 적어 적용하고, 그다음에 지웁니다.
+- `name = "*"` 항목에는 이 키들을 쓸 수 없습니다(설정 오류로 거부). 모든 장치에 줄 값은
+  `[input]`에 적습니다. `*`는 `map_to_output`에만 씁니다.
+- `map_to_output`은 그대로 선택 사항이고 같은 항목에 함께 적을 수 있습니다. 포인터
+  설정이 없는 기존 설정 파일은 전과 똑같이 읽습니다.
+- 장치가 지원하지 않는 키(마우스의 `tap_to_click` 등)는 적어도 무시합니다. 장치가 무엇을
+  받는지는 IPC `input-devices`의 `supports`로 볼 수 있습니다.
+- 여러 손가락 제스처(`touchpad_gestures`)와 `[input]`의 그 밖의 키는 장치별로 나누지
+  않습니다.
+
+셸의 [마우스·터치패드 설정](../companion-shell/PointerSettingsCard.qml)은
+[도우미](../companion-shell/standalone/pointer_settings.py)의 `--device 이름`으로 이 항목의
+여섯 키만 읽고 고칩니다. 항목이 없으면 파일 끝에 만들고, `map_to_output`과 다른 항목은
+건드리지 않으며, 키가 하나도 남지 않고 이름만 남으면 항목을 지웁니다. 실제 터치패드와
+마우스를 함께 연결한 장비에서의 확인은 아직 하지 않았습니다.
 
 ## 창이 숨겨질 때 터치 스트림 취소
 
