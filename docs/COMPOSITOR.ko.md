@@ -348,8 +348,8 @@ AGENTS.md의 원칙대로 실행한 검사와 확인하지 못한 범위를 구�
 
 **확인하지 못한 것(실제 베어메탈 GPU·DRM·입력 장치 필요)**
 
-- 실제 GPU/KMS에서의 출력 모드 설정, 다중 모니터, 핫플러그, VT 전환·절전 복귀, libseat/libinput 실제 장치 동작.
-- VRR(`adaptive_sync`)의 실제 패널 동작, 하드웨어 커서 plane의 실제 표시, 직접 스캔아웃의 실제 GPU 동작(실기기에서는 시험하지 않았습니다. CI는 판정 단위 테스트와, 러너의 VKMS에서 KMS에 클라이언트 버퍼를 넘기는 코드만 시험합니다: dumb buffer로 만든 DMA-BUF 가져오기, 픽셀이 plane에 나가는지(CRC), 버퍼를 놓는 시점, TEST_ONLY 거절 뒤 복구([VKMS-TEST.ko.md](../compositor/VKMS-TEST.ko.md)). 컴포지터 전체와 실제 클라이언트를 거치는 경로, GPU가 할당한 modifier, 전환 시 화면 깨짐 여부는 여전히 실기기에서 확인해야 함).
+- 실제 GPU/KMS에서의 출력 모드 설정, 다중 모니터, 핫플러그, VT 전환·절전 복귀, libseat/libinput 실제 장치 동작. CI의 QEMU 게스트는 가짜(uinput) 키보드·마우스로 libinput을 거치는 키 전달, 실제 키로 누르는 창 이동 단축키, 상대 포인터 이동과 화면 경계, 키를 누른 채의 VT 전환·장치 제거를 시험하지만([NATIVE-TWO-SCREENS-VM.ko.md](../compositor/NATIVE-TWO-SCREENS-VM.ko.md)), 실제 키보드·마우스·터치패드의 동작은 여전히 실기기에서 확인해야 합니다.
+- VRR(`adaptive_sync`)의 실제 패널 동작, 하드웨어 커서 plane의 실제 표시, 직접 스캔아웃의 실제 GPU 동작(실기기에서는 시험하지 않았습니다. CI는 판정 단위 테스트와, 러너의 VKMS에서 KMS에 클라이언트 버퍼를 넘기는 코드만 시험합니다: dumb buffer로 만든 DMA-BUF 가져오기, 픽셀이 plane에 나가는지(CRC), 버퍼를 놓는 시점, TEST_ONLY 거절 뒤 복구([VKMS-TEST.ko.md](../compositor/VKMS-TEST.ko.md)). 컴포지터 전체와 실제 클라이언트를 거치는 경로, GPU가 할당한 modifier, 전환 시 화면 깨짐 여부는 여전히 실기기에서 확인해야 함). 하드웨어 커서 plane은 CI의 QEMU 게스트에서도 쓰이지 않습니다. 게스트 커널이 virtio-gpu의 커서 plane을 컴포지터에 내주지 않아 소프트웨어 커서로 그리기 때문입니다([NATIVE-TWO-SCREENS-VM.ko.md](../compositor/NATIVE-TWO-SCREENS-VM.ko.md)의 키보드·마우스 시험).
 - 감마 램프(Night Light)의 실제 CRTC 적용, 실물 터치패드 3·4손가락 제스처·태블릿·멀티터치 감도.
 - explicit sync(`linux-drm-syncobj-v1`)의 실제 GPU 동작: 광고 판정, acquire 대기, release 신호를 NVIDIA 독점 드라이버·Mesa(AMD·Intel)·Vulkan 앱에서 확인하지 않았습니다. CI는 판정 로직과 "장치가 없으면 광고하지 않음"을 단위 테스트로 보고, QEMU 게스트의 virgl render node에서 광고, CPU가 신호하는 acquire 점까지 커밋을 막는 것, 바뀐 버퍼의 release 신호를 실제 클라이언트로 시험합니다([NATIVE-TWO-SCREENS-VM.ko.md](../compositor/NATIVE-TWO-SCREENS-VM.ko.md)). GPU가 신호하는 점, implicit fence가 없는 드라이버, release와 GPU 읽기의 경합은 여전히 실기기에서 확인해야 합니다.
 - 실제 GPU에서의 프레임 시간·전력·블러 성능, 분수 배율 실기기 렌더 품질, XWayland 앱 호환성(외부 `xwayland-satellite`와의 실제 연동).

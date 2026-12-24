@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Virtual touch and pen devices through /dev/uinput, standard library only.
+"""Virtual touch, pen, keyboard and mouse devices through /dev/uinput, standard
+library only.
 
 Creates the requested devices, waits until udev has tagged them, then runs
 commands from --run and/or stdin and acknowledges each one on stdout as a JSON
@@ -11,6 +12,8 @@ DEVICE is KIND or KEY=KIND. KEY is the name commands use (default: KIND).
     touch        direct multitouch screen (INPUT_PROP_DIRECT, 10 slots, 320x200 mm)
     pen          pen tablet without a display (INPUT_PROP_POINTER, 216x135 mm)
     pen-display  pen display (the same axes, INPUT_PROP_DIRECT, 320x200 mm)
+    keyboard     keyboard with the keys of a full-size board (codes 1 to 127)
+    mouse        relative mouse with three buttons and a wheel
 
 Commands (coordinates and pressure are normalised, 0.0 to 1.0):
     KEY down SLOT X Y      touch: new contact in SLOT
@@ -23,6 +26,12 @@ Commands (coordinates and pressure are normalised, 0.0 to 1.0):
     KEY out                pen: tool leaves proximity
     KEY button N 0|1       pen: barrel button N (1 or 2) released/pressed
     KEY prime              pen: one proximity in/out cycle (see below)
+    KEY key NAME 0|1       keyboard: release/press a key. NAME is the kernel's
+                           name without KEY_ (a, 1, leftshift, rightbrace, f1)
+                           or an evdev code in hex (0x1e)
+    KEY rel DX DY          mouse: relative motion in device units
+    KEY button NAME 0|1    mouse: release/press left, right or middle
+    KEY wheel CLICKS       mouse: wheel clicks, positive away from the user
     sleep SECONDS
     quit
 
@@ -40,6 +49,12 @@ Things a test has to know:
   * Until libinput has seen one real proximity-out from a tablet it forces a
     proximity-out after 50 ms without events. "prime" does one in/out cycle so
     that later pauses inside a stroke do not produce an extra out/in pair.
+  * The keyboard and the mouse send exactly what a command says: there is no
+    key repeat (the device has no EV_REP) and no acceleration in the helper.
+    A key or button that is already in the requested state is an error, since
+    the kernel would drop the event and nothing would arrive.
+  * Destroying a device (quit, or the end of stdin) while a key is down makes
+    the kernel release that key first, as for an unplugged keyboard.
 """
 import argparse
 import fcntl
@@ -50,8 +65,10 @@ import struct
 import sys
 import time
 
-EV_SYN, EV_KEY, EV_ABS = 0x00, 0x01, 0x03
+EV_SYN, EV_KEY, EV_REL, EV_ABS = 0x00, 0x01, 0x02, 0x03
 SYN_REPORT = 0
+REL_X, REL_Y, REL_WHEEL = 0x00, 0x01, 0x08
+BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
 BTN_TOOL_PEN, BTN_TOOL_RUBBER = 0x140, 0x141
 BTN_TOUCH, BTN_STYLUS, BTN_STYLUS2 = 0x14A, 0x14B, 0x14C
 ABS_X, ABS_Y, ABS_PRESSURE = 0x00, 0x01, 0x18
@@ -70,11 +87,12 @@ UI_DEV_SETUP = _ioc(1, 3, 92)  # struct uinput_setup
 UI_ABS_SETUP = _ioc(1, 4, 28)  # struct uinput_abs_setup
 UI_SET_EVBIT = _ioc(1, 100, 4)
 UI_SET_KEYBIT = _ioc(1, 101, 4)
+UI_SET_RELBIT = _ioc(1, 102, 4)
 UI_SET_ABSBIT = _ioc(1, 103, 4)
 UI_SET_PROPBIT = _ioc(1, 110, 4)
 UI_GET_SYSNAME_64 = _ioc(2, 44, 64)
 
-# kind -> (name, product id, property, keys, {axis: (min, max, resolution)})
+# kind -> (name, product id, property or None, keys, {axis: (min, max, resolution)})
 KINDS = {
     "touch": (
         "Marshmallow Test Touchscreen", 0x7001, INPUT_PROP_DIRECT, [BTN_TOUCH],
@@ -94,7 +112,31 @@ KINDS = {
         [BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_TOUCH, BTN_STYLUS, BTN_STYLUS2],
         {ABS_X: (0, 31999, 100), ABS_Y: (0, 19999, 100), ABS_PRESSURE: (0, 4095, 0)},
     ),
+    # KEY_ESC to KEY_COMPOSE. udev tags a device as a keyboard only when it
+    # has every key from 1 to 31.
+    "keyboard": ("Marshmallow Test Keyboard", 0x7004, None, list(range(1, 128)), {}),
+    # A middle button keeps libinput from emulating one, which would delay
+    # left and right presses.
+    "mouse": ("Marshmallow Test Mouse", 0x7005, None, [BTN_LEFT, BTN_RIGHT, BTN_MIDDLE], {}),
 }
+# kind -> relative axes
+RELATIVE = {"mouse": [REL_X, REL_Y, REL_WHEEL]}
+
+# Kernel key names without the KEY_ prefix -> evdev code.
+KEY_NAMES = {
+    "esc": 1, "minus": 12, "equal": 13, "backspace": 14, "tab": 15, "leftbrace": 26,
+    "rightbrace": 27, "enter": 28, "leftctrl": 29, "semicolon": 39, "apostrophe": 40,
+    "grave": 41, "leftshift": 42, "backslash": 43, "comma": 51, "dot": 52, "slash": 53,
+    "rightshift": 54, "leftalt": 56, "space": 57, "capslock": 58, "f11": 87, "f12": 88,
+    "rightctrl": 97, "rightalt": 100, "home": 102, "up": 103, "pageup": 104, "left": 105,
+    "right": 106, "end": 107, "down": 108, "pagedown": 109, "insert": 110, "delete": 111,
+    "leftmeta": 125, "rightmeta": 126, "compose": 127,
+}
+KEY_NAMES.update({name: 2 + index for index, name in enumerate("1234567890")})
+KEY_NAMES.update({"f%d" % number: 58 + number for number in range(1, 11)})
+for _first, _row in ((16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")):
+    KEY_NAMES.update({name: _first + index for index, name in enumerate(_row)})
+BUTTON_NAMES = {"left": BTN_LEFT, "right": BTN_RIGHT, "middle": BTN_MIDDLE}
 
 
 def say(**fields):
@@ -108,13 +150,23 @@ class Device:
         self.contacts = {}  # slot -> tracking id (touch)
         self.next_tracking_id = 1
         self.pointer_slot = None  # contact mirrored on ABS_X/ABS_Y
+        self.down = set()  # keys and buttons held (keyboard, mouse)
+        relative = RELATIVE.get(kind, [])
         path = "/dev/uinput" if os.path.exists("/dev/uinput") else "/dev/input/uinput"
         self.fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
-        for ev in (EV_SYN, EV_KEY, EV_ABS):
+        event_types = [EV_SYN, EV_KEY]
+        if self.axes:
+            event_types.append(EV_ABS)
+        if relative:
+            event_types.append(EV_REL)
+        for ev in event_types:
             fcntl.ioctl(self.fd, UI_SET_EVBIT, ev)
         for code in keys:
             fcntl.ioctl(self.fd, UI_SET_KEYBIT, code)
-        fcntl.ioctl(self.fd, UI_SET_PROPBIT, prop)
+        for code in relative:
+            fcntl.ioctl(self.fd, UI_SET_RELBIT, code)
+        if prop is not None:
+            fcntl.ioctl(self.fd, UI_SET_PROPBIT, prop)
         fcntl.ioctl(self.fd, UI_DEV_SETUP,
                     struct.pack("HHHH80sI", BUS_USB, 0x1209, product, 1, self.name.encode(), 0))
         for code, (low, high, resolution) in self.axes.items():
@@ -175,10 +227,8 @@ class Device:
         return low + round(value * (high - low))
 
     def command(self, action, args):
-        if self.kind == "touch":
-            self.touch(action, args)
-        else:
-            self.pen(action, args)
+        handlers = {"touch": self.touch, "keyboard": self.keyboard, "mouse": self.mouse}
+        handlers.get(self.kind, self.pen)(action, args)
 
     def touch(self, action, args):
         slot = int(args[0])
@@ -243,6 +293,41 @@ class Device:
             time.sleep(0.02)
         else:
             raise ValueError("unknown pen action: " + action)
+
+    def switch(self, code, value):
+        """One key or button edge. The kernel drops an event that does not
+        change the state, so asking for one is an error."""
+        if value not in ("0", "1"):
+            raise ValueError("state must be 0 or 1: %r" % value)
+        if (value == "1") == (code in self.down):
+            raise ValueError("code %d is already %s" % (code, "down" if value == "1" else "up"))
+        self.down.symmetric_difference_update({code})
+        self.emit([(EV_KEY, code, int(value))])
+
+    def keyboard(self, action, args):
+        if action != "key":
+            raise ValueError("unknown keyboard action: " + action)
+        name = args[0].lower()
+        code = int(name, 16) if name.startswith("0x") else KEY_NAMES[name]
+        if not 1 <= code <= 127:
+            raise ValueError("the keyboard has no key %d" % code)
+        self.switch(code, args[1])
+
+    def mouse(self, action, args):
+        if action == "rel":
+            dx, dy = int(args[0]), int(args[1])
+            if dx == 0 and dy == 0:
+                raise ValueError("no motion")
+            self.emit([(EV_REL, axis, value) for axis, value in ((REL_X, dx), (REL_Y, dy)) if value])
+        elif action == "button":
+            self.switch(BUTTON_NAMES[args[0]], args[1])
+        elif action == "wheel":
+            clicks = int(args[0])
+            if clicks == 0:
+                raise ValueError("no wheel motion")
+            self.emit([(EV_REL, REL_WHEEL, clicks)])
+        else:
+            raise ValueError("unknown mouse action: " + action)
 
     def destroy(self):
         try:
