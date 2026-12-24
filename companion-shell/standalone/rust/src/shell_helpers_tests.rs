@@ -230,12 +230,33 @@ enum PolkitRefusal { #[zbus(error)] ZBus(zbus::Error), Cancelled(String) }
 
 /// How the next write is answered, as polkit would decide through timedated.
 #[derive(Clone, Copy, PartialEq)]
-enum Answer { Allow, Stuck, NoAgent, Denied, Cancelled }
+enum Answer { Allow, Stuck, NoAgent, Denied, Cancelled, NtpRace }
 
-struct TimeService { zone: String, ntp: bool, local_rtc: bool, answer: Answer, writes: std::sync::Arc<std::sync::Mutex<Vec<bool>>> }
+/// Every error SetTime can give, with its full name as timedated and polkit send it.
+#[derive(zbus::DBusError, Debug)]
+#[zbus(prefix = "org.freedesktop")]
+enum TimeWriteRefusal {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    #[zbus(name = "DBus.Error.InteractiveAuthorizationRequired")]
+    NoAgent(String),
+    #[zbus(name = "DBus.Error.AccessDenied")]
+    Denied(String),
+    #[zbus(name = "PolicyKit1.Error.Cancelled")]
+    Cancelled(String),
+    #[zbus(name = "timedate1.AutomaticTimeSyncEnabled")]
+    NtpActive(String),
+}
+
+type Shared<T> = std::sync::Arc<std::sync::Mutex<Vec<T>>>;
+
+/// 2019-06-01T00:00Z: a clock that lost its battery, before the allowed years.
+const STALE_USEC: u64 = 1_559_347_200_000_000;
+
+struct TimeService { zone: String, ntp: bool, local_rtc: bool, answer: Answer, writes: Shared<bool>, now: u64, set: Shared<(i64, bool)> }
 impl TimeService {
     fn new(answer: Answer) -> Self {
-        Self { zone: "UTC".into(), ntp: false, local_rtc: true, answer, writes: Default::default() }
+        Self { zone: "UTC".into(), ntp: false, local_rtc: true, answer, writes: Default::default(), now: STALE_USEC, set: Default::default() }
     }
 }
 #[zbus::interface(name = "org.freedesktop.timedate1")]
@@ -250,7 +271,24 @@ impl TimeService {
     fn ntp(&self) -> bool { self.ntp }
     #[zbus(property, name = "NTPSynchronized")]
     fn synchronized(&self) -> bool { self.ntp }
+    #[zbus(property, name = "TimeUSec")]
+    fn time_usec(&self) -> u64 { self.now }
     fn list_timezones(&self) -> Vec<String> { vec!["UTC".into(), "Asia/Seoul".into()] }
+    #[zbus(name = "SetTime")]
+    fn set_time(&mut self, usec: i64, relative: bool, interactive: bool) -> Result<(), TimeWriteRefusal> {
+        self.writes.lock().unwrap().push(interactive);
+        self.set.lock().unwrap().push((usec, relative));
+        if self.ntp { return Err(TimeWriteRefusal::NtpActive("Automatic time synchronization is enabled".into())); }
+        match self.answer {
+            Answer::NoAgent => Err(TimeWriteRefusal::NoAgent("Interactive authentication required.".into())),
+            Answer::Denied => Err(TimeWriteRefusal::Denied("Access denied".into())),
+            Answer::Cancelled => Err(TimeWriteRefusal::Cancelled("dismissed".into())),
+            // NTP was switched on between the read and the write.
+            Answer::NtpRace => { self.ntp = true; Err(TimeWriteRefusal::NtpActive("Automatic time synchronization is enabled".into())) }
+            Answer::Allow => { self.now = usec as u64; Ok(()) }
+            Answer::Stuck => Ok(()),
+        }
+    }
     fn set_timezone(&mut self, zone: String, interactive: bool) -> Result<(), BusRefusal> {
         self.writes.lock().unwrap().push(interactive);
         match self.answer {
@@ -298,6 +336,7 @@ async fn private_bus_time_changes_are_confirmed() {
         } else {
             let mut value = result.unwrap();
             assert!(value.as_object_mut().unwrap().remove("locale").is_some_and(|locale| locale.is_object()));
+            assert!(value.as_object_mut().unwrap().remove("manualNow").is_some());
             assert_eq!(value, json!({"zone":"Asia/Seoul","canNtp":true,"ntp":false,"synchronized":false,
                 "localRtc":true,"zones":["Asia/Seoul","UTC"]}));
             let value = set_clock(&client, "ntp", "on", "off").await.unwrap();
@@ -328,6 +367,72 @@ async fn private_bus_time_authorization_refusals_are_reported_once() {
         let value = error.value.unwrap();
         assert_eq!((value["zone"].as_str(), value["ntp"].as_bool()), (Some("UTC"), Some(false)));
         assert_eq!(*writes.lock().unwrap(), [true], "no automatic retry after a refusal");
+    }
+}
+
+/// 2026-12-24T09:30Z in microseconds.
+const TYPED_USEC: i64 = 1_798_104_600_000_000;
+
+async fn time_service(bus: &super::super::tests::PrivateBus, service: TimeService) -> (Connection, Shared<bool>, Shared<(i64, bool)>) {
+    let (writes, set) = (service.writes.clone(), service.set.clone());
+    let server = bus.client().await;
+    server.object_server().at(TIMEDATE_PATH, service).await.unwrap();
+    server.request_name(TIMEDATE).await.unwrap();
+    (server, writes, set)
+}
+
+#[test]
+fn hand_set_times_are_checked_before_any_request() {
+    for (target, expected) in [("2026-12-24 09:30", "UTC"), ("2019-12-31T23:59", "UTC"), ("2101-01-01T00:00", "UTC"),
+                               ("2026-02-29T09:30", "UTC"), ("2026-12-24T24:00", "UTC"), ("2026-12-24T09:30", "../x")] {
+        assert_eq!(time_settings(Some(("time", target, expected))).unwrap_err().code, "time-value", "{target} {expected}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires a private dbus-daemon executable; explicitly run in CI"]
+async fn private_bus_manual_time_is_set_once_and_read_back() {
+    for answer in [Answer::Allow, Answer::Stuck] {
+        let bus = super::super::tests::PrivateBus::start();
+        let client = bus.client().await;
+        let (_server, writes, set) = time_service(&bus, TimeService::new(answer)).await;
+        let read = read_clock(&client).await.unwrap();
+        assert_eq!(read.value()["manualNow"], json!("2019-06-01T00:00"), "a stale clock is shown as it is");
+        assert_eq!(set_clock(&client, "time", "2026-12-24T09:30", "Asia/Seoul").await.unwrap_err().code, "time-changed");
+        assert_eq!(set_clock(&client, "time", "2019-12-31T23:59", "UTC").await.unwrap_err().code, "time-value");
+        assert!(writes.lock().unwrap().is_empty(), "a stale zone or invalid value never reaches timedated");
+        let result = set_clock(&client, "time", "2026-12-24T09:30", "UTC").await;
+        assert_eq!(*writes.lock().unwrap(), [true], "one interactive request, never retried");
+        assert_eq!(*set.lock().unwrap(), [(TYPED_USEC, false)], "an absolute UTC instant");
+        if answer == Answer::Stuck {
+            let error = result.unwrap_err();
+            assert_eq!((error.code, &error.value.unwrap()["manualNow"]), ("time-unconfirmed", &json!("2019-06-01T00:00")));
+            continue;
+        }
+        let value = result.unwrap();
+        assert_eq!((&value["manualNow"], &value["ntp"]), (&json!("2026-12-24T09:30"), &json!(false)));
+        // With NTP on the request is refused here, before timedated is asked.
+        set_clock(&client, "ntp", "on", "off").await.unwrap();
+        let error = set_clock(&client, "time", "2026-12-25T10:00", "UTC").await.unwrap_err();
+        assert_eq!((error.code, error.value.unwrap()["ntp"].as_bool()), ("time-ntp-active", Some(true)));
+        assert_eq!(set.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires a private dbus-daemon executable; explicitly run in CI"]
+async fn private_bus_manual_time_refusals_are_reported_once() {
+    for (answer, code) in [(Answer::NoAgent, "time-auth-required"), (Answer::Denied, "time-auth-denied"),
+                           (Answer::Cancelled, "time-auth-cancelled"), (Answer::NtpRace, "time-ntp-active")] {
+        let bus = super::super::tests::PrivateBus::start();
+        let client = bus.client().await;
+        let (_server, writes, set) = time_service(&bus, TimeService::new(answer)).await;
+        let error = set_clock(&client, "time", "2026-12-24T09:30", "UTC").await.unwrap_err();
+        assert_eq!(error.code, code);
+        let value = error.value.unwrap();
+        assert_eq!(value["manualNow"], json!("2019-06-01T00:00"), "the observed clock still comes back");
+        assert_eq!(value["ntp"].as_bool(), Some(answer == Answer::NtpRace));
+        assert_eq!((&*writes.lock().unwrap(), set.lock().unwrap().len()), (&vec![true], 1), "no automatic retry after a refusal");
     }
 }
 

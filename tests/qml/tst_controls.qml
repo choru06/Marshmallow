@@ -5075,6 +5075,111 @@ Item {
             compare(card.snapshot,null);
             controls.systemTimeExpanded = false;
         }
+        function test_system_time_manual_date_and_time_only_while_sync_is_off() {
+            scene.standaloneMode = true;
+            const state = {zone:"Asia/Seoul",canNtp:true,ntp:true,synchronized:true,zones:["UTC","Asia/Seoul"],
+                manualNow:"2026-12-24T09:30"};
+            const off = Object.assign({},state,{ntp:false,synchronized:false});
+            activate("systemTimeToggle");
+            const {card, request, worker} = loadedDisclosure("systemTimeCard", "systemTimeRequest");
+            const refuse = (code, message, value) => {
+                worker.stdout.text = JSON.stringify({ok:false,error:code,message:message,value:value});
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(1,0);
+                tryVerify(() => !request.running);
+                wait(0);
+            };
+            tryVerify(() => request.running);
+            finishRequest(request, state);
+            const form = findChild(controls,"systemTimeManual");
+            const hint = findChild(controls,"systemTimeManualHint");
+            verify(findChild(controls,"systemTimeManualHeading").visible);
+            verify(!form.visible, "hidden while automatic sync is on");
+            verify(hint.visible);
+            compare(hint.text,"자동 맞춤을 끄면 직접 설정할 수 있습니다");
+            verify(!card.start("time","2026-12-24T09:30"), "no request while automatic sync is on");
+            // A provider without manualNow (the bridge.py fallback) offers nothing.
+            activate("systemTimeRefresh");
+            finishRequest(request, Object.assign({},off,{manualNow:undefined}));
+            verify(!form.visible && !hint.visible && !findChild(controls,"systemTimeManualHeading").visible);
+            activate("systemTimeRefresh");
+            finishRequest(request, off);
+            verify(form.visible);
+            verify(!hint.visible);
+            const date = findChild(controls,"systemTimeManualDate");
+            const time = findChild(controls,"systemTimeManualTime");
+            compare(date.text,"2026-12-24", "prefilled with the observed minute in the system zone");
+            compare(time.text,"09:30");
+            verify(date.height >= 48 && time.height >= 48);
+            const apply = button("systemTimeManualApply");
+            verify(apply.enabled);
+            verify(!request.running, "prefilling never applies");
+            // Keyboard only: arrows step the part under the cursor, Tab moves on, Space applies.
+            date.forceActiveFocus(Qt.TabFocusReason);
+            date.cursorPosition = 9;
+            keyClick(Qt.Key_Up);
+            compare(date.text,"2026-12-25");
+            verify(card.manualEdited);
+            keyClick(Qt.Key_Tab);
+            verify(time.activeFocus);
+            time.cursorPosition = 1;
+            keyClick(Qt.Key_Down);
+            compare(time.text,"08:30");
+            keyClick(Qt.Key_Tab);
+            verify(apply.activeFocus);
+            keyClick(Qt.Key_Space);
+            tryVerify(() => request.running);
+            compare(worker.command.slice(-4),["time-settings","time","2026-12-25T08:30","Asia/Seoul"]);
+            verify(card.message.includes("관리자 인증"));
+            verify(!apply.enabled, "one request at a time");
+            // A refused authentication keeps what was typed and is never retried.
+            refuse("time-auth-cancelled","관리자 인증이 취소되어 변경하지 않았습니다.",off);
+            compare(date.text,"2026-12-25");
+            compare(time.text,"08:30");
+            verify(findChild(controls,"systemTimeMessage").text.includes("취소"));
+            wait(50);
+            verify(!request.running, "no automatic retry");
+            activate("systemTimeManualApply");
+            refuse("time-auth-denied","관리자 인증이 거부되었거나 취소되어 변경하지 않았습니다.",off);
+            verify(card.message.includes("거부"));
+            // Invalid values cannot be applied and say what to fix.
+            const problem = findChild(controls,"systemTimeManualProblem");
+            date.text = "2019-12-31";
+            verify(!apply.enabled);
+            verify(problem.visible && problem.text.includes("2020년부터 2100년"));
+            verify(!card.start("time","2019-12-31T08:30"));
+            date.text = "2026-02-30";
+            verify(problem.text.includes("없는 날짜"));
+            date.text = "2026-12-31";
+            time.text = "24:00";
+            verify(problem.text.includes("24시간"));
+            verify(!apply.enabled);
+            verify(!card.start("time","2026-12-31T23:00"), "only what the fields show can be applied");
+            time.text = "23:00";
+            verify(!problem.visible);
+            verify(apply.enabled);
+            activate("systemTimeManualApply");
+            compare(worker.command.slice(-4),["time-settings","time","2026-12-31T23:00","Asia/Seoul"]);
+            finishRequest(request, Object.assign({},off,{manualNow:"2026-12-31T23:00"}));
+            verify(card.message.includes("2026-12-31 23:00"));
+            verify(!card.manualEdited);
+            // The daemon refuses while sync is on, as timedated does; the form hides again.
+            activate("systemTimeManualApply");
+            refuse("time-ntp-active","자동 시간 동기화가 켜져 있어 날짜와 시각을 직접 바꿀 수 없습니다. 자동 맞춤을 끈 뒤 다시 시도하세요.",state);
+            verify(!form.visible);
+            verify(hint.visible);
+            verify(card.message.includes("자동 시간 동기화"));
+            // null: the zone's rules could not be read, so only the reason is shown.
+            activate("systemTimeRefresh");
+            finishRequest(request, Object.assign({},off,{manualNow:null}));
+            verify(!form.visible);
+            verify(findChild(controls,"systemTimeManualUnavailable").visible);
+            activate("systemTimeRefresh");
+            finishRequest(request, Object.assign({},off,{manualNow:"2026-12-24 09:30"}));
+            compare(card.snapshot,null);
+            controls.systemTimeExpanded = false;
+        }
         function test_session_diagnostics_is_on_demand_and_rejects_invalid_reply() {
             scene.standaloneMode=true;
             const request=findChild(controls,"standaloneDiagnosticRequest");
