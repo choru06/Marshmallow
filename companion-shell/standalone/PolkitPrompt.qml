@@ -70,8 +70,11 @@ FocusScope {
     }
     function focusField() {
         if (!liveRequest) return;
-        if (field.enabled) field.forceActiveFocus(Qt.OtherFocusReason);
-        else cancelButton.forceActiveFocus(Qt.OtherFocusReason);
+        const target = field.enabled ? field : cancelButton;
+        // A control that was unavailable can keep its focus flag without the
+        // keyboard focus itself; asking again would then change nothing.
+        if (target.focus && !target.activeFocus) target.focus = false;
+        target.forceActiveFocus(Qt.OtherFocusReason);
     }
     function toggleKeyboard() {
         if (!liveRequest) return;
@@ -355,6 +358,10 @@ FocusScope {
                     inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
                                       | (echoMode === TextInput.Password ? Qt.ImhHiddenText : 0)
                     selectByMouse: true
+                    // A new prompt and the field becoming available arrive in
+                    // no fixed order. Whichever is last, the field ends up
+                    // with the keyboard, not the button that held it meanwhile.
+                    onEnabledChanged: if (enabled) prompt.focusField()
                     // Enter submits from the field; the dialog's Esc cancels.
                     Keys.onReturnPressed: event => { event.accepted = true; prompt.submit(); }
                     Keys.onEnterPressed: event => { event.accepted = true; prompt.submit(); }

@@ -538,6 +538,35 @@ Item {
             compare(flow.submitted, ["pw", "xy"]);
         }
 
+        function test_focus_returns_to_the_field_whatever_held_it_before() {
+            // An earlier request ended on the Cancel button, which kept the keyboard focus.
+            open(false);
+            mouseClick(find("polkitCancel"));
+            compare(flow.cancelCount, 1);
+
+            open(false);
+            compare(focusOwner(), "polkitResponse");
+            typeText("wrong");
+            keyClick(Qt.Key_Return);
+            verify(prompt.waiting);
+            flow.fail();
+            tryVerify(() => find("polkitResponse").enabled, 2000, "the field can be typed into again");
+            compare(focusOwner(), "polkitResponse", "focus returns to the field to retry");
+            typeText("right");
+            keyClick(Qt.Key_Return);
+            compare(flow.submitted, ["wrong", "right"]);
+
+            // And the same after a try sent with the Confirm button.
+            flow.fail();
+            tryVerify(() => find("polkitResponse").enabled, 2000);
+            typeText("again");
+            mouseClick(find("polkitConfirm"));
+            compare(flow.submitted, ["wrong", "right", "again"]);
+            flow.fail();
+            tryVerify(() => find("polkitResponse").enabled, 2000);
+            compare(focusOwner(), "polkitResponse", "focus returns to the field after the button was used");
+        }
+
         function test_a_stray_tap_leaves_the_keyboard_focus_in_the_field() {
             open(false);
             typeText("a");
