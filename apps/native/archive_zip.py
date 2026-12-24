@@ -20,6 +20,38 @@ from .notes_store import NotesError
 MAX_BYTES = 2 * 1024**3
 MAX_ARCHIVE = 3 * 1024**3
 MAX_CENTRAL = 8 * 1024**2
+# Reserve beyond the extracted bytes for directories and filesystem metadata.
+SPACE_RESERVE = 1024**2
+
+
+class ArchiveSpaceError(OSError):
+    """The destination filesystem cannot hold the extracted output."""
+
+    def __init__(self, needed, available):
+        super().__init__(errno.ENOSPC, 'not enough space for extraction')
+        self.needed = needed
+        self.available = available
+
+
+class StagingLeftError(OSError):
+    """An unpublished staging folder could not be removed and was left in place."""
+
+    def __init__(self, leftover):
+        super().__init__('ZIP staging cleanup failed')
+        self.leftover = leftover
+
+
+def check_free_space(target, sizes, directories=0, *, statvfs=None):
+    """Refuse before writing when the target filesystem cannot hold the output."""
+    info = (statvfs or os.statvfs)(target)
+    block = max(1, info.f_frsize or info.f_bsize or 4096)
+    needed = SPACE_RESERVE + block * (directories + 1)
+    for size in sizes:
+        needed += -(-size // block) * block
+    available = info.f_bavail * block
+    if needed > available:
+        raise ArchiveSpaceError(needed, available)
+    return needed, available
 
 
 def _zip_date(mtime_ns):
@@ -201,7 +233,8 @@ def _publish(destination, destination_id, name, cancel, build, *, before_publish
                 os.rmdir(stage_path)
             except (OSError, ValueError):
                 if not published:
-                    raise OSError('ZIP staging cleanup failed')
+                    # Report the hidden folder that remains; never delete it here.
+                    raise StagingLeftError(os.path.join(destination, os.path.basename(stage_path)))
                 durable = False
             finally:
                 if stage is not None:
@@ -417,10 +450,15 @@ def _extract_plan(archive, count, *, cancel=None):
             raise ValueError('truncated ZIP name')
         parts = _parts(info.filename, directory, components)
         mode = stat.S_IFMT(info.external_attr >> 16) if info.create_system == 3 else 0
-        if (mode not in (0, stat.S_IFDIR if directory else stat.S_IFREG) or info.flag_bits & 1
-                or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
-                or (directory and info.file_size != 0)):
-            raise ValueError('unsupported ZIP entry')
+        # Same checks and order as before; the suffix only names the reason.
+        if mode not in (0, stat.S_IFDIR if directory else stat.S_IFREG):
+            raise ValueError('unsupported ZIP entry: link or special file')
+        if info.flag_bits & 1:
+            raise ValueError('unsupported ZIP entry: encrypted')
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise ValueError('unsupported ZIP entry: compression method')
+        if directory and info.file_size != 0:
+            raise ValueError('unsupported ZIP entry: nonempty directory')
         # Stored entries are not compressed or encrypted. ZipExtFile can
         # otherwise truncate extra stored bytes to file_size and accept the
         # CRC of just that prefix (including a supposedly empty entry).
@@ -540,6 +578,9 @@ def extract_zip(source, expected, destination, destination_id, name, cancel, pro
             with zipfile.ZipFile(stream) as archive:
                 entries, directories, total = _extract_plan(archive, count, cancel=cancel)
                 check_cancel(cancel)
+                # Before the first write: a full disk must not leave a partial tree.
+                check_free_space(target, (info.file_size for _, info in entries if not info.is_dir()),
+                                 len(directories))
                 for parts in directories:
                     check_cancel(cancel)
                     os.mkdir(os.path.join(target, *parts), 0o700)

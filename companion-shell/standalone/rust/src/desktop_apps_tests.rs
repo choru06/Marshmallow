@@ -95,18 +95,28 @@ fn startup_accepts_bus_only_apps_but_requires_a_visible_unambiguous_entry() {
     for (name, extra) in [
         ("org.example.Hidden", "Hidden=true"), ("org.example.Private", "NoDisplay=true"),
         ("org.example.Other", "OnlyShowIn=KDE;"), ("org.example.Unavailable", "TryExec=/mm-no-program"),
-        ("org.example.Broken", "Exec=sh '"), ("NoDot", "Exec=sh"), ("org.example.", "Exec=sh"),
-        ("org.2invalid", "Exec=sh"), ("org..Empty", "Exec=sh"),
+        ("org.example.Broken", "Exec=sh '"), ("NoBusName", ""), ("org.example.", ""),
     ] {
         temp.entry(&format!("a/applications/{name}.desktop"), &format!("DBusActivatable=true\n{extra}"));
         // A rejected high-priority entry must not expose a different installed one.
         temp.entry(&format!("b/applications/{name}.desktop"), "Exec=sh");
     }
+    // GLib ignores DBusActivatable without a valid bus name and runs Exec.
+    for name in ["NoDot", "org.2invalid", "org..Empty"] {
+        temp.entry(&format!("a/applications/{name}.desktop"), "DBusActivatable=true\nExec=sh");
+    }
     let catalog = temp.catalog();
     let reader = "tools-org.example.Reader-Pro.desktop";
     let mut ids: Vec<_> = catalog.startup(None).into_keys().collect();
     ids.sort();
-    assert_eq!(ids, ["org.example.Mixed.desktop", reader]);
+    assert_eq!(ids, ["NoDot.desktop", "org..Empty.desktop", "org.2invalid.desktop", "org.example.Mixed.desktop", reader]);
+    let apps = catalog.startup(None);
+    for (id, published) in [("NoDot.desktop", true), ("org.2invalid.desktop", true), ("org.example.Mixed.desktop", false)] {
+        assert_eq!(startup_target(&apps[id], published), Some(StartupTarget::Exec(&apps[id].path)), "{id}");
+    }
+    assert_eq!(startup_target(&apps["org.example.Mixed.desktop"], true), Some(StartupTarget::Activate("org.example.Mixed")));
+    // Without a command, activation is the only route even on an unknown bus.
+    assert_eq!(startup_target(&apps[reader], false), Some(StartupTarget::Activate("org.example.Reader-Pro")));
     let edit = |id, expected| startup_edit(&temp.0, &temp.0, &catalog, "add", id, expected);
     assert_eq!(code(edit(reader, "[]")), "startup-not-ready");
     fs::write(temp.0.join("startup-apps.ready"), "").unwrap();
@@ -124,7 +134,7 @@ fn startup_apps_run_once_per_login_and_edits_apply_to_the_next() {
     for path in [&config, &first, &second, &third] { fs::create_dir(path).unwrap(); }
     let edit = |action, id, expected| startup_edit(&config, &first, &temp.catalog(), action, id, expected);
     let launched = RefCell::new(Vec::new());
-    let run = |session: &Path| startup_run(&config, session, || temp.catalog(), |target, _| {
+    let run = |session: &Path| startup_run(&config, session, || temp.catalog(), true, |target, _| {
         let StartupTarget::Exec(path) = target else { panic!("ordinary startup must launch by desktop path") };
         launched.borrow_mut().push(path.file_name().unwrap().to_owned());
         !path.ends_with("b.desktop")
@@ -145,7 +155,7 @@ fn startup_apps_run_once_per_login_and_edits_apply_to_the_next() {
     assert_eq!(startup_read(&config).unwrap(), ["b.desktop"]);
     assert_eq!(fs::metadata(config.join(STARTUP_FILE)).unwrap().mode() & 0o777, 0o600);
     // The session has ended.
-    assert_eq!(startup_run(&config, &third, || temp.catalog(), |_, _| panic!("ended"), || false).unwrap()["failed"], json!(["b.desktop"]));
+    assert_eq!(startup_run(&config, &third, || temp.catalog(), true, |_, _| panic!("ended"), || false).unwrap()["failed"], json!(["b.desktop"]));
 }
 
 #[test]
@@ -163,7 +173,7 @@ fn startup_activates_each_service_once_even_if_the_reply_is_lost() {
         let session = temp.0.join(login);
         fs::create_dir(&session).unwrap();
         let attempts = RefCell::new(Vec::new());
-        let run = || startup_run(&temp.0, &session, || temp.catalog(), |target, budget| {
+        let run = || startup_run(&temp.0, &session, || temp.catalog(), true, |target, budget| {
             assert!(!budget.is_zero() && budget <= LAUNCH_LIMIT);
             match target {
                 StartupTarget::Activate(name) => {
@@ -194,7 +204,7 @@ fn concurrent_startup_claims_have_exactly_one_winner() {
     let attempts = AtomicUsize::new(0);
     let run = || {
         barrier.wait();
-        startup_run(&temp.0, &temp.0, || temp.catalog(), |target, _| {
+        startup_run(&temp.0, &temp.0, || temp.catalog(), true, |target, _| {
             assert_eq!(target, StartupTarget::Activate("org.example.Reader"));
             attempts.fetch_add(1, Ordering::Relaxed);
             true

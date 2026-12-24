@@ -240,6 +240,7 @@ exit "${UPDATE_STATUS:-0}"
         self.tool(standalone / "start.sh", """
 printf 'start|%s|%s|%s|%s|%s\\n' "$*" "$DBUS_SESSION_BUS_ADDRESS" "$WAYLAND_DISPLAY" \\
     "${MARSHMALLOW_STARTUP_APPS-unset}" "${MARSHMALLOW_PRIVATE_STARTUP_BUS-unset}" >> "$TRACE"
+printf '%s\\n' "${MARSHMALLOW_BUS_DISPLAY-unset}" >> "$TRACE.bus"
 if [ "${RESTART:-}" = 1 ]; then
     unset RESTART
     exec "$XDG_CONFIG_HOME/../shell.sh"
@@ -254,6 +255,8 @@ fi
     def run_profile(self, name, *, policy="private", startup=True, backend="marshmallow", **env):
         dest = profile.generate(backend, self.root / name, self.repo, session_bus=policy, startup_apps=startup)
         self.trace.write_text("")
+        self.bus_display = Path(str(self.trace) + ".bus")
+        self.bus_display.write_text("")
         result = subprocess.run([dest / "login.sh"], env={**self.env, **env},
                                 capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -272,6 +275,7 @@ fi
             with self.subTest(policy=policy):
                 trace, _ = self.run_profile(policy, policy=policy, DBUS_SESSION_BUS_ADDRESS=address, RESTART="1")
                 self.assertEqual(trace, [self.update(), self.start(self.private), self.start(self.private)])
+                self.assertEqual(self.bus_display.read_text().splitlines(), ["wayland-73@" + self.private] * 2)
 
     def test_private_bus_accepts_abstract_address_but_not_a_list(self):
         address = "unix:abstract=/tmp/mm-test,guid=0123456789abcdef0123456789abcdef"
@@ -312,6 +316,7 @@ fi
             with self.subTest(name=name):
                 trace, _ = self.run_profile(name, **options, MARSHMALLOW_STARTUP_APPS="1")
                 self.assertEqual(trace, [self.start(bus, startup)])
+                self.assertEqual(self.bus_display.read_text(), "unset\n")
 
     def test_changed_bus_or_missing_socket_does_not_update(self):
         trace, _ = self.run_profile("replaced", REPLACE_BUS=self.outer)
@@ -326,6 +331,7 @@ fi
     def test_update_failure_warns_but_still_passes_control_to_start_script_once(self):
         trace, stderr = self.run_profile("failed", UPDATE_STATUS="1")
         self.assertEqual(trace, [self.update(), self.start(self.private)])
+        self.assertEqual(self.bus_display.read_text(), "unset\n")
         self.assertIn("Wayland activation", stderr)
         # Login already checked busctl. If tools disappear afterwards, real
         # start.sh still enforces its dependencies; only test the handoff here.

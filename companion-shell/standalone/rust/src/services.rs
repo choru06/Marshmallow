@@ -74,6 +74,8 @@ mod vpn_helpers;
 mod wifi_portal;
 #[path = "wired.rs"]
 mod wired;
+#[path = "wired_settings.rs"]
+mod wired_settings;
 #[path = "locale_time.rs"]
 mod locale_time;
 #[path = "power_thermal.rs"]

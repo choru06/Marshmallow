@@ -52,7 +52,7 @@ use wayland_protocols::{
     },
     xdg::shell::client::{
         xdg_surface::{self, XdgSurface},
-        xdg_toplevel::XdgToplevel,
+        xdg_toplevel::{self, XdgToplevel},
         xdg_wm_base::{self, XdgWmBase},
     },
 };
@@ -67,6 +67,12 @@ use wayland_protocols_wlr::output_management::v1::client::{
     zwlr_output_manager_v1::{self, ZwlrOutputManagerV1},
     zwlr_output_mode_v1::{self, ZwlrOutputModeV1},
 };
+
+#[path = "native_two_screens/direct_scanout.rs"]
+mod direct_scanout;
+
+#[path = "native_two_screens/secondary_edits.rs"]
+mod secondary_edits;
 
 #[path = "native_two_screens/touch_pen.rs"]
 mod touch_pen;
@@ -177,11 +183,18 @@ struct Client {
     presentation: Option<WpPresentation>,
     /// wl_output proxies by protocol id, with their names and current modes.
     outputs: BTreeMap<u32, WlOutput>,
+    /// Advertised registry name -> protocol id. A removed proxy may live on.
+    output_globals: BTreeMap<u32, u32>,
+    draft: secondary_edits::Draft,
     output_names: BTreeMap<u32, String>,
     output_modes: BTreeMap<u32, (i32, i32, i32)>,
     /// Outputs each surface (by protocol id) has entered and not left.
     surface_outputs: BTreeMap<u32, BTreeSet<u32>>,
     xdg_configure: Option<(XdgSurface, u32)>,
+    // This client has one xdg_toplevel. Its state takes effect at the
+    // following xdg_surface.configure, not the role event alone.
+    pending_fullscreen: Option<(i32, i32)>,
+    configured_fullscreen: Option<(i32, i32)>,
     layer_configure: Option<(u32, u32, u32)>,
     lock_configure: Option<(u32, u32, u32)>,
     locked: bool,
@@ -312,6 +325,13 @@ impl Dispatch<WlRegistry, ()> for Client {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
+        if let wl_registry::Event::GlobalRemove { name } = event {
+            if let Some(id) = state.output_globals.remove(&name) {
+                state.output_names.remove(&id);
+                state.output_modes.remove(&id);
+            }
+            return;
+        }
         let wl_registry::Event::Global {
             name,
             interface,
@@ -327,8 +347,13 @@ impl Dispatch<WlRegistry, ()> for Client {
             "zwlr_layer_shell_v1" => {
                 state.layer_shell = Some(registry.bind(name, version.min(4), qh, ()))
             }
+            "wl_seat" => state.draft.seat = Some(registry.bind(name, version.min(7), qh, ())),
+            "zwp_virtual_keyboard_manager_v1" => {
+                state.draft.manager = Some(registry.bind(name, 1, qh, ()));
+            }
             "wl_output" => {
                 let output: WlOutput = registry.bind(name, version.min(4), qh, ());
+                state.output_globals.insert(name, output.id().protocol_id());
                 state.outputs.insert(output.id().protocol_id(), output);
             }
             "wp_presentation" => state.presentation = Some(registry.bind(name, 1, qh, ())),
@@ -420,6 +445,7 @@ impl Dispatch<XdgSurface, ()> for Client {
         _: &QueueHandle<Self>,
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
+            state.configured_fullscreen = state.pending_fullscreen;
             state.xdg_configure = Some((surface.clone(), serial));
         }
     }
@@ -636,7 +662,6 @@ delegate_noop!(Client: ignore WlShmPool);
 delegate_noop!(Client: ignore WlBuffer);
 delegate_noop!(Client: ignore ZwlrLayerShellV1);
 delegate_noop!(Client: ignore ExtSessionLockManagerV1);
-delegate_noop!(Client: ignore XdgToplevel);
 
 /// Commits one buffer with presentation feedback and waits until it was
 /// presented with `output` as its sync output: a real page flip on that
@@ -768,6 +793,22 @@ fn marker_pid(line: &str) -> u32 {
 #[test]
 #[ignore = "requires a seat daemon on an active VT, a DRM device with two connected displays and MARSHMALLOW_TEST_NATIVE_CONTROL"]
 fn native_two_screens_share_one_session() {
+    exercise_two_screens(None);
+}
+
+#[test]
+#[ignore = "requires the isolated two-screen GBM guest and its hotplug helper"]
+fn native_gbm_secondary_transfer() {
+    exercise_two_screens(Some(direct_scanout::Policy::Observe));
+}
+
+#[test]
+#[ignore = "requires a two-screen fixture capable of client direct scanout on both heads"]
+fn native_gbm_secondary_require_direct() {
+    exercise_two_screens(Some(direct_scanout::Policy::RequireDirect));
+}
+
+fn exercise_two_screens(dmabuf: Option<direct_scanout::Policy>) {
     let device = std::env::var("MARSHMALLOW_TEST_NATIVE_DEVICE").expect("set DRM primary node");
     let connectors = std::env::var("MARSHMALLOW_TEST_NATIVE_CONNECTORS")
         .expect("set two comma-separated connectors");
@@ -787,35 +828,42 @@ fn native_two_screens_share_one_session() {
     let autostart_marker = dir.join("autostart");
     let spawn_marker = dir.join("spawn");
     let config = dir.join("compositor.toml");
-    fs::write(
-        &config,
-        format!(
-            "autostart = [[\"sh\", \"-c\", \"echo autostart $$ >> {}\"]]\n",
-            autostart_marker.display()
-        ),
-    )
-    .expect("write config");
     let spawn = format!("echo spawn $$ >> {}", spawn_marker.display());
     let config_arg = config.to_string_lossy().into_owned();
-    let compositor = Compositor::start(
-        &[
-            "--native-output",
-            &device,
-            "auto",
-            "--headless-gles",
-            "--render-node",
-            &render,
-            "--native-resume",
-            "--config",
-            &config_arg,
-            "--spawn",
-            &spawn,
-            "--exit-after",
-            "300",
-        ],
-        &log,
-    );
-    let (_connection, mut queue, mut client) = compositor.connect();
+    let mut args = vec![
+        "--native-output",
+        &device,
+        "auto",
+        "--headless-gles",
+        "--render-node",
+        &render,
+        "--native-resume",
+        "--config",
+        &config_arg,
+        "--exit-after",
+        "300",
+    ];
+    if dmabuf.is_some() {
+        // No entry animation should disqualify the first client buffer.
+        fs::write(
+            &config,
+            "window_animation_ms = 0\nviewport_animation_ms = 0\n",
+        )
+        .expect("write GBM fixture config");
+        args.extend(["--native-gbm", "--no-autostart"]);
+    } else {
+        fs::write(
+            &config,
+            format!(
+                "autostart = [[\"sh\", \"-c\", \"echo autostart $$ >> {}\"]]\n",
+                autostart_marker.display()
+            ),
+        )
+        .expect("write config");
+        args.extend(["--spawn", &spawn]);
+    }
+    let compositor = Compositor::start(&args, &log);
+    let (connection, mut queue, mut client) = compositor.connect();
     let qh = queue.handle();
 
     // 1. Both displays light up: a wl_output with a current mode each, the
@@ -937,26 +985,54 @@ fn native_two_screens_share_one_session() {
         queue.roundtrip(&mut client).expect("roundtrip");
         thread::sleep(Duration::from_millis(20));
     }
-    let moved = compositor.ipc("action move-to-output-next");
-    assert!(
-        moved.contains("\"ok\":true"),
-        "move-to-output-next: {moved}"
-    );
-    wait_until(
-        &mut queue,
-        &mut client,
-        "the window on the other display",
-        |c| c.on_outputs(&surface) == BTreeSet::from([target]),
-    );
-    present_on(
-        &mut queue,
-        &mut client,
-        &surface,
-        size,
-        0xff_00_80_ff,
-        target,
-        "the moved window presented on the other display",
-    );
+    // In the dedicated GBM guest begin the hotplug test on the secondary,
+    // even when the window opened there. The original test always moves.
+    if dmabuf.is_none() || start != other {
+        let moved = compositor.ipc("action move-to-output-next");
+        assert!(
+            moved.contains("\"ok\":true"),
+            "move-to-output-next: {moved}"
+        );
+        wait_until(
+            &mut queue,
+            &mut client,
+            "the window on the other display",
+            |c| c.on_outputs(&surface) == BTreeSet::from([target]),
+        );
+        present_on(
+            &mut queue,
+            &mut client,
+            &surface,
+            size,
+            0xff_00_80_ff,
+            target,
+            "the moved window presented on the other display",
+        );
+    }
+    if let Some(policy) = dmabuf {
+        assert_eq!(client.on_outputs(&surface), BTreeSet::from([other]));
+        let probe = direct_scanout::Probe::new(
+            &connection,
+            &mut queue,
+            &mut client,
+            &render,
+            primary,
+            policy,
+        );
+        secondary_edits::verify(
+            &mut queue,
+            &mut client,
+            (&surface, &toplevel),
+            size,
+            (&primary_connector, &other_connector),
+            primary,
+            Some(&probe),
+        );
+        settle_feedback(&mut queue, &mut client);
+        drop(compositor);
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
     let moved = compositor.ipc("action move-to-output-previous");
     assert!(
         moved.contains("\"ok\":true"),
@@ -1353,6 +1429,17 @@ fn native_two_screens_share_one_session() {
         "autostart was started more than once"
     );
 
+    // 7–8. The very same mapped window is still on the secondary display.
+    // Unlike primary handover, losing that connector destroys the global.
+    secondary_edits::verify(
+        &mut queue,
+        &mut client,
+        (&surface, &toplevel),
+        size,
+        (&primary_connector, &other_connector),
+        primary,
+        None,
+    );
     settle_feedback(&mut queue, &mut client);
     drop(compositor);
     let _ = fs::remove_dir_all(&dir);

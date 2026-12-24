@@ -71,6 +71,23 @@ class FilesHostWorkflowTests(FilesHostTestCase):
         self.wait_idle()
         self.assertEqual(self.host.preview, {})
 
+    def test_unsupported_format_reports_code_and_alternatives_without_launching(self):
+        from unittest.mock import patch
+        other = self.left / '보고서 #1 (최종).pdf'
+        other.write_bytes(b'%PDF-1.7')
+        self.host.goHome()
+        self.wait_idle()
+        apps = {'mime': 'application/pdf', 'apps': [{'id': 'viewer.desktop', 'name': '문서 보기',
+                                                     'icon': '', 'default': True}]}
+        with patch('apps.native.files_host.open_with_candidates', return_value=apps) as lookup:
+            result = self.host.previewUnavailable(str(other))
+        lookup.assert_called_once_with(str(other))
+        self.assertEqual((result['kind'], result['code'], result['name']), ('error', 'unsupported', other.name))
+        self.assertEqual(result['openWith'], apps)
+        # Previewable and unlisted files use requestPreview or nothing.
+        self.assertEqual(self.host.previewUnavailable(str(self.source)), {})
+        self.assertEqual(self.host.previewUnavailable(str(self.root / 'x.pdf')), {})
+
     def test_split_copy_and_move_use_fresh_snapshots_in_both_directions(self):
         self.host.openSplit(str(self.right))
         self.wait_idle()

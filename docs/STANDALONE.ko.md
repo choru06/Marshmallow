@@ -492,6 +492,16 @@ Rust `--helper`에 로그아웃·재시작·종료 전에 쓸 동사를 추가�
 - **검색과 해제는 별개입니다.** 검색 결과가 없어도 **해제**는 ZIP 전체를 새 폴더에 풉니다. 확인 창에서 원본, 저장 위치, 전체 해제 여부를 확인하고 **실행**을 눌러야 합니다. 검사와 검색은 파일을 풀지 않습니다.
 - **저장에 실패했을 때**: 공간 부족·할당량·파일 크기 제한·읽기 전용·접근 권한·장치 사용 불가·입출력 오류에 따라 안내가 달라집니다. 자동으로 다시 시도하지 않습니다. 오류를 해결한 뒤 원본과 저장 위치, 이미 남은 결과가 있는지부터 확인하세요. 같은 이름의 기존 파일을 덮어쓰지 않습니다.
 
+### 파일 보내기·공유 대상 (61번)
+
+[`python3 -m apps.native.share_targets`](../apps/native/share_targets.py)는 데스크톱 사용자로 실행하는 CLI입니다(root 거절). 기본은 읽기 전용이며 JSON 응답은 helper와 같은 `{"ok":true,"value":{...}}` / `{"ok":false,"error":코드,"message":안내}` 형식입니다. 셸 공유 메뉴 연결은 남아 있습니다.
+
+- `targets 파일... [--json]`: 링크를 실제 경로로 바꾼 일반 파일만 받습니다(폴더·장치 파일·제어 문자 이름 거절, 한글·공백 이름 허용). 파일마다 형식과 상위 형식(shared-mime-info `subclasses`, `image/*`, `application/octet-stream`)을 구하고, 모든 파일을 받는 설치된 앱을 돌려줍니다. 앱은 `.desktop`의 MimeType과 mimeapps.list 추가·제거 연결로 찾고 `NoDisplay`·`Hidden`·`OnlyShowIn`/`NotShowIn`·없는 실행 파일은 뺍니다. 모든 파일의 기본 앱이 같으면 맨 앞에 `default: true`로 두며, `%F`/`%U`가 없는 앱은 파일이 여럿이면 `ready: false`입니다. 기기는 `bluetoothctl`로 페어링·신뢰되고 차단되지 않았으며 OBEX 파일 전송(UUID 00001105)을 알리는 기기만 나열합니다. 도구 없음·서비스 응답 없음·어댑터 없음은 `state: unknown`과 `reason`, 꺼짐은 `state: off`로 빈 목록과 구분합니다.
+- `send --app 앱ID 파일...` / `send --device 주소 파일...`: `--confirm`이 없으면 대상·파일과 `planId`만 돌려주고 아무것도 실행하지 않습니다. `--confirm --expect planId`는 계획 이후 대상이나 파일이 바뀌면 거절합니다. 보내기 직전과 기기 전송의 각 파일 시작 전에 장치·inode·크기·수정 시각을 다시 확인하고 바뀌었으면 멈춥니다. 앱은 다른 helper처럼 `gio launch 데스크톱파일 실제경로...`로 엽니다. 기기는 bluez-obexd의 `org.bluez.obex` `Client1.CreateSession`(`Target=opp`)과 `ObjectPush1.SendFile`로 보내며, 진행 상황을 한 줄씩 JSON 이벤트(`session`, `transfer`, `progress`)로 출력한 뒤 마지막 줄에 결과를 냅니다. 상대가 120초 안에 받지 않거나 60초 동안 진행이 없으면 취소합니다. obexd는 세션을 만든 D-Bus 연결이 끊기면 세션을 닫고 그 연결만 전송을 취소할 수 있어, 한 번 실행하고 끝나는 `gdbus`/`busctl` 호출로는 보낼 수 없습니다. 그래서 보내는 프로세스가 PyGObject(Gio) 연결 하나를 전송이 끝날 때까지 유지하며, PyGObject나 세션 버스가 없으면 `unavailable`입니다.
+- `status 전송경로`: `busctl --user`로 `Transfer1`의 상태·보낸 양·크기를 읽습니다. `cancel 전송경로`: 이 도구가 `$XDG_RUNTIME_DIR/marshmallow-share`(0700)에 기록한 보내는 프로세스를 pidfd와 시작 시각으로 확인한 뒤 SIGTERM으로 취소를 요청합니다. 다른 프로그램이 시작한 전송은 취소하지 않습니다.
+
+검증 범위: [단위 테스트](../apps/native/tests/test_share_targets.py)는 경로 해석·변경 감지, 형식 계열과 앱 선택, `bluetoothctl` 출력 판정, 계획과 실행 분리, 가짜 버스의 전송·취소·시간 초과를 검사합니다. 실제 블루투스 기기로 보내기, obexd 신호·취소 동작, 실제 앱 실행은 확인하지 않았습니다.
+
 ### 인터넷 연결 문제 안내
 
 Wi-Fi가 연결되어도 NetworkManager의 기존 호스트 전체 연결성 관측값이 로그인 필요(portal), 제한(limited), 인터넷 없음(none)을 나타내면 제어 센터에서 각 상태를 구분합니다. Wi-Fi 타일을 누르면 무선을 끄지 않고 네트워크 목록과 해결 안내를 표시합니다. 목록의 Wi-Fi 끄기로 직접 끌 수 있습니다. 로그인 필요 시 브라우저의 네트워크 로그인 안내를 확인하도록 안내하되 주소를 추측하거나 자동으로 열지 않습니다. 이 값은 개별 Wi-Fi 접속점의 인터넷 연결 검사가 아니며 유선/VPN 등 다른 연결의 영향을 받을 수 있습니다. 값이 없거나 미확인이면 기존 연결 표시를 유지하고 장애를 단정하지 않습니다. 별도 인터넷 검사, 추가 외부 요청, 자동 재연결은 하지 않습니다.
@@ -539,6 +549,17 @@ Rust 데몬의 `--helper`에 유선 NetworkManager 프로필용 동사 두 개�
 - 순서: `XDG_RUNTIME_DIR` 잠금 → 현재 `ipv4.method`·`addresses`·`gateway`·`dns`·`ignore-auto-dns` 저장(그대로 되쓸 수 없는 값이 있으면 거절) → 기준 검사 → `nmcli connection modify`(NetworkManager의 polkit 확인에 위임, 최대 90초) → 다시 읽어 확인 → `nmcli -w 25 connection up` → 최대 30초 동안 재검사. 재검사는 프로필 활성, 요청한 주소·게이트웨이·DNS 적용, 그리고 변경 전에 통과했던 항목(게이트웨이 `ping` 응답, NetworkManager 연결성, `example.com.` 이름 풀이)이 다시 통과하는지 봅니다. 변경 전에도 실패하던 항목은 요구하지 않습니다.
 - 실패하면 저장한 다섯 값을 되쓰고 다시 연결한 뒤 `{"ok":false,"error":"wired-rolled-back","value":{"rolledBack":true,"failed":[…],"saved":…,"check":…}}`를 돌려줍니다. 되쓰기를 확인하지 못하면 `wired-rollback-failed`(`rolledBack:false`)입니다. 쓰기 자체가 거절되고 값이 그대로면 `wired-write`(`changed:false`)입니다. 성공은 `{"changed":true,"rolledBack":false,"previous":…,"saved":…,"before":…,"check":…}`입니다.
 - 한계: 원복은 helper 프로세스가 끝까지 살아 있어야 합니다. 이 유선 연결로 원격 접속(SSH, 원격 데스크톱) 중이면 변경 순간 접속이 끊기고, 세션 종료로 helper가 함께 끝나면 원복되지 않습니다(NetworkManager checkpoint 기반의 자동 원복은 아직 쓰지 않음). 원복 쓰기에도 polkit 인증이 다시 필요할 수 있어 취소하면 원복되지 않습니다. 재검사는 호스트 전체 상태라 같은 시각 다른 연결(Wi-Fi·VPN)의 변화도 실패로 볼 수 있으며, 게이트웨이가 ping에 답하지 않는 망에서는 그 항목을 요구하지 않습니다. 실제 NetworkManager·유선 장치에서는 아직 확인하지 않았습니다.
+
+### 제어 센터 유선 연결 IP·DNS (`wired-settings`)
+
+제어 센터의 **네트워크 정보**를 펼치면 그 아래에 `WiredSettingsCard`가 나타납니다. 데몬(`MARSHMALLOW_DAEMON`)이 없거나, system bus에 NetworkManager가 없거나, 유선(이더넷) 장치가 없으면 카드는 보이지 않습니다. 카드는 섹션을 펼칠 때 한 번 읽고, 닫으면 주소 정보를 버립니다.
+
+- `--helper wired-settings read`: NetworkManager D-Bus에서 활성 연결이 있는 첫 유선 장치(없으면 첫 유선 장치)의 이름·상태·케이블 연결, 활성 프로필의 이름·UUID, 프로필의 IPv4 방식·주소·게이트웨이·DNS·`ignore-auto-dns`, 장치에 지금 적용된 IPv4·IPv6 주소·게이트웨이·DNS를 `{"ok":true,"value":{…}}` 한 줄로 돌려줍니다. 비밀값(`GetSecrets`)은 읽지 않습니다. 802.1X 프로필은 비밀값을 되쓸 수 없어 `unsupported-profile`로 읽기만 합니다. IPv6는 읽기 전용입니다.
+- `--helper wired-settings apply REQUEST`: `REQUEST`는 `interface`·`uuid`·`mode`(`auto` 자동(DHCP), `auto-dns` 자동 주소 + 직접 DNS, `manual` 수동)·`address`·`prefix`·`gateway`·`dns`(최대 3개) 일곱 필드의 JSON입니다. 다른 필드나 형식이 어긋나면 아무것도 하지 않습니다. 주소·서브넷·게이트웨이·DNS 검사는 Rust(`wired_settings.rs`)와 셸(`WiredSettingsLogic.js`)이 같은 오류 코드로 합니다.
+- 순서: 현재 프로필 전체를 메모리에 보관 → `Settings.Connection.Update2`로 `ipv4`의 방식·주소·게이트웨이·DNS·`ignore-auto-dns`만 바꿔 **메모리에만** 씀(경로·DHCP 옵션 등 다른 키는 그대로) → 같은 장치에서 `ActivateConnection` → 최대 30초 안에 장치가 activated이고 IPv4 주소(수동이면 요청한 주소)를 갖는지 확인 → `confirm` 줄(`seconds: 20`)을 출력하고 stdin의 `keep`/`revert`를 기다림. `keep`만 `Save`로 디스크에 저장합니다. `revert`, 20초 무응답, stdin 종료(셸 종료)는 보관한 프로필을 되쓰고 다시 연결합니다. 연결 확인에 실패하면 확인 질문 없이 곧바로 되돌립니다. helper가 확인 중에 죽어도 디스크의 프로필은 바뀌지 않았으므로 NetworkManager를 다시 시작하면 이전 설정이 적용됩니다.
+- 각 단계는 `{"phase":"authorizing"|"verifying"|"confirm"|"done",…}` 한 줄입니다. 마지막 `done`의 `result`는 `kept`, `kept-unsaved`, `reverted`, `revert-failed`, `unchanged`이고 `error`에 `denied`·`cancelled`·`auth-timeout`·`activation-failed`·`no-address`·`timeout`·`closed`·`profile-changed` 등을 붙입니다.
+- 권한은 NetworkManager의 polkit 확인에 맡기며 모든 쓰기에 interactive authorization 플래그를 붙입니다. 거절·취소는 한 번 알리고 다시 시도하지 않습니다.
+- 한계: 이 유선 연결로 원격 접속 중이면 다시 연결하는 순간 끊길 수 있습니다. 되돌리기 쓰기에도 polkit 인증이 다시 필요할 수 있습니다. 수동 주소는 한 개, DNS는 3개까지만 다루며, 주소가 여러 개인 수동 프로필은 주소 목록이 요청한 한 개로 바뀝니다(경로·DHCP 옵션 등은 그대로). 위 `wired-status`/`wired-ipv4`(nmcli 기반)와는 별개이며 카드는 `wired-settings`만 씁니다. 실제 NetworkManager·유선 장치에서는 아직 확인하지 않았습니다(사설 dbus-daemon의 가짜 NetworkManager로만 검사).
 
 ### 계정 목록과 키 저장소 상태 helper
 
