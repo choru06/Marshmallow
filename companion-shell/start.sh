@@ -86,6 +86,7 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml HabitProgress.js Shortcut
             Segmented.qml Group.qml ListRow.qml LevelBar.qml ListSync.js Format.js AdjustRow.qml BatteryState.qml BatteryLogic.js BatteryStatus.qml PowerPolicy.js PowerPolicyState.qml PowerPolicyCard.qml MediaCard.qml MediaState.qml MediaQueueLogic.js MediaActionGuard.qml VolumeState.qml Island.qml NotifyCenter.qml ToastCard.qml Notifications.qml Mascot.qml Memo.qml Tips.qml ToastStack.qml TipSearch.js \
             ToolsPanel.qml ToolPage.qml ToolLabel.qml ToolField.qml ToolChoice.qml ToolResult.qml \
             HangulInputNotice.qml HangulInputLogic.js \
+            standalone/keyboard_access_settings.py KeyboardAccessLogic.js KeyboardAccessCard.qml standalone/StickyKeysLogic.js standalone/StickyKeysIndicator.qml standalone/StickyKeysHost.qml \
             NavigationIntentButton.qml DesktopNavigatorLogic.js DesktopNavigatorTool.qml DesktopPaletteLogic.js DesktopPaletteTool.qml GroupProfileLogic.js GroupProfileTool.qml \
             WindowSearchLogic.js WindowSearchTool.qml WorkspaceOverviewLogic.js WorkspaceOverviewTool.qml \
             Accessibility.js SnapZoneEditor.qml SnapZoneLogic.js snap_zone_profile.py \

@@ -400,6 +400,10 @@ pub struct AccessibilityConfig {
     pub screen_reader_autostart: bool,
     /// Sticky keys and bounce keys.
     pub keys: crate::a11y_keys::Settings,
+    /// Slow keys: how long a key has to be held, in milliseconds; 0 is off.
+    pub slow_keys_ms: u32,
+    /// Mouse keys: the numeric keypad moves the pointer and clicks.
+    pub mouse_keys: bool,
 }
 
 impl Default for AccessibilityConfig {
@@ -409,6 +413,8 @@ impl Default for AccessibilityConfig {
             screen_reader: vec!["orca".to_owned()],
             screen_reader_autostart: false,
             keys: crate::a11y_keys::Settings::default(),
+            slow_keys_ms: 0,
+            mouse_keys: false,
         }
     }
 }
