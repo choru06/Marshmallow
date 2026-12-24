@@ -269,6 +269,10 @@ pub struct State {
     pub a11y_bus: Option<crate::a11y_dbus::A11yBus>,
     /// Sticky and bounce keys (`input/sticky_keys.rs`).
     pub(crate) a11y_keys: crate::a11y_keys::KeyFilter,
+    /// The sticky-keys reading last sent to IPC subscribers.
+    pub(crate) a11y_keys_published: crate::a11y_keys::StickySnapshot,
+    /// Slow keys, in front of sticky and bounce keys (`input/slow_keys.rs`).
+    pub(crate) slow_keys: crate::a11y_slow_keys::SlowKeys,
     pub screen_reader: crate::screen_reader::ScreenReader,
     pub(crate) quit_offer: crate::quit_offer::QuitOffer,
     // Focus loss can discard a release at the host. Keep tombstones for
@@ -579,10 +583,14 @@ impl State {
         // One app icon cache for the Overview and the Alt+Tab switcher.
         let app_icons = std::rc::Rc::new(crate::app_icons::AppIcons::default());
         let a11y_keys = crate::a11y_keys::KeyFilter::new(config.accessibility.keys);
+        let a11y_keys_published = a11y_keys.snapshot();
+        let slow_keys = crate::a11y_slow_keys::SlowKeys::new(config.accessibility.slow_keys_ms);
         let mut state = Self {
             a11y,
             a11y_bus: None,
             a11y_keys,
+            a11y_keys_published,
+            slow_keys,
             screen_reader: crate::screen_reader::ScreenReader::default(),
             quit_offer: crate::quit_offer::QuitOffer::default(),
             display_handle: dh,
@@ -1080,6 +1088,9 @@ impl State {
     /// each change exactly once.
     fn sync_ipc_events(&mut self) {
         use crate::ipc::IpcEvent;
+        // Sticky keys publish at each transition (`input/sticky_keys.rs`). This
+        // catches one made while `poll_ipc` had the server, as a reload does.
+        self.publish_sticky_keys();
         // A normal request reads live state directly. Only event subscribers
         // need a baseline and a fresh copy of the focused window's metadata.
         if !self.ipc_server.as_ref().is_some_and(|ipc| ipc.subscriber_count() != 0) {
@@ -1194,6 +1205,7 @@ impl State {
                     window_count: self.stack.all().count(),
                     output_count: self.outputs().count(),
                     keyboard_layout: self.active_keyboard_layout_name(),
+                    sticky_keys: self.sticky_keys_snapshot(),
                     input: self.input_facts(),
                 };
                 snap.to_json()

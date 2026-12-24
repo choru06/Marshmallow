@@ -7,6 +7,7 @@
 mod a11y_dbus;
 mod a11y_keyboard;
 mod a11y_keys;
+mod a11y_slow_keys;
 mod activation;
 mod app_icons;
 mod backend;
