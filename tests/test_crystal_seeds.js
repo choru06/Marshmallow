@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),test=require("node:test");
 const {load,flat,geometries}=require("./crystal_seed_fixture");
-const source=fs.readFileSync(path.join(__dirname,"../companion-shell/CrystalFinish.js"),"utf8");
+const source=fs.readFileSync(path.join(__dirname,"../companion-shell/mallow-kit/CrystalFinish.js"),"utf8");
 const api=load(source);
 // Original geometry builder from ea85ec5a15775cec6fbdb750ffbe4d824bf0d967; leave the public plan cache unchanged.
 const start=source.indexOf("function buildCrystals("),end=source.indexOf("// A crystal is a tiny diamond",start);

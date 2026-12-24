@@ -20,6 +20,10 @@ class App:
     local_file_types: tuple[str, ...] = ()
 
     @property
+    def icon_id(self):
+        return self.desktop_id.removesuffix(".desktop")
+
+    @property
     def desktop_id(self):
         return f"org.marshmallow.{self.id}.desktop"
 
@@ -87,6 +91,18 @@ _PENDING = (
 CATALOG = {app.id: app for app in (*_SHIPPED, *_PENDING)}
 APPS = tuple(app for app in CATALOG.values() if app.menu)
 DESKTOP_IDS = frozenset(app.desktop_id for app in APPS)
+# Scope this rollout to the three approved artworks. Other apps keep their
+# installed theme icons. The app id doubles as the XDG icon name.
+ARTWORK_IDS = frozenset({"files", "notes", "photos"})
+ARTWORK_SIZE = 96
+
+
+def artwork_path(root, app_id, extension):
+    if app_id not in ARTWORK_IDS or extension not in ("svg", "png"):
+        return None
+    return Path(root) / "apps/native/icons" / f"{app_id}.{extension}"
+
+
 REQUIRED_QML = frozenset(f"apps/native/qml/{app.qml}" for app in _SHIPPED)
 
 

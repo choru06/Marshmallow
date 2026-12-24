@@ -74,8 +74,8 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml HabitProgress.js Shortcut
             templates/DisclosureSection.qml templates/EmptyStateCard.qml templates/InlineConfirmBar.qml templates/MarshmallowSection.qml templates/ScreenPageTemplate.qml templates/StatusChip.qml \
             icons/calendar.svg icons/clipboard.svg icons/cpu.svg icons/heart.svg icons/memo.svg icons/remote.svg icons/sparkle.svg icons/tasks.svg icons/tools.svg icons/volume-mute.svg icons/weather.svg \
             shell.qml HotspotLogic.js HotspotCard.qml WiredSettingsCard.qml WiredSettingsLogic.js ScreenShell.qml DockState.qml DockScene.qml DockWindow.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml ExternalStorageUnlock.qml NetworkInfoCard.qml NetworkRoutingCard.qml NetworkConnectivityCard.qml NetworkCopyButton.qml NetworkStatusSeal.qml CapabilityMonitor.qml SpectrumState.qml InputCheckCard.qml InputCheckLogic.js PrinterCard.qml PrinterLogic.js \
-            AppearanceSettings.qml InteractionPreview.qml MotionSettings.qml MotionPreview.qml MotionGesturePreview.qml MotionStyle.qml MotionTransition.qml ConfirmationMotion.qml DisclosureMotion.qml DisclosureHeaderGeometry.js InlineDetails.qml KineticDriver.qml Launcher.qml Windows.qml TouchButton.qml AppPointerActions.qml SemanticKeys.js PointerPull.qml PointerPullLogic.js ShellGlyph.qml GlyphCache.js PressSurface.qml Config.qml \
-            MaterialSurface.qml MaterialFinishPolicy.js MaterialDecoration.qml CrystalFinish.js ShadowLighting.js ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js ThemeDraft.js ThemeReadability.qml SettingsSchema.js JsonValueEqual.js \
+            AppearanceSettings.qml InteractionPreview.qml MotionSettings.qml MotionPreview.qml MotionGesturePreview.qml MotionStyle.qml MotionTransition.qml ConfirmationMotion.qml DisclosureMotion.qml DisclosureHeaderGeometry.js InlineDetails.qml KineticDriver.qml Launcher.qml Windows.qml TouchButton.qml AppPointerActions.qml mallow-kit/SemanticKeys.js mallow-kit/LayoutOrder.js mallow-kit/MallowAction.qml PointerPull.qml PointerPullLogic.js ShellGlyph.qml GlyphCache.js PressSurface.qml Config.qml \
+            MaterialSurface.qml mallow-kit/MaterialFinishPolicy.js mallow-kit/MaterialDecoration.qml mallow-kit/CrystalFinish.js ShadowLighting.js ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js ThemeDraft.js ThemeReadability.qml SettingsSchema.js JsonValueEqual.js \
             SquircleSurface.qml StartupReveal.qml ShortcutCatalog.js ShortcutGuide.qml \
             ShortcutBinds.js ShortcutLiveKeys.qml \
             ThemeEffectsSettings.qml ThemeRoleSettings.qml \
@@ -86,6 +86,7 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml HabitProgress.js Shortcut
             Segmented.qml Group.qml ListRow.qml LevelBar.qml ListSync.js Format.js AdjustRow.qml BatteryState.qml BatteryLogic.js BatteryStatus.qml PowerPolicy.js PowerPolicyState.qml PowerPolicyCard.qml MediaCard.qml MediaState.qml MediaQueueLogic.js MediaActionGuard.qml VolumeState.qml Island.qml NotifyCenter.qml ToastCard.qml Notifications.qml Mascot.qml Memo.qml Tips.qml ToastStack.qml TipSearch.js \
             ToolsPanel.qml ToolPage.qml ToolLabel.qml ToolField.qml ToolChoice.qml ToolResult.qml \
             HangulInputNotice.qml HangulInputLogic.js \
+            standalone/keyboard_access_settings.py KeyboardAccessLogic.js KeyboardAccessCard.qml standalone/StickyKeysLogic.js standalone/StickyKeysIndicator.qml standalone/StickyKeysHost.qml \
             NavigationIntentButton.qml DesktopNavigatorLogic.js DesktopNavigatorTool.qml DesktopPaletteLogic.js DesktopPaletteTool.qml GroupProfileLogic.js GroupProfileTool.qml \
             WindowSearchLogic.js WindowSearchTool.qml WorkspaceOverviewLogic.js WorkspaceOverviewTool.qml \
             Accessibility.js SnapZoneEditor.qml SnapZoneLogic.js snap_zone_profile.py \
@@ -104,7 +105,7 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml HabitProgress.js Shortcut
             weather/WeatherScene.qml weather/WeatherProvider.qml weather/WeatherLogic.js weather/AnimatedWallpaper.qml \
             weather/VideoWallpaper.qml weather/WallpaperMedia.js \
             AudioMeterLogic.js BatteryIndicator.qml BridgeRequestLogic.js CalendarGrid.js ColorPreview.js ControlTileFinish.js ControlTileMark.qml \
-            DockCandy.js EdgeDetail.js EmptyStateLogic.js FocusGeometry.js GripGeometry.js IslandTimerDial.js LauncherShelf.js LevelGeometry.js \
+            DockCandy.js mallow-kit/EdgeDetail.js EmptyStateLogic.js FocusGeometry.js GripGeometry.js IslandTimerDial.js LauncherShelf.js LevelGeometry.js \
             MascotExpression.js MediaPickerLogic.js MediaTimeline.js NetworkObservation.js NotificationPresentation.js PaletteSelection.js PolicySaveIntent.js \
             PreviewPolicy.js RowCapsule.js SegmentGeometry.js SettingIntent.js StatusChipLogic.js TextureMath.js TimerProgressDial.qml ToastGeometry.js ToolWell.qml \
             icons/check.svg standalone/SwitcherCandyFrame.js standalone/WallpaperComposition.js standalone/WallpaperPuff.qml \

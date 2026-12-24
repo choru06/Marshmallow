@@ -127,11 +127,17 @@ class Layout:
     def enable_menu(self):
         # laptop.py isolates the bundle and receipt with --data-home. The
         # drawer, however, reads the desktop user's XDG applications folder.
-        from apps.native.app_catalog import APPS
+        from apps.native.app_catalog import APPS, ARTWORK_IDS, ARTWORK_SIZE
 
         self.applications = xdg_home("XDG_DATA_HOME", ".local/share").resolve() / "applications"
         self.menu_labels = {app.desktop_id: "마시멜로 " + app.ko for app in APPS}
         self.targets.update({key: self.applications / key for key in self.menu_labels})
+        icons = self.applications.parent / "icons/hicolor" / f"{ARTWORK_SIZE}x{ARTWORK_SIZE}" / "apps"
+        for app in APPS:
+            if app.id in ARTWORK_IDS:
+                name = app.icon_id + ".png"
+                self.menu_labels[name] = "마시멜로 " + app.ko + " 아이콘"
+                self.targets[name] = icons / name
 
     @property
     def menu_off(self):
@@ -458,11 +464,12 @@ def sources(layout, requested):
         if "task-manager" in requested:
             result["task-manager"] = managed_entry(layout.bundle)
         if layout.session_bin_dir is not None:
-            from apps.native.native_package import menu_entries
+            from apps.native.native_package import menu_entries, menu_icons
             layout.enable_menu()
             # With the menu turned off the receipt still pins the XDG root,
             # and an update retires only the entries this tool still owns.
             if not layout.menu_off:
+                result.update(menu_icons(SOURCE))
                 entries = menu_entries(SOURCE, layout.bundle, Path(sys.executable))
                 if "task-manager" in requested and layout.task_manager.parent == layout.applications:
                     entries.pop(layout.task_manager.name, None)
@@ -574,7 +581,7 @@ def plan(layout, action, flags):
                 continue
             item = source_item(payload)
             if key in drift or not matches_source(units[key], item):
-                if action == "update" and key in layout.menu_labels:
+                if action == "update" and key in layout.menu_labels and key.endswith(".desktop"):
                     # Keep receipt-owned launchers if this update would switch
                     # them all to a Python that cannot start even the basic apps.
                     if refresh_menu is None:

@@ -14,6 +14,7 @@ Item {
     Shell.TimerState { id: countdown; theme: config }
     Shell.MediaState { id: sharedMedia }
     Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
+    Component { id: controlReturnFixture; Shortcut { sequence: "Ctrl+Return" } }
     Component { id: networkCopyFixture; Shell.NetworkCopyButton {} }
     Component { id: recordingComponent; Shell.RecordingState { allowed: true } }
     Component {
@@ -770,6 +771,10 @@ Item {
             verify(!label.visible);
             scene.privacyState = {active: true, activeInputStreams: 2};
             verify(label.visible);
+            const status = findChild(controls, "audioInputPrivacyLabel");
+            compare(status.text, "마이크 사용 중");
+            scene.privacyState = {active: true, activeInputStreams: 4};
+            compare(status.text, "마이크 사용 중", "quick controls describe mic use, not stream counts");
             scene.device = {mic: {available: true, muted: true, value: 50}};
             verify(label.visible, "a muted input can still have an active stream");
             scene.privacyState = {active: false, activeInputStreams: 0};
@@ -1388,6 +1393,35 @@ Item {
             verify(!controls.hasSystemPages);
             verify(!controls.focusControl("kcm_keys"));
         }
+        function test_radio_tile_activates_once_only_for_plain_keys() {
+            const sheet = controlPage(false, 390);
+            const wifi = findChild(sheet, "wifiToggle");
+            verify(sheet.focusControl("wifiToggle"));
+            for (const mod of [Qt.ControlModifier, Qt.ShiftModifier, Qt.AltModifier, Qt.MetaModifier]) {
+                keyClick(Qt.Key_Return, mod);
+                keyClick(Qt.Key_Enter, mod | Qt.KeypadModifier);
+                keyClick(Qt.Key_Select, mod);
+            }
+            compare(scene.actions.length, 0);
+            verify(wifi.activeFocus && wifi.visualFocus);
+            for (const key of [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Select, Qt.Key_Space]) {
+                keyClick(key, key === Qt.Key_Enter ? Qt.KeypadModifier : Qt.NoModifier);
+                compare(scene.actions, [{action: "wifi", value: "off"}]);
+                scene.actions = [];
+            }
+            const shortcut = createTemporaryObject(controlReturnFixture, root);
+            let activations = 0;
+            shortcut.activated.connect(() => activations++);
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            compare(activations, 1);
+            compare(scene.actions.length, 0);
+            keyClick(Qt.Key_Tab);
+            verify(findChild(sheet, "wifiSettings").activeFocus);
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier);
+            verify(wifi.activeFocus);
+            mouseClick(wifi);
+            compare(scene.actions, [{action: "wifi", value: "off"}]);
+        }
         function test_radio_power_and_drawers_have_separate_targets() {
             scene.device = {wifi: {enabled: false, blocked: true}, bluetooth: {enabled: true}};
             scene.modules = ["kcm_networkmanagement", "kcm_bluetooth"];
@@ -1449,6 +1483,125 @@ Item {
             wait(40);
             return sheet;
         }
+        function test_compact_radio_state_is_local_to_the_icon() {
+            const sheet = controlPage(false, 360);
+            const get = name => findChild(sheet, name);
+            scene.device = {wifi: {enabled: true, state: "connected", name: "작업실"}, bluetooth: {enabled: true}};
+            const wifi = get("wifiToggle");
+            const drawer = get("wifiSettings");
+            const plate = findChild(wifi, "tileCandyPlate");
+            const check = findChild(wifi, "tileCandyCheck");
+            mouseMove(root, 1, 1);
+            sheet.forceActiveFocus(Qt.OtherFocusReason);
+            verify(waitForPolish(sheet.Window.window));
+            for (const tile of [wifi, get("bluetoothToggle")]) {
+                compare(tile.background.color, config.card);
+                compare(findChild(tile, "tileCandyPlate").color, config.berry);
+                compare(findChild(tile, "tileCandyGlyph").tone, config.paper);
+                compare(findChild(tile, "tileTitle").color, config.ink);
+                compare(findChild(tile, "tileStatus").color, config.secondary);
+                verify(tile.Accessible.checked && findChild(tile, "tileCandyCheck").visible);
+            }
+            compare(wifi.Accessible.description, "연결됨 · 작업실");
+            verify(drawer.plain);
+            verify(sheet.focusControl("wifiToggle"));
+            verify(wifi.visualFocus && check.visible);
+            compare(wifi.background.border.width, 2);
+            compare(plate.color, config.berry);
+            keyClick(Qt.Key_Tab);
+            verify(drawer.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(scene.actions, [{action: "wifi-list", value: ""}]);
+            verify(drawer.accent);
+            keyClick(Qt.Key_Return);
+            sheet.forceActiveFocus(Qt.OtherFocusReason);
+            config.highContrast = true;
+            compare(wifi.background.color, config.berry);
+            compare(wifi.background.border.width, 2);
+            compare(plate.color, config.paper);
+            verify(!drawer.plain && check.visible);
+            config.highContrast = false;
+            scene.standaloneMode = false;
+            compare(wifi.background.color, config.berry, "embedded host keeps the full active face");
+            verify(!drawer.plain);
+        }
+        function test_compact_radio_press_and_large_type_keep_independent_targets() {
+            config.textScale = 1.3;
+            const sheet = controlPage(false, 232);
+            const get = name => findChild(sheet, name);
+            const wifi = get("wifiToggle");
+            const plate = findChild(wifi, "tileCandyPlate");
+            const check = findChild(wifi, "tileCandyCheck");
+            const drawer = get("wifiSettings");
+            for (const key of ["wifi", "bluetooth"]) {
+                const tile = get(key + "Toggle");
+                const details = get(key + "Settings");
+                verify(!findChild(tile, "tileTitle").truncated);
+                verify(tile.height >= 48 && tile.width >= 48 && details.height >= 48 && details.width >= 48);
+                verify(details.mapToItem(sheet, 0, 0).x >= tile.mapToItem(sheet, tile.width, 0).x);
+                verify(details.mapToItem(sheet, details.width, 0).x <= sheet.width);
+            }
+            const size = Qt.size(wifi.width, wifi.height);
+            mousePress(wifi);
+            verify(wifi.visualPressed && check.visible);
+            compare(wifi.background.color, config.pressed);
+            mouseRelease(wifi);
+            compare(scene.actions, [{action: "wifi", value: "off"}]);
+            verify(check.visible && wifi.Accessible.checked, "wait for observed radio state");
+            scene.device = {wifi: {enabled: false}, bluetooth: {enabled: false}};
+            verify(!check.visible && !wifi.Accessible.checked);
+            compare(plate.color, config.tint);
+            compare(Qt.size(wifi.width, wifi.height), size);
+            const tap = touchEvent(drawer);
+            tap.press(0, drawer, 2, drawer.height / 2).commit();
+            tap.release(0, drawer, 2, drawer.height / 2).commit();
+            tryCompare(drawer, "accent", true);
+            compare(scene.actions[1], {action: "wifi-list", value: ""});
+            compare(scene.actions.length, 2);
+        }
+        function test_compact_header_action_faces() {
+            config.reducedMotion = true;
+            const sheet = controlPage(false, 390);
+            const settings = findChild(sheet, "openSettings");
+            const notifications = findChild(sheet, "notificationCenter");
+            compare(notifications.note, "새 2개");
+            for (const button of [settings, notifications]) {
+                verify(button.width >= 48 && button.height >= 48);
+                compare(button.background.baseColor.a, 0);
+                verify(!button.background.quietEdge && button.background.preserveContentColor);
+            }
+            verify(sheet.focusControl("openSettings"));
+            keyClick(Qt.Key_Tab);
+            verify(notifications.visualFocus && notifications.background.keyboardFocus);
+            config.highContrast = true;
+            for (const button of [settings, notifications]) {
+                compare(button.background.baseColor.a, 1);
+                compare(button.background.border.width, 2);
+            }
+            config.highContrast = false;
+        }
+        function test_compact_header_action_keys_respect_modifiers() {
+            const sheet = controlPage(false, 390);
+            const settings = findChild(sheet, "openSettings");
+            let requests = 0;
+            sheet.settingsRequested.connect(() => requests++);
+            verify(sheet.focusControl("openSettings"));
+            for (const mod of [Qt.ControlModifier, Qt.ShiftModifier, Qt.AltModifier, Qt.MetaModifier]) {
+                keyClick(Qt.Key_Return, mod);
+                keyClick(Qt.Key_Enter, mod | Qt.KeypadModifier);
+                keyClick(Qt.Key_Select, mod);
+            }
+            compare(requests, 0);
+            verify(settings.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(requests, 1);
+            keyClick(Qt.Key_Enter, Qt.KeypadModifier);
+            compare(requests, 2);
+            keyClick(Qt.Key_Select);
+            compare(requests, 3);
+            keyClick(Qt.Key_Space);
+            compare(requests, 4);
+        }
         function test_standalone_compact_daily_controls_and_navigation() {
             const sheet = controlPage(false, 360);
             const get = name => findChild(sheet, name);
@@ -1503,6 +1656,7 @@ Item {
             const get = name => findChild(sheet, name);
             compare(visibleTiles(get("shellPageShortcuts")).map(tile => tile.objectName),
                 ["openTools", "appearanceTab", "openTasks", "openTips", "captureScreen", "notificationCenter"]);
+            verify(!get("notificationCenter").plain, "a reordered grid retains its shortcut faces");
             verify(sheet.focusControl("openWeather"));
             verify(sheet.moreExpanded && get("openWeather").activeFocus);
             verify(!get("timerCard").visible);
@@ -1517,6 +1671,25 @@ Item {
             keyClick(Qt.Key_Return);
             tryCompare(scene.recordingTool, "phase", "stopping");
             closeRecording(scene.recordingTool);
+        }
+        function test_layout_edit_reserves_the_viewport_for_blocks_not_power_actions() {
+            scene.sessionActions = ["lock", "logout", "reboot", "shutdown"];
+            controls.width = 320;
+            const footer = findChild(controls, "sessionFooter");
+            const scroller = findChild(controls, "controlsScroller");
+            tryVerify(() => footer.visible && footer.height > 0 && scroller.y + scroller.height <= footer.y);
+            const height = scroller.height;
+            activate("editShortcuts");
+            verify(controls.editingShortcuts);
+            tryVerify(() => !footer.visible && footer.height === 0);
+            tryVerify(() => scroller.height > height);
+            verify(!findChild(controls, "session_reboot").visible);
+            compare(scene.actions, []);
+            activate("editShortcuts");
+            verify(!controls.editingShortcuts);
+            tryVerify(() => footer.visible && findChild(controls, "session_reboot").visible);
+            tryVerify(() => scroller.y + scroller.height <= footer.y);
+            compare(scene.actions, []);
         }
         function test_settings_categories_and_focused_navigation() {
             const sheet = controlPage(true, 240);
@@ -1541,7 +1714,8 @@ Item {
             verify(!get("systemTimeToggle").visible && get("networkInfoToggle").visible);
             for (const [target, category] of [["batteryInfoStatus", "device"], ["volumeSlider", "device"],
                     ["timerCurrent", "tools"], ["favoriteFoldersToggle", "tools"], ["dndToggle", "general"],
-                    ["networkInfoToggle", "network"], ["pointerSettingsToggle", "device"], ["displaySettingsHeading", "device"]]) {
+                    ["networkInfoToggle", "network"], ["pointerSettingsToggle", "device"], ["keyboardAccessToggle", "device"],
+                    ["displaySettingsHeading", "device"]]) {
                 verify(sheet.focusControl(target), target);
                 compare(tabs.current, category);
                 const item = get(target === "timerCurrent" ? "timerStartToggle" : target);
@@ -2775,6 +2949,44 @@ Item {
                 verify(!controls.pointerSettingsExpanded && !card.requested);
             } finally {
                 controls.pointerSettingsExpanded=false;
+                controls.pointerBackend=backend;
+            }
+        }
+        function test_keyboard_access_opens_only_in_the_native_session() {
+            const backend=controls.pointerBackend;
+            try {
+                activate("deviceInfoToggle");
+                tryVerify(()=>findChild(controls,"keyboardAccessToggle")!==null);
+                const toggle=findChild(controls,"keyboardAccessToggle");
+                // Sticky keys and bounce keys are the Marshmallow compositor's own settings.
+                verify(!toggle.visible);
+                scene.standaloneMode=true;
+                verify(!toggle.visible);
+                controls.pointerBackend="marshmallow";
+                tryVerify(()=>toggle.visible && toggle.height>=48);
+                compare(toggle.text,"키보드 접근성");
+                activate("keyboardAccessToggle");
+                verify(controls.keyboardAccessExpanded);
+                verify(!controls.pointerSettingsExpanded,"the mouse and touchpad card stays closed");
+                tryVerify(()=>findChild(controls,"keyboardAccessCard")!==null);
+                const card=findChild(controls,"keyboardAccessCard");
+                const reader=findChild(findChild(card,"keyboardAccessReader"),"bridgeWorker");
+                verify(reader);
+                tryVerify(()=>card.active && reader.running);
+                compare(reader.command.slice(0,2),["python3","-B"]);
+                verify(reader.command[2].endsWith("/standalone/keyboard_access_settings.py"),reader.command[2]);
+                compare(reader.command.slice(3),["get"]);
+                reader.stdout.text=JSON.stringify({ok:false,error:"no-config-home"});
+                reader.stdout.streamFinished();
+                reader.running=false;
+                reader.exited(1,0);
+                tryVerify(()=>!card.busy);
+                verify(!findChild(findChild(card,"keyboardAccessWriter"),"bridgeWorker").running,"reading changes nothing");
+                // Closing the section above closes this one with it.
+                activate("deviceInfoToggle");
+                verify(!controls.keyboardAccessExpanded && !card.requested);
+            } finally {
+                controls.keyboardAccessExpanded=false;
                 controls.pointerBackend=backend;
             }
         }
@@ -5844,15 +6056,122 @@ Item {
             verify(!notifications.stacked);
             verify(button("openTips").mapToItem(controls, button("openTips").width, 0).x <= controls.width);
         }
+        function verifyShortcutCue(sheet, id, after, pointer) {
+            const view = findChild(sheet, "controlsScroller");
+            const cue = findChild(sheet, "dropLine_" + id);
+            const carry = findChild(sheet, "shortcutCarry");
+            compare(sheet.dropShortcutId, id);
+            compare(sheet.dropShortcutAfter, after);
+            compare(carry.visible, pointer);
+            for (const item of pointer ? [cue, carry] : [cue]) {
+                verify(item.visible && item.width > 0 && item.height > 0);
+                const pos = item.mapToItem(view, 0, 0);
+                verify(pos.x >= 0 && pos.x + item.width <= view.width, item.objectName);
+                verify(pos.y >= 0 && pos.y + item.height <= view.height, item.objectName);
+            }
+            const row = findChild(sheet, "editRow_" + id);
+            const mid = row.mapToItem(view, 0, row.height / 2).y;
+            const y = cue.mapToItem(view, 0, 0).y;
+            verify(after ? y > mid : y + cue.height < mid, id);
+        }
+        function test_shortcut_editor_keyboard_drop_preserves_pending_edits() {
+            controls.height = 340; // Force Home and End to reveal opposite viewport edges.
+            controls.width = 232; // 280px sheet with large text
+            config.textScale = 1.3;
+            activate("editShortcuts");
+            const initial = controls.shortcutOrder.slice();
+            verify(!button("drag_pairing").enabled);
+            verify(!button("drag_remote").enabled);
+            compare(findChild(controls, "slot_pairing").text, "현재 사용 불가");
+            for (const id of initial) {
+                const handle = button("drag_" + id);
+                const visibility = button("visibility_" + id);
+                const left = handle.mapToItem(controls, 0, 0).x;
+                const right = visibility.mapToItem(controls, 0, 0).x;
+                verify(left >= 0 && left + handle.width <= right && right + visibility.width <= controls.width, id);
+                verify(!findChild(controls, "slot_" + id).truncated, id);
+                for (const prefix of ["first_", "earlier_", "later_"])
+                    compare(findChild(controls, prefix + id), null, "no directional reorder buttons");
+            }
+
+            // Hide the leading item, then pick up weather before storage replies.
+            activate("visibility_notifications");
+            tryVerify(() => controls.hiddenShortcuts.includes("notifications"));
+            verify(!button("drag_notifications").enabled);
+            compare(findChild(controls, "slot_notifications").text, "숨김");
+            compare(findChild(controls, "slot_memo").text, "바로 가기 1");
+            verify(controls.focusControl("drag_weather"));
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            compare(controls.dragShortcutId, "");
+            keyClick(Qt.Key_Space);
+            compare(controls.dragShortcutId, "weather");
+            keyClick(Qt.Key_End);
+            verifyShortcutCue(controls, controls.visibleShortcuts[controls.visibleShortcuts.length - 1], true, false);
+            keyClick(Qt.Key_Home);
+            verifyShortcutCue(controls, "memo", false, false);
+            compare(controls.shortcutOrder, initial, "preview must not commit a reorder");
+            keyClick(Qt.Key_Escape);
+            compare(controls.dragShortcutId, "");
+            compare(controls.shortcutOrder, initial);
+            const weather = button("drag_weather");
+            const view = findChild(controls, "controlsScroller");
+            tryVerify(() => weather.activeFocus && weather.mapToItem(view, 0, 0).y >= 0
+                && weather.mapToItem(view, 0, weather.height).y <= view.height);
+
+            // A remote's Select key lifts once; it must not also drop at once.
+            keyClick(Qt.Key_Select);
+            compare(controls.dragShortcutId, "weather");
+            keyClick(Qt.Key_Escape);
+            compare(controls.dragShortcutId, "");
+            tryVerify(() => weather.activeFocus);
+
+            keyClick(Qt.Key_Return);
+            keyClick(Qt.Key_Home);
+            keyClick(Qt.Key_Space);
+            tryVerify(() => button("drag_weather").activeFocus);
+            compare(controls.shortcutOrder.slice(0, 3), ["notifications", "weather", "memo"]);
+            compare(controls.hiddenShortcuts, ["notifications"]);
+            compare(controls.visibleShortcuts[0], "weather");
+            compare(findChild(controls, "slot_weather").text, "바로 가기 1");
+            compare(visibleTiles(findChild(controls, "shellPageShortcuts"))[0].objectName, "openWeather");
+            const store = findChild(config, "settingsStore");
+            store.finishSave();
+            tryVerify(() => config.pendingOptions !== null);
+            store.finishSave();
+            tryVerify(() => !config.savingSettings);
+            compare(config.controlCenterHidden, ["notifications"]);
+            compare(config.controlCenterShortcuts.slice(0, 3), ["notifications", "weather", "memo"]);
+            activate("resetShortcuts");
+            store.finishSave();
+            tryVerify(() => !config.savingSettings);
+            compare(controls.shortcutOrder, initial);
+            compare(controls.hiddenShortcuts, []);
+        }
         function test_shortcut_editor_moves_hides_and_restores() {
             activate("editShortcuts");
             const editor = findChild(controls, "shortcutEditor");
             compare(editor.reveal, 1);
             verify(!button("visibility_appearance").enabled);
             verify(!button("visibility_tips").enabled);
+            verify(button("drag_appearance").enabled && button("drag_tips").enabled);
 
-            activate("earlier_tools");
-            tryVerify(() => button("earlier_tools").activeFocus);
+            verify(controls.focusControl("drag_tools"));
+            const handle = button("drag_tools");
+            const target = button("editRow_tips");
+            const view = findChild(controls, "controlsScroller");
+            tryVerify(() => handle.mapToItem(view, 0, handle.height).y <= view.height);
+            const drop = target.mapToItem(root, target.width / 2, target.height / 4);
+            mousePress(handle);
+            mouseMove(root, drop.x, drop.y, 20);
+            tryCompare(controls, "dropShortcutId", "tips");
+            verifyShortcutCue(controls, "tips", false, true);
+            compare(controls.visibleShortcuts[5], "tips");
+            mouseRelease(root, drop.x, drop.y);
+            tryCompare(controls, "dragShortcutId", "");
+            compare(view.interactionLocks, 0);
+            tryVerify(() => button("drag_tools").activeFocus);
+            keyClick(Qt.Key_Tab);
+            verify(button("visibility_tools").activeFocus, "Tab continues from the moved row");
             const grid = findChild(controls, "shellPageShortcuts");
             compare(visibleTiles(grid).map(tile => tile.objectName),
                 ["notificationCenter", "openMemo", "openTasks", "captureScreen", "appearanceTab", "openTools"]);
@@ -5862,11 +6181,17 @@ Item {
             activate("visibility_memo");
             verify(!controls.focusControl("openMemo"));
             compare(visibleTiles(grid)[5].objectName, "openTips");
-            activate("earlier_memo");
-            tryVerify(() => button("later_memo").activeFocus);
-            verify(!button("earlier_memo").enabled);
-            activate("later_memo");
-            tryVerify(() => button("later_memo").activeFocus);
+            verify(!button("drag_memo").enabled);
+            activate("drag_tasks");
+            keyClick(Qt.Key_Up);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => button("drag_tasks").activeFocus);
+            compare(controls.visibleShortcuts[0], "tasks");
+            keyClick(Qt.Key_Space);
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => button("drag_tasks").activeFocus);
+            compare(controls.visibleShortcuts[1], "tasks");
 
             activate("resetShortcuts");
             const store = findChild(config, "settingsStore");
@@ -5880,6 +6205,77 @@ Item {
             compare(visibleTiles(grid)[5].objectName, "openTips");
             activate("editShortcuts");
             compare(editor.reveal, 0);
+        }
+        function test_shortcut_editor_drag_rejects_unavailable_rows_and_stops_edge_scroll() {
+            controls.height = 340;
+            activate("editShortcuts");
+            verify(controls.focusControl("drag_weather"));
+            const handle = button("drag_weather");
+            const unavailable = button("editRow_remote");
+            const view = findChild(controls, "controlsScroller");
+            tryVerify(() => handle.mapToItem(view, 0, handle.height).y <= view.height);
+            const initial = controls.shortcutOrder.slice();
+            const invalid = unavailable.mapToItem(root, unavailable.width / 2, unavailable.height / 2);
+            mousePress(handle);
+            mouseMove(root, invalid.x, invalid.y, 20);
+            compare(controls.dragShortcutId, "weather");
+            compare(controls.dropShortcutId, "");
+            mouseRelease(root, invalid.x, invalid.y);
+            compare(controls.dragShortcutId, "");
+            compare(controls.shortcutOrder, initial);
+
+            const edge = view.mapToItem(root, view.width / 2, view.height - 8);
+            const start = view.contentY;
+            mousePress(handle);
+            mouseMove(root, edge.x, edge.y, 20);
+            tryVerify(() => view.contentY > start);
+            mouseRelease(root, controls.width + 10, edge.y);
+            compare(controls.dragShortcutId, "");
+            compare(view.interactionLocks, 0);
+            verify(view.interactive && !config.savingSettings);
+            compare(controls.shortcutOrder, initial);
+        }
+        function test_shortcut_editor_touch_drop_and_outside_cancel() {
+            const sheet = controlPage(false, 320);
+            const get = name => findChild(sheet, name);
+            verify(sheet.focusControl("editShortcuts"));
+            keyClick(Qt.Key_Return);
+            tryVerify(() => get("drag_notifications") !== null);
+            compare(get("slot_notifications").text, "상단");
+            const view = get("controlsScroller");
+            const first = get("drag_notifications");
+            const target = get("editRow_tasks");
+            verify(sheet.focusControl("drag_tasks"));
+            tryVerify(() => target.mapToItem(view, 0, target.height).y <= view.height);
+            const initial = sheet.shortcutOrder.slice();
+            const drop = target.mapToItem(root, target.width / 2, target.height * 3 / 4);
+            mouseClick(first);
+            compare(sheet.dragShortcutId, "");
+            mousePress(first);
+            mouseMove(root, drop.x, drop.y, 20);
+            tryCompare(sheet, "dropShortcutId", "tasks");
+            mouseRelease(root, sheet.width + 10, drop.y);
+            tryCompare(sheet, "dragShortcutId", "");
+            compare(sheet.shortcutOrder, initial);
+            verify(!config.savingSettings);
+
+            const finger = touchEvent(root);
+            finger.press(0, first, first.width / 2, first.height / 2).commit();
+            finger.move(0, root, drop.x, drop.y).commit();
+            tryCompare(sheet, "dropShortcutId", "tasks");
+            verifyShortcutCue(sheet, "tasks", true, true);
+            compare(sheet.shortcutOrder, initial);
+            finger.release(0, root, drop.x, drop.y).commit();
+            tryCompare(sheet, "dragShortcutId", "");
+            compare(sheet.visibleShortcuts.slice(0, 3), ["memo", "tasks", "notifications"]);
+            tryVerify(() => get("drag_notifications").activeFocus);
+            keyClick(Qt.Key_Tab);
+            verify(get("visibility_notifications").activeFocus, "Tab continues after a finger drop");
+            verify(!sheet.foldedShortcuts && view.interactive);
+            compare(view.interactionLocks, 0);
+            findChild(config, "settingsStore").finishSave();
+            tryVerify(() => !config.savingSettings);
+            compare(config.controlCenterShortcuts.slice(0, 3), ["memo", "tasks", "notifications"]);
         }
         function test_held_controls_follow_palette_changes() {
             scene.device = {wifi: {enabled: true, name: "우리 집"}, wifiList: [{name: "우리 집", active: true}]};
@@ -5961,19 +6357,42 @@ Item {
             controls.moreExpanded = true;
             verify(section.visible);
             const body = findChild(section, "controlsDisclosureBody");
-            tryVerify(() => section.reveal > 0.05 && section.reveal < 0.95, 2000, "the section is mid-way");
-            verify(body.transform[0].xScale < 1, "content grows from a smaller pose");
-            verify(body.transform[1].y < 0, "content slides into place");
-            verify(section.height < body.implicitHeight, "height follows the reveal");
-            tryCompare(section.transition, "running", false, 3000);
+            const pose = section.transition;
+            verify(pose.running && pose.plannedDuration > 0, "opening starts a real transition");
+            const startScale = body.transform[0].xScale;
+            const startY = body.transform[1].y;
+            verify(startScale < 1 && startY < 0, "content starts smaller and raised");
+
+            // The animation clock can advance before ColumnLayout polishes the
+            // previous frame. Hold one pose through layout, then let it settle.
+            pose.tracking = true;
+            try {
+                pose.trackProgress = 0.5;
+                compare(section.reveal, 0.5);
+                tryVerify(() => body.implicitHeight > 0
+                    && Math.abs(section.height - body.implicitHeight / 2) <= 1,
+                    2000, "layout follows half reveal to the nearest pixel");
+                verify(startScale < body.transform[0].xScale && body.transform[0].xScale < 1,
+                    "content grows from a smaller pose");
+                verify(startY < body.transform[1].y && body.transform[1].y < 0,
+                    "content slides into place");
+            } finally {
+                pose.tracking = false;
+            }
+            tryCompare(pose, "running", false, 3000);
             compare(section.reveal, 1);
+            tryVerify(() => Math.abs(section.height - body.implicitHeight) <= 1);
             compare(body.transform[0].xScale, 1);
             compare(body.transform[1].y, 0);
             controls.moreExpanded = false;
             config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true}));
             compare(section.reveal, 0, "reduced motion finishes at once");
+            compare(body.transform[0].xScale, 1);
+            compare(body.transform[1].y, 0);
             controls.moreExpanded = true;
             compare(section.reveal, 1);
+            compare(body.transform[0].xScale, 1);
+            compare(body.transform[1].y, 0);
             config.applyOptions(config.normalized({animationsEnabled: false}));
             controls.moreExpanded = false;
             compare(section.reveal, 0);
@@ -6699,7 +7118,9 @@ Item {
             const tile = button("wifiToggle");
             const sibling = button("dndToggle");
             const pull = findChild(tile, "tilePointerPull");
-            const wrapper = tile.parent;
+            // The whole split card, not just its inner row, must rise in the grid.
+            const wrapper = findChild(controls, "wifiRadioTile");
+            verify(wrapper !== null);
             mousePress(tile, 30, 30);
             compare(tile.visualPressed, true);
             mouseMove(tile, tile.width + 35, 30, 30);

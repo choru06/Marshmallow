@@ -64,6 +64,9 @@ Marshmallow(마시멜로)의 설계 규격, 사용자·설치 안내, 도메인�
 | [WEATHER.ko.md](WEATHER.ko.md) | 날씨 위젯(Open-Meteo·오프라인 장면) 및 애니메이션 배경 |
 | [NOTIFICATION-CENTER.ko.md](NOTIFICATION-CENTER.ko.md) | 독립 세션 자체 알림 서버 및 Plasma 알림 이력([위젯 구성](../companion-shell/notification-center/README.ko.md)) 연동 |
 | [APP-LAB.ko.md](APP-LAB.ko.md) | 앱 아이콘 생성기(배지·각인·이니셜 SVG) 및 Qt/GTK3 앱별 외형 프로필([앱 실행 조건](../companion-shell/app-launch/integration.md)) |
+| [MALLOWKIT-GUIDELINES.ko.md](MALLOWKIT-GUIDELINES.ko.md) | 멜로우킷 공식 UI 가이드와 [실행용 템플릿](../examples/mallowkit/README.ko.md) |
+| [MALLOWKIT-LAYOUT-REFERENCES.ko.md](MALLOWKIT-LAYOUT-REFERENCES.ko.md) | 다른 앱의 배치·재배치 사례와 마시멜로에 적용하는 기준 |
+| [MALLOWKIT-ARCHITECTURE.ko.md](MALLOWKIT-ARCHITECTURE.ko.md) | 앱·셸 공통 입력과 재질, 설치 계약 및 나머지 UI 이관 기준 |
 | [NATIVE-APPS.ko.md](NATIVE-APPS.ko.md) | 네이티브 앱(`apps/native/` 카탈로그 18종) 및 `MallowKit` 기획·Files 표준 휴지통 ([구현 안내](../apps/native/README.ko.md)) |
 | [APP-LAYOUT-BLOCKS.ko.md](APP-LAYOUT-BLOCKS.ko.md) | 과자집 공방 블록 격자 화면 조립(`BlockLayout.js`) 및 JSON 스키마(`docs/schemas/`) |
 | [MALLOW-COMPAT.ko.md](MALLOW-COMPAT.ko.md) | `apps/compat/` 통합 앱 호환성 플래너·CLI 종합 안내 ([세부 계약 폴더 `docs/compat/`](compat/README.ko.md)) |

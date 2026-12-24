@@ -5,6 +5,7 @@ name: Native apps / MallowKit
     tags: ['**']
     paths:
       - 'apps/native/**'
+      - 'examples/mallowkit/**'
       - 'apps/compat/**'
       - 'tests/test_native_installed.py'
       - 'tests/test_native_startup_latency.py'
@@ -21,10 +22,10 @@ name: Native apps / MallowKit
       - 'source/design.json'
       - 'companion-shell/motion.js'
       - 'companion-shell/ListSync.js'
+      - 'companion-shell/mallow-kit/**'
       - 'companion-shell/MotionStyle.qml'
       - 'companion-shell/MotionTransition.qml'
       - 'companion-shell/KineticDriver.qml'
-      - 'companion-shell/MaterialDecoration.qml'
       - 'companion-shell/shaders/**'
       - 'companion-shell/ThemeCatalog.js'
       - 'source/*palettes.json'
@@ -36,6 +37,7 @@ name: Native apps / MallowKit
   pull_request:
     paths:
       - 'apps/native/**'
+      - 'examples/mallowkit/**'
       - 'apps/compat/**'
       - 'tests/test_native_installed.py'
       - 'tests/test_native_startup_latency.py'
@@ -52,10 +54,10 @@ name: Native apps / MallowKit
       - 'source/design.json'
       - 'companion-shell/motion.js'
       - 'companion-shell/ListSync.js'
+      - 'companion-shell/mallow-kit/**'
       - 'companion-shell/MotionStyle.qml'
       - 'companion-shell/MotionTransition.qml'
       - 'companion-shell/KineticDriver.qml'
-      - 'companion-shell/MaterialDecoration.qml'
       - 'companion-shell/shaders/**'
       - 'companion-shell/ThemeCatalog.js'
       - 'source/*palettes.json'
@@ -161,6 +163,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends libgl1 libegl1
           python3 -m venv "$RUNNER_TEMP/mallowkit-qt"
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Run MallowKit starter templates
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B examples/mallowkit/smoke.py
       - name: Installed standalone smoke with Qt Essentials
         if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
         env:
@@ -202,6 +211,15 @@ jobs:
           PYTHONFAULTHANDLER: "1"
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m apps.native.tests.benchmark_future_delivery --samples 100
+      - name: MallowKit material during fractional-scale resize
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          for scale in 1.25 1.5 2; do
+            QT_SCALE_FACTOR="$scale" "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -k test_native_finish_covers_the_window_during_and_after_resize -v || exit 1
+          done
       - name: Real Qt Quick inputs and theme
         id: qml_suite
         if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
@@ -352,7 +370,7 @@ jobs:
         run: |
           set -euo pipefail
           git rev-parse --verify HEAD^2
-          if git diff --quiet HEAD^1 HEAD -- apps/native/qml/Marshmallow/Kit tests/render_mallowkit_touch.py; then
+          if git diff --quiet HEAD^1 HEAD -- apps/native/qml/Marshmallow/Kit companion-shell/mallow-kit tests/render_mallowkit_touch.py; then
             echo capture=false >> "$GITHUB_OUTPUT"
           else
             echo capture=true >> "$GITHUB_OUTPUT"

@@ -1,7 +1,8 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import "MallowKeys.js" as Activation
+import "../../../../../companion-shell/ThemeCatalog.js" as Catalog
+import "../../../../../companion-shell/mallow-kit/SemanticKeys.js" as Activation
 
 TabButton {
     id: control
@@ -19,8 +20,8 @@ TabButton {
     Layout.minimumHeight: implicitHeight
     focusPolicy: Qt.StrongFocus
     hoverEnabled: true
-    Keys.onPressed: event => Activation.activate(control, event)
-    Keys.onReleased: event => Activation.release(event)
+    Keys.onPressed: event => Activation.buttonPress(event, control.enabled, () => control.click())
+    Keys.onReleased: event => Activation.buttonRelease(event)
     font.pixelSize: theme.body
     readonly property color contentInk: !enabled ? theme.muted
         : down ? (checked ? (theme.onPressedStrong || theme.onAccent) : (theme.onPressed || theme.ink))
@@ -99,9 +100,10 @@ TabButton {
                     xScale: pressMotion.scaleX; yScale: pressMotion.scaleY },
             Rotation { origin.x: face.width / 2; origin.y: face.height / 2; angle: pressMotion.rotation }
         ]
-        inheritedRadius: 9
+        radius: Catalog.controlFaceRadius(control.theme, width, height)
         // Preserve the selected marker even when the tab cannot be activated.
-        border.width: control.visualFocus ? 2 : !control.enabled && control.checked ? 1 : 0
+        border.width: control.visualFocus || (!control.enabled && control.checked)
+            ? Catalog.controlStroke(control.theme.spacing, control.visualFocus) : 0
         border.color: !control.enabled ? control.theme.muted : control.down ? control.contentInk
             : control.checked ? control.theme.onAccent : control.theme.accent
         MallowTactileRim {

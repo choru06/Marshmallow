@@ -1,9 +1,10 @@
+import re
 import tempfile
 import unittest
 from contextlib import contextmanager
 from unittest.mock import patch
 from pathlib import Path
-from apps.native.native_package import REQUIRED, native_sources, managed_entry, bundle_lock, installed_bundle_guard
+from apps.native.native_package import REQUIRED, SHARED_KIT_FILES, native_sources, managed_entry, bundle_lock, installed_bundle_guard
 
 
 class NativePackageTests(unittest.TestCase):
@@ -11,7 +12,7 @@ class NativePackageTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        for name in REQUIRED:
+        for name in REQUIRED | SHARED_KIT_FILES:
             self.write(name)
 
     def write(self, name):
@@ -30,6 +31,8 @@ class NativePackageTests(unittest.TestCase):
         self.write('apps/native/README.ko.md')
         files = native_sources(self.root)
         self.assertIn('source/design.json', files)
+        self.assertEqual({name for name in files if name.startswith('apps/native/icons/')},
+                         {f'apps/native/icons/{name}.svg' for name in ('files', 'notes', 'photos')})
         self.assertIn('apps/native/bundle_guard.py', files)
         self.assertIn('apps/compat/core.py', files)
         self.assertIn('apps/native/files_compat.py', files)
@@ -149,6 +152,38 @@ class NativePackageTests(unittest.TestCase):
         path.unlink()
         with self.assertRaises(ValueError):
             native_sources(self.root)
+
+    def test_incomplete_or_symlinked_shared_kit_rejected(self):
+        shared = 'companion-shell/mallow-kit/MallowAction.qml'
+        path = self.root / shared
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, 'MallowAction.qml'):
+            native_sources(self.root)
+        path.symlink_to(self.root / 'source/design.json')
+        with self.assertRaisesRegex(ValueError, 'MallowAction.qml'):
+            native_sources(self.root)
+
+    def test_shared_kit_is_owned_by_shell_payload_only(self):
+        self.assertTrue(SHARED_KIT_FILES.isdisjoint(native_sources(self.root)))
+
+    def test_all_first_party_windows_use_mallowkit(self):
+        from apps.native.app_catalog import CATALOG
+        root = Path(__file__).resolve().parents[3]
+        for app in CATALOG.values():
+            with self.subTest(app=app.id):
+                qml = (root / 'apps/native/qml' / app.qml).read_text(encoding='utf-8')
+                self.assertRegex(qml, r'(?m)^import Marshmallow[.]Kit(?: [0-9.]+)? *$')
+                first_object = re.search(r'(?m)^([A-Z][A-Za-z0-9_]*) *[{]', qml)
+                self.assertIsNotNone(first_object)
+                self.assertEqual(first_object.group(1), 'MallowWindow')
+
+    def test_kit_files_are_all_required(self):
+        root = Path(__file__).resolve().parents[3]
+        kit = root / 'apps/native/qml/Marshmallow/Kit'
+        actual = {path.relative_to(root).as_posix() for path in kit.iterdir()
+                  if path.suffix in ('.qml', '.js') or path.name == 'qmldir'}
+        self.assertEqual(actual, {name for name in REQUIRED if name.startswith(
+            'apps/native/qml/Marshmallow/Kit/')})
 
     def test_replaced_bundle_during_guard_rejected(self):
         base = self.root / 'marshmallow-standalone'

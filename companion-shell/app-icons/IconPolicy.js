@@ -30,7 +30,10 @@ function resolve(entry, fallbackIcon, generic, mode, originals, overrides, pack,
     if (absolute) return {file:ownPath(originals,name),name:generic};
     var branded = id.toLowerCase().startsWith("org.kde.") || id.toLowerCase().startsWith("org.marshmallow.")
         || name.startsWith("org.kde.");
-    if (mode === "original" || mode === "pack" || (mode === "custom" && !branded))
+    // An app-named Marshmallow icon is shipped artwork, not a generic
+    // desktop icon alias. The catalogue finds it even without a Qt theme.
+    var nativeArtwork = id === key && id.startsWith("org.marshmallow.");
+    if (mode === "original" || mode === "pack" || (mode === "custom" && (!branded || nativeArtwork)))
         selected = ownPath(originals,key);
     return {file:selected,name:name};
 }

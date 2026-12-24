@@ -9,7 +9,7 @@ function reference(api, args) {
 }
 
 test("paint plans exactly preserve crystal geometry, vertices and order", () => {
-    const api = load("CrystalFinish.js");
+    const api = load("mallow-kit/CrystalFinish.js");
     for (const w of [0,32,48,100,260.25,420,1920,7680])
         for (const h of [0,24,48,72.5,150,1080])
             for (const r of [-1,0,4,24,64,4000])
@@ -24,7 +24,7 @@ test("paint plans exactly preserve crystal geometry, vertices and order", () => 
 });
 
 test("stable geometry reuses an immutable plan and LRU is bounded", () => {
-    const api = load("CrystalFinish.js");
+    const api = load("mallow-kit/CrystalFinish.js");
     const args = [420,150,24,true,true];
     const first = api.paintPlan(...args);
     assert.equal(api.paintPlan(...args),first);
@@ -48,11 +48,11 @@ test("stable geometry reuses an immutable plan and LRU is bounded", () => {
 test("production crystal paint emits exactly the reference drawing operations", () => {
     const fs = require("node:fs");
     const path = require("node:path");
-    const source = fs.readFileSync(path.join(__dirname,"../companion-shell/MaterialDecoration.qml"),"utf8");
+    const source = fs.readFileSync(path.join(__dirname,"../companion-shell/mallow-kit/MaterialDecoration.qml"),"utf8");
     const body = source.match(/        function crystalEdge\(strength, frost\) \{[\s\S]*?\n        \}/)[0];
     const render = new Function("Crystal","w","h","r","finish","accent","white","dark","p","mix","alpha","ellipse","strength","frost",
         body + "\ncrystalEdge(strength,frost);");
-    const api = load("CrystalFinish.js");
+    const api = load("mallow-kit/CrystalFinish.js");
     function expected(w,h,r,detailed,dark,strength,frost) {
         const ops=[];
         if (!(strength>0)) return ops;

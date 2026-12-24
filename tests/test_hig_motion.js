@@ -346,7 +346,7 @@ test("tool geometry follows design tokens and hidden material invalidations defe
     }
     assert.match(qml("ToolWell.qml"), /theme\.radius \?\? Design\.radius/);
     assert.match(qml("ToolResult.qml"), /theme\.surfaceRoundness \?\? theme\.radius \?\? Design\.radius/);
-    const material = qml("MaterialDecoration.qml");
+    const material = qml("mallow-kit/MaterialDecoration.qml");
     assert.match(material, /if \(visible && available && paintTurn && !paintTurn\.running\) paintTurn\.start\(\)/);
     assert.match(material, /Policy\.channels\(material,decoration,effectLayers,gloss,texture/);
     assert.match(material, /onPaintKeyChanged: invalidatePaint\(\)/);
