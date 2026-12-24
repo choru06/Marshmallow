@@ -4,12 +4,13 @@ const test=require("node:test");
 const fs=require("node:fs");
 const path=require("node:path");
 const History=require("./qml_js_loader.js")("CaptureHistory.js");
+const Options=require("./qml_js_loader.js")("RecordingOptions.js");
 const source=fs.readFileSync(path.join(__dirname,"../companion-shell/RecordingState.qml"),"utf8").replace(/\r\n/g,"\n");
 function fixture(){
     const timer=()=>({running:false,restart(){this.running=true},start(){this.running=true},stop(){this.running=false}});
     const s={resultBusy:false,resultInfo:null,resultGate:{attempt:null},nativeMode:false,allowed:true,phase:"idle",generation:0,launchGate:{attempt:null},stopGate:{manual:false,expired:false},aborting:false,exitSeen:false,
         exitStatus:-1,exitCode:-1,terminal:null,stopReason:"",shutdownArmed:false,elapsed:0,startedAt:0,
-        message:"",lastPath:"",recentRecordings:[],History,finishGate:{attempt:null},startup:timer(),preparation:timer(),shutdown:timer(),drain:timer(),
+        message:"",lastPath:"",recentRecordings:[],History,Options,audioChoice:"none",targetKind:"monitor",multipleSources:false,activeOptions:null,activeStreams:[],lastResult:null,resultSerial:0,finishGate:{attempt:null},startup:timer(),preparation:timer(),shutdown:timer(),drain:timer(),
         worker:{running:false,processId:1234,signals:[],signal(n){this.signals.push(n)}},Quickshell:{shellPath:s=>s}};
     Object.defineProperty(s,"busy",{get:()=>s.phase!=="idle"||s.worker.running});
     Object.defineProperty(s,"stoppable",{get:()=>s.busy&&s.phase!=="stopping"&&!s.exitSeen&&s.worker.running});
@@ -322,4 +323,57 @@ test("late PID after expired shutdown receives immediate child-only escalation",
     s.handleStarted();
     assert.deepEqual(s.worker.signals,[9]);
     assert.equal(s.aborting,true);
+});
+
+test("sheet choices become portal arguments; native and invalid choices do not",()=>{
+    const {s}=fixture();
+    assert.equal(s.start(),true);
+    assert.deepEqual(s.worker.command,["python3","-B","portal_record.py","--shell"]);
+    assert.equal(s.message,"녹화할 화면을 선택하세요. 소리는 녹음하지 않습니다.");
+    s.worker.running=false;s.finish(s.generation);
+    s.audioChoice="both";s.targetKind="window";s.multipleSources=true;
+    assert.equal(s.start(),true);
+    assert.deepEqual(s.worker.command.slice(3),["--shell","--audio","both","--types","window","--multiple"]);
+    assert.deepEqual(s.activeOptions,{audio:"both",target:"window",multiple:true});
+    assert.equal(s.message,"녹화할 창을 선택하세요. 마이크와 시스템 소리를 함께 녹음합니다.");
+    // Changing the sheet mid-recording leaves the running choice alone.
+    s.audioChoice="none";
+    s.accept(JSON.stringify({phase:"connecting",streams:[{width:1280,height:720},null]}));
+    s.accept(JSON.stringify({phase:"recording"}));
+    assert.equal(s.message,"녹화 중 · 마이크·시스템 소리 · 1280×720 + 크기 미상");
+    s.worker.running=false;s.finish(s.generation);
+    s.nativeMode=true;s.audioChoice="mic";
+    assert.equal(s.start(),true);
+    assert.deepEqual(s.worker.command.slice(2),["native_record.py","--shell"]);
+    s.worker.running=false;s.finish(s.generation);
+    s.nativeMode=false;s.audioChoice="loud";
+    const generation=s.generation;
+    assert.equal(s.start(),false);
+    assert.equal(s.generation,generation);assert.equal(s.phase,"idle");
+});
+
+test("finish leaves a top-bar result for saves and failures, never for a cancel",()=>{
+    const {s}=fixture();
+    const file="/tmp/Recordings/marshmallow-20261207-123456-"+"b".repeat(32)+".webm";
+    const run=(lines,code)=>{
+        assert.equal(s.start(),true);
+        assert.equal(s.lastResult,null);
+        for(const line of lines)s.accept(JSON.stringify(line));
+        s.exitSeen=true;s.exitCode=code;s.exitStatus=0;
+        s.worker.running=false;s.finish(s.generation);
+        assert.equal(s.phase,"idle");
+    };
+    run([{phase:"connecting"},{phase:"recording"},{phase:"stopping",reason:"manual"},{phase:"saved",path:file}],0);
+    assert.deepEqual({...s.lastResult},{serial:1,kind:"saved",path:file,
+        text:"녹화를 저장했습니다: marshmallow-20261207-123456-"+"b".repeat(32)+".webm"});
+    s.dismissResult(0);assert.equal(s.lastResult.serial,1);
+    s.dismissResult(1);assert.equal(s.lastResult,null);
+    run([{phase:"connecting"},{phase:"recording"},{phase:"stopping",reason:"space-limit"},{phase:"saved",path:file}],0);
+    assert.ok(s.lastResult.text.startsWith("저장 공간 한도에 도달하여 녹화를 저장했습니다: "));
+    run([{phase:"connecting"},{phase:"recording"},{phase:"stopping",reason:"manual"},
+        {phase:"error",reason:"finalize-container",message:"WebM 파일 마무리를 확인하지 못해 영상을 저장하지 않았습니다."}],1);
+    assert.equal(s.lastResult.kind,"error");assert.equal(s.lastResult.path,"");
+    assert.equal(s.lastResult.text,"WebM 파일 마무리를 확인하지 못해 영상을 저장하지 않았습니다.");
+    run([{phase:"cancelled"}],0);
+    assert.equal(s.lastResult,null);
 });

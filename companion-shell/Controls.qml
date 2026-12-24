@@ -4294,8 +4294,14 @@ Item {
                     ToolLabel {
                         theme: controls.theme
                         text: controls.recording && controls.recording.message
-                            ? controls.recording.message : "화면 하나 · 소리 없음"
+                            ? controls.recording.message : controls.recording ? controls.recording.optionSummary : ""
                         Accessible.role: Accessible.StaticText
+                    }
+                    RecordingSheet {
+                        Layout.fillWidth: true
+                        theme: controls.theme
+                        recording: controls.recording
+                        visible: !!controls.recording && !controls.recording.busy && !controls.recording.nativeMode
                     }
                     TouchButton {
                         objectName: "screenRecordingToggle"
@@ -4326,9 +4332,8 @@ Item {
                     ToolLabel {
                         theme: controls.theme
                         Layout.fillWidth: true
-                        text: controls.recording && controls.recording.nativeMode
-                            ? "자체 화면 · 최대 60초 · 소리 없음" : "최대 30분 · 약 2 GiB까지 녹화합니다."
-                        visible: !!controls.recording && !controls.recording.busy
+                        text: "자체 화면 · 최대 60초 · 소리 없음"
+                        visible: !!controls.recording && !controls.recording.busy && controls.recording.nativeMode
                     }
                     Loader {
                         Layout.fillWidth: true

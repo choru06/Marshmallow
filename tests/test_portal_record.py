@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Recording lifecycle contracts with no live display or microphone access."""
+from contextlib import nullcontext
+import json
 import os
 from pathlib import Path
 import shutil
@@ -655,7 +657,7 @@ def finish(*_):
     if mode == 'finalize':
         os.ftruncate(fd, 0)
         os.pwrite(fd, final, 0)
-    sys.exit(0)
+    sys.exit(3 if mode == 'crash' else 0)
 signal.signal(signal.SIGINT, signal.SIG_IGN if mode == 'ignore' else finish)
 os.pwrite(fd, live, 0)
 while True:
@@ -1002,6 +1004,65 @@ class RecordingFinalizationTests(unittest.TestCase):
                 record.verify_video(probe, handle.fileno())
 
 
+class RecordingFinalizeReportTests(unittest.TestCase):
+    """The shell is told which stop check failed, not only that saving failed."""
+
+    def test_verify_names_the_failed_check(self):
+        with tempfile.TemporaryFile() as output:
+            output.write(webm_bytes(finalized=False))
+            output.flush()
+            with self.assertRaises(record.FinalizeFailed) as caught:
+                record.verify_video('probe', output.fileno())
+            self.assertEqual(caught.exception.reason, 'container')
+        with tempfile.TemporaryFile() as output:
+            output.write(webm_bytes())
+            output.flush()
+            with patch.object(record, '_first_packet', return_value=False), \
+                    self.assertRaises(record.FinalizeFailed) as caught:
+                record.verify_video('probe', output.fileno())
+            self.assertEqual(caught.exception.reason, 'video')
+            with patch.object(record, '_first_packet', side_effect=lambda probe, fd, selector: selector == 'v:0'), \
+                    self.assertRaises(record.FinalizeFailed) as caught:
+                record.verify_video('probe', output.fileno(), audio=True)
+            self.assertEqual(caught.exception.reason, 'audio')
+        self.assertTrue(set(record.FINALIZE_MESSAGES) >= {'encoder', 'container', 'video', 'audio'})
+
+    def run_shell(self, failure, argv=('--shell',), inventory=None):
+        printed = []
+        with patch.dict(os.environ, {'WAYLAND_DISPLAY': 'wayland-test'}), \
+                patch.object(record.sys, 'argv', ['portal_record.py', *argv]), \
+                patch.object(record.stat, 'S_ISFIFO', return_value=True), \
+                patch.object(record.shutil, 'which', side_effect=lambda name: '/usr/bin/' + name), \
+                patch.object(record, 'audio_inventory', return_value=inventory or {'choices': ['none']}), \
+                patch.object(record, 'free_bytes', return_value=None), \
+                patch.object(record, 'recording_folder', return_value=Path('/nonexistent/Recordings')), \
+                patch.object(record, 'recording_lease', return_value=nullcontext()), \
+                patch.object(record.signal, 'signal'), \
+                patch.object(record, 'with_portal', side_effect=failure), \
+                patch('builtins.print', side_effect=lambda *args, **kwargs: printed.append(args[0])):
+            code = record.main()
+        return code, [json.loads(line) for line in printed]
+
+    def test_shell_reports_finalization_reason(self):
+        for reason in ('encoder', 'container', 'video', 'audio'):
+            with self.subTest(reason=reason):
+                code, lines = self.run_shell(record.FinalizeFailed(reason, 'x'))
+                self.assertEqual(code, 1)
+                self.assertEqual(lines[0], {'phase': 'selecting'})
+                self.assertEqual(lines[-1], {'phase': 'error', 'reason': 'finalize-' + reason,
+                                             'message': record.FINALIZE_MESSAGES[reason]})
+        code, lines = self.run_shell(ValueError('other'))
+        self.assertEqual(lines[-1]['phase'], 'error')
+        self.assertNotIn('reason', lines[-1])
+
+    def test_shell_names_an_unavailable_sound_without_cli_advice(self):
+        code, lines = self.run_shell(AssertionError('portal must not open'), ('--shell', '--audio', 'mic'))
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, [{'phase': 'error', 'reason': 'audio-unavailable',
+                                  'message': '선택한 음원(마이크)을 지금 확인할 수 없습니다. 소리 설정을 확인하거나 소리 없이 녹화하세요.'}])
+        self.assertNotIn('--plan', lines[0]['message'])
+
+
 class RecordingInterruptTests(unittest.TestCase):
     """A real child receives SIGINT; only a muxer-closed file is published."""
 
@@ -1056,6 +1117,13 @@ class RecordingInterruptTests(unittest.TestCase):
     def test_encoder_exit_without_closing_container_publishes_nothing(self):
         result, folder, _ = self.run_encoder('abandon')
         self.assertIsInstance(result, ValueError)
+        self.assertEqual(result.reason, 'container')
+        self.assertEqual(list(folder.iterdir()), [])
+
+    def test_encoder_failure_on_stop_is_reported_as_encoder(self):
+        result, folder, _ = self.run_encoder('crash')
+        self.assertIsInstance(result, record.FinalizeFailed)
+        self.assertEqual(result.reason, 'encoder')
         self.assertEqual(list(folder.iterdir()), [])
 
     def test_encoder_ignoring_interrupt_is_reaped_and_publishes_nothing(self):

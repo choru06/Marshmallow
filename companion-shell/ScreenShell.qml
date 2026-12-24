@@ -2373,11 +2373,13 @@ DockState {
         }
     }
 
-    // In-use chip just left of the status chip (PrivacyIndicator.qml).
+    // In-use chip just left of the status chip (PrivacyIndicator.qml), with the
+    // recording stop chip to its left (RecordingChip.qml).
     PrivacyIndicatorWindow {
         targetScreen: scene.targetScreen
         theme: scene.theme
         privacy: scene.mediaPrivacy
+        recording: scene.standaloneMode ? scene.recordingTool : null
         rightInset: top.width - statusBody.x + 8
         pillY: statusBody.y
     }
