@@ -500,13 +500,17 @@ def _complete_snapshots(snapshots_fd):
     return [name for _, name in sorted(names)]
 
 
-def _published_snapshots(snapshots_fd):
+def _published_snapshots(snapshots_fd, *, skip_unreadable=False):
     """Newest first. Only attribute directories with known manifests to this writer."""
     for name in reversed(_complete_snapshots(snapshots_fd)):
         try:
             manifest = _read_manifest(snapshots_fd, name)
         except BackupError:
             continue
+        except OSError:
+            if skip_unreadable:
+                continue
+            raise
         if _snapshot_result(manifest) is not None:
             # Old writers did not record changes during copy. Such snapshots
             # can be restored but never count toward (or age out of) a quota.
@@ -662,7 +666,9 @@ def _try_link(src, src_dir, prev_dir, dst_dir, name, before):
     try:
         candidate = os.stat(name, dir_fd=prev_dir, follow_symlinks=False)
         if (not stat.S_ISREG(candidate.st_mode) or candidate.st_size != before.st_size
-                or stat.S_IMODE(candidate.st_mode) != _private_mode(before.st_mode)
+                # NTFS/exFAT/CIFS mounts may show one fixed mode for everything.
+                or (stat.S_IMODE(os.fstat(dst_dir).st_mode) == 0o700
+                    and stat.S_IMODE(candidate.st_mode) != _private_mode(before.st_mode))
                 or os.path.samestat(candidate, before)):
             return False
         old = os.open(name, _READ_FLAGS, dir_fd=prev_dir)
@@ -890,10 +896,11 @@ def _load_index(snapshots_fd, name, manifest):
 
 def _removals(older, keep, result):
     # An incomplete run cannot evict a good recovery point, even after a
-    # decrease in keep. Retain one extra partial until keep newer full copies.
+    # decrease in keep. One unreadable file makes every run partial, so those
+    # are history too: retain up to keep of them until keep newer full copies.
     prune_full = result == 'success'
     full_count = int(prune_full)
-    kept_partial = not prune_full
+    partial_count = int(not prune_full)
     removed = []
     for name, manifest in older:
         if manifest.get('result') == 'success':
@@ -901,10 +908,9 @@ def _removals(older, keep, result):
             if prune_full and full_count > keep:
                 removed.append(name)
         elif manifest.get('result') == 'partial':
-            if kept_partial or full_count >= keep:
+            partial_count += 1
+            if partial_count > keep or full_count >= keep:
                 removed.append(name)
-            else:
-                kept_partial = True
     removed.reverse()
     return removed
 
@@ -915,8 +921,16 @@ def _retention_plan(snapshots_fd, keep, result, previous, stamp):
     # A partial run only needs to consider older partials. Reuse the verdict
     # for the immediate predecessor under the same exclusive repository lock
     # only if neither of its metadata files changed while copying.
+    # A bad sector in an old copy is questionable too, not a reason to discard
+    # the finished new one: that would stop every future backup.
+    def usable(name, manifest):
+        try:
+            return _load_index(snapshots_fd, name, manifest) is not None
+        except OSError:
+            return False
+
     older = []
-    for name, manifest in _published_snapshots(snapshots_fd):
+    for name, manifest in _published_snapshots(snapshots_fd, skip_unreadable=True):
         state = manifest.get('result')
         if state is None or (result == 'partial' and state != 'partial'):
             continue
@@ -926,7 +940,7 @@ def _retention_plan(snapshots_fd, keep, result, previous, stamp):
     if not _removals(older, keep, result):
         return []
     checked = ((name, manifest) for name, manifest in older
-               if name == previous or _load_index(snapshots_fd, name, manifest) is not None)
+               if name == previous or usable(name, manifest))
     return _removals(checked, keep, result)
 
 
@@ -1002,8 +1016,8 @@ def _backup_into_target(paths, config, now):
                                         previous_index or {}, config, now)
                 del previous_index  # Release this potentially large index before checking older ones.
                 result['previousIndexUnavailable'] = previous_name is not None and stamp is None
-                # Plan before publishing so an I/O error reading an older
-                # index cannot leave a newly visible, unrecorded snapshot.
+                # Plan before publishing so an error here cannot leave a
+                # newly visible, unrecorded snapshot.
                 pruned = _retention_plan(snapshots_fd, config['keep'], result['result'], previous_name, stamp)
                 # Both complete and explicitly partial snapshots are restorable.
                 # Interrupted writes keep their staging name.

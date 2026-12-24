@@ -682,6 +682,61 @@ class FileBackupTests(unittest.TestCase):
         for snapshot in (first, second):
             self.assertEqual(self._restore_bytes(snapshot, self.docs / 'a.txt'), b'alpha')
 
+    def test_permanently_partial_runs_keep_the_configured_history(self):
+        # One file that can never be read must not shrink the history to one copy.
+        self.configure(keep=3)
+        thesis = self.docs / 'thesis.txt'
+        thesis.write_text('draft')
+        original = fb._copy_file
+
+        def unreadable(src_dir, dst_dir, name, rel, run, *rest):
+            if rel == 'a.txt':
+                return run.error(rel, OSError(errno.EACCES, 'fixture'))
+            return original(src_dir, dst_dir, name, rel, run, *rest)
+
+        with patch.object(fb, '_copy_file', unreadable):
+            names = [fb.run_backup(self.paths, now=at(day))[1]['snapshot'] for day in (1, 2, 3, 4)]
+            thesis.unlink()
+            code, last = fb.run_backup(self.paths, now=at(5))
+        self.assertEqual((code, last['result'], last['pruned']), (0, 'partial', [names[1]]))
+        self.assertEqual(sorted(os.listdir(self.snapshots_dir())), sorted([*names[2:], last['snapshot']]))
+        for name in names[2:]:
+            self.assertEqual(self.copy_of(name, self.docs, 'thesis.txt').read_text(), 'draft')
+
+    def test_unreadable_old_snapshot_neither_blocks_backups_nor_is_pruned(self):
+        self.configure(keep=2)
+        names = [fb.run_backup(self.paths, now=at(day))[1]['snapshot'] for day in (1, 2)]
+        for target in ('_load_index', '_read_manifest'):
+            original = getattr(fb, target)
+
+            def bad_sector(snapshots_fd, name, *rest):
+                if name == names[0]:
+                    raise OSError(errno.EIO, 'fixture')
+                return original(snapshots_fd, name, *rest)
+
+            with self.subTest(target=target), patch.object(fb, target, bad_sector):
+                code, result = fb.run_backup(self.paths, now=at(len(names) + 1))
+                self.assertEqual((code, result['result']), (0, 'success'))
+                names.append(result['snapshot'])
+                self.assertTrue((self.snapshots_dir() / names[0]).is_dir())
+        self.assertEqual(fb.status(self.paths, now=at(4, 4))['alert'], None)
+
+    def test_target_with_fixed_modes_still_reuses_identical_files(self):
+        self.configure()
+        original = os.mkdir
+
+        def fixed_mode(path, mode=0o777, *, dir_fd=None):
+            original(path, mode, dir_fd=dir_fd)
+            os.chmod(path, 0o777, dir_fd=dir_fd)
+
+        with patch.object(fb.os, 'mkdir', fixed_mode):
+            first = fb.run_backup(self.paths, now=at(1))[1]
+            for folder, _, files in os.walk(self.snapshots_dir() / first['snapshot']):
+                for name in files:
+                    os.chmod(Path(folder) / name, 0o777)
+            second = fb.run_backup(self.paths, now=at(2))[1]
+        self.assertEqual((second['linked'], second['copied']), (first['copied'], 0))
+
     def test_oversized_index_is_rejected_before_publish_or_prune(self):
         self.configure(keep=1)
         first = fb.run_backup(self.paths, now=at(1))[1]['snapshot']
