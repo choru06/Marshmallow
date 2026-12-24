@@ -93,7 +93,9 @@ def verify_icon(name, model):
     assert not icon.isNull(), name
     artwork = QImage(png)
     assert artwork.width() == artwork.height() == 96, name
-    assert icon.pixmap(96, 96).toImage().convertToFormat(artwork.format()) == artwork, name
+    # Un-premultiplying rounds differently per CPU; compare premultiplied pixels.
+    rendered = icon.pixmap(96, 96).toImage()
+    assert artwork.convertToFormat(rendered.format()) == rendered, name
     for size in (16, 24, 48):
         image = icon.pixmap(size, size).toImage()
         assert image.width() == image.height() == size, (name, size)

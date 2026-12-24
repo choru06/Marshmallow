@@ -5079,9 +5079,9 @@ Item {
                                                 && [Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End].includes(event.key)) {
                                             event.accepted = true;
                                             editList.keyboardStep(event.key);
-                                        } else {
-                                            SemanticKeys.buttonPress(event, enabled, () => grip.click());
                                         }
+                                        // MallowAction itself handles Enter, Space and Select.
+                                        // Handling them here too would lift and drop at once.
                                     }
                                     contentItem: Item {
                                         Grid {

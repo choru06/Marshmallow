@@ -6079,6 +6079,13 @@ Item {
             tryVerify(() => weather.activeFocus && weather.mapToItem(view, 0, 0).y >= 0
                 && weather.mapToItem(view, 0, weather.height).y <= view.height);
 
+            // A remote's Select key lifts once; it must not also drop at once.
+            keyClick(Qt.Key_Select);
+            compare(controls.dragShortcutId, "weather");
+            keyClick(Qt.Key_Escape);
+            compare(controls.dragShortcutId, "");
+            tryVerify(() => weather.activeFocus);
+
             keyClick(Qt.Key_Return);
             keyClick(Qt.Key_Home);
             keyClick(Qt.Key_Space);
