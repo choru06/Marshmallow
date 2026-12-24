@@ -25,7 +25,7 @@ function profileBinds() {
         builtIn("Super+space", "switch-keyboard-layout"),
         builtIn("Super+Alt+equal", "zoom-in"), builtIn("Super+Alt+minus", "zoom-out"), builtIn("Super+Alt+0", "zoom-reset"),
         builtIn("Super+Alt+S", "toggle-screen-reader"), builtIn("Super+Shift+R", "reload-config"),
-        builtIn("Super+Shift+E", "quit"),
+        builtIn("Super+Shift+E", "confirm-quit"), builtIn("Super+Ctrl+Alt+Escape", "quit"),
         shellBind("Super+A", "toggleApps"), shellBind("Super+W", "toggleWindows"),
         shellBind("Alt+Tab", "switcher next"), shellBind("Super+Tab", "switcher next"),
         shellBind("Alt+Shift+Tab", "switcher previous"), shellBind("Super+Shift+Tab", "switcher previous"),
@@ -198,7 +198,7 @@ test("the compositor's own window keys get a group after the global one", () => 
     assert.equal(windows.title, "창 관리");
     assert.deepEqual(windows.entries.map(item => item.id), ["close", "toggle-maximize", "toggle-fullscreen", "minimize",
         "restore-minimized", "snap-left", "snap-right", "workspace-previous", "workspace-next", "switch-keyboard-layout",
-        "zoom-in", "zoom-out", "zoom-reset", "toggle-screen-reader", "reload-config", "quit"]);
+        "zoom-in", "zoom-out", "zoom-reset", "toggle-screen-reader", "reload-config", "confirm-quit", "quit"]);
     // The profile took Super+Tab and Super+V, so those built-in actions have no key and are not listed.
     assert.equal(entry(groups, "window", "toggle-overview"), undefined);
     assert.equal(entry(groups, "window", "toggle-floating"), undefined);
@@ -208,6 +208,16 @@ test("the compositor's own window keys get a group after the global one", () => 
     assert.equal(catalog.accessibleName(entry(groups, "window", "workspace-next")), "다음 작업 공간으로 이동, Super + Page Down 키");
     // Nothing bound, no group.
     assert.equal(group(guide([shellBind("Super+A", "toggleApps")]), "window"), undefined);
+});
+
+test("exit confirmation and immediate exit follow the live actions, not the chord", () => {
+    const groups = guide(profileBinds());
+    assert.equal(catalog.accessibleName(entry(groups, "window", "confirm-quit")), "세션 종료 확인, Super + Shift + E 키");
+    assert.equal(catalog.accessibleName(entry(groups, "window", "quit")), "세션 즉시 종료 (비상용), Super + Ctrl + Alt + Escape 키");
+    // A previous compositor or an explicitly configured quit is still immediate.
+    const legacy = guide([builtIn("Super+Shift+E", "quit")]);
+    assert.equal(entry(legacy, "window", "confirm-quit"), undefined);
+    assert.equal(catalog.accessibleName(entry(legacy, "window", "quit")), "세션 즉시 종료 (비상용), Super + Shift + E 키");
 });
 
 test("a panel key that a global key takes first carries a warning", () => {
@@ -248,7 +258,8 @@ test("search finds an action without a key by its name only", () => {
     assert.deepEqual(ids("앱 바 열기"), ["global/dock"]);
     assert.ok(!ids("Super+D").includes("global/dock"));
     assert.ok(!ids("d").includes("global/dock"));
-    assert.deepEqual(ids("세션 끝내기"), ["window/quit"]);
+    assert.deepEqual(ids("세션 종료"), ["window/confirm-quit", "window/quit"]);
+    assert.deepEqual(ids("비상"), ["window/quit"]);
     assert.deepEqual(ids("Super+Q"), ["window/close"]);
     assert.equal(catalog.filterGroups(groups, "앱 바 열기")[0].entries[0].note, "지정된 키가 없어요.");
 });

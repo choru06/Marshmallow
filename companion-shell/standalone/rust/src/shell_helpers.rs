@@ -910,9 +910,10 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["printers" | "printer-cancel-job" | "printer-test-page" | "printer-tool-open" | "printer-tools" | "scanners", ..] =>
             return super::printers::dispatch(&args),
         ["capabilities"] | ["session", ..] | ["session-inhibitors", ..] => return session_actions::dispatch(&args),
-        ["default-apps" | "open-folder", ..] | ["set-default-app", _, _, "--confirm"] | ["set-default-app", _, _] =>
+        ["default-apps" | "open-folder", ..] | ["set-default-app", _, _, "--confirm", ..] | ["set-default-app", _, _] =>
             return default_apps::dispatch(&args),
-        ["default-app" | "set-default-app" | "startup-apps" | "startup-apps-run", ..] => return desktop_apps::dispatch(&args),
+        ["default-app" | "set-default-app" | "startup-apps" | "startup-apps-run" | "open-with-list" | "open-with", ..] =>
+            return desktop_apps::dispatch(&args),
         ["open-trash"] => open_trash(),
         ["open-file-manager"] => open_file_manager(),
         ["file-place", place] => file_place(place),
@@ -931,6 +932,7 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["vpn-disconnect", uuid] => vpn_helpers::disconnect(uuid),
         ["vpn-import", kind, path] => vpn_helpers::import(kind, path),
         ["system-updates"] => system_updates::status(),
+        ["file-backup-status"] => super::file_backup::status(),
         ["wired-status"] => wired::status(),
         ["wired-ipv4", ref rest @ ..] => wired::set_ipv4(rest),
         ["time-status" | "timezones" | "set-timezone" | "set-ntp" | "locale-status" | "set-system-locale", ..] => return locale_time::dispatch(&args),

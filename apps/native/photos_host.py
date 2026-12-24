@@ -11,7 +11,8 @@ from .host import AppHost
 from .future_delivery import FutureDelivery
 from .photo_history import EditHistory
 from .notes_store import NotesError
-from .photos import list_photos, read_photo, edit_photo, edit_geometry, edit_brightness, save_copy, RATIOS, compose_crop, rotate_crop
+from .photos import (RATIOS, SUFFIXES, compose_crop, edit_brightness, edit_geometry,
+                     edit_photo, list_photos, read_photo, rotate_crop, save_copy)
 
 
 class PhotoImages(QQuickImageProvider):
@@ -64,6 +65,7 @@ class PhotosHost(AppHost):
         self._future = None
         self._callback = None
         self._closed = False
+        self._retry_open = None
         self._photos = []
         self._thumb_overrides = {}
         self._folder = ""
@@ -110,7 +112,11 @@ class PhotosHost(AppHost):
 
     @Property(str, notify=changed)
     def filename(self):
-        return self._photos[self._index].name if self._index >= 0 else ""
+        if self._index >= 0:
+            return self._photos[self._index].name
+        if self.canRetry and self._retry_open[0] == "file":
+            return self._retry_open[1].name
+        return ""
 
     @Property(str, notify=changed)
     def dimensions(self):
@@ -144,6 +150,22 @@ class PhotosHost(AppHost):
     def status(self):
         return self._status
 
+    @Property(bool, notify=changed)
+    def canRetry(self):
+        return not self._closed and not self.busy and not self.ready and self._retry_open is not None
+
+    @Slot()
+    def retryOpen(self):
+        if not self.canRetry:
+            return
+        kind, target = self._retry_open
+        if kind == "selection":
+            self.select(target)  # Refresh only the selected thumbnail.
+        elif kind == "folder":
+            self.openFolder(QUrl.fromLocalFile(str(target)))
+        elif kind == "file":
+            self.openFile(QUrl.fromLocalFile(str(target)))
+
     def _edit(self):
         return self._turns, self._ratio, self._brightness
 
@@ -167,6 +189,9 @@ class PhotosHost(AppHost):
     def _start(self, work, done, message):
         if self._closed or self.busy:
             return
+        # A new operation consumes the old intent before any notifications.
+        # Only its own failed read may offer another explicit attempt.
+        self._retry_open = None
         try:
             future = self._pool.submit(work)
         except (RuntimeError, OSError):
@@ -220,7 +245,7 @@ class PhotosHost(AppHost):
         self.previewChanged.emit()
         self.changed.emit()
 
-    def _set_photo(self, index, image):
+    def _set_photo(self, index, image, error=""):
         self._index = index
         self._full = image
         self._geometry_key = None
@@ -235,8 +260,9 @@ class PhotosHost(AppHost):
             with self.images.lock:
                 self.images.original = self.images.edited = QImage()
                 self.images.original_revision = self._selection_revision
-            self._status = ("이 사진을 열 수 없습니다. 다른 사진을 선택하세요." if index >= 0
-                            else "지원하는 사진이 없습니다. 다른 폴더를 열어 보세요.")
+            if index >= 0:
+                self._retry_open = ("selection", index)
+            self._status = error or "이 사진을 열 수 없습니다. 파일을 확인하세요."
         else:
             self._preview = image.scaled(QSize(1600, 1600), Qt.AspectRatioMode.KeepAspectRatio,
                                          Qt.TransformationMode.SmoothTransformation) if max(image.width(), image.height()) > 1600 else QImage(image)
@@ -249,24 +275,33 @@ class PhotosHost(AppHost):
             self.previewChanged.emit()
         self.selectionChanged.emit()
 
-    def _replace_collection(self, folder, paths, index, image):
+    def _replace_collection(self, folder, paths, index, image, *, error="", retry=None):
+        if error and self.ready:
+            # An unusable replacement must not evict the current preview,
+            # its neighbours or undo/redo history.
+            self._status = "현재 사진을 유지합니다. " + error
+            return
+        self._retry_open = retry
         self._photos = paths
         self._thumb_overrides.clear()
         self._folder = str(folder)
         self._generation += 1
         with self.images.lock:
             self.images.paths = {f"thumb/{self._generation}/{i}": p for i, p in enumerate(paths)}
-        self._set_photo(index, image)
+        self._set_photo(index, image, error)
         self.photosChanged.emit()
 
     @Slot(QUrl)
     def openFolder(self, url):
         if self.busy or self.dirty or not url.isLocalFile():
             return
-        folder = Path(url.toLocalFile())
+        folder = Path(url.toLocalFile()).absolute()
 
         def work():
-            paths = list_photos(folder)
+            try:
+                paths = list_photos(folder)
+            except (OSError, ValueError):
+                return None
             # Keep corrupt entries browsable; select the first decodable photo.
             for index, path in enumerate(paths):
                 try:
@@ -276,8 +311,18 @@ class PhotosHost(AppHost):
             return paths, -1, QImage()
 
         def done(result):
+            if result is None:
+                self._replace_collection(folder, [], -1, QImage(), error="폴더를 열 수 없습니다. 권한과 파일 수를 확인하세요.",
+                                         retry=("folder", folder))
+                return
             paths, index, image = result
-            self._replace_collection(folder, paths, index, image)
+            if index >= 0:
+                self._replace_collection(folder, paths, index, image)
+            elif paths:
+                self._replace_collection(folder, paths, index, image, error="이 폴더의 사진을 열 수 없습니다.",
+                                         retry=("folder", folder))
+            else:
+                self._replace_collection(folder, paths, index, image, error="지원하는 사진이 없습니다. 다른 폴더를 열어 보세요.")
 
         self._start(work, done, "사진을 찾는 중입니다.")
 
@@ -285,10 +330,13 @@ class PhotosHost(AppHost):
     def openFile(self, url):
         if self.busy or self.dirty or not url.isLocalFile():
             return
-        path = Path(url.toLocalFile())
+        path = Path(url.toLocalFile()).absolute()
 
         def work():
-            image = read_photo(path)
+            try:
+                image = read_photo(path)
+            except (OSError, ValueError):
+                return None
             try:
                 paths = list_photos(path.parent)
             except (ValueError, OSError):
@@ -298,6 +346,13 @@ class PhotosHost(AppHost):
             return paths, paths.index(path), image
 
         def done(result):
+            if result is None:
+                supported = path.suffix.lower() in SUFFIXES
+                self._replace_collection(path.parent, [], -1, QImage(),
+                                         error="사진을 열 수 없습니다. 파일을 확인하세요." if supported
+                                         else "지원하지 않는 사진 형식입니다.",
+                                         retry=("file", path) if supported else None)
+                return
             paths, index, image = result
             self._replace_collection(path.parent, paths, index, image)
 
@@ -423,6 +478,7 @@ class PhotosHost(AppHost):
         if self._closed:
             return
         self._closed = True
+        self._retry_open = None
         self._completion.close()
         self._pool.shutdown(wait=True)
         self._future = self._callback = None

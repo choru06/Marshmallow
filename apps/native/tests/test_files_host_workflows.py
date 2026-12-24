@@ -18,7 +18,7 @@ except ModuleNotFoundError as error:
 
 
 @unittest.skipIf(FilesHost is None, 'requires PySide6 native Qt environment')
-class FilesHostWorkflowTests(unittest.TestCase):
+class FilesHostTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from PySide6.QtQuickControls2 import QQuickStyle
@@ -57,6 +57,8 @@ class FilesHostWorkflowTests(unittest.TestCase):
                 self.fail('host work did not finish')
             time.sleep(.001)
 
+
+class FilesHostWorkflowTests(FilesHostTestCase):
     def test_properties_are_delivered_and_cancelled_without_polling(self):
         self.assertTrue(self.host.requestProperties(str(self.source)))
         self.wait_idle()
@@ -279,12 +281,20 @@ class FilesHostWorkflowTests(unittest.TestCase):
         self.assertTrue(button.isEnabled())
         self.assertGreaterEqual(button.width(), 48)
         self.assertGreaterEqual(button.height(), 48)
+        # Checking only the window bounds misses a split action that spills
+        # into the sibling Open actions and cannot actually be clicked.
+        pane = self.item(window, 'filesSplitLoader')
+        pane_bounds = pane.mapRectToScene(pane.boundingRect())
+        button_bounds = button.mapRectToScene(button.boundingRect())
+        self.assertTrue(pane_bounds.contains(button_bounds),
+                        f'split copy control {button_bounds} is outside pane {pane_bounds}')
         point = button.mapToScene(button.boundingRect().center())
         self.assertGreaterEqual(point.y(), 0)
         self.assertLess(point.y() + button.height() / 2, window.height())
         QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
                          QPoint(round(point.x()), round(point.y())))
         QTest.qWait(50)
+        self.assertFalse(self.host.openWithInfo, 'copy click triggered the app chooser')
         dialog = window.findChild(QObject, 'filesCopyConfirm')
         self.assertIsNotNone(dialog)
         self.assertTrue(dialog.property('visible'))

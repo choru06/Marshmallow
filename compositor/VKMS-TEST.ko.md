@@ -222,7 +222,9 @@ libseat가 이전 kernel open file description을 재사용할 수 있으므로 
 
 `.github/workflows/compositor.yml`의 `native-session-vm` 작업은 러너 커널을 virtme-ng(QEMU/KVM)로 띄운 게스트에서 `tests/multi_output.rs`의 `native_session_survives_vt_switches_lock_hotplug_and_sleep`를 실행합니다. 게스트에는 `virtio-vga-gl`(virgl, 호스트는 `egl-headless`)이 붙어 KMS 노드와 짝이 맞는 render node가 생기고, fbcon이 CRTC를 켜 둔 상태에서 seatd와 실제 VT 전환을 씁니다.
 
-시험 순서는 다음과 같습니다. fbcon이 켜 둔 CRTC를 넘겨받아 시작해 프레임 표시, VT 왕복 두 번(떠나 있는 동안 표시 없음, 복귀 뒤 다시 표시), VT가 떠나 있을 때 요청한 잠금이 복귀 뒤에만 확정되는지, 잠금 중 VT 왕복 뒤 잠금 유지, primary 커넥터 분리(세션 유지·표시 없음·화면 없이 잠금 확정) 뒤 재연결과 다시 표시, 마지막 VT 왕복, 시스템 절전 흉내 두 번입니다. 절전 흉내는 시험이 사설 D-Bus에 `org.freedesktop.login1` 이름을 가진 가짜 logind를 띄우고(`MARSHMALLOW_LOGIND_BUS_ADDRESS`로 컴포지터에 알림) `PrepareForSleep(true)`와 `PrepareForSleep(false)`를 보내는 방식입니다. 깨어난 뒤 출력 하나에 전체 modeset을 다시 했다는 로그, 새 프레임 표시, debugfs에서 CRTC가 컴포지터의 framebuffer를 보이는지를 확인합니다. 게스트를 실제로 재우지는 않으므로 펌웨어·GPU 드라이버의 실제 절전 복귀 동작은 실기기 시험이 필요합니다. presentation sequence가 뒤로 가지 않는지도 봅니다. VT를 떠날 때마다 fbcon이 자기 framebuffer로 CRTC를 되찾았는지 debugfs로 확인하므로, 복귀할 때마다 CRTC 넘겨받기 경로를 지납니다.
+시험 순서는 다음과 같습니다. fbcon이 켜 둔 CRTC를 넘겨받아 프레임을 표시하고 VT를 두 번 왕복합니다(떠나 있는 동안 표시 없음, 복귀 뒤 다시 표시). VT가 떠나 있을 때 요청한 잠금이 복귀 뒤에만 확정되는지, 그 잠금이 VT 왕복과 모의 절전·복귀를 지나 유지되는지 확인합니다. 그 뒤 primary 커넥터 분리(세션 유지·표시 없음·화면 없이 잠금 확정)와 재연결, 마지막 VT 왕복, 잠금 해제 상태의 모의 절전·복귀 두 번을 검사합니다. VT를 떠날 때마다 fbcon이 자기 framebuffer로 CRTC를 되찾았는지 debugfs로 확인하므로, 복귀할 때마다 CRTC 넘겨받기 경로를 지납니다.
+
+모의 절전은 사설 D-Bus에 가짜 logind를 띄우고(`MARSHMALLOW_LOGIND_BUS_ADDRESS`) `PrepareForSleep(true)`와 `PrepareForSleep(false)`를 보내는 방식입니다. 잠금 상태에서는 이미 Wayland 프로토콜로 확정된 같은 잠금 표면이 복귀 뒤 새 frame callback과 presentation 응답을 받고 키보드 포커스를 유지하는지 확인합니다. 일반 복귀에서는 출력 하나의 전체 modeset 로그, 새 프레임 표시, debugfs의 CRTC framebuffer 소유자를 확인합니다. presentation sequence가 뒤로 가지 않는지도 검사합니다. 이 시험은 게스트를 실제로 재우거나 화면을 캡처하지 않으며, 복귀 첫 물리 프레임이나 펌웨어·GPU 드라이버의 실제 절전 복귀 동작은 검증하지 않습니다.
 
 같은 단계가 이어서 게스트를 하나 더 새로 띄워 `tests/multi_output/sleep_extras.rs`의 `sleep_extras::native_session_wake_handles_quiet_hotplug_vt_switch_and_freeze`를 실행합니다. 스크립트를 시험 이름 없이 부르면 두 시험을 게스트 하나씩에서 차례로 돌리고 하나라도 실패하면 실패로 끝나며, 넷째 인자로 시험 이름을 주면 그 시험만 돌립니다. 이 시험은 `MM_VM_STATE`(debugfs 상태 파일)가 없으면 실패하며, 같은 가짜 logind로 다음을 확인합니다.
 

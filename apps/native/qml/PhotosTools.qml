@@ -1,10 +1,13 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Templates as T
 import Marshmallow.Kit 1.0
 
 ScrollView {
     id: tools
+    objectName: "photoTools"
     required property var theme
     required property var host
     required property bool compare
@@ -16,9 +19,53 @@ ScrollView {
     clip: true
     contentWidth: availableWidth
 
+    // Only follow the focused tool. A manual scroll owns the viewport
+    // until focus moves again; never move a control under a pointer press.
+    readonly property T.Control focusedTool: {
+        const item = tools.Window.window?.activeFocusItem as T.Control
+        for (let parentItem = item?.parent; parentItem; parentItem = parentItem.parent)
+            if (parentItem === body) return item
+        return null
+    }
+    property bool followFocus: false
+    onFocusedToolChanged: {
+        followFocus = !!focusedTool
+        if (followFocus) Qt.callLater(revealFocus)
+    }
+    onAvailableWidthChanged: Qt.callLater(revealFocus)
+    onAvailableHeightChanged: Qt.callLater(revealFocus)
+    onContentHeightChanged: Qt.callLater(revealFocus)
+    onVisibleChanged: if (visible) Qt.callLater(revealFocus)
+    ScrollBar.vertical: ScrollBar {
+        id: scrollBar
+        onPressedChanged: if (pressed) tools.followFocus = false
+    }
+    Connections {
+        target: tools.contentItem
+        function onMovementStarted() { tools.followFocus = false }
+    }
+
+    function revealFocus() {
+        const item = focusedTool
+        const view = contentItem as Flickable
+        if (!visible || !followFocus || !item || !item.visible || !item.enabled
+                || !item.activeFocus || item.focusReason === Qt.MouseFocusReason
+                || !view || view.dragging || scrollBar.pressed || view.height <= 0) return
+        const top = item.mapToItem(view.contentItem, 0, 0).y
+        const bottom = top + item.height
+        // Keep the brightness readout with the slider when it fits.
+        const caption = item === brightness ? brightnessLabel.mapToItem(view.contentItem, 0, 0).y : top
+        const start = bottom - caption <= view.height ? caption : top
+        const inset = Math.min(theme.spacing[0], Math.max(0, (view.height - (bottom - start)) / 2))
+        const target = Math.min(start - inset, Math.max(view.contentY, bottom + inset - view.height))
+        view.cancelFlick()
+        view.contentY = Math.max(view.originY, Math.min(target, view.originY + view.contentHeight - view.height))
+    }
+
     ColumnLayout {
-        width: tools.availableWidth
-        spacing: 8
+        id: body
+        width: Math.max(0, tools.availableWidth - scrollBar.implicitWidth)
+        spacing: tools.theme.spacing[1]
         MallowLabel {
             theme: tools.theme
             heading: true
@@ -109,13 +156,15 @@ ScrollView {
             wrapMode: Text.Wrap
         }
         MallowLabel {
+            id: brightnessLabel
             theme: tools.theme
             text: qsTr("밝기") + "  " + tools.host.brightness
             Layout.fillWidth: true
         }
         Slider {
+            id: brightness
             Layout.fillWidth: true
-            Layout.minimumHeight: 48
+            Layout.minimumHeight: tools.theme.target
             objectName: "photoBrightness"
             from: -100
             to: 100
@@ -142,6 +191,7 @@ ScrollView {
         }
         MallowButton {
             theme: tools.theme
+            objectName: "photoSaveCopy"
             text: qsTr("복사본 저장")
             primary: true
             Layout.fillWidth: true

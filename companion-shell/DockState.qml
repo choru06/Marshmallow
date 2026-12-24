@@ -5,6 +5,7 @@ import Quickshell
 import "motion.js" as Motion
 import "ReachLayout.js" as Reach
 import "DockEntries.js" as DockEntries
+import "LauncherLogic.js" as LauncherLogic
 import "app-icons" as Artwork
 import "app-launch" as AppLaunch
 
@@ -100,7 +101,7 @@ Scope {
         }
         theme.setOption("pinnedApps", pins);
     }
-    function launchPinned(row, source) {
+    function launchPinned(row, source, retry) {
         // Publish the actual visible delegate BEFORE hiding the dock.
         // KWin owns the minimize/restore animation and can ignore the hint.
         if (row.running && source && dockShown && dockPanel.windowAnchorEnabled
@@ -121,9 +122,21 @@ Scope {
             if (shown) return;
         }
         const entry = row.entry;
+        const menuRetry = row.menuRetry === true;
+        // A second ordinary press can arrive before a detached app maps its
+        // first window. Preserve the original feedback, anchor and retry.
+        if (!row.running && !menuRetry && retry !== true
+                && typeof pinnedLauncher.hasRecentDispatch === "function"
+                && pinnedLauncher.hasRecentDispatch(entry.id)) return;
         if (!pinnedLauncher.hasPendingProfile(entry.id)) scene.trackFirstLaunch(row,source);
-        scene.trackLaunch(entry.id, entry.name, () => scene.launchPinned({entry: entry, pinned: row.pinned, running: ""}, null));
-        pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
+        scene.trackLaunch(entry.id, entry.name, () => scene.launchPinned(
+            {entry: entry, pinned: row.pinned, running: "", menuRetry: menuRetry}, null, true));
+        // A deliberate retry is a fresh request from its original surface.
+        // Ordinary dock launches never participate in the drawer's history.
+        if (menuRetry && typeof pinnedLauncher.launchWithResult === "function")
+            pinnedLauncher.launchWithResult(entry, scene.theme.styleApps, scene.theme.flavour,
+                LauncherLogic.recentAppReceipt(scene.theme, entry.id));
+        else pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
     }
 
     readonly property bool dockPinned: theme.dockAutoHide === false
@@ -243,11 +256,9 @@ Scope {
                 && matches(open, scene.exactAppIds));
     }
     function quotedAppName(name) { return "‘" + name + "’"; }
-    // 이 after a final consonant, 가 after a vowel; 이(가) when it is not Hangul.
-    function subjectParticle(name) {
-        const last = String(name).charCodeAt(String(name).length - 1);
-        if (!(last >= 0xAC00 && last <= 0xD7A3)) return "이(가)";
-        return (last - 0xAC00) % 28 === 0 ? "가" : "이";
+    function launchRetryAction(request) {
+        return {kind: "launch", label: "다시 시도", name: quotedAppName(request.name) + " 실행 다시 시도",
+                run: () => scene.retryLaunch(request)};
     }
     function trackLaunch(appId, name, retry) {
         const id = String(appId || "");
@@ -287,7 +298,7 @@ Scope {
         // Preserve another app's pending timer and retry. The error identifies
         // its own app even when the island is showing a more recent launch.
         if (request && !appIsRunning(id))
-            scene.host.showNotice(detail, {kind: "launch", label: "다시 시도", name: "launchRetry", run: () => scene.retryLaunch(request)});
+            scene.host.showNotice(detail, launchRetryAction(request));
         else
             scene.host.showNotice(detail);
     }
@@ -341,11 +352,10 @@ Scope {
                 if (scene.islandNotice === request.notice) scene.islandNotice = "";
                 return;
             }
-            const message = request.accepted
-                ? scene.quotedAppName(request.name) + " 창을 확인하지 못했습니다. 열린 창을 확인해 주세요."
-                : scene.quotedAppName(request.name) + scene.subjectParticle(request.name) + " 열리지 않았습니다";
-            scene.host.showNotice(message,
-                             {kind: "launch", label: "다시 시도", name: "launchRetry", run: () => scene.retryLaunch(request)});
+            // Direct execution can also succeed without a visible window.
+            // Only explicit launch failures should say the app failed to start.
+            scene.host.showNotice(scene.quotedAppName(request.name) + " 창을 확인하지 못했습니다. 열린 창을 확인해 주세요.",
+                                  scene.launchRetryAction(request));
         }
     }
     onRunningIdsChanged: settleLaunch()
@@ -356,7 +366,7 @@ Scope {
             if (scene.pendingLaunch && scene.pendingLaunch.desktopId === appId) {
                 const request = scene.pendingLaunch;
                 const notice = scene.quotedAppName(request.name) + " 창을 기다리는 중…";
-                scene.pendingLaunch = Object.assign({}, request, {accepted: true, notice: notice});
+                scene.pendingLaunch = Object.assign({}, request, {notice: notice});
                 if (scene.islandNotice === request.notice) scene.host.showNotice(notice);
                 launchFeedback.interval = Math.max(1000, scene.launchFeedbackTimeout);
                 launchFeedback.restart(); // Give the new window its full observation interval.

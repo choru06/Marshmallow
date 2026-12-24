@@ -126,12 +126,12 @@ fn split(point: u64) -> (u32, u32) {
 /// GBM buffer objects on the render node, wrapped as linux-dmabuf
 /// `wl_buffer`s. Reusable by any test that needs a client dmabuf (a later
 /// direct-scanout test can allocate with `BufferObjectFlags::SCANOUT`).
-struct DmabufClient {
+pub(super) struct DmabufClient {
     gbm: gbm::Device<File>,
 }
 
 impl DmabufClient {
-    fn new(render: &str) -> Self {
+    pub(super) fn new(render: &str) -> Self {
         let file = File::options()
             .read(true)
             .write(true)
@@ -144,23 +144,31 @@ impl DmabufClient {
 
     /// An XRGB8888 buffer object, linear if the driver allows it.
     fn allocate(&self, flags: BufferObjectFlags) -> gbm::BufferObject<()> {
+        self.allocate_size(SIZE, flags)
+    }
+
+    pub(super) fn allocate_size(
+        &self,
+        size: (u32, u32),
+        flags: BufferObjectFlags,
+    ) -> gbm::BufferObject<()> {
         self.gbm
             .create_buffer_object::<()>(
-                SIZE.0,
-                SIZE.1,
+                size.0,
+                size.1,
                 GbmFormat::Xrgb8888,
                 flags | BufferObjectFlags::LINEAR,
             )
             .or_else(|_| {
                 self.gbm
-                    .create_buffer_object::<()>(SIZE.0, SIZE.1, GbmFormat::Xrgb8888, flags)
+                    .create_buffer_object::<()>(size.0, size.1, GbmFormat::Xrgb8888, flags)
             })
             .expect("allocate a GBM buffer object")
     }
 
     /// Imports `bo` through `zwp_linux_dmabuf_v1.create_immed`; an import
     /// the compositor rejects is a protocol error on the connection.
-    fn wrap(
+    pub(super) fn wrap(
         bo: &gbm::BufferObject<()>,
         dmabuf: &ZwpLinuxDmabufV1,
         qh: &QueueHandle<Client>,
@@ -198,13 +206,17 @@ impl DmabufClient {
 /// shared harness needs no new fields.
 type Globals = Arc<Mutex<Vec<(u32, String, u32)>>>;
 
-struct Extras {
+pub(super) struct Extras {
     registry: WlRegistry,
     globals: Globals,
 }
 
 impl Extras {
-    fn new(connection: &Connection, queue: &mut EventQueue<Client>, client: &mut Client) -> Self {
+    pub(super) fn new(
+        connection: &Connection,
+        queue: &mut EventQueue<Client>,
+        client: &mut Client,
+    ) -> Self {
         let globals = Globals::default();
         let registry = connection
             .display()
@@ -213,7 +225,7 @@ impl Extras {
         Self { registry, globals }
     }
 
-    fn bind<I: Proxy + 'static>(&self, qh: &QueueHandle<Client>, max: u32) -> Option<I>
+    pub(super) fn bind<I: Proxy + 'static>(&self, qh: &QueueHandle<Client>, max: u32) -> Option<I>
     where
         Client: Dispatch<I, ()>,
     {
@@ -271,12 +283,13 @@ delegate_noop!(Client: ignore WpLinuxDrmSyncobjSurfaceV1);
 delegate_noop!(Client: ignore WpLinuxDrmSyncobjTimelineV1);
 
 /// A layer surface of `size` on `output`, configured and acked.
-fn layer_on(
+pub(super) fn layer_on(
     queue: &mut EventQueue<Client>,
     client: &mut Client,
     output: u32,
     size: (u32, u32),
     anchor: zwlr_layer_surface_v1::Anchor,
+    level: zwlr_layer_shell_v1::Layer,
     namespace: &str,
 ) -> (WlSurface, ZwlrLayerSurfaceV1) {
     let qh = queue.handle();
@@ -284,7 +297,7 @@ fn layer_on(
     let layer = Client::global(&client.layer_shell, "zwlr_layer_shell_v1").get_layer_surface(
         &surface,
         Some(&client.outputs[&output].clone()),
-        zwlr_layer_shell_v1::Layer::Top,
+        level,
         namespace.into(),
         &qh,
         (),
@@ -415,6 +428,7 @@ fn native_explicit_sync_acquire_and_release() {
         output,
         SIZE,
         zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Left,
+        zwlr_layer_shell_v1::Layer::Top,
         "explicit-sync",
     );
     let sync_surface = manager.get_surface(&surface, &qh, ());
@@ -430,6 +444,7 @@ fn native_explicit_sync_acquire_and_release() {
         control_output,
         (64, 64),
         zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Right,
+        zwlr_layer_shell_v1::Layer::Top,
         "explicit-sync-control",
     );
     let mut colour = 0xff_00_00_40_u32;

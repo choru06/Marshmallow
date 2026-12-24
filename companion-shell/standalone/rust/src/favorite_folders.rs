@@ -532,17 +532,33 @@ fn genuine(suffix: &str, data: &[u8], truncated: bool) -> bool {
     }
 }
 
+/// Check the document header from a pinned file. Files also checks the
+/// uncompressed Blender header in full (as in files_blend_preview.py).
+pub(super) fn document_header(stream: &File, suffix: &str, size: u64) -> bool {
+    if !openable(suffix) { return false; }
+    let mut data = vec![0; size.min(4096) as usize];
+    if stream.read_exact_at(&mut data, 0).is_err() { return false; }
+    if suffix == ".blend" {
+        blend_header(&data[..]).is_some() || compressed_blend(stream).is_some()
+    } else { genuine(suffix, &data, size > data.len() as u64) }
+}
+
 /// The header inside a compressed Blender file.
 fn compressed_blend(stream: &File) -> Option<()> {
-    let (mut magic, mut header) = ([0; 4], [0; 17]);
+    let mut magic = [0; 4];
     stream.read_exact_at(&mut magic, 0).ok()?;
     // The zstd decoder holds back a whole window, and Blender writes 1 MiB frames.
     let source = stream.take(4 * 1024 * 1024);
-    let mut reader: Box<dyn Read> = match magic {
+    let reader: Box<dyn Read> = match magic {
         [0x1f, 0x8b, ..] => Box::new(flate2::read::MultiGzDecoder::new(source)),
         [0x28, 0xb5, 0x2f, 0xfd] => Box::new(ruzstd::StreamingDecoder::new(source).ok()?),
         _ => return None,
     };
+    blend_header(reader)
+}
+
+fn blend_header(mut reader: impl Read) -> Option<()> {
+    let mut header = [0; 17];
     reader.read_exact(&mut header[..12]).ok()?;
     let digits = |range: std::ops::Range<usize>| header[range].iter().all(u8::is_ascii_digit);
     if !header.starts_with(b"BLENDER") { return None; }

@@ -7,17 +7,25 @@ on:
       - 'protocols/marshmallow-window-workspace-v1.xml'
       - 'protocols/marshmallow-group-control-v1.xml'
       - 'companion-shell/snap_zone_profile.py'
+      - 'companion-shell/standalone/rust/src/session_actions.rs'
       - 'compositor/**'
       - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/**'
       - '.github/workflows/compositor.yml'
+      - 'tests/candidate_*'
+      - 'tests/test_installed_candidate.py'
+      - 'tests/test_candidate_install.py'
   pull_request:
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
       - 'protocols/marshmallow-group-control-v1.xml'
       - 'companion-shell/snap_zone_profile.py'
+      - 'companion-shell/standalone/rust/src/session_actions.rs'
       - 'compositor/**'
       - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/**'
       - '.github/workflows/compositor.yml'
+      - 'tests/candidate_*'
+      - 'tests/test_installed_candidate.py'
+      - 'tests/test_candidate_install.py'
   workflow_dispatch:
 concurrency:
   group: compositor-${{ github.event_name }}-${{ github.workflow }}-${{ github.ref }}
@@ -169,7 +177,7 @@ jobs:
           | select(.target.name == "multi_output" or .target.name == "native_two_screens")
           | "\(.target.name) \(.executable)"'
           > "$RUNNER_TEMP/native-test-binaries"
-      - name: Verify start-up over an active CRTC, VT round trips, lock across VT switches and unplug/replug
+      - name: Verify native startup, VT switches, lock across simulated wake and unplug/replug
         timeout-minutes: 15
         run: >-
           bash compositor/tests/native-session-vm.sh host
@@ -200,3 +208,25 @@ jobs:
           bash compositor/tests/native-two-screens-vm.sh host
           "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/explicit-sync-vm"
           explicit_sync::native_explicit_sync_acquire_and_release
+      - name: Verify native fullscreen and DMA-BUF receipt checks without a device
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        shell: bash
+        run: |
+          binary=$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")
+          cases=(
+            secondary_edits::fullscreen_requires_role_state_and_positive_size
+            direct_scanout::only_the_target_flip_and_zero_copy_prove_direct_scanout
+          )
+          for name in "${cases[@]}"; do
+            [[ $("$binary" "$name" --exact --list --format terse) == "$name: test" ]]
+            "$binary" "$name" --exact | tee "$RUNNER_TEMP/native-receipt.log"
+            grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/native-receipt.log"
+          done
+      # A valid composited DMA-BUF is not evidence of a direct page flip.
+      - name: Verify fullscreen DMA-BUF transfer and report zero-copy per head
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: >-
+          bash compositor/tests/native-two-screens-vm.sh host
+          "$(awk '$1 == "native_two_screens" { print $2 }' "$RUNNER_TEMP/native-test-binaries")" "$RUNNER_TEMP/native-gbm-transfer-vm"
+          native_gbm_secondary_transfer

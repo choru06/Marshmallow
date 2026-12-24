@@ -1021,34 +1021,210 @@ function idleSessionAllowed(lifecycle,managed,lockState,pending) {
 function clipboardSessionAllowed(standalone, lifecycle, managed, lockState, pending) {
     return standalone !== true || idleSessionAllowed(lifecycle, managed, lockState, pending);
 }
+function validPowerCapabilities(p) {
+    return !!p && typeof p === "object" && !Array.isArray(p) && p.sessionVerified === true && p.available === true
+        && ["suspend", "reboot", "powerOff"].every(key => typeof p[key] === "boolean");
+}
 function powerActions(p) {
-    if (!p || typeof p !== "object" || Array.isArray(p) || p.sessionVerified !== true || p.available !== true
-            || !["suspend", "reboot", "powerOff"].every(key => typeof p[key] === "boolean")) return [];
+    if (!validPowerCapabilities(p)) return [];
     return (p.reboot ? ["reboot"] : []).concat(p.powerOff ? ["poweroff"] : []);
 }
 
-// Validate the bounded read-only bridge contract.
+// A blocked capability offers an explanation, never permission to execute.
+// A live device snapshot supersedes the startup probe, including revocation.
+function blockedPowerActions(p, startup) {
+    if (p != null && !validPowerCapabilities(p)) return [];
+    const rows = p == null ? startup : p.sessionBlocked;
+    if (!Array.isArray(rows) || rows.length > 2 || !rows.every(k => k === "poweroff" || k === "reboot")) return [];
+    return [...new Set(rows)];
+}
+
+// Keep only presentation data in the panel. Never retain process IDs or
+// details of another session, and never infer consent from missing fields.
+function powerReview(value, kind) {
+    if (!value || !["poweroff", "reboot"].includes(kind) || value.action !== kind || value.enforced !== true
+            || !["allowed","blocked","delayed","truncated"].every(key => typeof value[key] === "boolean")
+            || !Array.isArray(value.inhibitors) || value.inhibitors.length > 64) return null;
+    const rows = [];
+    const safe = (s, limit) => typeof s === "string"
+        ? s.slice(0,limit).replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/g," ").trim() : "";
+    for (const row of value.inhibitors) {
+        if (!row || !["app","daemon","shell"].includes(row.origin)
+                || !["self","system","other-user"].includes(row.holder)
+                || !["block","block-weak","delay"].includes(row.mode)) return null;
+        if (row.origin === "daemon") continue;
+        const delayed = row.mode === "delay";
+        if (delayed ? !value.delayed : !value.blocked) return null;
+        const other = row.holder === "other-user";
+        rows.push({delayed, other, name:other ? "" : safe(row.who,80) || safe(row.app,16),
+            reason:other ? "" : safe(row.why,160)});
+    }
+    return {allowed:value.allowed, blocked:value.blocked, delayed:value.delayed, truncated:value.truncated, rows};
+}
+
+// Validate the bounded read-only bridge contract. The daemon adds encrypted
+// volumes and drive power: a container is shown while it is locked; once
+// unlocked, the filesystem it opened stands for it and carries its lock.
 function externalStorageRows(value) {
     if (!value || !Array.isArray(value.rows) || value.rows.length > 32 || typeof value.truncated !== "boolean")
         return null;
+    const token = text => typeof text === "string" && /^[a-f0-9]{64}$/.test(text);
+    const device = text => typeof text === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(text);
+    const bool = item => typeof item === "boolean";
+    const optional = (row, key, check) => row[key] === undefined || check(row[key]);
     const seen = new Set();
-    const rows = [];
     for (const row of value.rows) {
-        if (!row || typeof row.device !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(row.device)
+        if (!row || !device(row.device)
             || seen.has(row.device) || typeof row.label !== "string" || !row.label || row.label.length > 120
             || typeof row.mounted !== "boolean" || typeof row.url !== "string" || row.url.length > 8192
             || (row.url !== "" && (!row.mounted || !row.url.startsWith("file:///")))) return null;
+        // Optional daemon fields: a contradiction rejects the whole listing.
+        if (!["encrypted", "locked", "cleartextMounted", "canPowerOff", "readyToRemove"].every(key => optional(row, key, bool))
+            || !optional(row, "driveKey", token) || !optional(row, "cleartextDevice", device) || !optional(row, "backingDevice", device)
+            || !optional(row, "encryption", kind => ["luks", "bitlocker", "other"].includes(kind))) return null;
+        const container = row.locked !== undefined;
+        if ((container || row.backingDevice !== undefined || row.encryption !== undefined) && row.encrypted !== true) return null;
+        if (container && (row.mounted || row.backingDevice !== undefined || row.locked === (row.cleartextDevice !== undefined)))
+            return null;
+        if (!container && (row.cleartextDevice !== undefined || row.cleartextMounted !== undefined)) return null;
         seen.add(row.device);
+    }
+    const listed = new Map(value.rows.map(row => [row.device, row]));
+    const shownPowerOff = new Set();
+    const rows = [];
+    for (const row of value.rows) {
+        const container = row.locked !== undefined;
+        const opened = container && !row.locked ? listed.get(row.cleartextDevice) : undefined;
+        if (opened && opened.backingDevice === row.device) continue;
+        const backing = row.backingDevice !== undefined ? listed.get(row.backingDevice) : undefined;
         const normalized = {device:row.device,label:row.label,mounted:row.mounted,url:row.url};
-        if (row.mounted && row.url && typeof row.openToken === "string" && /^[a-f0-9]{64}$/.test(row.openToken))
+        if (row.encrypted === true) normalized.encrypted = true;
+        if (container) normalized.locked = row.locked;
+        if (row.backingDevice !== undefined) normalized.backing = row.backingDevice;
+        if (token(row.driveKey)) normalized.driveKey = row.driveKey;
+        if (row.mounted && row.url && token(row.openToken))
             normalized.openToken = row.openToken;
-        if (row.mounted && row.url && typeof row.unmountToken === "string" && /^[a-f0-9]{64}$/.test(row.unmountToken))
+        if (row.mounted && row.url && token(row.unmountToken))
             normalized.unmountToken = row.unmountToken;
-        if (!row.mounted && typeof row.mountToken === "string" && /^[a-f0-9]{64}$/.test(row.mountToken))
+        if (!row.mounted && !container && token(row.mountToken))
             normalized.mountToken = row.mountToken;
+        if (container && row.locked && token(row.unlockToken))
+            normalized.unlockToken = row.unlockToken;
+        // Locking names the container. An opened filesystem offers it once unmounted;
+        // while mounted, unmounting it locks the container again.
+        const owner = container && !row.locked ? row
+            : backing && backing.locked === false && !row.mounted ? backing : null;
+        if (owner && token(owner.lockToken)) {
+            normalized.lockToken = owner.lockToken;
+            normalized.lockDevice = owner.device;
+        }
+        if (row.readyToRemove === true && row.canPowerOff === false) normalized.powerOffUnsupported = true;
+        // One drive may hold several rows; its power-off action is shown once.
+        if (!row.mounted && row.readyToRemove === true && row.canPowerOff === true && token(row.powerOffToken)) {
+            const drive = normalized.driveKey || row.powerOffToken;
+            normalized.powerOffToken = row.powerOffToken;
+            normalized.powerOffShown = !shownPowerOff.has(drive);
+            shownPowerOff.add(drive);
+        }
         rows.push(normalized);
     }
     return {rows:rows,truncated:value.truncated};
+}
+
+function externalStorageState(row) {
+    if (!row) return "";
+    if (row.locked === true) return "암호화됨 · 잠김";
+    if (row.locked === false) return "암호화됨 · 잠금 해제됨";
+    const mounted = row.mounted ? "마운트됨" : "마운트되지 않음";
+    return row.encrypted ? "암호화됨 · 잠금 해제됨 · " + mounted : mounted;
+}
+
+// The daemon takes one line of 1..512 bytes of UTF-8 without NUL. A line
+// break cannot be part of it, and a lone surrogate has no UTF-8 form.
+function passphraseProblem(text) {
+    if (typeof text !== "string" || text === "") return "empty";
+    for (const ch of text) {
+        const code = ch.codePointAt(0);
+        if (code === 0 || code === 0x0a || code === 0x0d || (code >= 0xd800 && code <= 0xdfff)) return "invalid";
+    }
+    return utf8Length(text) > 512 ? "long" : "";
+}
+
+const externalStorageMessages = {
+    "storage-changed": "장치 상태가 바뀌었습니다. 다시 확인하세요.",
+    "storage-busy": "사용 중인 파일이 있어 꺼낼 수 없습니다. 열린 파일과 앱을 닫은 뒤 다시 시도하세요.",
+    "storage-auth-cancelled": "인증을 취소해 작업하지 않았습니다.",
+    "storage-not-authorized": "권한이 없어 작업하지 않았습니다. 관리자에게 문의하세요.",
+    "storage-timeout": "응답이 늦어 결과를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요."
+};
+
+// What the panel shows after an unlock, unmount, lock or power-off request.
+// `storage` is the validated listing, null to clear it, or undefined to keep
+// it where UDisks reported that nothing changed. Nothing is ever retried here;
+// `keepForm` only leaves the passphrase form open for the user to try again.
+function externalStorageOutcome(mode, result, target) {
+    const done = (storage, message, keepForm) => ({storage:storage, message:message, keepForm:keepForm === true});
+    const ok = !!result && result.ok === true;
+    const error = result && typeof result.error === "string" ? result.error : "";
+    const checked = result && result.value ? externalStorageRows(result.value) : null;
+    const rows = checked ? checked.rows : [];
+    const find = device => typeof device === "string" && device ? rows.find(row => row.device === device) : undefined;
+    const device = target && typeof target.device === "string" ? target.device : "";
+    const unchanged = ["storage-busy", "storage-auth-cancelled", "storage-not-authorized"].includes(error);
+    // Only a confirmed power-off ever says that a drive may be unplugged.
+    const unplug = row => row && row.powerOffToken ? " 빼기 전에 전원 끄기를 누르세요."
+        : row && row.powerOffUnsupported ? " 이 장치는 전원 끄기를 지원하지 않습니다."
+        : " 장치를 빼려면 파일 관리자에서 안전하게 제거하세요.";
+    const locked = name => { const row = find(name); return row && row.locked === true ? row : null; };
+    if (mode === "unlock") {
+        if (ok && rows.some(row => row.backing === device && row.mounted))
+            return done(checked, "잠금을 해제하고 연결했습니다.");
+        if (error === "storage-wrong-passphrase") return done(undefined, "암호가 맞지 않습니다. 확인한 뒤 다시 입력하세요.", true);
+        if (error === "storage-auth-cancelled") return done(undefined, "인증을 취소했습니다. 잠금을 해제하지 않았습니다.", true);
+        if (error === "storage-passphrase") return done(undefined, "암호를 전달하지 못했습니다. 다시 입력하세요.", true);
+        if (error === "storage-not-authorized") return done(undefined, "이 장치의 잠금을 해제할 권한이 없습니다. 관리자에게 문의하세요.");
+        if (error === "storage-unlocked-not-mounted" && checked)
+            return done(checked, "잠금은 해제했지만 연결하지 못했습니다. 장치 연결이나 다시 잠그기를 누르세요.");
+        if (error === "storage-already-unlocked" && checked) return done(checked, "이미 잠금이 해제된 볼륨입니다.");
+        if (error === "storage-unlock-failed") return done(undefined, "잠금을 해제하지 못했습니다. 파일 관리자에서 확인하세요.");
+        if (error === "storage-changed") return done(null, externalStorageMessages[error]);
+        return done(null, "잠금 해제 결과를 확인하지 못했습니다. 다시 확인하세요.");
+    }
+    if (mode === "unmount") {
+        const backing = target && typeof target.backing === "string" ? target.backing : "";
+        if (ok && backing && locked(backing)) return done(checked, "마운트를 해제하고 다시 잠갔습니다." + unplug(locked(backing)));
+        const unmounted = ok && !backing ? rows.find(row => row.device === device && !row.mounted) : null;
+        if (unmounted) return done(checked, "마운트 해제를 확인했습니다." + unplug(unmounted));
+        if (error === "storage-relock-failed" && checked)
+            return done(checked, "마운트는 해제했지만 다시 잠그지 못했습니다. 장치를 빼지 말고 다시 잠그기를 누르세요.");
+        if (unchanged) return done(undefined, externalStorageMessages[error]);
+        if (error === "storage-changed") return done(null, externalStorageMessages[error]);
+        if (error === "storage-unmount-failed") return done(null, "마운트를 해제하지 못했습니다. 사용 중인 파일을 닫고 다시 확인하세요.");
+        return done(null, "마운트 해제 상태를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
+    }
+    if (mode === "lock") {
+        const owner = target && typeof target.lockDevice === "string" ? target.lockDevice : "";
+        if (ok && owner && locked(owner)) return done(checked, "다시 잠갔습니다." + unplug(locked(owner)));
+        if (error === "storage-already-locked" && checked) return done(checked, "이미 잠긴 볼륨입니다.");
+        if (unchanged) return done(undefined, externalStorageMessages[error]);
+        if (error === "storage-changed") return done(null, externalStorageMessages[error]);
+        if (error === "storage-lock-failed") return done(undefined, "볼륨을 잠그지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
+        return done(null, "잠금 상태를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
+    }
+    if (mode === "poweroff") {
+        const drive = target && typeof target.driveKey === "string" ? target.driveKey : "";
+        // The daemon's confirmed reply, and the drive gone from the listing.
+        if (ok && result.value && result.value.poweredOff === true && checked && drive && !rows.some(row => row.driveKey === drive))
+            return done(checked, "이제 뽑아도 됩니다.");
+        if (error === "storage-power-off-unsupported")
+            return done(undefined, "이 장치는 전원 끄기를 지원하지 않습니다. 장치를 빼지 말고 다시 확인하세요.");
+        if (error === "storage-not-ready" && checked) return done(checked, "먼저 마운트를 모두 해제하고 암호화 볼륨을 잠그세요.");
+        if (unchanged) return done(undefined, externalStorageMessages[error]);
+        if (error === "storage-changed") return done(null, externalStorageMessages[error]);
+        if (error === "storage-power-off-failed") return done(undefined, "장치 전원을 끄지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
+        return done(null, "전원이 꺼졌는지 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
+    }
+    return done(null, "");
 }
 
 // A monitor filter is only meaningful when the shell knows multiple connected

@@ -90,13 +90,13 @@ Scope {
         phase = "idle";
         if (worker.running) worker.running = false;
     }
-    // The helper did not start, said no, or went away. `final` means another
+    // The helper did not start, said no, or went away. `finalAttempt` means another
     // start cannot help: it is not the helper, or the compositor lacks the protocol.
-    function failed(final) {
+    function failed(finalAttempt) {
         startup.stop();
         stable.stop();
         hide();
-        const delay = final ? -1 : Edits.retryDelay(attempt);
+        const delay = finalAttempt ? -1 : Edits.retryDelay(attempt);
         if (delay < 0) {
             backoff.stop();
             phase = "unavailable";

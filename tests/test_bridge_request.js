@@ -128,6 +128,12 @@ test("the standalone daemon replaces only ported Python helpers", () => {
     assert.deepEqual(native([...script("bridge.py"), "time-settings", "zone", "UTC", "Asia/Seoul"]),
         ["/opt/daemon", "--helper", "time-settings", "zone", "UTC", "Asia/Seoul"]);
     assert.deepEqual(native(["python3", "bridge.py", "storage"]), ["/opt/daemon", "--helper", "storage"]);
+    for (const verb of ["lock-external-storage", "power-off-external-storage"])
+        assert.deepEqual(native([...script("bridge.py"), verb, "sdc1", "a".repeat(64)]),
+            ["/opt/daemon", "--helper", verb, "sdc1", "a".repeat(64)]);
+    // A passphrase request is never routed through argv-only helpers.
+    assert.deepEqual(native([...script("bridge.py"), "unlock-external-storage", "sdc1", "a".repeat(64)]),
+        [...script("bridge.py"), "unlock-external-storage", "sdc1", "a".repeat(64)]);
     assert.deepEqual(native([...script("recording_result.py"), "play", "/x.webm"]),
         ["/opt/daemon", "--helper", "recording", "play", "/x.webm"]);
     assert.deepEqual(native([...script("snap_zone_profile.py"), "slot-read", "everyday"]),
@@ -152,4 +158,41 @@ test("the standalone daemon replaces only ported Python helpers", () => {
         assert.deepEqual(native(command), command);
     for (const daemon of ["", null])
         assert.deepEqual(native([...script("bridge.py"), "storage"], daemon), [...script("bridge.py"), "storage"]);
+});
+
+test("native default groups preserve the format order and an unset association in either slot", () => {
+    for (const [category, first, second] of [["web", "", "browser.desktop"], ["image", "photo.desktop", ""]]) {
+        for (const args of [["default-apps", category],
+                ["set-default-app", category, "new.desktop", "--confirm", first, second]]) {
+            const command = ["python3", "-B", "/opt/shell/bridge.py", ...args];
+            const native = logic.copyLaunch(command, {}, "/opt/daemon", "niri");
+            assert.deepEqual([...native.command], ["/opt/daemon", "--helper", ...args]);
+        }
+    }
+});
+
+test("power inspection and checked confirmation have exact, native-only argv", () => {
+    const daemon = "/opt/shell with spaces/bin/marshmallow-daemon";
+    for (const prefix of [["python3", "bridge.py"], ["python3", "-B", "/opt/shell with spaces/bridge.py"]]) {
+        for (const action of ["reboot", "poweroff"]) {
+            for (const args of [["session-inhibitors", action], ["session", action, "--check"]]) {
+                const request = [...prefix, ...args];
+                const result = logic.copyLaunch(request, {}, daemon, "marshmallow", true);
+                assert.deepEqual([...result.command], [daemon, "--helper", ...args]);
+                for (const [binary, desktop] of [["", "marshmallow"], [daemon, "kwin"], ["", ""]])
+                    assert.equal(logic.copyLaunch(request, {}, binary, desktop, true), null);
+            }
+            for (const args of [["session", action], ["session", action, "--force"],
+                    ["session", action, "--check", "extra"], ["session-inhibitors", action, "--check"]])
+                assert.equal(logic.copyLaunch([...prefix, ...args], {}, daemon, "marshmallow", true), null);
+            const unchecked = [...prefix, "session", action];
+            assert.equal(logic.copyLaunch(unchecked, {}, "", "marshmallow", true), null);
+            assert.equal(logic.copyLaunch(unchecked, {}, "", "", true), null);
+            assert.deepEqual([...logic.copyLaunch(unchecked, {}, daemon, "kwin", true).command], unchecked);
+        }
+    }
+    const plasma = ["python3", "-B", "bridge.py", "session", "reboot"];
+    assert.deepEqual([...logic.copyLaunch(plasma, {}, "", "", false).command], plasma);
+    assert.equal(logic.copyLaunch([...plasma, "--check"], {}, "", "", false), null);
+    assert.equal(logic.copyLaunch(["python3", "bridge.py", "session-inhibitors", "logout"], {}, daemon, "marshmallow", true), null);
 });

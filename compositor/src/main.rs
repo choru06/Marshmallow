@@ -44,6 +44,7 @@ mod client_gestures;
 mod tablet_input;
 mod physical_touches;
 mod render;
+mod quit_offer;
 mod recording;
 mod recording_control;
 mod recording_lease;
@@ -458,6 +459,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     run_event_loop(&mut event_loop, &mut state, |state| {
         state.service_occluded_frames();
         state.poll_xwayland();
+        state.expire_quit();
         if let Some(control) = state.recording_control.as_mut() {
             control.expire_request();
         }

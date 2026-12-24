@@ -17,7 +17,12 @@ MallowWindow {
     property var openIntent: null
     property var closeIntent: null
     property string actionNotice: ""
-    property real zoom: 1
+    readonly property bool hasDocument: host.count > 0
+    readonly property bool hasMultiplePages: host.count > 1
+    readonly property real fitZoom: 1
+    readonly property real maxZoom: 3
+    readonly property real zoomStep: 0.5
+    property real zoom: fitZoom
     property bool appendDocument: false
     property bool extractPage: false
     property string extractRange: ""
@@ -25,6 +30,23 @@ MallowWindow {
     readonly property bool modalActive: openDialog.visible || saveDialog.visible || discard.visible
         || exportWarning.visible || removeDialog.visible || rangeDialog.visible || moveDialog.visible
     readonly property bool shortcutReady: !host.busy && !modalActive
+    readonly property bool readingShortcutReady: shortcutReady && hasDocument
+        && !searchField.activeFocus && !pageJump.activeFocus
+        && !searchField.inputMethodComposing && !pageJump.inputMethodComposing
+    // Qt may retain focus on a hidden page field after opening a shorter
+    // document. Recheck after layout: never take focus back from another
+    // control, an editor or a dialog that opened in the meantime.
+    readonly property bool needsReadingFocus: active && shortcutReady && hasDocument
+        && !!activeFocusItem && !activeFocusItem.visible
+        && (activeFocusItem === pageJump || thumbnailList.activeFocus
+            || activeFocusItem.parent === navigation || activeFocusItem.parent === searchBar)
+    onNeedsReadingFocusChanged: if (needsReadingFocus) Qt.callLater(() => {
+        if (root.needsReadingFocus && fitButton.visible)
+            fitButton.forceActiveFocus(Qt.TabFocusReason)
+    })
+    function stepZoom(direction) {
+        zoom = Math.max(fitZoom, Math.min(maxZoom, zoom + direction * zoomStep))
+    }
     function approvedScope(approved, current, busy) {
         return !busy && !!approved && approved === current
     }
@@ -296,45 +318,90 @@ MallowWindow {
         onActivated: searchField.forceActiveFocus()
     }
     Shortcut {
+        sequences: [StandardKey.ZoomIn]
+        enabled: root.readingShortcutReady && root.zoom < root.maxZoom
+        onActivated: root.stepZoom(1)
+    }
+    Shortcut {
+        sequences: [StandardKey.ZoomOut]
+        enabled: root.readingShortcutReady && root.zoom > root.fitZoom
+        onActivated: root.stepZoom(-1)
+    }
+    Shortcut {
+        sequence: "Ctrl+0"
+        enabled: root.readingShortcutReady
+        onActivated: root.zoom = root.fitZoom
+    }
+    Shortcut {
         sequence: "PageDown"
-        enabled: root.shortcutReady && root.host.index + 1 < root.host.count
-            && !searchField.activeFocus && !pageJump.activeFocus
+        enabled: root.readingShortcutReady && root.host.index + 1 < root.host.count
         onActivated: root.host.select(root.host.index + 1)
     }
     Shortcut {
         sequence: "PageUp"
-        enabled: root.shortcutReady && root.host.index > 0
-            && !searchField.activeFocus && !pageJump.activeFocus
+        enabled: root.readingShortcutReady && root.host.index > 0
         onActivated: root.host.select(root.host.index - 1)
     }
 
     Shortcut {
         sequences: [StandardKey.Undo]
-        enabled: root.shortcutReady && root.host.canUndo && !searchField.activeFocus && !pageJump.activeFocus
+        enabled: root.readingShortcutReady && root.host.canUndo
         onActivated: root.host.undo()
     }
     Shortcut {
         sequences: [StandardKey.Redo]
-        enabled: root.shortcutReady && root.host.canRedo && !searchField.activeFocus && !pageJump.activeFocus
+        enabled: root.readingShortcutReady && root.host.canRedo
         onActivated: root.host.redo()
     }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 12
-        spacing: 8
-        RowLayout {
+        anchors.margins: root.theme.spacing[2]
+        spacing: root.theme.spacing[1]
+
+        // Keep one Open action, centered with its guidance or error until a
+        // document arrives. No disabled editor chrome in the empty state.
+        Item { visible: !root.hasDocument; Layout.fillHeight: true }
+        MallowLabel {
+            objectName: "pdfEmptyStatus"
+            theme: root.theme
+            visible: !root.hasDocument
             Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            text: root.actionNotice || root.host.status
+        }
+        RowLayout {
+            id: header
+            Layout.fillWidth: root.hasDocument
+            Layout.alignment: Qt.AlignHCenter
+            spacing: root.theme.spacing[0]
+            readonly property string openLabel: qsTr("PDF 열기")
+            readonly property string editLabel: qsTr("페이지 편집")
+            readonly property bool compact: root.hasDocument && width < fullLabels.advanceWidth
+                + 4 * root.theme.spacing[1] + 2 * spacing + 2 * root.theme.target
+            TextMetrics {
+                id: fullLabels
+                font: openButton.font
+                text: header.openLabel + header.editLabel
+            }
             MallowButton {
+                id: openButton
                 theme: root.theme
                 objectName: "pdfOpen"
-                text: qsTr("PDF 열기")
+                primary: !root.hasDocument
+                horizontalPadding: root.theme.spacing[1]
+                text: header.compact ? qsTr("열기") : header.openLabel
+                Accessible.name: header.openLabel
                 enabled: !root.host.busy
                 onClicked: root.openDocument(false)
             }
             MallowLabel {
                 theme: root.theme
+                objectName: "pdfDocumentTitle"
+                visible: root.hasDocument
                 heading: true
+                font.pixelSize: header.compact ? root.theme.body : root.theme.section
+                wrapMode: Text.NoWrap
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 maximumLineCount: 1
@@ -344,7 +411,10 @@ MallowWindow {
             MallowButton {
                 theme: root.theme
                 objectName: "pdfOrganize"
-                text: qsTr("페이지 편집")
+                visible: root.hasDocument
+                horizontalPadding: root.theme.spacing[1]
+                text: header.compact ? qsTr("편집") : header.editLabel
+                Accessible.name: header.editLabel
                 checkable: true
                 checked: root.organize
                 enabled: root.host.count > 0
@@ -352,13 +422,18 @@ MallowWindow {
             }
         }
 
+        Item { visible: !root.hasDocument; Layout.fillHeight: true }
+
         RowLayout {
+            id: searchBar
+            visible: root.hasDocument
             Layout.fillWidth: true
+            spacing: root.theme.spacing[0]
             MallowField {
                 id: searchField
+                objectName: "pdfSearch"
                 theme: root.theme
                 Layout.fillWidth: true
-                Layout.minimumWidth: 48
                 placeholderText: qsTr("문서 검색")
                 Accessible.name: qsTr("문서 검색")
                 maximumLength: 128
@@ -367,6 +442,8 @@ MallowWindow {
             }
             MallowButton {
                 theme: root.theme
+                objectName: "pdfSearchSubmit"
+                horizontalPadding: root.theme.spacing[1]
                 text: qsTr("찾기")
                 enabled: root.host.count > 0 && !root.host.busy
                 onClicked: root.host.search(searchField.text)
@@ -375,6 +452,7 @@ MallowWindow {
                 theme: root.theme
                 text: "‹"
                 Accessible.name: qsTr("이전 검색 결과")
+                visible: root.hasMultiplePages && root.host.matchCount > 0
                 enabled: root.host.matchCount > 0 && !root.host.busy
                 onClicked: root.host.nextMatch(-1)
             }
@@ -382,6 +460,7 @@ MallowWindow {
                 theme: root.theme
                 text: "›"
                 Accessible.name: qsTr("다음 검색 결과")
+                visible: root.hasMultiplePages && root.host.matchCount > 0
                 enabled: root.host.matchCount > 0 && !root.host.busy
                 onClicked: root.host.nextMatch(1)
             }
@@ -391,39 +470,64 @@ MallowWindow {
             columns: root.wide ? 2 : 1
             Layout.fillWidth: true
             Layout.fillHeight: true
-            rowSpacing: 8
-            columnSpacing: 8
+            rowSpacing: root.theme.spacing[1]
+            columnSpacing: root.theme.spacing[1]
+            visible: root.host.count > 0
 
+            FontMetrics {
+                id: captionMetrics
+                font.family: root.theme.fontFamily
+                font.pixelSize: root.theme.caption
+            }
             ListView {
                 id: thumbnailList
                 objectName: "pdfPages"
-                Layout.preferredWidth: root.wide ? 156 : -1
-                Layout.preferredHeight: root.wide ? -1 : 104
-                Layout.fillHeight: root.wide
+                readonly property real captionSpace: Math.ceil(captionMetrics.height) + 3 * root.theme.spacing[0]
+                readonly property real stripHeight: root.theme.target + captionSpace
+                Layout.preferredWidth: root.wide ? 2 * (root.theme.target + root.theme.spacing[1]) : -1
+                Layout.preferredHeight: root.wide ? -1 : stripHeight
+                Layout.minimumHeight: root.theme.target
+                Layout.maximumHeight: root.wide ? Infinity : stripHeight
+                Layout.fillHeight: true
                 Layout.fillWidth: !root.wide
                 orientation: root.wide ? ListView.Vertical : ListView.Horizontal
-                visible: root.host.count > 0
-                model: root.host.pages
+                visible: root.host.count > 1
+                model: visible ? root.host.pages : null
                 currentIndex: root.host.index
                 clip: true
-                spacing: 6
-                onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
-                onCountChanged: if (root.host.index >= 0) positionViewAtIndex(root.host.index, ListView.Contain)
+                spacing: root.theme.spacing[1]
+
+                // Reflow may change both the delegate dimensions and the scroll
+                // axis. Reveal once after layout, never on manual scrolling.
+                function revealSelection() {
+                    if (!visible || width <= 0 || height <= 0 || currentIndex < 0 || currentIndex >= count) return
+                    forceLayout()
+                    positionViewAtIndex(currentIndex, ListView.Contain)
+                }
+                onCurrentIndexChanged: Qt.callLater(revealSelection)
+                onCountChanged: Qt.callLater(revealSelection)
+                onOrientationChanged: Qt.callLater(revealSelection)
+                onWidthChanged: Qt.callLater(revealSelection)
+                onHeightChanged: Qt.callLater(revealSelection)
+
                 delegate: MallowButton {
                     id: thumb
                     required property int index
                     required property var modelData
                     theme: root.theme
-                    width: root.wide ? thumbnailList.width : 100
-                    height: root.wide ? 142 : 100
-                    padding: 6
+                    width: root.wide ? thumbnailList.width : 2 * root.theme.target
+                    height: root.wide ? Math.min(thumbnailList.height, 2 * root.theme.target + thumbnailList.captionSpace)
+                                      : thumbnailList.height
+                    padding: root.theme.spacing[0]
+                    onVisualFocusChanged: if (visualFocus) thumbnailList.positionViewAtIndex(index, ListView.Contain)
                     text: (index + 1).toString()
                     checked: index === root.host.index
                     Accessible.name: qsTr("페이지 ") + (index + 1) + " · " + modelData.name + " · " + modelData.sourcePage
                     enabled: !root.host.busy
                     contentItem: ColumnLayout {
-                        spacing: 3
+                        spacing: root.theme.spacing[0]
                         Image {
+                            Layout.minimumHeight: 0
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             source: modelData.thumb
@@ -445,14 +549,15 @@ MallowWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.minimumHeight: 120
+                Layout.minimumHeight: root.theme.target + 2 * root.theme.spacing[1]
+                Layout.preferredHeight: 2 * (root.theme.target + root.theme.spacing[1])
                 color: root.theme.view
                 radius: root.theme.radius
                 clip: true
                 Flickable {
                     id: canvas
                     anchors.fill: parent
-                    anchors.margins: 12
+                    anchors.margins: root.theme.spacing[1]
                     clip: true
                     objectName: "pdfCanvas"
                     property real paintedPageWidth: 0
@@ -467,6 +572,22 @@ MallowWindow {
                     contentHeight: 0
                     interactive: pageReady && (contentWidth > width + 0.01 || contentHeight > height + 0.01)
                     boundsBehavior: Flickable.StopAtBounds
+                    // Flickable may clamp before syncGeometry runs. Remember
+                    // the last user position on each axis independently; a
+                    // temporary letterbox must not replace it with the center.
+                    readonly property var readingX: ({})
+                    readonly property var readingY: ({})
+                    property bool applyingGeometry: false
+                    property real appliedZoom: 0
+                    function remember(axis, painted, viewport, offset) {
+                        axis.painted = painted
+                        axis.viewport = viewport
+                        axis.offset = offset
+                    }
+                    onContentXChanged: if (!applyingGeometry && width === appliedWidth)
+                        remember(readingX, paintedPageWidth, width, contentX)
+                    onContentYChanged: if (!applyingGeometry && height === appliedHeight)
+                        remember(readingY, paintedPageHeight, height, contentY)
                     function syncGeometry() {
                         // A loading image may temporarily have no source size.
                         // Do not consume the previous reading anchor until ready.
@@ -477,10 +598,11 @@ MallowWindow {
                         const samePage = appliedUrl === url
                         if (samePage && appliedWidth === width && appliedHeight === height
                                 && paintedPageWidth === size[0] && paintedPageHeight === size[1]) return
+                        applyingGeometry = true
                         cancelFlick()
-                        const x = samePage ? root.pageAxis(paintedPageWidth, appliedWidth, contentX, size[0], width)
+                        const x = samePage ? root.pageAxis(readingX.painted, readingX.viewport, readingX.offset, size[0], width)
                                            : Math.max(0, (size[0] - width) / 2)
-                        const y = samePage ? root.pageAxis(paintedPageHeight, appliedHeight, contentY, size[1], height) : 0
+                        const y = samePage ? root.pageAxis(readingY.painted, readingY.viewport, readingY.offset, size[1], height) : 0
                         appliedUrl = url
                         appliedWidth = width
                         appliedHeight = height
@@ -490,6 +612,12 @@ MallowWindow {
                         contentHeight = Math.max(height, size[1])
                         contentX = x
                         contentY = y
+                        if (!samePage || requestedZoom !== appliedZoom) {
+                            remember(readingX, size[0], width, x)
+                            remember(readingY, size[1], height, y)
+                            appliedZoom = requestedZoom
+                        }
+                        applyingGeometry = false
                     }
                     onWidthChanged: Qt.callLater(syncGeometry)
                     onHeightChanged: Qt.callLater(syncGeometry)
@@ -512,39 +640,44 @@ MallowWindow {
                         Accessible.name: qsTr("문서 페이지 ") + (root.host.index + 1)
                     }
                 }
-                MallowLabel {
-                    theme: root.theme
-                    anchors.centerIn: parent
-                    width: parent.width - 24
-                    horizontalAlignment: Text.AlignHCenter
-                    text: root.host.status
-                    visible: root.host.count === 0
-                }
             }
         }
 
         GridLayout {
-            columns: root.width >= 600 ? 6 : 3
-            rowSpacing: 6
-            columnSpacing: 6
+            id: navigation
+            visible: root.hasDocument
+            // Keep the page field and percentage legible without squeezing
+            // the four side controls below the shared minimum target.
+            readonly property real singleRowWidth: 4 * root.theme.target + 5 * columnSpacing
+                + pageJump.Layout.minimumWidth + pageTotal.implicitWidth + pageNumber.spacing
+                + fitButton.Layout.minimumWidth
+            // The grid itself can be held wide by its six-column minimum.
+            columns: root.hasMultiplePages && parent.width >= Math.ceil(singleRowWidth) ? 6 : 3
+            rowSpacing: root.theme.spacing[0]
+            columnSpacing: root.theme.spacing[0]
             Layout.fillWidth: true
             MallowButton {
                 theme: root.theme
                 Layout.fillWidth: true
                 text: "‹"
+                objectName: "pdfPreviousPage"
+                visible: root.hasMultiplePages
                 Accessible.name: qsTr("이전 페이지")
                 enabled: root.host.index > 0 && !root.host.busy
                 onClicked: root.host.select(root.host.index - 1)
             }
             RowLayout {
+                id: pageNumber
+                visible: root.hasMultiplePages
                 Layout.fillWidth: true
-                spacing: 6
+                spacing: root.theme.spacing[0]
                 MallowField {
                     id: pageJump
                     objectName: "pdfPageJump"
                     theme: root.theme
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 48
+                    Layout.minimumWidth: Math.max(root.theme.target, leftPadding + rightPadding
+                        + String(root.host.count).length * root.theme.body)
                     text: root.host.count ? String(root.host.index + 1) : ""
                     placeholderText: "—"
                     maximumLength: 3
@@ -560,6 +693,7 @@ MallowWindow {
                 }
                 MallowLabel {
                     theme: root.theme
+                    id: pageTotal
                     objectName: "pdfPageTotal"
                     visible: root.host.count > 0
                     text: qsTr("/ %1").arg(root.host.count)
@@ -571,6 +705,8 @@ MallowWindow {
                 theme: root.theme
                 Layout.fillWidth: true
                 text: "›"
+                objectName: "pdfNextPage"
+                visible: root.hasMultiplePages
                 Accessible.name: qsTr("다음 페이지")
                 enabled: root.host.index + 1 < root.host.count && !root.host.busy
                 onClicked: root.host.select(root.host.index + 1)
@@ -579,37 +715,79 @@ MallowWindow {
                 theme: root.theme
                 Layout.fillWidth: true
                 text: "−"
+                objectName: "pdfZoomOut"
                 Accessible.name: qsTr("축소")
-                enabled: root.zoom > 1
-                onClicked: root.zoom = Math.max(1, root.zoom - 0.5)
+                enabled: root.zoom > root.fitZoom
+                onClicked: root.stepZoom(-1)
             }
             MallowButton {
                 theme: root.theme
                 Layout.fillWidth: true
+                id: fitButton
+                objectName: "pdfFit"
+                Layout.minimumWidth: Math.max(root.theme.target, leftPadding + rightPadding
+                    + text.length * root.theme.body)
                 text: Math.round(root.zoom * 100) + "%"
-                Accessible.name: qsTr("화면 맞춤")
-                onClicked: root.zoom = 1
+                Accessible.name: qsTr("화면 맞춤 (Ctrl+0)")
+                onClicked: root.zoom = root.fitZoom
             }
             MallowButton {
                 theme: root.theme
                 Layout.fillWidth: true
                 text: "+"
+                objectName: "pdfZoomIn"
                 Accessible.name: qsTr("확대")
-                enabled: root.zoom < 3
-                onClicked: root.zoom = Math.min(3, root.zoom + 0.5)
+                enabled: root.zoom < root.maxZoom
+                onClicked: root.stepZoom(1)
             }
         }
 
-        ScrollView {
+        Flickable {
             id: organizeScroll
-            Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(organizeTools.implicitHeight, root.wide ? 120 : 110)
-            contentWidth: availableWidth
-            clip: true
+            objectName: "pdfEditScroll"
             visible: root.organize && root.host.count > 0
+            Layout.fillWidth: true
+            Layout.minimumHeight: organizeTools.cell.height
+            Layout.preferredHeight: Math.min(organizeTools.implicitHeight,
+                2 * organizeTools.cell.height + organizeTools.rowSpacing)
+            Layout.maximumHeight: Layout.preferredHeight
+            contentWidth: width
+            contentHeight: organizeTools.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            ScrollBar.vertical: ScrollBar {
+                id: editBar
+                policy: organizeScroll.contentHeight > organizeScroll.height
+                    ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                onPressedChanged: if (pressed) organizeScroll.followFocus = false
+            }
+
+            // Follow keyboard focus after grid reflow, without fighting a
+            // pointer drag, a manual scroll or a modal that just took focus.
+            readonly property MallowButton focusedAction: root.activeFocusItem?.parent === organizeTools
+                ? root.activeFocusItem as MallowButton : null
+            property bool followFocus: false
+            onMovementStarted: followFocus = false
+            onFocusedActionChanged: {
+                followFocus = !!focusedAction
+                if (followFocus) Qt.callLater(revealAction)
+            }
+            onHeightChanged: Qt.callLater(revealAction)
+            onContentHeightChanged: Qt.callLater(revealAction)
+            function revealAction() {
+                const item = focusedAction
+                if (!visible || !followFocus || !item || !item.visible || !item.enabled
+                        || !item.activeFocus || item.focusReason === Qt.MouseFocusReason
+                        || dragging || editBar.pressed || height <= 0) return
+                const top = item.mapToItem(contentItem, 0, 0).y
+                const next = Math.min(top, Math.max(contentY, top + item.height - height))
+                cancelFlick()
+                contentY = Math.max(originY, Math.min(next, originY + contentHeight - height))
+            }
             PdfTools {
                 id: organizeTools
-                width: organizeScroll.availableWidth
+                width: Math.max(0, organizeScroll.width - editBar.implicitWidth)
                 theme: root.theme
                 host: root.host
                 onAddRequested: root.openDocument(true)
@@ -620,8 +798,11 @@ MallowWindow {
             }
         }
         RowLayout {
+            visible: root.host.count > 0
             Layout.fillWidth: true
+            spacing: root.theme.spacing[1]
             MallowLabel {
+                objectName: "pdfStatus"
                 theme: root.theme
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
@@ -633,7 +814,11 @@ MallowWindow {
             }
             MallowButton {
                 theme: root.theme
+                objectName: "pdfSaveCopy"
                 primary: true
+                horizontalPadding: root.theme.spacing[1]
+                verticalPadding: root.theme.spacing[1]
+                Layout.minimumWidth: implicitWidth
                 text: qsTr("복사본 저장")
                 enabled: root.host.count > 0 && !root.host.busy
                 onClicked: root.saveDocument(false)

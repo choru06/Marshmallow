@@ -17,6 +17,7 @@ from .worker_submission import WorkerStartError, submit_lane
 from .files import FILTER_CATEGORIES, SORT_ORDERS, scan_directory
 from .files_open import validate_open, verify_open_dispatch
 from .files_open_request import OpenDispatch
+from .files_open_with import OpenWithCall, choices, daemon_path
 from .files_compat import (inspect_compat, prepare_compat, start_approved, apk_readiness,
                            elf_library_readiness)
 from .files_image_preview import load_preview, load_preview_channel, load_thumbnail
@@ -30,12 +31,12 @@ from .files_properties import inspect_entry, property_identity
 from .files_tabs import BrowserTab, BrowserTabs, MAX_TABS, RefreshQueue, retains_selection, watch_needs_reset
 from .files_mutations import MutationCheckRequired, create_folder, rename_entry, validate_name
 from .files_copy import copy_file, CopyCancelled
-from .files_move import move_file
+from .files_move import CrossDeviceMove, move_file
 from .files_progress import CopyProgress
 from .files_batch_copy import BatchItem, copy_batch
 from .files_batch import make_trash_batch, move_trash_batch, select_all_trash_files
 from .files_folder_copy import copy_folder
-from .files_copy_selection import CopySelection, make_plan, selection_path_text
+from .files_copy_selection import CopySelection, make_plan, remaining_batch_plan, selection_path_text
 from .files_operation_tabs import invalidate_operation_snapshots
 from .files_write_watch import DirectoryWriteWatch
 from .files_standard_trash import StandardTrashStore
@@ -44,6 +45,71 @@ from .files_trash_selection import TrashApproval
 
 
 _AUTO_REFRESH_ERROR = '폴더 변경을 확인하지 못했습니다. 새로고침하거나 다른 폴더를 여세요.'
+_TRANSFER_STORAGE_ERRORS = {
+    errno.ENOSPC: '저장 공간이 부족합니다.',
+    errno.EDQUOT: '저장 할당량을 초과했습니다.',
+    errno.EROFS: '읽기 전용 저장소입니다.',
+    errno.EFBIG: '파일 크기 제한을 초과했습니다.',
+}
+_TRASH_STORAGE_ERRORS = {
+    **_TRANSFER_STORAGE_ERRORS,
+    errno.ENODEV: '저장 장치를 사용할 수 없습니다.',
+    errno.ENXIO: '저장 장치를 사용할 수 없습니다.',
+    errno.EIO: '저장소 입출력 오류가 발생했습니다.',
+    errno.EACCES: '파일 접근 권한이 부족합니다.',
+    errno.EPERM: '작업 권한이 부족합니다.',
+}
+_TRASH_CHECK_LOCATIONS = '원래 위치와 휴지통을 확인하세요.'
+
+
+def _trash_move_problem(number):
+    if number == errno.EXDEV:
+        return '같은 파일시스템에서만 휴지통을 쓸 수 있습니다.'
+    if number in (errno.ENOSYS, errno.EOPNOTSUPP):
+        return '이 파일시스템에서는 덮어쓰기 없는 이동을 지원하지 않습니다.'
+    return _TRASH_STORAGE_ERRORS.get(number)
+
+
+class _IntactTrashCollision(FileExistsError):
+    """The same complete trash record was observed after a name collision."""
+
+
+def _restore_trash(store, record):
+    try:
+        return store.restore(record)
+    except FileExistsError as error:
+        # EEXIST can also arrive after publication. Only keep the retry
+        # available if the worker can still verify the original identities.
+        try:
+            rows, _ = store.list()
+            intact = record in rows
+        except (OSError, ValueError, RuntimeError, TypeError, OverflowError):
+            intact = False
+        if intact:
+            raise _IntactTrashCollision from error
+        raise
+
+
+def _transfer_problem(error, fallback, *, move=False):
+    # A storage error can surface during final verification, after publication.
+    # Report the cause, not whether the original or target still exists.
+    if isinstance(error, OSError):
+        if move and isinstance(error, CrossDeviceMove):
+            return '다른 파일시스템으로 이동할 수 없습니다. 원본을 삭제하지 않았습니다.'
+        if error.errno in _TRANSFER_STORAGE_ERRORS:
+            return _TRANSFER_STORAGE_ERRORS[error.errno] + ' 양쪽 폴더를 확인하세요.'
+    return fallback
+
+
+class _CopyRecovery:
+    """A proposed copy with original identities, never a write approval."""
+
+    def __init__(self, kind, plan, destination, from_right=None):
+        self.kind = kind
+        self.plan = plan
+        self.destination = destination['path']
+        self.directory_id = destination['directoryIdentity']
+        self.from_right = from_right  # None for ordinary paste, False for left → right.
 
 
 class FilesHost(AppHost):
@@ -57,6 +123,7 @@ class FilesHost(AppHost):
     tabRestoreFailedChanged = Signal()
     viewChanged = Signal()
     openMessageChanged = Signal()
+    openWithChanged = Signal()
     compatChanged = Signal()
     thumbnailsChanged = Signal()
     _thumbnail_ready = Signal()
@@ -108,12 +175,22 @@ class FilesHost(AppHost):
         self._cut_mode = False
         self._transfer_approval = None
         self._between_approval = None
+        self._queued_recovery = None
+        self._copy_recovery = None
+        self._recovery_approval = None
+        self.splitChanged.connect(self._clear_split_recovery)
         self._copy_progress = None
         self._last_progress = 0
         self.snapshotChanged.connect(self._clear_transfer_approval)
         self._copy_cancel = Event()
         self._copy_message = ''
         self._open_dispatch = OpenDispatch()
+        self._open_with_info = {}
+        self._open_with_tokens = {}
+        self._open_with_call = None
+        self._open_with_helper = None
+        self.snapshotChanged.connect(self.cancelOpenWith)
+        self.copySelectionChanged.connect(self.cancelOpenWith)
         self._open_message = ''
         self._compat = {}
         self._compat_target = ''
@@ -606,7 +683,7 @@ class FilesHost(AppHost):
 
     @Slot(str, bool, bool, result=str)
     def prepareBetween(self, path, from_right, move):
-        self._between_approval = None
+        self._clear_transfer_approval()
         if not self._selection_idle() or self.copySelectionMode:
             return ''
         source = self._split if from_right else self._tab
@@ -638,6 +715,9 @@ class FilesHost(AppHost):
         if (not self._selection_idle() or self.copySelectionMode or self._tab is not tab
                 or self._tab.snapshot is not left or self._split.snapshot is not right):
             return False
+        return self._begin_between(move, plan, left, right, from_right)
+
+    def _begin_between(self, move, plan, left, right, from_right):
         destination = left if from_right else right
         self._invalidate_auto_refresh()
         self._copy_cancel = Event()
@@ -645,6 +725,7 @@ class FilesHost(AppHost):
         self._copy_progress = None if move else CopyProgress(plan.total)
         progress = self._copy_progress
         item = plan.items[0]
+        staged = self._copy_source
 
         def work():
             error, clean = None, False
@@ -669,7 +750,10 @@ class FilesHost(AppHost):
                 except (OSError, ValueError, RuntimeError):
                     result = None
                 refreshed.append(result)
-            return clean, error, refreshed
+            keep_staged = move and _unchanged_after_split_move(staged, item, destination['path'], refreshed)
+            recovery = (_CopyRecovery('move', plan, destination, from_right)
+                        if move and isinstance(error, CrossDeviceMove) else None)
+            return clean, error, refreshed, keep_staged, recovery
 
         self._last_progress = 0
         self._action = 'split-move' if move else 'split-copy'
@@ -684,9 +768,11 @@ class FilesHost(AppHost):
     def _finish_between(self, future):
         move = self._action == 'split-move'
         self._copy_progress = None
+        # Cancel may arrive after the worker returns but before Qt dispatch.
+        cancelled = self._copy_cancel.is_set()
         self._copy_cancel.clear()
         try:
-            clean, error, refreshed = future.result()
+            clean, error, refreshed, keep_staged, recovery = future.result()
         except WorkerStartError:
             self._set_copy_message('파일 작업을 시작하지 못했습니다. 다시 시도하세요.')
             self.busyChanged.emit()
@@ -704,10 +790,8 @@ class FilesHost(AppHost):
             message = '파일 작업을 취소했습니다.'
         elif isinstance(error, FileExistsError):
             message = '같은 이름이 이미 있습니다. 덮어쓰지 않았습니다.'
-        elif isinstance(error, OSError) and error.errno == errno.EXDEV:
-            message = '다른 파일시스템으로 이동할 수 없습니다. 원본을 삭제하지 않았습니다.'
         elif error is not None:
-            message = '파일 작업 결과를 확인하지 못했습니다. 양쪽 폴더를 확인하세요.'
+            message = _transfer_problem(error, '파일 작업 결과를 확인하지 못했습니다. 양쪽 폴더를 확인하세요.', move=move)
         else:
             self._last_progress = 100
             message = '파일을 이동했습니다.' if move else '파일을 복사했습니다. 원본은 그대로입니다.'
@@ -715,12 +799,14 @@ class FilesHost(AppHost):
                 message += ' 저장 동기화 또는 임시 데이터 정리를 확인하세요.'
         if any(snapshot is None for snapshot in refreshed):
             message += ' 양쪽 폴더를 새로고침하세요.'
-        if move:
+        if move and not keep_staged:
             self._copy_source = None
             self._cut_mode = False
         self._set_copy_message(message)
         self.snapshotChanged.emit()
         self.splitChanged.emit()
+        if recovery is not None and not cancelled and all(refreshed):
+            self._offer_copy_recovery(recovery)
         self._watch_current()
         self.busyChanged.emit()
 
@@ -827,7 +913,7 @@ class FilesHost(AppHost):
         if self._action in ('mkdir', 'rename'):
             self._finish_mutation(future)
             return
-        if self._action == 'open-file':
+        if self._action in ('open-file', 'open-with-file'):
             self._finish_open(future)
             self.busyChanged.emit()
             return
@@ -855,6 +941,9 @@ class FilesHost(AppHost):
             if rebind:
                 self._watch_current()
         self.snapshotChanged.emit()
+        recovery, self._queued_recovery = self._queued_recovery, None
+        if recovery is not None and self._action == 'refresh':
+            self._offer_copy_recovery(recovery)
         if retained_path:
             self.manualRefreshApplied.emit(retained_path)
         self.busyChanged.emit()
@@ -931,8 +1020,98 @@ class FilesHost(AppHost):
             self._open_message = message
             self.openMessageChanged.emit()
 
+    @Property('QVariantMap', notify=openWithChanged)
+    def openWithInfo(self):
+        return self._open_with_info
+
+    @Property(bool, notify=openWithChanged)
+    def openWithPending(self):
+        return self._open_with_call is not None and not self._open_with_info
+
+    @Slot(str, result=bool)
+    def requestOpenWith(self, path):
+        return self._begin_open(path, choose=True)
+
+    @Slot()
+    def cancelOpenWith(self):
+        # Dismissal can cancel discovery, never a submitted launch.
+        if self._open_with_info:
+            self._open_dispatch.cancel()
+            self._open_with_info = {}
+            self._open_with_tokens.clear()
+            call, self._open_with_call = self._open_with_call, None
+            if call is not None:
+                call.kill()
+            self.openWithChanged.emit()
+
+    def _open_with_error(self, message):
+        self._open_dispatch.cancel()
+        self._open_with_tokens.clear()
+        self._open_with_info.update(state='error', message=message, apps=[])
+        self.openWithChanged.emit()
+
+    def _call_open_with(self, *args):
+        call = self._open_with_call = OpenWithCall(self)
+        call.replied.connect(self._open_with_reply)
+        if self.openWithPending:
+            self._set_open_message('선택한 앱에 열기를 요청하는 중…')
+        call.run(self._open_with_helper, *args)
+
+    def _open_with_reply(self, call, value, refusal):
+        if self._closed or call is not self._open_with_call:
+            return
+        self._open_with_call = None
+        message = {
+            'changed': '파일이나 앱이 변경되었습니다. 다시 선택하세요.',
+            'unavailable': '실행 도구나 앱을 사용할 수 없습니다. 설치 상태를 확인하세요.',
+            'invalid': '파일 상태나 형식이 맞지 않습니다. 새로고침 후 다시 선택하세요.',
+        }.get(refusal)
+        if self._open_with_info:
+            try:
+                apps, self._open_with_tokens = choices(value or {})
+            except ValueError:
+                self._open_with_error(message or '앱 목록을 불러오지 못했습니다. 마시멜로 실행 도구를 확인하세요.')
+                return
+            if not apps:
+                self._open_with_error('이 파일 형식을 지원하는 앱을 찾지 못했습니다.')
+                return
+            self._open_with_info.update(state='ready', apps=apps, message='')
+        else:
+            self._set_open_message('선택한 앱에 열기 요청을 전달했습니다.' if value and value.get('code') == 'requested'
+                                   else message or '열기 요청을 확인하지 못했습니다. 파일과 앱 상태를 확인하세요.')
+        self.openWithChanged.emit()
+
+    @Slot(str, str, result=bool)
+    def confirmOpenWith(self, path, desktop_id):
+        if self._closed or self._open_with_info.get('state') != 'ready':
+            return False
+        # Consume before any observable state change, even on rejection.
+        request = self._open_dispatch.consume(self._tab, self._rows)
+        token = self._open_with_tokens.get(desktop_id)
+        if (not token or not request or path != request.path or self.copySelectionMode
+                or self.busy or self.previewBusy or self._preview or self._compat_target):
+            self._set_open_message('선택이 변경되었습니다. 파일과 앱을 다시 선택하세요.')
+            self.cancelOpenWith()
+            return False
+        try:
+            verify_open_dispatch(request.path, request.identity, path)
+        except (OSError, ValueError):
+            self._set_open_message('파일이 변경되었습니다. 새로고침 후 다시 선택하세요.')
+            self.cancelOpenWith()
+            return False
+        self._open_with_info = {}
+        self._open_with_tokens.clear()
+        self._call_open_with('open-with', path, desktop_id, token, '--confirm')
+        self.openWithChanged.emit()
+        return True
+
     @Slot(str, result=bool)
     def openEntry(self, path):
+        return self._begin_open(path, choose=False)
+
+    def _begin_open(self, path, *, choose):
+        if self._open_with_info or self.openWithPending:
+            return False
         if self.copySelectionMode or self._closed or self.busy or self.previewBusy or self._preview or self._compat_target:
             return False
         if not any(row['path'] == path and row.get('canOpen') is True for row in self._rows):
@@ -942,9 +1121,14 @@ class FilesHost(AppHost):
             return False
         self._invalidate_auto_refresh()
         self._open_dispatch.begin(self._tab, path, expected)
-        self._action = 'open-file'
+        self._action = 'open-with-file' if choose else 'open-file'
         self._future = self._submit_foreground(validate_open, path, expected)
-        self._set_open_message('파일을 확인하는 중…')
+        if choose:
+            self._open_with_info = dict(state='loading', message='앱을 찾는 중…', apps=[], path=path)
+            self._set_open_message('')
+            self.openWithChanged.emit()
+        else:
+            self._set_open_message('파일을 확인하는 중…')
         self.busyChanged.emit()
         self._completion.watch(self._future)
         return True
@@ -952,6 +1136,7 @@ class FilesHost(AppHost):
     def _finish_open(self, future):
         request = self._open_dispatch.consume(self._tab, self._rows)
         if self._closed or request is None:
+            self.cancelOpenWith()
             return
         target, expected = request.path, request.identity
         try:
@@ -959,7 +1144,16 @@ class FilesHost(AppHost):
             # dispatch a different inode at the approved pathname.
             verify_open_dispatch(target, expected, future.result())
         except (OSError, ValueError, RuntimeError):
-            self._set_open_message('파일 상태나 형식이 맞지 않습니다. 새로고침 후 다시 확인하세요.')
+            report = self._open_with_error if self._action == 'open-with-file' else self._set_open_message
+            report('파일 상태나 형식이 맞지 않습니다. 새로고침 후 다시 확인하세요.')
+            return
+        if self._action == 'open-with-file':
+            self._open_with_helper = daemon_path()
+            if not self._open_with_helper:
+                self._open_with_error('마시멜로 실행 도구가 없습니다. 기본 앱으로 열기를 이용하세요.')
+                return
+            self._open_dispatch.begin(self._tab, target, expected)
+            self._call_open_with('open-with-list', target)
             return
         # Only a local URL, never an executable command or a shell argument.
         # openUrl confirms dispatch, not the external application's success.
@@ -1381,7 +1575,7 @@ class FilesHost(AppHost):
         if record is None or not any(row is record for row in self._trash_records):
             return False
         self._trash_restore_id = key
-        self._start_trash('trash-restore', self._trash.restore, record)
+        self._start_trash('trash-restore', _restore_trash, self._trash, record)
         return True
 
     def _trash_path_supported(self, path):
@@ -1450,29 +1644,41 @@ class FilesHost(AppHost):
         label = {'complete': '휴지통 이동 완료', 'cancelled': '휴지통 이동 중단',
                  'sync-warning': '저장 동기화 확인 필요',
                  'check-required': '파일 상태 확인 필요'}[result.status]
+        if result.status == 'check-required':
+            reason = _trash_move_problem(result.error_number)
+            if reason:
+                label = reason + ' ' + label
         self._trash_message = f'{label} · 이동 {result.moved}개 · 미시도 {result.unattempted}개'
+        if result.status == 'check-required':
+            self._trash_message += ' · 중단 항목 1개\n' + _TRASH_CHECK_LOCATIONS
         if result.check_path is not None:
             self._trash_message += '\n' + result.check_path
 
-
     def _finish_trash(self, future, action):
-        restored_id, self._trash_restore_id = self._trash_restore_id, ''
+        retire_id, self._trash_restore_id = self._trash_restore_id, ''
         try:
             result = future.result()
         except WorkerStartError:
+            retire_id = ''
             self._trash_message = '휴지통 작업을 시작하지 못했습니다. 다시 시도하세요.'
+        except _IntactTrashCollision:
+            retire_id = ''
+            self._trash_message = '원래 위치에 같은 이름이 있습니다. ' + _TRASH_CHECK_LOCATIONS
         except FileExistsError:
-            self._trash_message = ('원래 위치에 같은 이름이 있습니다. 휴지통 파일을 유지했습니다.'
+            self._trash_message = ('같은 이름 충돌로 복원 여부를 확인하지 못했습니다. ' + _TRASH_CHECK_LOCATIONS
                                    if action == 'trash-restore' else '휴지통 저장 이름이 충돌했습니다.')
         except OSError as error:
-            if error.errno == errno.EXDEV:
-                self._trash_message = '같은 파일시스템에서만 휴지통을 쓸 수 있습니다.'
-            elif error.errno in (errno.ENOSYS, errno.EOPNOTSUPP):
-                self._trash_message = '이 파일시스템에서는 덮어쓰기 없는 이동을 지원하지 않습니다.'
+            # Even a storage error may be reported after the payload moved.
+            if action == 'trash-list':
+                self._trash_message = '휴지통 목록을 확인하지 못했습니다.'
+                if error.errno in _TRASH_STORAGE_ERRORS:
+                    self._trash_message += ' ' + _TRASH_STORAGE_ERRORS[error.errno]
             else:
-                self._trash_message = '휴지통 작업에 실패했습니다. 경로와 권한을 확인하세요.'
-        except (ValueError, RuntimeError):
-            self._trash_message = '파일이나 복구 기록이 변경됐거나 휴지통 한도에 도달했습니다.'
+                reason = _trash_move_problem(error.errno) or '휴지통 작업 결과를 확인하지 못했습니다.'
+                self._trash_message = reason + ' ' + _TRASH_CHECK_LOCATIONS
+        except (ValueError, RuntimeError, OverflowError):
+            self._trash_message = ('파일이나 복구 기록이 변경됐을 수 있습니다. ' + _TRASH_CHECK_LOCATIONS
+                                   if action == 'trash-restore' else '파일이나 복구 기록이 변경됐거나 휴지통 한도에 도달했습니다.')
         else:
             if action == 'trash-list':
                 self._trash_records, skipped = result
@@ -1481,15 +1687,17 @@ class FilesHost(AppHost):
             elif action == 'trash-batch':
                 self._finish_trash_batch(result)
             else:
-                if restored_id:
-                    self._trash_records = [row for row in self._trash_records if row['id'] != restored_id]
                 if result.endswith('-unconfirmed'):
-                    self._trash_message = '이동 후 파일 상태를 확인하지 못했습니다. 원래 위치와 휴지통을 확인하세요.'
+                    self._trash_message = '이동 후 파일 상태를 확인하지 못했습니다. ' + _TRASH_CHECK_LOCATIONS
                 else:
-                    self._trash_message = ('원래 위치에 복원했습니다.' if restored_id
+                    self._trash_message = ('원래 위치에 복원했습니다.' if action == 'trash-restore'
                                            else '휴지통으로 이동했습니다.')
                     if result.endswith('-unsynced'):
                         self._trash_message += ' 저장 또는 복구 기록 정리를 확인하지 못했습니다.'
+        if retire_id:
+            # A successful or uncertain restore invalidates only the attempted
+            # row. A manual re-list allows a new approval, never an automatic retry.
+            self._trash_records = [row for row in self._trash_records if row['id'] != retire_id]
         if action == 'trash-list':
             self.busyChanged.emit()
         else:
@@ -1543,6 +1751,96 @@ class FilesHost(AppHost):
     def _clear_transfer_approval(self):
         self._transfer_approval = None
         self._between_approval = None
+        self.dismissCopyRecovery()
+
+    def _clear_split_recovery(self):
+        if self._copy_recovery is not None and self._copy_recovery.from_right is not None:
+            self.dismissCopyRecovery()
+
+    def _queue_copy_recovery(self, kind, plan):
+        # Preserve the original destination across the mandatory rescan.
+        self._queued_recovery = _CopyRecovery(kind, plan, self._tab.snapshot)
+
+    def _recovery_current(self, recovery):
+        if not self._selection_idle() or self.copySelectionMode:
+            return False
+        destination = (self._split if recovery.from_right is False else self._tab).snapshot
+        if (destination['path'] != recovery.destination
+                or destination.get('directoryIdentity') != recovery.directory_id):
+            return False
+        if recovery.kind == 'batch':
+            return self._copy_source is None
+        source = recovery.plan.items[0].path
+        target = os.path.join(recovery.destination, os.path.basename(source))
+        if target in destination['selectionIdentities']:
+            return False
+        if recovery.from_right is None:
+            return self._cut_mode and self._copy_source is recovery.plan
+        pane = self._split if recovery.from_right else self._tab
+        rows = self._split_rows if recovery.from_right else self._rows
+        try:
+            return make_plan(pane.snapshot, rows, (source,)) == recovery.plan
+        except ValueError:
+            return False
+
+    def _offer_copy_recovery(self, recovery):
+        if self._recovery_current(recovery):
+            self._copy_recovery = recovery
+            self.copyChanged.emit()
+
+    @Property('QVariantMap', notify=copyChanged)
+    def copyRecovery(self):
+        recovery = self._copy_recovery
+        if recovery is None:
+            return {}
+        items = recovery.plan.items
+        result = dict(kind=recovery.kind, source=items[0].path, destination=recovery.destination,
+                      count=len(items), split=recovery.from_right is not None)
+        if recovery.kind == 'batch':
+            result['names'] = [os.path.basename(item.path) for item in items]
+        return result
+
+    @Slot(result=bool)
+    def dismissCopyRecovery(self):
+        if self._copy_recovery is None:
+            return False
+        self._copy_recovery = self._recovery_approval = None
+        self.copyChanged.emit()
+        return True
+
+    @Slot(result=str)
+    def prepareCopyRecovery(self):
+        recovery = self._copy_recovery
+        self._recovery_approval = None
+        if recovery is None or not self._recovery_current(recovery):
+            return ''
+        token = uuid4().hex
+        self._recovery_approval = (token, recovery, self._tab, self._tab.snapshot, self._split.snapshot)
+        return token
+
+    @Slot(str)
+    def cancelCopyRecovery(self, token):
+        if self._recovery_approval is not None and self._recovery_approval[0] == token:
+            self._recovery_approval = None
+
+    @Slot(str, result=bool)
+    def confirmCopyRecovery(self, token):
+        pending = self._recovery_approval
+        if pending is None or pending[0] != token:
+            return False
+        self._recovery_approval = None
+        _, recovery, tab, left, right = pending
+        if (self._copy_recovery is not recovery or self._tab is not tab or self._tab.snapshot is not left
+                or (recovery.from_right is not None and self._split.snapshot is not right)
+                or not self._recovery_current(recovery)):
+            self.dismissCopyRecovery()
+            return False
+        # The normal workers recheck the source and destination identities and
+        # publish without replacement. Neither path can move or unlink a source.
+        self._copy_recovery = None
+        if recovery.from_right is not None:
+            return self._begin_between(False, recovery.plan, left, right, recovery.from_right)
+        return self._begin_transfer(False, recovery_plan=recovery.plan)
 
     @Property(bool, notify=copySelectionChanged)
     def copySelectionMode(self):
@@ -1642,11 +1940,13 @@ class FilesHost(AppHost):
 
     @Slot(result=bool)
     def clearCopy(self):
-        if self._closed or self.busy or not self.singleCopyStaged:
+        if self._closed or self.busy or self._copy_source is None:
             return False
+        cut = self._cut_mode
         self._copy_source = None
+        self._cut_mode = False
         self._clear_transfer_approval()
-        self._set_copy_message('복사 선택을 해제했습니다.')
+        self._set_copy_message('이동 선택을 해제했습니다.' if cut else '복사 선택을 해제했습니다.')
         return True
 
     def _prepare_transfer(self, move):
@@ -1705,10 +2005,14 @@ class FilesHost(AppHost):
             return False
         return self._begin_transfer(False)
 
-    def _begin_transfer(self, move):
+    def _begin_transfer(self, move, *, recovery_plan=None):
         self._clear_transfer_approval()
         self._invalidate_auto_refresh()
-        plan = self._copy_source
+        plan = self._copy_source if recovery_plan is None else recovery_plan
+        if recovery_plan is not None:
+            # Batch completion needs the exact plan to identify untouched items.
+            self._copy_source = plan if plan.kind == 'batch' else None
+            self._cut_mode = False
         item = plan.items[0]
         self._copy_cancel = Event()
         self._copy_progress = None if move else CopyProgress(plan.total)
@@ -1749,6 +2053,7 @@ class FilesHost(AppHost):
     def _finish_copy(self, future):
         move = self._action == 'move-file'
         folder = self._action == 'copy-folder'
+        cancelled = self._copy_cancel.is_set()
         self._copy_cancel.clear()
         self._copy_progress = None
         try:
@@ -1760,12 +2065,10 @@ class FilesHost(AppHost):
         except FileExistsError:
             self._set_copy_message('같은 이름이 이미 있습니다. 덮어쓰지 않았습니다.')
         except (OSError, ValueError, RuntimeError) as error:
-            if move and isinstance(error, OSError) and error.errno == errno.EXDEV:
-                self._set_copy_message('다른 파일시스템으로 이동할 수 없습니다. 원본을 삭제하지 않았습니다.')
-            elif isinstance(error, OSError) and error.errno == errno.ENOSPC:
-                self._set_copy_message('저장 공간이 부족합니다. 파일 상태를 확인하세요.')
-            else:
-                self._set_copy_message('작업 상태를 확인하지 못했습니다. 파일 상태, 권한 및 저장소를 확인하세요.')
+            if move and isinstance(error, CrossDeviceMove) and not cancelled:
+                self._queue_copy_recovery('move', self._copy_source)
+            self._set_copy_message(_transfer_problem(
+                error, '작업 상태를 확인하지 못했습니다. 파일 상태, 권한 및 저장소를 확인하세요.', move=move))
         else:
             if move:
                 self._copy_source = None
@@ -1784,6 +2087,7 @@ class FilesHost(AppHost):
         self._copy_cancel.clear()
         self._copy_progress = None
         # Never repeat a partly completed plan implicitly.
+        plan = self._copy_source
         self._copy_source = None
         self._cut_mode = False
         try:
@@ -1792,16 +2096,22 @@ class FilesHost(AppHost):
                       'collision': '이름 충돌로 중단 (덮어쓰지 않음)',
                       'check-required': '파일 상태 확인 필요',
                       'cleanup-warning': '저장 동기화 또는 임시 데이터 정리 확인 필요'}
+            label = labels.get(result.status, '일괄 복사 상태 확인 필요')
+            if result.status == 'check-required' and result.error_number in _TRANSFER_STORAGE_ERRORS:
+                label = _TRANSFER_STORAGE_ERRORS[result.error_number] + ' ' + label
             message = '%s · 완료 %s개 · 미시도 %s개' % (
-                labels[result.status], len(result.completed), len(result.unattempted))
+                label, len(result.completed), len(result.unattempted))
             if result.stopped is not None:
                 message += ' · 중단 항목 1개'
             if result.status == 'complete':
                 self._last_progress = 100
+            remaining = remaining_batch_plan(plan, result)
+            if remaining is not None:
+                self._queue_copy_recovery('batch', remaining)
         except WorkerStartError:
             message = '일괄 복사를 시작하지 못했습니다. 다시 선택하고 시도하세요.'
-        except (OSError, ValueError, RuntimeError):
-            message = '일괄 복사 상태를 확인하지 못했습니다. 대상 폴더를 다시 확인하세요.'
+        except (OSError, ValueError, RuntimeError) as error:
+            message = _transfer_problem(error, '일괄 복사 상태를 확인하지 못했습니다. 대상 폴더를 다시 확인하세요.')
         self._set_copy_message(message)
         self._refresh_after_operation()
 
@@ -2157,6 +2467,13 @@ class FilesHost(AppHost):
     def closeBrowser(self):
         if not self._closed:
             self._closed = True
+            self.cancelOpenWith()
+            # Reap only our transient helper on teardown, not the chosen application.
+            for call in self.findChildren(OpenWithCall):
+                if call.state() != OpenWithCall.ProcessState.NotRunning:
+                    call.kill()
+                    call.waitForFinished(100)
+            self._open_with_call = None
             self._completion.close()
             self._preview_completion.close()
             self._auto_completion.close()
@@ -2188,3 +2505,22 @@ class FilesHost(AppHost):
         self._refresh_pool.shutdown(wait=True)
         self._preview_pool.shutdown(wait=True)
         self._thumbnail_pool.shutdown(wait=True)
+
+
+def _unchanged_after_split_move(staged, moved, destination, refreshed):
+    """Keep only disjoint files witnessed again, never a write approval."""
+    # Neither a folder's descendants nor an off-pane source can be verified
+    # from the two scans. An alias of the moved inode is also related, even
+    # on a collision where both old paths may still be visible.
+    if (staged is None or staged.kind not in ('file', 'batch')
+            or any(snapshot is None for snapshot in refreshed)):
+        return False
+    target = os.path.join(destination, os.path.basename(moved.path))
+    for snapshot in refreshed:
+        if snapshot['directoryIdentity'] == staged.parent_id:
+            return all(item.path not in (moved.path, target)
+                       and item.entry[:2] != moved.entry[:2]
+                       and snapshot['mutationIdentities'].get(item.path) == item.entry
+                       and snapshot['identities'].get(item.path) == item.expected
+                       for item in staged.items)
+    return False

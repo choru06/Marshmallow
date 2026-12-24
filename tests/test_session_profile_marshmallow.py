@@ -9,6 +9,7 @@ from pathlib import Path
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -168,6 +169,175 @@ class MarshmallowProfileTests(unittest.TestCase):
                         self.assertEqual(data["xwayland_missing"], None if installed else "1")
                         self.assertEqual("X11-only apps will not open" in result.stderr, not installed)
                 (tools / "xwayland-satellite").unlink()
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "generated login uses Linux socket paths")
+class PrivateStartupActivationTests(unittest.TestCase):
+    """Run both generated scripts; no real bus, compositor or desktop session."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="mm-activation-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.tools = self.root / "bin"
+        self.tools.mkdir()
+        self.repo = self.root / "repo"
+        standalone = self.repo / "companion-shell/standalone"
+        standalone.mkdir(parents=True)
+        (standalone / "gesture.sh").touch()
+        (standalone / "session_supervisor.py").touch()
+        self.control = self.root / "mm-session-test/control"
+        self.control.parent.mkdir(mode=0o700)
+        # Only the file types are needed. No listeners or host bus access.
+        for path in (self.control, self.root / "wayland-73"):
+            os.mknod(path, stat.S_IFSOCK | 0o600)
+        self.private = "unix:path=" + str(self.root / "private-bus")
+        self.outer = "unix:path=" + str(self.root / "outer")
+        self.trace = self.root / "trace"
+        self.env = {"PATH": str(self.tools), "HOME": str(self.root), "XDG_RUNTIME_DIR": str(self.root),
+                    "TRACE": str(self.trace), "DBUS_SESSION_BUS_ADDRESS": self.outer}
+        for name in ("qs", "marshmallow-daemon"):
+            self.tool(name, "exit 99")
+        self.tool("id", "echo 1000")
+        self.tool("dbus-run-session", """
+[ "$1" = -- ] && [ -z "${DBUS_SESSION_BUS_ADDRESS+x}" ] || exit 91
+if [ -n "${CHECK_ENV:-}" ]; then
+    [ -z "${WAYLAND_DISPLAY+x}${DISPLAY+x}${WAYLAND_SOCKET+x}" ] && \\
+    [ -z "${XDG_ACTIVATION_TOKEN+x}${DESKTOP_STARTUP_ID+x}${MARSHMALLOW_PRIVATE_STARTUP_BUS+x}" ] || \\
+        echo stale >> "$TRACE"
+fi
+shift
+export DBUS_SESSION_BUS_ADDRESS="${TEST_BUS:-unix:path=$XDG_RUNTIME_DIR/private-bus}"
+exec "$@"
+""")
+        self.tool("python3", """
+[ "$1" = -B ] && [ "$3" = -- ] || exit 92
+shift 3
+export MARSHMALLOW_SESSION_CONTROL="$XDG_RUNTIME_DIR/mm-session-test/control"
+exec "$@"
+""")
+        for name in ("marshmallow-compositor", "labwc"):
+            self.tool(name, """
+while [ "$#" -gt 1 ]; do
+    case "$1" in
+        --spawn|--session)
+            unset WAYLAND_SOCKET
+            export WAYLAND_DISPLAY=wayland-73 DISPLAY=:73
+            if [ -n "${NO_TOOLS:-}" ]; then export PATH="$XDG_RUNTIME_DIR/empty"; fi
+            if [ -n "${REPLACE_BUS:-}" ]; then export DBUS_SESSION_BUS_ADDRESS="$REPLACE_BUS"; fi
+            exec "$2" ;;
+    esac
+    shift
+done
+exit 93
+""")
+        self.tool("busctl", """
+{ printf 'update'; printf '|%s' "$@"; printf '\\n'; } >> "$TRACE"
+exit "${UPDATE_STATUS:-0}"
+""")
+        for name in ("systemctl", "dbus-update-activation-environment"):
+            self.tool(name, 'echo "unexpected $0" >> "$TRACE"')
+        self.tool(standalone / "start.sh", """
+printf 'start|%s|%s|%s|%s|%s\\n' "$*" "$DBUS_SESSION_BUS_ADDRESS" "$WAYLAND_DISPLAY" \\
+    "${MARSHMALLOW_STARTUP_APPS-unset}" "${MARSHMALLOW_PRIVATE_STARTUP_BUS-unset}" >> "$TRACE"
+printf '%s\\n' "${MARSHMALLOW_BUS_DISPLAY-unset}" >> "$TRACE.bus"
+if [ "${RESTART:-}" = 1 ]; then
+    unset RESTART
+    exec "$XDG_CONFIG_HOME/../shell.sh"
+fi
+""")
+
+    def tool(self, name, body):
+        path = self.tools / name
+        path.write_text("#!/bin/sh\nset -eu\n" + body + "\n", encoding="utf-8")
+        path.chmod(0o700)
+
+    def run_profile(self, name, *, policy="private", startup=True, backend="marshmallow", **env):
+        dest = profile.generate(backend, self.root / name, self.repo, session_bus=policy, startup_apps=startup)
+        self.trace.write_text("")
+        self.bus_display = Path(str(self.trace) + ".bus")
+        self.bus_display.write_text("")
+        result = subprocess.run([dest / "login.sh"], env={**self.env, **env},
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return self.trace.read_text().splitlines(), result.stderr
+
+    def update(self, address=None):
+        return "|".join(["update", "--address=" + (address or self.private), "--timeout=2s", "call",
+                         "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                         "UpdateActivationEnvironment", "a{ss}", "1", "WAYLAND_DISPLAY", "wayland-73"])
+
+    def start(self, address, startup="1"):
+        return f"start|--run|{address}|wayland-73|{startup}|unset"
+
+    def test_private_bus_gets_only_compositor_display_before_start_not_on_shell_restart(self):
+        for policy, address in (("private", self.outer), ("inherit", "")):
+            with self.subTest(policy=policy):
+                trace, _ = self.run_profile(policy, policy=policy, DBUS_SESSION_BUS_ADDRESS=address, RESTART="1")
+                self.assertEqual(trace, [self.update(), self.start(self.private), self.start(self.private)])
+                self.assertEqual(self.bus_display.read_text().splitlines(), ["wayland-73@" + self.private] * 2)
+
+    def test_private_bus_accepts_abstract_address_but_not_a_list(self):
+        address = "unix:abstract=/tmp/mm-test,guid=0123456789abcdef0123456789abcdef"
+        trace, _ = self.run_profile("abstract", TEST_BUS=address)
+        self.assertEqual(trace, [self.update(address), self.start(address)])
+        multiple = self.private + ";" + self.outer
+        trace, _ = self.run_profile("multiple", TEST_BUS=multiple)
+        self.assertEqual(trace, [self.start(multiple)])
+
+    def test_private_bus_does_not_inherit_stale_display_or_activation_tokens(self):
+        trace, _ = self.run_profile("clean", CHECK_ENV="1", WAYLAND_DISPLAY="", DISPLAY="", WAYLAND_SOCKET="",
+                                    XDG_ACTIVATION_TOKEN="old-token", DESKTOP_STARTUP_ID="old-start",
+                                    MARSHMALLOW_PRIVATE_STARTUP_BUS=self.outer)
+        self.assertEqual(trace, [self.update(), self.start(self.private)])
+
+    def test_manual_apps_get_private_display_without_enabling_startup(self):
+        # A missing address, not just an empty one, is common at a fresh TTY.
+        self.env.pop("DBUS_SESSION_BUS_ADDRESS")
+        for name, policy, env in (
+            ("private", "private", {"DBUS_SESSION_BUS_ADDRESS": self.outer}),
+            ("missing", "inherit", {}),
+            ("empty", "inherit", {"DBUS_SESSION_BUS_ADDRESS": ""}),
+        ):
+            with self.subTest(name=name):
+                trace, _ = self.run_profile(name, policy=policy, startup=False, RESTART="1",
+                                            MARSHMALLOW_STARTUP_APPS="1", **env)
+                start = self.start(self.private, "unset")
+                self.assertEqual(trace, [self.update(), start, start])
+
+    def test_inherited_bus_and_other_backends_never_update(self):
+        inherited = {"policy": "inherit", "MARSHMALLOW_PRIVATE_STARTUP_BUS": self.outer}
+        for name, options, bus, startup in (
+            ("existing", inherited, self.outer, "1"),
+            ("existing-off", {**inherited, "startup": False}, self.outer, "unset"),
+            ("other", {"backend": "labwc"}, self.private, "1"),
+            ("other-off", {"backend": "labwc", "startup": False}, self.private, "unset"),
+        ):
+            with self.subTest(name=name):
+                trace, _ = self.run_profile(name, **options, MARSHMALLOW_STARTUP_APPS="1")
+                self.assertEqual(trace, [self.start(bus, startup)])
+                self.assertEqual(self.bus_display.read_text(), "unset\n")
+
+    def test_changed_bus_or_missing_socket_does_not_update(self):
+        trace, _ = self.run_profile("replaced", REPLACE_BUS=self.outer)
+        self.assertEqual(trace, [self.start(self.outer)])
+        for path in (self.control, self.root / "wayland-73"):
+            with self.subTest(path=path):
+                path.unlink()
+                trace, _ = self.run_profile("no-" + path.name)
+                self.assertEqual(trace, [self.start(self.private)])
+                os.mknod(path, stat.S_IFSOCK | 0o600)
+
+    def test_update_failure_warns_but_still_passes_control_to_start_script_once(self):
+        trace, stderr = self.run_profile("failed", UPDATE_STATUS="1")
+        self.assertEqual(trace, [self.update(), self.start(self.private)])
+        self.assertEqual(self.bus_display.read_text(), "unset\n")
+        self.assertIn("Wayland activation", stderr)
+        # Login already checked busctl. If tools disappear afterwards, real
+        # start.sh still enforces its dependencies; only test the handoff here.
+        trace, stderr = self.run_profile("lost-tool", NO_TOOLS="1")
+        self.assertEqual(trace, [self.start(self.private)])
+        self.assertIn("Wayland activation", stderr)
 
 
 @unittest.skipUnless(POSIX, "launcher execution requires POSIX sh")
@@ -338,6 +508,66 @@ exit 2
                 else:
                     self.assertFalse(activation.exists(), "nested launch must not replace the host activation environment")
 
+    def test_native_catalog_inherits_flatpak_exports_without_reordering_xdg_roots(self):
+        # Exercise both the actual login wrapper and its --spawn command, not
+        # dry-run text. No display, D-Bus or systemd instance is contacted.
+        (self.tools / "sh").symlink_to(shutil.which("sh"))
+        shell = self.root / "shell"
+        shell.mkdir()
+        (shell / "start.sh").write_text('printf "%s" "${XDG_DATA_DIRS-unset}" > "$HOME/child"\n')
+        self.env["MARSHMALLOW_SHELL_DIR"] = str(shell)
+        self.tool("marshmallow-compositor", '''printf "%s" "${XDG_DATA_DIRS-unset}" > "$HOME/parent"
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --spawn ]; then shift; exec sh -c "$1"; fi
+    shift
+done
+exit 2
+''')
+        for name in ("dbus-update-activation-environment", "systemctl"):
+            self.tool(name, 'printf "%s\\n" "$@" >> "$HOME/imports"\n')
+
+        data = self.root / "내 앱"
+        own = data / "flatpak/exports/share"
+        local = self.root / ".local/share/flatpak/exports/share"
+        system = Path("/var/lib/flatpak/exports/share")
+        suffix = ":" + str(system) if system.is_dir() else ""
+        defaults = "/usr/local/share:/usr/share"
+
+        def check(inherited, expected, *, mode="--native", home=data):
+            with self.subTest(inherited=inherited, mode=mode, data=home):
+                if home is None:
+                    self.env.pop("XDG_DATA_HOME", None)
+                else:
+                    self.env["XDG_DATA_HOME"] = str(home)
+                if inherited is None:
+                    self.env.pop("XDG_DATA_DIRS", None)
+                else:
+                    self.env["XDG_DATA_DIRS"] = inherited
+                for name in ("parent", "child", "imports"):
+                    (self.root / name).unlink(missing_ok=True)
+                result = self.launch(mode, "--no-xwayland")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for name in ("parent", "child"):
+                    self.assertEqual((self.root / name).read_text(), expected, name)
+                imports = self.root / "imports"
+                if imports.exists():
+                    self.assertNotIn("XDG_DATA_DIRS", imports.read_text())
+
+        check(None, defaults + suffix if suffix else "unset")
+        check("", defaults + suffix if suffix else "")
+        own.mkdir(parents=True)
+        local.mkdir(parents=True)
+        for inherited in (None, ""):
+            check(inherited, f"{defaults}:{own}:{local}{suffix}")
+        check("/first share:/second", f"/first share:/second:{own}:{local}{suffix}")
+        check(f"/first:{local}/:/last", f"/first:{local}/:/last:{own}{suffix}")
+        check("/first", f"/first:{local}{suffix}", home=None)
+        invalid = self.root / "not:one-root"
+        (invalid / "flatpak/exports/share").mkdir(parents=True)
+        check("/first", f"/first:{local}{suffix}", home=invalid)
+        check(None, "unset", mode="--nested")
+        check("/first", "/first", mode="--nested")
+
     def test_native_wayland_only_spawn_retires_stale_x11_activation(self):
         (self.tools / "sh").symlink_to(shutil.which("sh"))
         shell = self.root / "shell"
@@ -394,6 +624,18 @@ store.write_text(json.dumps(data))
 
     def test_launcher_script_is_valid_posix_sh(self):
         subprocess.run([shutil.which("sh"), "-n", str(STANDALONE / "marshmallow-session.sh")], check=True)
+
+    def test_managed_launch_scopes_session_prompt_to_selected_shell(self):
+        # Stop before the startup guard; no Wayland, system bus or device access.
+        for tool in ("marshmallow-compositor", "marshmallow-daemon", "qs", "busctl"):
+            self.tool(tool)
+        self.tool("python3", 'printf "%s\\n" "$MARSHMALLOW_SHELL_DIR" "$4"\n')
+        self.env["MARSHMALLOW_SHELL_DIR"] = str(self.root / "not installed")
+        result = self.launch("--native", "--no-xwayland")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        directory, mode = result.stdout.splitlines()
+        self.assertEqual(Path(directory).resolve(), STANDALONE.parent)
+        self.assertEqual(mode, "--managed")
 
     def test_installed_launcher_uses_latest_bundle_then_override(self):
         installed = self.root / "local/bin/marshmallow-session"

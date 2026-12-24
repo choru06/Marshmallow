@@ -63,6 +63,12 @@ fn run() -> io::Result<u8> {
         return services::run_status(&args[1..], emit);
     }
     if args.first().is_some_and(|arg| arg == "--helper") {
+        // Closing the panel kills this process. These requests are several
+        // UDisks calls: never stop between an unmount and its lock.
+        if matches!(args.get(1).map(String::as_str),
+            Some("unlock-external-storage" | "unmount-external-storage" | "lock-external-storage")) {
+            if let Some(code) = output_control::detach() { return Ok(code); }
+        }
         return services::run_helper(&args[1..], emit);
     }
     if args.first().is_some_and(|arg| arg == "--lock-capability") {

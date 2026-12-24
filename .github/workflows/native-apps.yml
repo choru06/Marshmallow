@@ -30,6 +30,9 @@ name: Native apps / MallowKit
       - 'source/*palettes.json'
       - 'typography/**'
       - '.github/workflows/native-apps.yml'
+      - 'tests/candidate_*'
+      - 'tests/test_installed_candidate.py'
+      - 'tests/test_candidate_install.py'
   pull_request:
     paths:
       - 'apps/native/**'
@@ -58,6 +61,9 @@ name: Native apps / MallowKit
       - 'source/*palettes.json'
       - 'typography/**'
       - '.github/workflows/native-apps.yml'
+      - 'tests/candidate_*'
+      - 'tests/test_installed_candidate.py'
+      - 'tests/test_candidate_install.py'
   workflow_dispatch:
 permissions:
   contents: read

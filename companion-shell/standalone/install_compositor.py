@@ -518,8 +518,9 @@ STARTER_CONFIG = """\
 # marshmallow-compositor 설정 (install_compositor.py 가 처음 한 번만 만든 시작 파일)
 # 이 파일은 설치/삭제 때 절대 덮어쓰거나 지우지 않습니다.
 #
-# 비상 키:
-#   Super+Shift+E  비상 종료 (세션 즉시 종료)
+# 기본 키:
+#   Super+Shift+E  관리 세션 로그아웃 확인 (Esc로 취소)
+#   Super+Ctrl+Alt+Escape  비상 종료 (저장하지 않은 작업을 잃을 수 있음)
 #   Super+Shift+R  설정 다시 읽기
 
 default_bindings = true
@@ -734,7 +735,8 @@ def cmd_install(args):
     print("       %s --nested" % session)
     print("  2. 실기기 TTY 테스트: Ctrl+Alt+F3 로그인 후")
     print("       %s --native" % session)
-    print("     (비상 종료: Super+Shift+E)")
+    print("     기본 키: Super+Shift+E 로그아웃 확인 (관리 세션), Esc 취소")
+    print("     Super+Ctrl+Alt+Escape 비상 종료는 확인 없이 세션을 끝냅니다.")
     print("  3. 로그인 매니저(SDDM/GDM/greetd) 등록 - 자동 실행하지 않습니다. 직접 실행하세요:")
     print("       sudo install -Dm644 %s %s" % (desktop, WAYLAND_SESSION_DESKTOP))
     print("     안전 모드 항목(내장 기본 설정으로 시작)도 함께 등록하세요:")

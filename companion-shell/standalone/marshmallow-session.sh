@@ -318,6 +318,34 @@ if [ "$dry" = 0 ]; then
     fi
 fi
 
+# Display managers need not source Flatpak's login profile. Keep the inherited
+# search order, then use the same fallback roots as App Lab and the icon index.
+# Pass them to the compositor and its children, not the host activation services.
+append_flatpak_export() {
+    case "$1" in *:*) return 0 ;; /*) ;; *) return 0 ;; esac
+    flatpak_dir=$1
+    while [ "${flatpak_dir%/}" != "$flatpak_dir" ]; do flatpak_dir=${flatpak_dir%/}; done
+    flatpak_dir=$flatpak_dir/$2
+    [ -d "$flatpak_dir" ] || return 0
+
+    flatpak_search=${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+    # Split on colons only, without word splitting or expanding glob characters.
+    flatpak_rest=$flatpak_search:
+    while [ -n "$flatpak_rest" ]; do
+        flatpak_seen=${flatpak_rest%%:*}
+        flatpak_rest=${flatpak_rest#*:}
+        while [ "${flatpak_seen%/}" != "$flatpak_seen" ]; do flatpak_seen=${flatpak_seen%/}; done
+        [ "$flatpak_seen" != "$flatpak_dir" ] || return 0
+    done
+    export XDG_DATA_DIRS="${flatpak_search%:}:$flatpak_dir"
+}
+if [ "$mode" = native ]; then
+    append_flatpak_export "${XDG_DATA_HOME:-}" flatpak/exports/share
+    append_flatpak_export "${HOME:-}" .local/share/flatpak/exports/share
+    append_flatpak_export /var/lib flatpak/exports/share
+    unset flatpak_dir flatpak_search flatpak_rest flatpak_seen
+fi
+
 export XDG_CURRENT_DESKTOP=marshmallow
 export XDG_SESSION_DESKTOP=marshmallow
 export XDG_SESSION_TYPE=wayland
@@ -326,6 +354,8 @@ export MARSHMALLOW_COMPOSITOR=marshmallow
 # No new session may control its parent, including a nested test session.
 unset MARSHMALLOW_SESSION_CONTROL MARSHMALLOW_STARTUP_APPS MARSHMALLOW_SESSION_SAFE_MODE
 if [ -n "$managed" ]; then
+    # Scope the compositor's logout offer to this managed shell, not a host session.
+    export MARSHMALLOW_SHELL_DIR="$shell_dir"
     SHELL_START=$shell_dir/standalone/start.sh
     export MARSHMALLOW_SLEEP_GUARD="${MARSHMALLOW_SLEEP_GUARD:-1}"
 else

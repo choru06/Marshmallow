@@ -52,6 +52,8 @@ mod cam16;
 mod file_preview;
 #[path = "file_search.rs"]
 mod file_search;
+#[path = "file_backup.rs"]
+mod file_backup;
 #[path = "recent_files.rs"]
 mod recent_files;
 #[path = "favorite_folders.rs"]
@@ -483,14 +485,28 @@ fn capability(value: Option<&str>) -> bool {
     value == Some("yes")
 }
 
+// These two replies describe an otherwise available action. An explanation
+// may be offered, but never add it to the list of executable actions.
+fn inhibited(value: Option<&str>) -> bool {
+    matches!(value, Some("inhibited" | "inhibitor-blocked"))
+}
+
+fn add_session_blocked(value: &mut Value, reboot: Option<&str>, power_off: Option<&str>) {
+    let blocked: Vec<_> = [("reboot", reboot), ("poweroff", power_off)].into_iter()
+        .filter_map(|(action, reply)| inhibited(reply).then_some(action)).collect();
+    if !blocked.is_empty() { value["sessionBlocked"] = json!(blocked); }
+}
+
 fn normalized_capabilities(verified: bool, suspend: Option<&str>, reboot: Option<&str>, power_off: Option<&str>) -> Value {
-    json!({"powerCapabilities":{
+    let mut result = json!({"powerCapabilities":{
         "sessionVerified":verified,
         "available":verified && (suspend.is_some() || reboot.is_some() || power_off.is_some()),
         "suspend":verified && capability(suspend),
         "reboot":verified && capability(reboot),
         "powerOff":verified && capability(power_off)
-    }})
+    }});
+    if verified { add_session_blocked(&mut result["powerCapabilities"], reboot, power_off); }
+    result
 }
 
 async fn logind_bool(conn: &Connection, owner: &str, path: &str, interface: &str, property: &str) -> zbus::Result<bool> {
@@ -2439,6 +2455,26 @@ pub(crate) mod tests {
         assert_eq!(normalized_capabilities(false, Some("yes"), Some("yes"), Some("yes")), json!({"powerCapabilities":{"sessionVerified":false,"available":false,"suspend":false,"reboot":false,"powerOff":false}}));
         assert_eq!(normalized_capabilities(true, Some("challenge"), None, Some("no")), json!({"powerCapabilities":{"sessionVerified":true,"available":true,"suspend":false,"reboot":false,"powerOff":false}}));
         assert_eq!(normalized_capabilities(true, Some("na"), Some("yes"), Some("yes")), json!({"powerCapabilities":{"sessionVerified":true,"available":true,"suspend":false,"reboot":true,"powerOff":true}}));
+    }
+
+    #[test]
+    fn blocked_session_actions_never_become_executable_or_extend_auth_challenges() {
+        let result = normalized_capabilities(true, Some("inhibited"), Some("inhibited"), Some("inhibitor-blocked"));
+        assert_eq!(result["powerCapabilities"], json!({
+            "sessionVerified":true, "available":true, "suspend":false, "reboot":false, "powerOff":false,
+            "sessionBlocked":["reboot", "poweroff"]
+        }));
+        let mixed = normalized_capabilities(true, None, Some("yes"), Some("inhibited"));
+        assert_eq!(mixed["powerCapabilities"]["sessionBlocked"], json!(["poweroff"]));
+        assert_eq!(mixed["powerCapabilities"]["reboot"], true);
+        for result in [
+            normalized_capabilities(false, None, Some("inhibited"), Some("inhibitor-blocked")),
+            normalized_capabilities(true, None, Some("challenge-inhibitor-blocked"), Some("challenge")),
+        ] {
+            assert!(result["powerCapabilities"].get("sessionBlocked").is_none());
+            assert_eq!(result["powerCapabilities"]["reboot"], false);
+            assert_eq!(result["powerCapabilities"]["powerOff"], false);
+        }
     }
 
     #[test]

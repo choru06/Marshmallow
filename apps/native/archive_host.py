@@ -1,5 +1,6 @@
 """Explicit local archive jobs; never overwrite an existing target."""
 from concurrent.futures import ThreadPoolExecutor
+import errno
 from pathlib import Path
 from threading import Event, Lock
 import zipfile
@@ -7,9 +8,38 @@ from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
 from .host import AppHost
 from .future_delivery import FutureDelivery
 from .archive_catalog import capture, inspect_zip, verify_zip, output_name
-from .archive_errors import ARCHIVE_MESSAGES, archive_failure, unsupported_format, with_open_with
+from .archive_errors import ARCHIVE_MESSAGES, LEFT_BY_JOB, archive_failure, unsupported_format, with_open_with
 from .archive_fs import CopyCancelled
 from .archive_zip import create_zip, extract_zip
+
+
+_STORAGE_ERRORS = {
+    errno.ENOSPC: '저장 공간이 부족합니다.',
+    errno.EDQUOT: '저장 할당량을 초과했습니다.',
+    errno.EFBIG: '파일 크기 제한을 초과했습니다.',
+    errno.EROFS: '읽기 전용 저장소입니다.',
+    errno.ENODEV: '저장 장치를 사용할 수 없습니다.',
+    errno.ENXIO: '저장 장치를 사용할 수 없습니다.',
+    errno.EIO: '저장소 입출력 오류가 발생했습니다.',
+    errno.EACCES: '파일 접근 권한이 부족합니다.',
+    errno.EPERM: '작업 권한이 부족합니다.',
+}
+
+
+def _storage_detail(kind, job, error):
+    """A more specific sentence than the shared code's text, or ''."""
+    if isinstance(error, FileExistsError):
+        reason = '' if kind == 'operation' else '원본 파일을 확인하세요.'
+    else:
+        reason = _STORAGE_ERRORS.get(error.errno, '') if isinstance(error, OSError) else ''
+    if not reason:
+        return ''
+    if kind == 'inspect':
+        return f'ZIP 목록 검사 실패 · {reason}'
+    if kind == 'verify':
+        return f'ZIP 무결성 검사 실패 · {reason}'
+    left = LEFT_BY_JOB.get(job, '결과를 확인하세요.')
+    return f'{reason} {left} 자동 재시도하지 마세요.'
 
 
 def local(url):
@@ -263,6 +293,8 @@ class ArchiveHost(AppHost):
             # Cancellation and an existing target keep their historical text.
             job = 'read' if kind in ('inspect', 'verify') else 'extract' if self._mode == 'extract' else ''
             failure = archive_failure(error, job=job)
+            if not failure['leftover']:
+                failure['message'] = _storage_detail(kind, job, error) or failure['message']
             self._message(failure['message'], failure=failure)
 
     def close_archive(self):

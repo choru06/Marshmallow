@@ -16,6 +16,44 @@ Item {
     Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
     Component { id: networkCopyFixture; Shell.NetworkCopyButton {} }
     Component { id: recordingComponent; Shell.RecordingState { allowed: true } }
+    Component {
+        id: shortcutFixture
+        Standalone.LogoutShortcut {
+            display: "wayland-private"
+            endpoint: "/fixture/mm-session-test/control"
+            allowed: scene.standaloneMode && scene.sessionActions.includes("logout")
+        }
+    }
+    QtObject {
+        id: output
+        property string page: ""
+        property bool sheetOperationBusy: false
+        property var sheetItem: page === "controls" ? { sessionControls: controls } : null
+        function openPage(name) { page = name; return true; }
+        function closeSheet() { page = ""; return true; }
+    }
+    Component {
+        id: liveSheet
+        Loader {
+            width: 390
+            height: 720
+            active: page !== ""
+            focus: true
+            property string page: ""
+            property bool sheetOperationBusy: false
+            property var sheetItem: item
+            function openPage(name) { page = name; return true; }
+            function closeSheet() { page = ""; return true; }
+            sourceComponent: Shell.Surface { stateModel: scene }
+        }
+    }
+    Component {
+        id: sheetWindow
+        Window {
+            property int frames: 0
+            onFrameSwapped: frames++
+        }
+    }
     Component { id: extrasComponent; Shell.SessionExtras {} }
     Component { id: timedQuietCenterComponent; Shell.NotifyCenter {} }
     Component {
@@ -38,6 +76,8 @@ Item {
         property var shellTimer: countdown
         property var shellMedia: sharedMedia
         property var clock: clock
+        property var taskMonitor: null
+        property var lockRouter: null
         property var device: null
         property bool powerProfileBusy: false
         property QtObject deviceState: QtObject {
@@ -78,6 +118,10 @@ Item {
         property bool pairingRequested: false
         property bool notificationBusy: false
         property string page: "controls"
+        property string displayedPage: page
+        property color panelColor: config.paper
+        property bool blurAvailable: false
+        property string deviceMessage: ""
         property string actionMessage: ""
         property var actions: []
         signal wifiOpenJoinFinished(bool ok, string message)
@@ -848,7 +892,7 @@ Item {
             vpnCard.message = "";
             wait(20);
         }
-        function cleanup() { countdown.cancel(); }
+        function cleanup() { countdown.cancel(); Quickshell.testDaemon = ""; }
         function button(name) {
             const item = findChild(controls, name);
             verify(item !== null, name + " exists");
@@ -1421,7 +1465,8 @@ Item {
                 verify(item.mapToItem(sheet, item.width, 0).x <= sheet.width + 1, name);
             }
             for (const name of ["audioDevicesToggle", "micVolumeSlider", "screenRecordingCard", "timerCard",
-                     "powerAndAwake", "systemTimeToggle", "systemUpdatesToggle", "defaultAppsToggle",
+                     "powerAndAwake", "systemTimeToggle", "systemUpdatesToggle", "fileBackupToggle", "diskSpaceToggle",
+                     "diskHealthToggle", "defaultAppsToggle",
                      "networkInfoToggle", "deviceInfoToggle", "recentFilesToggle", "quickAccessibilityToggle"]) {
                 verify(!get(name).visible, name + " waits for settings or activity");
             }
@@ -2998,6 +3043,180 @@ Item {
             tryCompare(group,"visible",false);
             compare(controls.modules.length,1);
         }
+        function logoutShortcut() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["logout", "suspend"];
+            output.page = "";
+            output.sheetOperationBusy = false;
+            return createTemporaryObject(shortcutFixture, root);
+        }
+        function test_logout_shortcut_only_offers_cancel_first() {
+            const gate = logoutShortcut();
+            let serial = 1;
+            for (const key of [Qt.Key_Escape, Qt.Key_Space, Qt.Key_Return]) {
+                verify(gate.request(output, "wayland-private", "mm-session-test", String(serial++)));
+                tryCompare(gate, "status", "cancel");
+                verify(findChild(controls, "sessionConfirmBar").Accessible.name.includes("저장"));
+                verify(button("cancelStandaloneLogout").Accessible.name.includes("취소"));
+                keyClick(key);
+                tryCompare(gate, "status", "closed");
+                tryCompare(output, "page", "");
+                compare(scene.actions, []);
+            }
+            verify(gate.request(output, "wayland-private", "mm-session-test", String(serial)));
+            tryCompare(gate, "status", "cancel");
+            keyClick(Qt.Key_Tab);
+            tryCompare(gate, "status", "confirm");
+            keyClick(Qt.Key_Return);
+            tryCompare(scene, "actions", [{action:"session", value:"logout"}]);
+            compare(gate.status, "closed");
+            verify(!gate.request(output, "wayland-private", "mm-session-test", String(serial)));
+            compare(scene.actions.length, 1);
+        }
+        function test_logout_shortcut_scope_and_revoke() {
+            const gate = logoutShortcut();
+            const offer = s => gate.request(output, "wayland-private", "mm-session-test", s);
+            for (const serial of ["", "-1", "0", "01", "2e1", "1.1", "9007199254740992"]) verify(!offer(serial));
+            verify(!gate.request(output, "other", "mm-session-test", "42"));
+            verify(!gate.request(output, "wayland-private", "mm-session-other", "42"));
+            output.sheetOperationBusy = true;
+            verify(!offer("1"));
+            output.sheetOperationBusy = false;
+            scene.sessionActions = [];
+            verify(!offer("2"));
+            scene.sessionActions = ["logout"];
+            compare(output.page, "");
+            verify(offer("3"));
+            tryCompare(gate, "status", "cancel");
+            verify(!offer("3"));
+            verify(!offer("4"));
+            verify(!gate.cancel("other", "mm-session-test", "3"));
+            verify(!gate.cancel("wayland-private", "mm-session-old", "3"));
+            verify(!gate.cancel("wayland-private", "mm-session-test", "2"));
+            verify(controls.logoutConfirmation);
+            verify(gate.cancel("wayland-private", "mm-session-test", "3"));
+            tryCompare(controls, "logoutConfirmation", false);
+            verify(!offer("4"));
+            verify(offer("5"));
+            tryCompare(gate, "status", "cancel");
+            gate.allowed = false;
+            compare(gate.status, "unavailable");
+            verify(!controls.logoutConfirmation);
+            gate.allowed = true;
+            verify(!offer("5"));
+            verify(offer("6"));
+            tryCompare(gate, "status", "cancel");
+            output.page = "settings";
+            compare(gate.status, "closed");
+            verify(!controls.logoutConfirmation);
+            compare(output.page, "settings");
+            compare(scene.actions, []);
+        }
+        function test_logout_shortcut_keeps_manual_and_ignores_late_messages() {
+            const gate = logoutShortcut();
+            output.page = "controls";
+            const offer = s => gate.request(output, "wayland-private", "mm-session-test", s);
+            const cancel = s => gate.cancel("wayland-private", "mm-session-test", s);
+            verify(!cancel("30"));
+            verify(!offer("30"));
+            verify(offer("31"));
+            tryCompare(gate, "status", "cancel");
+            keyClick(Qt.Key_Escape);
+            compare(gate.status, "closed");
+            compare(output.page, "controls");
+            activate("session_logout");
+            verify(!cancel("31"));
+            verify(!offer("32"));
+            verify(controls.logoutConfirmation);
+            keyClick(Qt.Key_Escape);
+            activate("session_suspend");
+            verify(!offer("33"));
+            verify(controls.suspendConfirmation);
+            keyClick(Qt.Key_Escape);
+            compare(scene.actions, []);
+        }
+        function test_logout_shortcut_newer_revocation_and_expiry() {
+            const gate = logoutShortcut();
+            const offer = s => gate.request(output, "wayland-private", "mm-session-test", s);
+            const cancel = s => gate.cancel("wayland-private", "mm-session-test", s);
+            verify(offer("1"));
+            tryCompare(gate, "status", "cancel");
+            verify(!offer("2"));
+            verify(cancel("2"));
+            verify(!controls.logoutConfirmation);
+            verify(offer("3"));
+            tryCompare(gate, "status", "cancel");
+            verify(!cancel("1"));
+            const deadline = findChild(controls, "logoutDeadline");
+            verify(deadline.running);
+            compare(deadline.interval, 15000);
+            deadline.triggered();
+            tryCompare(gate, "status", "closed");
+            keyClick(Qt.Key_Return);
+            compare(scene.actions, []);
+        }
+        function test_logout_shortcut_loaded_surface() {
+            const gate = logoutShortcut();
+            const sheet = createTemporaryObject(liveSheet, root);
+            verify(!!sheet);
+            verify(gate.request(sheet, "wayland-private", "mm-session-test", "1"));
+            tryCompare(gate, "status", "cancel");
+            const page = sheet.item.sessionControls;
+            verify(page.compact);
+            const cancel = findChild(page, "cancelStandaloneLogout");
+            tryVerify(() => cancel.width >= 48 && cancel.height >= 48);
+            const origin = cancel.mapToItem(sheet, 0, 0);
+            verify(origin.y >= 0 && origin.y + cancel.height <= sheet.height);
+            keyClick(Qt.Key_Tab);
+            tryCompare(gate, "status", "confirm");
+            keyClick(Qt.Key_Escape);
+            tryCompare(sheet, "page", "");
+            compare(scene.actions, []);
+            verify(gate.request(sheet, "wayland-private", "mm-session-test", "2"));
+            tryCompare(gate, "status", "cancel");
+            keyClick(Qt.Key_Tab);
+            tryCompare(gate, "status", "confirm");
+            keyClick(Qt.Key_Return);
+            tryCompare(scene, "actions", [{action:"session", value:"logout"}]);
+            tryCompare(sheet, "page", "");
+        }
+        function test_logout_shortcut_remapped_window_data() {
+            return [{tag:"instant", motion:false}, {tag:"animated", motion:true}];
+        }
+        function test_logout_shortcut_remapped_window(data) {
+            config.applyOptions(config.normalized({animationsEnabled:data.motion, reducedMotion:false, fades:true}));
+            const gate = logoutShortcut();
+            const win = createTemporaryObject(sheetWindow, root);
+            verify(!!win);
+            const sheet = createTemporaryObject(liveSheet, win.contentItem);
+            verify(!!sheet);
+            win.width = sheet.width;
+            win.height = sheet.height;
+            // A hidden overlay can retain Qt keyboard focus across the
+            // Escape -> reopen -> Return sequence on a new Loader item.
+            for (const key of [Qt.Key_Escape, Qt.Key_Return]) {
+                verify(gate.request(sheet, "wayland-private", "mm-session-test", String(gate.lastSeen + 1)));
+                tryVerify(() => !!gate.panel);
+                const cancel = findChild(gate.panel, "cancelStandaloneLogout");
+                verify(!!cancel && cancel.focus);
+                compare(gate.status, "open", "a hidden window is not ready");
+                const before = win.frames;
+                win.visible = true;
+                win.requestActivate();
+                if (win.frames === before) compare(gate.status, "open", "no frame after remapping");
+                tryCompare(gate, "status", "cancel");
+                verify(win.frames > before);
+                verify(win.active && win.activeFocusItem === cancel);
+                verify(findChild(gate.panel, "sessionConfirmBar").opacity > 0);
+                keyClick(key);
+                tryCompare(gate, "status", "closed");
+                tryCompare(sheet, "page", "");
+                win.visible = false;
+                compare(scene.actions, []);
+            }
+            root.Window.window.requestActivate();
+            tryVerify(() => root.Window.active);
+        }
         function test_standalone_logout_requires_explicit_confirmation() {
             scene.standaloneMode = true;
             scene.sessionActions = ["logout"];
@@ -3420,6 +3639,44 @@ Item {
             verify(controls.externalStorageMessage.includes("확인하지 못했습니다"));
             controls.infoExpanded = false;
         }
+        function test_encrypted_storage_unlocks_in_its_own_form_and_power_off_needs_confirmation() {
+            scene.standaloneMode = true;
+            controls.width = 240;
+            controls.height = 320;
+            activate("deviceInfoToggle");
+            const request = findChild(controls,"externalStorageRequest");
+            const worker = findChild(request,"bridgeWorker");
+            const power = "4".repeat(64);
+            const locked = {device:"sdc1",label:"sdc1",mounted:false,url:"",encrypted:true,encryption:"luks",locked:true,
+                driveKey:"e".repeat(64),canPowerOff:true,readyToRemove:true,unlockToken:"1".repeat(64),powerOffToken:power};
+            activate("externalStorageRefresh");
+            finishRequest(request,{rows:[locked],truncated:false});
+            compare(findChild(controls,"externalStorageState-0").text,"암호화됨 · 잠김");
+            verify(!findChild(controls,"externalStorageMount-0").visible);
+            activate("externalStorageUnlock-0");
+            const form = findChild(controls,"externalStorageUnlockForm");
+            verify(form.visible);
+            tryVerify(() => findChild(form,"externalUnlockPassphrase").activeFocus);
+            // The passphrase goes only to the form's own helper, never this panel's request.
+            verify(!request.running);
+            keyClick(Qt.Key_Escape);
+            verify(!form.visible);
+            verify(controls.infoExpanded, "Escape closes the form, not the panel");
+            // Power off is offered once nothing of the drive is in use, and only a
+            // confirmed reply says that it may be unplugged.
+            activate("externalStoragePowerOff-0");
+            compare(worker.command.slice(-3),["power-off-external-storage","sdc1",power]);
+            verify(controls.externalStorageMessage.indexOf("뽑아도") < 0);
+            finishRequest(request,{rows:[],truncated:false});
+            verify(controls.externalStorageMessage.indexOf("뽑아도") < 0, "an unconfirmed reply promises nothing");
+            compare(controls.externalStorage,null);
+            activate("externalStorageRefresh");
+            finishRequest(request,{rows:[locked],truncated:false});
+            activate("externalStoragePowerOff-0");
+            finishRequest(request,{rows:[],truncated:false,poweredOff:true});
+            compare(controls.externalStorageMessage,"이제 뽑아도 됩니다.");
+            controls.infoExpanded = false;
+        }
         function test_storage_breakdown_is_explicit_bounded_and_discards_late_results() {
             controls.width = 260;
             controls.height = 380;
@@ -3609,6 +3866,7 @@ Item {
             activate("defaultAppsToggle");
             const {card, request, worker} = loadedDisclosure("defaultAppsCard", "defaultAppsRequest");
             tryVerify(() => request.running);
+            verify(!card.types.some(row => row.id === "web" || row.id === "image"), "no group writes on the Python bridge");
             compare(worker.command.slice(-2), ["default-app", mime]);
             finishRequest(request, {mime:mime,current:a,apps:[a,b]});
             verify(!button("defaultAppApply").enabled);
@@ -3640,6 +3898,741 @@ Item {
             finishRequest(request, {mime:"application/pdf",current:null,apps:[a,a]});
             compare(card.snapshot,null,"duplicate ids are not accepted");
             controls.defaultAppsExpanded = false;
+        }
+        function fileBackupPage(width) {
+            Quickshell.testDaemon = "fixture-daemon";
+            const sheet = controlPage(true, width);
+            const get = name => findChild(sheet, "fileBackup" + name);
+            verify(sheet.focusControl("fileBackupToggle"));
+            verify(!sheet.fileBackupExpanded && !get("Request")?.running);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => !!get("Request"));
+            return {sheet, get};
+        }
+        function openFileBackup(width) {
+            const {sheet, get} = fileBackupPage(width);
+            tryVerify(() => get("Request").running);
+            const request = get("Request");
+            const worker = findChild(request, "bridgeWorker");
+            compare(worker.command, ["fixture-daemon", "--helper", "file-backup-status"]);
+            return {sheet, get, request, worker};
+        }
+        function backupStatus(state, result) {
+            return {configured: true, schedule: "daily", lastResult: result,
+                historyScope: result === null ? "none" : result === "unknown" ? "unknown" : "current",
+                lastSuccess: "2024-05-16T14:00:00Z",
+                timer: {state: state, nextTrigger: state === "scheduled" ? "2098-06-18T13:00:00Z" : null}};
+        }
+        function test_file_backup_history_requires_current_settings_data() {
+            return [{tag:"older helper"}, {tag:"prior settings", scope:"prior"},
+                    {tag:"empty scope with time", scope:"none"}, {tag:"unrecognized scope", scope:"other"},
+                    {tag:"not configured", scope:"current", configured:false}];
+        }
+        function test_file_backup_history_requires_current_settings(data) {
+            const {get, request} = openFileBackup(320);
+            // Even a well-formed receipt from an old helper, or one with
+            // contradictory scope, cannot prove that today's roots were copied.
+            const reply = backupStatus("scheduled", "partial");
+            if (data.scope) reply.historyScope = data.scope;
+            else delete reply.historyScope;
+            reply.configured = data.configured !== false;
+            finishRequest(request, reply);
+            compare(get("NextTrigger").visible, reply.configured);
+            verify(get("LastSuccess").text.includes("확인 불가"));
+            verify(!get("LastSuccess").Accessible.name.includes("2024"));
+            verify(!get("LastResult").Accessible.name.includes("불완전"));
+        }
+        function test_file_backup_keyboard_and_readable_status_data() {
+            return [{tag:"failure", result:"failure", warning:"실패"},
+                    {tag:"partial", result:"partial", warning:"불완전"},
+                    {tag:"prior", result:null, warning:"이전 기록"}];
+        }
+        function test_file_backup_keyboard_and_readable_status(data) {
+            const {sheet, get, request, worker} = openFileBackup(240);
+            sheet.height = 380;
+            config.textScale = 1.3;
+            const receipt = backupStatus("scheduled", data.result);
+            if (data.tag === "prior") {
+                receipt.historyScope = "prior";
+                receipt.lastSuccess = null;
+            }
+            finishRequest(request, receipt);
+            const refresh = get("Refresh");
+            tryVerify(() => refresh.visible && refresh.enabled && refresh.width >= 48 && refresh.height >= 48);
+            verify(get("State").text.includes("예약됨"));
+            verify(get("NextTrigger").text.includes("2098"));
+            verify(get("LastSuccess").text.includes(data.tag === "prior" ? "확인 불가" : "2024"));
+            verify(get("LastResult").visible && get("LastResult").text.includes(data.warning),
+                   "scheduled does not imply the last attempt succeeded");
+            for (const name of ["State", "NextTrigger", "LastSuccess", "LastResult"]) {
+                const label = get(name);
+                verify(label.visible && label.text.length > 0, name);
+                compare(label.Accessible.name, label.text);
+                verify(!label.truncated && label.paintedHeight <= label.height + 1, name + " wraps at 130%");
+                const x = label.mapToItem(sheet, 0, 0).x;
+                verify(x >= -1 && x + label.paintedWidth <= sheet.width + 1, name + " fits on a narrow sheet");
+            }
+            verify(refresh.Accessible.name.includes("백업"));
+            keyClick(Qt.Key_Tab);
+            const scroll = findChild(sheet, "controlsScroller");
+            tryVerify(() => {
+                const y = refresh.mapToItem(scroll, 0, 0).y;
+                return refresh.activeFocus && y >= -1 && y + refresh.height <= scroll.height + 1;
+            }, 1000, "Tab reaches a fully visible refresh button");
+            keyClick(Qt.Key_Return);
+            tryVerify(() => request.running);
+            compare(worker.command, ["fixture-daemon", "--helper", "file-backup-status"]);
+            finishRequest(request, backupStatus("unknown", "success"));
+            verify(get("State").text.includes("확인 불가"));
+            verify(!get("NextTrigger").visible);
+            verify(get("LastSuccess").text.includes("2024"));
+            verify(!get("LastResult").visible && !get("LastResult").text);
+            compare(scene.actions, []);
+        }
+        function test_file_backup_expiry_refreshes_once_data() {
+            return [{tag:"next appointment", future:true}, {tag:"still overdue", future:false}];
+        }
+        function test_file_backup_expiry_refreshes_once(data) {
+            const {get, request, worker} = openFileBackup(320);
+            const serial = request.serial;
+            const due = backupStatus("scheduled", "failure");
+            due.timer.nextTrigger = new Date(Date.now() + 2000).toISOString().replace(/\.\d{3}Z$/, "Z");
+            finishRequest(request, due);
+            verify(get("NextTrigger").visible && get("LastResult").text.includes("실패"));
+            tryVerify(() => request.running && request.serial === serial + 1, 5000,
+                      "leaving the page open through the trigger must read the status once");
+            verify(Date.now() >= Date.parse(due.timer.nextTrigger));
+            compare(worker.command, ["fixture-daemon", "--helper", "file-backup-status"]);
+            verify(!get("NextTrigger").visible && !get("Refresh").enabled);
+            finishRequest(request, data.future ? backupStatus("scheduled", "failure") : due);
+            compare(get("NextTrigger").visible, data.future);
+            verify(get("State").text.includes(data.future ? "예약됨" : "확인 불가"));
+            if (data.future) verify(get("NextTrigger").text.includes("2098"));
+            verify(get("LastSuccess").text.includes("2024") && get("LastResult").text.includes("실패"),
+                   "a trigger is not proof of a successful backup");
+            compare(get("Expiry").running, data.future);
+            verify(!request.running && get("Refresh").enabled);
+            compare(request.serial, serial + 1, "a stale response must not spin up more queries");
+            compare(scene.actions, []);
+        }
+        function test_file_backup_early_timer_and_hide_do_not_read() {
+            const {sheet, get, request} = openFileBackup(320);
+            const serial = request.serial;
+            finishRequest(request, backupStatus("scheduled", "failure"));
+            const expiry = get("Expiry");
+            compare(expiry.interval, 2147483647);
+            expiry.interval = 1; // Simulate the end of one clamped wait, still before the appointment.
+            tryVerify(() => expiry.running && expiry.interval === 2147483647);
+            verify(get("NextTrigger").visible);
+            compare(request.serial, serial);
+            sheet.visible = false;
+            verify(!expiry.running && !request.running);
+            compare(request.serial, serial);
+            sheet.visible = true;
+            verify(!sheet.fileBackupExpanded && sheet.focusControl("fileBackupToggle"));
+            keyClick(Qt.Key_Return);
+            tryVerify(() => get("Request")?.running);
+            const reopened = get("Request");
+            const openingSerial = reopened.serial;
+            verify(!get("NextTrigger").visible, "do not briefly restore an old appointment on re-open");
+            finishRequest(reopened, backupStatus("unknown", "missing"));
+            verify(!get("Expiry").running && get("Refresh").enabled && !get("NextTrigger").visible);
+            compare(reopened.serial, openingSerial);
+            compare(scene.actions, []);
+        }
+        function test_file_backup_wall_deadline_data() {
+            return [{tag:"minute"}, {tag:"reactivate"}, {tag:"wake"}];
+        }
+        function test_file_backup_wall_deadline(data) {
+            const {get, request, worker} = openFileBackup(320);
+            const serial = request.serial;
+            const original = clock.date;
+            const expiry = get("Expiry");
+            const other = data.tag === "reactivate" ? createTemporaryObject(sheetWindow, null,
+                {width:root.width, height:root.height, transientParent:null}) : null;
+            try {
+                if (data.tag === "reactivate") {
+                    verify(!!other);
+                    other.visible = true;
+                    other.requestActivate();
+                    tryVerify(() => other.active && !root.Window.active);
+                }
+                const due = backupStatus("scheduled", "failure");
+                due.timer.nextTrigger = new Date(Date.now() + 2000).toISOString().replace(/\.\d{3}Z$/, "Z");
+                finishRequest(request, due);
+                verify(expiry.running && get("NextTrigger").visible);
+                // Simulate elapsed wall time without touching system time or
+                // waiting for a real suspend. No expiry callback can rescue us.
+                expiry.interval = 2147483647;
+                if (data.tag === "wake") {
+                    scene.taskMonitor = {sessionLifecycle:{active:true, preparingForSleep:true, lockedHint:false}};
+                    verify(!expiry.running);
+                }
+                tryVerify(() => Date.now() >= Date.parse(due.timer.nextTrigger), 5000);
+                if (data.tag === "wake") {
+                    clock.date = new Date();
+                    scene.lockRouter = {lockState:"secure", pending:""};
+                    scene.taskMonitor = {sessionLifecycle:{active:true, preparingForSleep:false, lockedHint:false}};
+                    verify(!expiry.running && !get("Refresh").enabled);
+                }
+                verify(!request.running && request.serial === serial);
+                if (other) root.Window.window.requestActivate();
+                else if (data.tag === "wake") scene.lockRouter = null;
+                else clock.date = new Date(2000, 0, 1); // A stale minute is a cue, not time authority.
+                tryVerify(() => request.running && request.serial === serial + 1, 1000,
+                          "overdue appointments need a new observation before the old timer fires");
+                compare(worker.command, ["fixture-daemon", "--helper", "file-backup-status"]);
+                verify(!get("NextTrigger").visible && !expiry.running && !get("Refresh").enabled);
+                clock.date = new Date(2100, 0, 1);
+                finishRequest(request, due);
+                clock.date = original;
+                wait(0);
+                compare(request.serial, serial + 1, "neither a duplicate cue nor an overdue reply may cause a read loop");
+                verify(get("State").text.includes("확인 불가") && !get("NextTrigger").visible && !expiry.running);
+                verify(get("LastResult").text.includes("실패") && get("LastSuccess").text.includes("2024"));
+                compare(scene.actions, []);
+            } finally {
+                scene.taskMonitor = null;
+                scene.lockRouter = null;
+                clock.date = original;
+                if (other) {
+                    other.visible = false;
+                    root.Window.window.requestActivate();
+                    tryVerify(() => root.Window.active);
+                }
+            }
+        }
+        function test_file_backup_recheck_guards() {
+            const {sheet, get, request} = openFileBackup(320);
+            const serial = request.serial;
+            const original = clock.date;
+            try {
+                const future = backupStatus("scheduled", "missing");
+                future.timer.nextTrigger = new Date(Date.now() + 60000).toISOString().replace(/\.\d{3}Z$/, "Z");
+                finishRequest(request, future);
+                const expiry = get("Expiry");
+                expiry.interval = 2147483647;
+                clock.date = new Date(2100, 0, 1);
+                verify(expiry.running && expiry.interval <= 60000 && expiry.interval > 0,
+                       "an early cue corrects the wait against current wall time, not a stale clock sample");
+                scene.lockRouter = {lockState:"pending", pending:"lock"};
+                verify(!expiry.running && !get("Refresh").enabled);
+                for (const name of ["NextTrigger", "LastSuccess", "LastResult"]) {
+                    verify(!get(name).visible);
+                    compare(get(name).Accessible.name, "", name + " is not exposed while locked");
+                }
+                scene.lockRouter = null;
+                verify(expiry.running && get("Refresh").enabled && get("NextTrigger").visible);
+                compare(request.serial, serial, "do not poll the helper on wake before the deadline");
+                sheet.enabled = false;
+                clock.date = original;
+                scene.taskMonitor = {sessionLifecycle:{active:false, preparingForSleep:false, lockedHint:false}};
+                scene.taskMonitor = null;
+                wait(0);
+                verify(!request.running && !expiry.running);
+                compare(request.serial, serial, "disabled controls must not query or rearm");
+                compare(scene.actions, []);
+            } finally {
+                scene.taskMonitor = null;
+                scene.lockRouter = null;
+                clock.date = original;
+            }
+        }
+        function test_file_backup_read_straddles_lock_data() {
+            return [{tag:"reply while locked", late:false}, {tag:"reply after unlock", late:true}];
+        }
+        function test_file_backup_read_straddles_lock(data) {
+            const {get, request, worker} = openFileBackup(320);
+            const serial = request.serial;
+            try {
+                scene.taskMonitor = {sessionLifecycle:{active:true, preparingForSleep:false, lockedHint:true}};
+                verify(!get("Refresh").enabled && !get("Expiry").running);
+                if (data.late) scene.taskMonitor = null;
+                worker.stdout.text = JSON.stringify({ok:true, value:backupStatus("scheduled", "success")});
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(0, 0);
+                if (!data.late) {
+                    wait(0);
+                    compare(request.serial, serial, "do not replace the obsolete request while locked");
+                    verify(!request.running && !get("NextTrigger").visible && !get("Expiry").running);
+                    scene.taskMonitor = null;
+                }
+                tryVerify(() => request.running && request.serial === serial + 1);
+                verify(!get("NextTrigger").visible && !get("Expiry").running);
+                compare(worker.command, ["fixture-daemon", "--helper", "file-backup-status"]);
+                finishRequest(request, backupStatus("disabled", "missing"));
+                verify(get("State").text.includes("예약 꺼짐") && get("LastResult").text.includes("찾지 못했습니다"));
+                compare(request.serial, serial + 1);
+                compare(scene.actions, []);
+            } finally {
+                scene.taskMonitor = null;
+            }
+        }
+        function test_file_backup_open_while_asleep() {
+            scene.taskMonitor = {sessionLifecycle:{active:false, preparingForSleep:true, lockedHint:false}};
+            try {
+                const {get} = fileBackupPage(320);
+                const request = get("Request");
+                wait(0);
+                compare(request.serial, 0);
+                verify(!get("Refresh").enabled && get("State").text.includes("일시 중지"));
+                scene.taskMonitor = {sessionLifecycle:{active:false, preparingForSleep:false, lockedHint:false}};
+                compare(request.serial, 0, "still inactive after waking");
+                scene.taskMonitor = {sessionLifecycle:{active:true, preparingForSleep:false, lockedHint:false}};
+                tryVerify(() => request.running && request.serial === 1);
+                compare(findChild(request, "bridgeWorker").command, ["fixture-daemon", "--helper", "file-backup-status"]);
+                finishRequest(request, backupStatus("scheduled", "missing"));
+                verify(get("Expiry").running && get("NextTrigger").visible);
+                compare(scene.actions, []);
+            } finally {
+                scene.taskMonitor = null;
+            }
+        }
+        function test_file_backup_two_resumes() {
+            const {get, request, worker} = openFileBackup(320);
+            const serial = request.serial;
+            function resume() {
+                scene.lockRouter = {lockState:"secure", pending:""};
+                scene.lockRouter = null;
+            }
+            function completeNow(state) {
+                verify(worker.running);
+                worker.stdout.text = JSON.stringify({ok:true, value:backupStatus(state, "failure")});
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(0, 0);
+                // Deliver both completions before the first deferred retry.
+                request.complete(worker.ticket, 0, 0);
+            }
+            resume();
+            completeNow("scheduled");
+            resume();
+            compare(request.serial, serial + 1);
+            completeNow("disabled");
+            wait(0);
+            compare(request.serial, serial + 1, "an obsolete retry must not launch a third read");
+            verify(!request.running && !get("Expiry").running && !get("NextTrigger").visible);
+            verify(get("State").text.includes("예약 꺼짐"));
+            compare(scene.actions, []);
+        }
+        function test_file_backup_history_and_timer_are_independent_data() {
+            return [
+                {tag:"manual", state:"manual", expected:"수동 백업", last:null},
+                {tag:"stale service", state:"service-mismatch", expected:"재설치 필요", last:"missing"},
+                {tag:"no history", state:"unknown", expected:"확인 불가", last:null},
+                {tag:"unreadable history", state:"scheduled", expected:"예약됨", last:"unknown"}
+            ];
+        }
+        function test_file_backup_history_and_timer_are_independent(data) {
+            const {get, request} = openFileBackup(320);
+            const reply = backupStatus(data.state, data.last);
+            reply.lastSuccess = null;
+            if (data.state === "manual") reply.schedule = "manual";
+            finishRequest(request, reply);
+            verify(get("State").text.includes(data.expected));
+            compare(get("NextTrigger").visible, data.state === "scheduled");
+            verify(get("LastSuccess").text.includes(data.last === "unknown" ? "확인 불가" : "기록 없음"));
+            compare(get("LastResult").visible, data.last === "missing");
+        }
+        function test_file_backup_new_opening_ignores_old_timer_and_untrusted_reply() {
+            const {sheet, get, request, worker} = openFileBackup(320);
+            sheet.fileBackupExpanded = false;
+            sheet.fileBackupExpanded = true;
+            worker.stdout.text = JSON.stringify({ok:true, value:backupStatus("scheduled", "success")});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => get("Request")?.running && get("Request").generation === get("Card").generation
+                      && findChild(get("Request"), "bridgeWorker").running);
+            verify(!get("State").text.includes("예약됨") && !get("NextTrigger").visible);
+            finishRequest(get("Request"), backupStatus("disabled", "missing"));
+            verify(get("State").text.includes("예약 꺼짐") && !get("NextTrigger").visible);
+            const refresh = get("Refresh");
+            refresh.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => get("Request").running);
+            const broken = backupStatus("scheduled", "success");
+            broken.timer.nextTrigger = "not-a-timestamp";
+            finishRequest(get("Request"), broken);
+            verify(!get("NextTrigger").visible && !get("State").text.includes("예약됨"),
+                "invalid receipt must not promise the next backup");
+            compare(scene.actions, []);
+        }
+        // Only Quickshell's process is a double. Exercise the real settings
+        // disclosure, focus traversal, request envelope and rendered labels.
+        function openDiskCard(prefix, width = 320) {
+            Quickshell.testDaemon = "fixture-daemon";
+            const sheet = controlPage(true, width);
+            const get = name => findChild(sheet, prefix + name);
+            verify(sheet.focusControl(prefix + "Toggle"));
+            verify(!sheet[prefix + "Expanded"] && !get("Request"));
+            keyClick(Qt.Key_Return);
+            tryVerify(() => get("Refresh")?.enabled);
+            const request = get("Request");
+            compare(request.serial, 0, "opening the card must not query disks");
+            return {sheet, get, request, worker: findChild(request, "bridgeWorker")};
+        }
+        function diskVolume(mountPoint, level, available) {
+            const total = 10000000000, reserved = 1000000000, used = total - reserved - available;
+            return {mountPoint, level, readOnly: level === "read-only", available, total, used, reserved,
+                    usedPercent: Math.ceil(100 * used / (total - reserved))};
+        }
+        function diskReport(filesystems, unmeasured = []) {
+            return {filesystems, unmeasured, partial: unmeasured.length > 0};
+        }
+        function startDiskCheck(prefix, helper, label) {
+            const card = openDiskCard(prefix, 240);
+            const {sheet, get, request, worker} = card;
+            sheet.height = 380;
+            config.textScale = 1.3;
+            const refresh = get("Refresh"), scroll = findChild(sheet, "controlsScroller");
+            keyClick(Qt.Key_Tab);
+            tryVerify(() => {
+                const y = refresh.mapToItem(scroll, 0, 0).y;
+                return refresh.activeFocus && y >= -1 && y + refresh.height <= scroll.height + 1;
+            }, 1000, "Tab reaches a fully visible disk check");
+            verify(refresh.width >= 48 && refresh.height >= 48 && refresh.Accessible.name.includes(label));
+            keyClick(Qt.Key_Return);
+            tryVerify(() => request.running && !refresh.enabled);
+            compare(worker.command, ["fixture-daemon", "--helper", helper]);
+            verify(get("State").text.includes("확인 중"));
+            return card;
+        }
+        function checkDiskLabels(sheet, get, labels) {
+            for (const name of labels) {
+                const label = get(name);
+                compare(label.Accessible.name, label.text);
+                verify(!label.text.includes("PRIVATE"), name);
+                verify(label.visible && !label.truncated && label.paintedHeight <= label.height + 1, name);
+                const x = label.mapToItem(sheet, 0, 0).x;
+                verify(x >= -1 && x + label.paintedWidth <= sheet.width + 1, name + " fits at 130%");
+            }
+        }
+        function test_disk_space_readable_shortage_order_and_keyboard() {
+            const {sheet, get, request} = startDiskCheck("diskSpace", "disk-space", "공간");
+            const path = "/media/한글 폴더/<b>사진</b>/a-very-long-mount-name-with-no-spaces";
+            finishRequest(request, diskReport([diskVolume("/", "ok", 4000000000),
+                diskVolume(path, "critical", 0), diskVolume("/사진", "read-only", 3000000000),
+                diskVolume("/백업", "low", 1000000000)], ["/unavailable"]));
+            tryVerify(() => get("Row-3")?.visible);
+            verify(get("State").text.includes("공간 부족 2개"));
+            verify(get("Partial").visible && get("Partial").text.includes("일부"));
+            const labels = ["State", "Partial"];
+            for (const [i, mount, level] of [[0, path, "공간 매우 부족"], [1, "/백업", "공간 부족"],
+                                            [2, "/", "여유 있음"], [3, "/사진", "읽기 전용"]]) {
+                compare(get("Mount-" + i).text, mount);
+                compare(get("Mount-" + i).textFormat, Text.PlainText);
+                compare(get("Level-" + i).text, level);
+                labels.push("Mount-" + i, "Level-" + i, "Usage-" + i);
+            }
+            compare(get("Usage-0").text, "여유 0\u00a0B · 총 10.0\u00a0GB");
+            compare(get("Usage-1").text, "여유 1.0\u00a0GB · 총 10.0\u00a0GB", "never include reserved bytes");
+            compare(get("Usage-3").text, "3.0\u00a0GB 남음 · 총 10.0\u00a0GB", "read-only is not writable");
+            verify(!get("Track-3").visible);
+            for (const [i, fraction] of [[0, 1], [1, 0.9], [2, 0.6]]) {
+                const track = get("Track-" + i), fill = get("UnavailableFill-" + i);
+                verify(track.visible && track.width > 0);
+                fuzzyCompare(fill.width, (track.width - 2 * track.border.width) * fraction, 0.01);
+            }
+            checkDiskLabels(sheet, get, labels);
+            compare(request.serial, 1);
+            compare(scene.actions, []);
+        }
+        function test_disk_space_empty_and_malformed_data() {
+            return [{tag:"empty", value:diskReport([]), message:"표시할 디스크"},
+                    {tag:"unmeasured", value:diskReport([], ["/other"]), message:"확인된 디스크", partial:true},
+                    {tag:"missing", value:null, message:"확인 불가"},
+                    {tag:"wrong type", value:{filesystems:[], partial:"false", unmeasured:[]}, message:"확인 불가"},
+                    {tag:"too many", value:diskReport([], Array(65).fill("/other")), message:"확인 불가"}];
+        }
+        function test_disk_space_empty_and_malformed(data) {
+            const {get, request} = openDiskCard("diskSpace");
+            get("Refresh").click();
+            finishRequest(request, data.value);
+            verify(get("State").text.includes(data.message));
+            compare(get("Partial").visible, data.partial === true);
+            verify(!get("Row-0") && get("Refresh").enabled);
+        }
+        function test_disk_space_invalid_rows_do_not_hide_good_rows_or_report_success() {
+            const {get, request} = openDiskCard("diskSpace");
+            get("Refresh").click();
+            const good = diskVolume("/보관함", "low", 1000000000);
+            finishRequest(request, diskReport([good, null, good,
+                Object.assign({}, good, {mountPoint:"/wrong", readOnly:true}),
+                Object.assign({}, good, {mountPoint:"/bad", reserved:-1}),
+                diskVolume("/empty", "ok", 0),
+                Object.assign({}, good, {mountPoint:"/spoof\u202e"}),
+                Object.assign({}, good, {mountPoint:"/other", level:"unknown"})]));
+            tryVerify(() => get("Row-0")?.visible);
+            compare(get("Mount-0").text, good.mountPoint);
+            verify(get("Partial").visible && !get("Row-1"));
+            // Even a valid-looking response must not survive a failed exit.
+            get("Refresh").click();
+            verify(!get("Row-0")?.visible);
+            const worker = findChild(request, "bridgeWorker");
+            worker.stdout.text = JSON.stringify({ok:true, value:diskReport([good])});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(1, 0);
+            tryVerify(() => !request.running);
+            verify(get("State").text.includes("확인 불가") && !get("Row-0")?.visible);
+            compare(request.serial, 2);
+        }
+        function test_disk_space_late_reply_data() {
+            return [{tag:"reopen"}, {tag:"unlock", lock:true}];
+        }
+        function test_disk_space_late_reply(data) {
+            checkDiskLateReply("diskSpace", diskReport([diskVolume("/private", "ok", 4000000000)]), data.lock);
+        }
+        function checkDiskLateReply(prefix, report, lock) {
+            const {sheet, get, request} = openDiskCard(prefix);
+            get("Refresh").click();
+            try {
+                if (lock) {
+                    scene.taskMonitor = {sessionLifecycle:{active:true, preparingForSleep:false, lockedHint:true}};
+                    verify(!get("Card").presented);
+                    scene.taskMonitor = null;
+                } else {
+                    sheet[prefix + "Expanded"] = false;
+                    sheet[prefix + "Expanded"] = true;
+                }
+                tryVerify(() => get("Card").presented);
+                finishRequest(request, report);
+                verify(!get("Row-0") && get("Refresh").enabled);
+                compare(request.serial, 1, "returning does not repeat a scan");
+                get("Refresh").click();
+                finishRequest(request, report);
+                tryVerify(() => get("Row-0")?.visible);
+                scene.taskMonitor = {sessionLifecycle:{active:false, preparingForSleep:true, lockedHint:false}};
+                tryVerify(() => !get("Row-0") && !get("Refresh").enabled);
+                scene.taskMonitor = null;
+                wait(0);
+                verify(!get("Row-0") && get("Refresh").enabled);
+                compare(request.serial, 2);
+            } finally {
+                scene.taskMonitor = null;
+            }
+        }
+        function healthReport() {
+            // One denied NVMe log must not bury an actionable ATA warning.
+            return {partial:true, truncated:false, drives:[
+                {devices:["nvme0n1"], vendor:"ACME", model:"Fast NVMe", size:2000000, bus:"", removable:false,
+                 smart:{source:"nvme", state:"unknown", log:"denied", updatedAt:1700000000,
+                        temperatureC:40, powerOnHours:50, criticalWarnings:[]}},
+                {devices:["sda"], vendor:"ACME", model:"HDD 1TB", size:1000000, bus:"", removable:false,
+                 smart:{source:"ata", state:"warning", updatedAt:1700000000, temperatureC:35, powerOnHours:2000,
+                        failingAttributes:0, attributesFailedInPast:1, badSectors:3, selfTest:"success"}}
+            ]};
+        }
+        function test_disk_health_cached_warning_first_and_keyboard() {
+            const {sheet, get, request} = startDiskCheck("diskHealth", "disk-health", "기록");
+            const report = healthReport();
+            report.drives[1].serial = "PRIVATE";
+            finishRequest(request, report);
+            tryVerify(() => get("Row-1")?.visible);
+            verify(get("State").text.includes("경고 1개") && get("State").text.includes("백업"));
+            verify(get("Partial").text.includes("일부"));
+            verify(get("Level-0").text.includes("주의") && get("Name-0").text.includes("sda"));
+            verify(get("Detail-0").text.includes("불량 섹터 3개"));
+            verify(get("Level-1").text.includes("판단 불가") && get("Name-1").text.includes("nvme0n1"));
+            verify(get("Log-1").text.includes("권한"));
+            const cached = Qt.formatDateTime(new Date(1700000000000), "yyyy-MM-dd HH:mm");
+            const labels = ["State", "Partial", "Log-1"];
+            for (const i of [0, 1]) {
+                verify(get("Updated-" + i).text.includes(cached), "show when the evidence was collected, not now");
+                labels.push("Name-" + i, "Level-" + i, "Updated-" + i, "Detail-" + i);
+            }
+            checkDiskLabels(sheet, get, labels);
+            compare(request.serial, 1);
+            compare(scene.actions, []);
+        }
+        function test_disk_health_empty_and_refused_data() {
+            return [{tag:"no drives", reply:{ok:true, value:{drives:[], partial:false, truncated:false}}, text:"표시할 디스크"},
+                    {tag:"malformed", reply:{ok:true, value:{drives:[], truncated:false}}, text:"확인 불가"},
+                    {tag:"denied", reply:{ok:false, error:"disk-health-denied", message:"PRIVATE"}, code:1, text:"권한"},
+                    {tag:"no service", reply:{ok:false, error:"disk-health-no-service"}, code:1, text:"서비스"},
+                    {tag:"failed exit", reply:{ok:true, value:healthReport()}, code:1, text:"확인 불가"}];
+        }
+        function test_disk_health_empty_and_refused(data) {
+            const {get, request, worker} = openDiskCard("diskHealth");
+            get("Refresh").click();
+            finishRequest(request, healthReport());
+            tryVerify(() => get("Row-0")?.visible);
+            get("Refresh").click();
+            verify(worker.running && !get("Row-0")?.visible, "clear stale health while rechecking");
+            worker.stdout.text = JSON.stringify(data.reply);
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(data.code || 0, 0);
+            tryVerify(() => !request.running);
+            verify(get("State").text.includes(data.text) && !get("State").text.includes("PRIVATE"));
+            verify(!get("Row-0") && !get("Partial").visible && get("Refresh").enabled);
+            compare(request.serial, 2);
+        }
+        function test_disk_health_late_reply_data() {
+            return [{tag:"reopen"}, {tag:"unlock", lock:true}];
+        }
+        function test_disk_health_late_reply(data) {
+            checkDiskLateReply("diskHealth", healthReport(), data.lock);
+        }
+        function openDefaultGroups() {
+            Quickshell.testDaemon = "fixture-daemon";
+            const sheet = controlPage(true, 300);
+            verify(sheet.focusControl("defaultAppsToggle"));
+            verify(!sheet.defaultAppsExpanded);
+            keyClick(Qt.Key_Space);
+            tryVerify(() => findChild(sheet, "defaultAppsRequest")?.running);
+            const card = findChild(sheet, "defaultAppsCard");
+            const get = name => findChild(card, "defaultApp" + name);
+            const request = findChild(card, "defaultAppsRequest");
+            const worker = findChild(request, "bridgeWorker");
+            compare(worker.command, ["fixture-daemon","--helper","default-apps","web"]);
+            return {sheet, request, worker, get, card};
+        }
+        // The native row mirrors the first format in current, even for a split pair.
+        function defaultPair(category, a, b, apps) {
+            const web = category === "web";
+            const types = web ? ["x-scheme-handler/http","x-scheme-handler/https"] : ["image/jpeg","image/png"];
+            const byType = [a,b].map((app, index) => {
+                const fallback = app?.source === "fallback";
+                const current = app ? Object.assign({source:"default",file:fallback ? null : "/test/mimeapps.list"}, app) : null;
+                return {mime:types[index],current,configured:app && !fallback ? app.id : null};
+            });
+            return {category,label:web ? "웹 브라우저" : "이미지",types,byType,current:byType[0].current,
+                mismatch:a?.id !== b?.id,apps,truncated:false};
+        }
+        function test_default_groups_mixed_web_keyboard_pick_and_touch_confirm() {
+            const {sheet,card,get,request,worker} = openDefaultGroups();
+            const a = {id:"a.desktop",label:"브라우저"};
+            const b = {id:"b.desktop",label:"브라우저"};
+            finishRequest(request, defaultPair("web",a,b,[a,b]));
+            const current = get("Current");
+            verify(/\bHTTP\b/.test(current.text) && /\bHTTPS\b/.test(current.text));
+            for (const id of [a.id,b.id])
+                verify(current.text.includes(id), "distinguish same-name browsers: " + id);
+            verify(!get("Apply").enabled && !get("Confirmation").visible);
+            verify(sheet.focusControl("defaultAppChoice"));
+            keyClick(Qt.Key_Down);
+            compare(card.chosen,a.id);
+            verify(!request.running, "the first browser is still a change for HTTPS, not an immediate write");
+            const summary = get("Confirmation");
+            tryVerify(() => summary.visible && summary.text.includes(a.id)
+                && /\bHTTP\b/.test(summary.text) && /\bHTTPS\b/.test(summary.text));
+            verify(summary.textFormat === Text.PlainText && current.textFormat === Text.PlainText);
+            verify(sheet.focusControl("defaultAppApply"));
+            const apply = get("Apply");
+            verify(apply.width >= 48 && apply.height >= 48);
+            tryVerify(() => apply.mapToItem(sheet,0,0).y >= 0 && apply.mapToItem(sheet,0,apply.height).y <= sheet.height);
+            const tap = touchEvent(apply);
+            tap.press(0,apply,apply.width / 2,apply.height / 2).commit();
+            tap.release(0,apply,apply.width / 2,apply.height / 2).commit();
+            tryVerify(() => request.running);
+            compare(worker.command, ["fixture-daemon","--helper","set-default-app","web",a.id,"--confirm",a.id,b.id]);
+            verify(!apply.enabled && !get("Type").enabled && !get("Refresh").enabled);
+            finishRequest(request, defaultPair("web",a,a,[a,b]));
+            compare(card.chosen,"");
+            verify(card.message.includes("변경했습니다"));
+            verify(!summary.visible && !apply.enabled);
+            card.chosen = a.id;
+            verify(!apply.enabled && !card.apply(), "no-op for two explicit defaults");
+        }
+        function test_default_groups_image_fallback_pin_and_individual_exception() {
+            const {sheet,card,get,request,worker} = openDefaultGroups();
+            finishRequest(request, defaultPair("web",null,null,[]));
+            verify(!get("Choice").enabled && !get("Apply").enabled && get("Message").visible);
+            verify(sheet.focusControl("defaultAppType"));
+            keyClick(Qt.Key_Down);
+            compare(worker.command, ["fixture-daemon","--helper","default-apps","image"]);
+            const a = {id:"photo.desktop",label:"사진"};
+            const b = {id:"edit.desktop",label:"편집기"};
+            const automatic = Object.assign({source:"fallback"}, a);
+            finishRequest(request, defaultPair("image",automatic,a,[a,b]));
+            const current = get("Current");
+            for (const text of ["JPEG","PNG","자동 선택"])
+                verify(current.text.includes(text), text);
+            keyClick(Qt.Key_Tab);
+            verify(get("Choice").activeFocus, "after changing group, Tab reaches the app picker");
+            keyClick(Qt.Key_Down);
+            verify(get("Apply").enabled, "pin an automatic fallback even if IDs match");
+            keyClick(Qt.Key_Tab);
+            verify(get("Apply").activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(worker.command, ["fixture-daemon","--helper","set-default-app","image",a.id,"--confirm",a.id,a.id]);
+            finishRequest(request, defaultPair("image",a,a,[a,b]));
+            card.selectType("image/png");
+            compare(worker.command, ["fixture-daemon","--helper","default-app","image/png"]);
+            finishRequest(request, {mime:"image/png",current:a,apps:[a,b]});
+            card.chosen = b.id;
+            verify(!get("Confirmation").visible);
+            verify(card.apply());
+            compare(worker.command, ["fixture-daemon","--helper","set-default-app","image/png",b.id,a.id]);
+            finishRequest(request, {mime:"image/png",current:b,apps:[a,b]});
+            compare(card.snapshot.current.id,b.id);
+        }
+        function test_default_groups_stale_partial_failed_and_reloaded() {
+            const {sheet,card,get,request,worker} = openDefaultGroups();
+            const a = {id:"first.desktop",label:"A"};
+            const b = {id:"other.desktop",label:"B"};
+            const ready = defaultPair("web",a,null,[a,b]);
+            finishRequest(request, ready);
+            verify(get("Current").text.includes("지정되지 않음"));
+            card.chosen = b.id;
+            verify(card.apply());
+            compare(worker.command.slice(-6), ["set-default-app","web",b.id,"--confirm",a.id,""]);
+            // A stale success after reopening must not enable a second write.
+            sheet.defaultAppsExpanded = false;
+            sheet.defaultAppsExpanded = true;
+            worker.stdout.text = JSON.stringify({ok:true,value:defaultPair("web",b,b,[a,b])});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => request.running && request.generation === card.generation);
+            compare(worker.command.slice(-2), ["default-apps","web"]);
+            compare(card.snapshot,null);
+            for (const result of [defaultPair("web",b,a,[a,b]),
+                    defaultPair("web",b,Object.assign({source:"fallback"},b),[a,b])]) {
+                finishRequest(request, ready);
+                card.chosen = b.id;
+                verify(card.apply());
+                finishRequest(request, result);
+                compare(card.snapshot,null,"one explicit result or a fallback does not confirm a group write");
+                verify(!get("Apply").enabled && !card.message.includes("변경했습니다"));
+                verify(card.refresh());
+            }
+            finishRequest(request, ready);
+            card.chosen = b.id;
+            verify(card.apply());
+            const changed = "기본 앱 설정이 바뀌었습니다. 새로 고침한 뒤 다시 선택하세요.";
+            worker.stdout.text = JSON.stringify({ok:false,error:"association-changed",message:changed});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(1,0);
+            tryVerify(() => !request.running);
+            compare(get("Message").text,changed);
+            compare(card.snapshot,null);
+            verify(!get("Apply").enabled && !card.apply());
+            verify(sheet.focusControl("defaultAppRefresh"));
+            keyClick(Qt.Key_Space);
+            finishRequest(request, defaultPair("web",a,a,[a,b]));
+            compare(card.chosen,"");
+            compare(card.snapshot.current.id,a.id);
+        }
+        function test_default_groups_reject_malformed_or_unrelated_snapshots() {
+            const {card,get,request} = openDefaultGroups();
+            const a = {id:"a.desktop",label:"A"};
+            const row = defaultPair("web",a,null,[a]);
+            for (const change of [{category:"image"}, {byType:row.byType.slice(0,1)},
+                    {byType:row.byType.slice().reverse()}, {byType:[row.byType[0],row.byType[0]]},
+                    {mismatch:false}, {apps:[a,a]}]) {
+                finishRequest(request, Object.assign({},row,change));
+                compare(card.snapshot,null, JSON.stringify(change));
+                verify(!get("Choice").enabled && !get("Apply").enabled);
+                verify(card.refresh());
+            }
+            finishRequest(request, row);
+            compare(card.chosen,"");
+            verify(get("Choice").enabled && !get("Apply").enabled);
         }
         function test_magnifier_explicit_apply_reset_and_stale_response() {
             verify(!findChild(controls,"magnifierToggle").visible);
@@ -4112,18 +5105,196 @@ Item {
             compare(controls.powerActions, []);
             verify(!findChild(controls, "standaloneSessionRequest").running);
         }
+        // The runner imports Quickshell's in-memory Process double. Exercise
+        // the actual Controls footer, including native argv and async results;
+        // neither a login manager nor a power command is ever invoked.
+        function nativePowerSheet(inspectOnly = false, width = 300) {
+            Quickshell.testDaemon = "fixture-daemon";
+            const sheet = controlPage(false, width);
+            scene.device = {powerCapabilities:{sessionVerified:true, available:true, suspend:false,
+                reboot:!inspectOnly, powerOff:!inspectOnly, sessionBlocked:inspectOnly ? ["reboot","poweroff"] : []}};
+            const get = name => findChild(sheet, name);
+            const read = get("standalonePowerPreview");
+            const write = get("standaloneSessionRequest");
+            verify(!!read && !!write, "separate preview and checked submission");
+            const open = kind => {
+                const item = get("session_" + kind);
+                tryVerify(() => item.visible && item.enabled, 1000, "power action remains inspectable");
+                item.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Space);
+                tryVerify(() => sheet.confirming && sheet.confirmKind === kind);
+            };
+            return {sheet,get,open,read,write};
+        }
+        function powerReport(action, mode = "") {
+            const blocked = mode === "block" || mode === "block-weak";
+            return {action, enforced:true, allowed:!blocked, blocked, delayed:mode === "delay", truncated:false,
+                    inhibitors:mode ? [{who:"문서 편집기",why:"저장 중",holder:"self",mode,origin:"app",
+                                        uid:124531,pid:875421}] : []};
+        }
         function test_standalone_power_confirms_selected_operation() {
-            scene.standaloneMode = true;
-            scene.device = {powerCapabilities:{sessionVerified:true,available:true,suspend:true,reboot:true,powerOff:true}};
-            const request = findChild(controls, "standaloneSessionRequest");
+            const {sheet,get,open,read,write} = nativePowerSheet();
             for (const [kind, suffix] of [["reboot","Reboot"],["poweroff","Poweroff"]]) {
-                activate("session_" + kind);
-                verify(!request.running);
-                verify(findChild(controls,"cancelStandalone" + suffix).activeFocus);
-                activate("confirmStandalone" + suffix);
-                compare(findChild(request,"bridgeWorker").command.slice(-2), ["session",kind]);
-                finishRequest(request, null);
+                const before = write.serial;
+                open(kind);
+                tryCompare(read, "running", true);
+                compare(findChild(read,"bridgeWorker").command, ["fixture-daemon","--helper","session-inhibitors",kind]);
+                verify(get("cancelStandalone" + suffix).activeFocus);
+                const submit = get("confirmStandalone" + suffix);
+                verify(!submit.enabled);
+                compare(write.serial,before);
+                finishRequest(read, powerReport(kind));
+                verify(submit.enabled && get("sessionPowerStatus").text.includes("저장"));
+                submit.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Space);
+                tryCompare(write, "running", true);
+                compare(findChild(write,"bridgeWorker").command, ["fixture-daemon","--helper","session",kind,"--check"]);
+                verify(!submit.enabled);
+                mouseClick(submit);
+                compare(write.serial,before + 1, "one checked request only");
+                finishRequest(write,powerReport(kind));
+                tryCompare(sheet,"confirming",false);
+                compare(scene.actions.length,0, "no fallback session action");
             }
+        }
+        function test_standalone_power_already_blocked_can_explain_but_never_request() {
+            config.textScale = 1.3;
+            const {sheet,get,open,read,write} = nativePowerSheet(true,240);
+            function completeLabel(item, text) {
+                if (!item.visible) return false;
+                if ("truncated" in item && item.text === text && item.width > 0) return !item.truncated;
+                for (const child of item.children)
+                    if (completeLabel(child,text)) return true;
+                return false;
+            }
+            for (const [kind,suffix] of [["reboot","Reboot"],["poweroff","Poweroff"]]) {
+                open(kind);
+                const value = powerReport(kind,"block-weak");
+                value.inhibitors.push({holder:"other-user",origin:"app",mode:"block",who:"비공개 이름",why:"비공개 사유"});
+                finishRequest(read,value);
+                const status = get("sessionPowerStatus");
+                const details = get("sessionPowerDetails");
+                const submit = get("confirmStandalone" + suffix);
+                const cancel = get("cancelStandalone" + suffix);
+                const refresh = get("refreshStandalonePower");
+                verify(status.visible && status.text.includes("막고"));
+                verify(details.visible && details.text.includes("문서 편집기") && details.text.includes("저장 중"));
+                compare(details.textFormat,Text.PlainText);
+                const announcement = get("sessionConfirmBar").Accessible.name;
+                verify(announcement.includes(status.text) && announcement.includes(details.text));
+                verify(!/비공개|124531|875421/.test(announcement));
+                compare(refresh.Accessible.name,"다시 확인");
+                compare(refresh.text,"다시 확인");
+                compare(submit.Accessible.description,status.text);
+                tryVerify(() => [submit,cancel,refresh].every(item => {
+                    const pt = item.mapToItem(sheet,0,0);
+                    return completeLabel(item,item.text) && item.width >= 48 && item.height >= 48 && pt.x >= -1 && pt.y >= -1
+                        && pt.x + item.width <= sheet.width + 1 && pt.y + item.height <= sheet.height + 1;
+                }), 1000, "all confirmation controls fit at large type");
+                verify(!submit.enabled);
+                mouseClick(submit);
+                // An empty inhibitor list without authorization is not consent.
+                mouseClick(refresh);
+                tryCompare(read,"running",true);
+                finishRequest(read,Object.assign(powerReport(kind),{allowed:false}));
+                verify(!submit.enabled);
+                mouseClick(cancel);
+                tryCompare(sheet,"confirming",false);
+                compare(write.serial,0);
+                compare(scene.actions.length,0);
+            }
+        }
+        function test_standalone_power_clear_refresh_can_supersede_old_inhibition_not_newer_revocation() {
+            const {sheet,get,open,read,write} = nativePowerSheet(true);
+            open("reboot");
+            finishRequest(read,powerReport("reboot","block"));
+            const submit = get("confirmStandaloneReboot");
+            const refresh = get("refreshStandalonePower");
+            verify(!submit.enabled);
+            // The periodic capability snapshot can outlive the dialog. A
+            // current reply from a manual check can clear that old blocker.
+            mouseClick(refresh);
+            finishRequest(read,powerReport("reboot"));
+            verify(submit.enabled);
+            scene.device = {powerCapabilities:{sessionVerified:true,available:true,suspend:false,
+                reboot:false,powerOff:false,sessionBlocked:["reboot"],revision:2}};
+            tryVerify(() => !submit.enabled);
+            compare(write.serial,0);
+            mouseClick(refresh);
+            finishRequest(read,powerReport("reboot"));
+            verify(submit.enabled);
+            mouseClick(submit);
+            tryCompare(write,"running",true);
+            const worker = findChild(write,"bridgeWorker");
+            compare(worker.command,["fixture-daemon","--helper","session","reboot","--check"]);
+            write.expire(worker.ticket);
+            finishRequest(write,powerReport("reboot"));
+            verify(sheet.confirming && !submit.enabled);
+            verify(get("sessionPowerStatus").text.includes("결과"),"unknown outcome must not invite an automatic retry");
+            scene.device = {powerCapabilities:{sessionVerified:false,available:false,suspend:false,reboot:false,powerOff:false}};
+            tryCompare(sheet,"confirming",false);
+            compare(write.serial,1);
+            compare(scene.actions.length,0);
+        }
+        function test_standalone_power_unknown_timeout_delay_and_late_refusal() {
+            const {sheet,get,open,read,write} = nativePowerSheet();
+            open("poweroff");
+            const status = get("sessionPowerStatus");
+            const submit = get("confirmStandalonePoweroff");
+            const refresh = get("refreshStandalonePower");
+            const worker = findChild(read,"bridgeWorker");
+            read.expire(worker.ticket);
+            finishRequest(read,powerReport("poweroff"));
+            verify(!submit.enabled && status.text.includes("확인하지 못"),"late success after timeout is unknown");
+            for (const bad of [powerReport("reboot"),null,
+                    Object.assign(powerReport("poweroff"),{allowed:"yes"}),
+                    Object.assign(powerReport("poweroff"),{enforced:false})]) {
+                mouseClick(refresh);
+                tryCompare(read,"running",true);
+                finishRequest(read,bad);
+                verify(!submit.enabled,"missing or invalid observation cannot authorize power");
+            }
+            compare(write.serial,0);
+            mouseClick(refresh);
+            finishRequest(read,powerReport("poweroff","delay"));
+            verify(submit.enabled && status.text.includes("마무리"),"temporary delay is not a hard block");
+            mouseClick(submit);
+            tryCompare(write,"running",true);
+            const checking = findChild(write,"bridgeWorker");
+            checking.stdout.text = JSON.stringify({ok:false,error:"power-inhibited",value:powerReport("poweroff","block")});
+            checking.stdout.streamFinished();
+            checking.running = false;
+            checking.exited(1,0);
+            tryVerify(() => !write.running && status.text.includes("막고"));
+            verify(sheet.confirming && !submit.enabled && refresh.enabled);
+            verify(get("sessionPowerDetails").text.includes("저장 중"));
+            mouseClick(submit);
+            keyClick(Qt.Key_Escape);
+            tryCompare(sheet,"confirming",false);
+            compare(write.serial,1,"no retry or unchecked fallback after a new inhibitor");
+            compare(scene.actions.length,0);
+        }
+        function test_standalone_power_canceled_inspection_cannot_enable_another_action() {
+            const {sheet,get,open,read,write} = nativePowerSheet();
+            open("reboot");
+            tryCompare(read,"running",true);
+            keyClick(Qt.Key_Escape);
+            tryCompare(sheet,"confirming",false);
+            tryCompare(get("session_reboot"),"activeFocus",true);
+            open("poweroff");
+            const worker = findChild(read,"bridgeWorker");
+            worker.stdout.text = JSON.stringify({ok:true,value:powerReport("reboot")});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => read.running && read.serial === 2);
+            compare(worker.command,["fixture-daemon","--helper","session-inhibitors","poweroff"]);
+            verify(!get("confirmStandalonePoweroff").enabled);
+            mouseClick(get("cancelStandalonePoweroff"));
+            finishRequest(read,powerReport("poweroff"));
+            verify(!sheet.confirming && !write.running);
+            compare(write.serial,0);
+            compare(scene.actions.length,0);
         }
         function test_display_draft_is_explicit_and_combined() {
             scene.standaloneMode = true;
