@@ -60,6 +60,7 @@ autostart = [
 # Invalid, missing or oversized reloads keep the current settings. Application
 # waits until the session is unlocked and held keys/grabs are released.
 # A binding below with the same canonical keys replaces the earlier one.
+# action = "none" binds nothing: it takes that key away (built-in keys too) so applications get it.
 # Limits: 1 MiB total, 1024 user bindings and 128 nonempty autostart commands.
 # Commands need a nonempty executable and cannot contain NUL; empty arguments are allowed.
 # Super+Alt+Shift+Page_Up/Page_Down moves to the previous/next workspace without following.
