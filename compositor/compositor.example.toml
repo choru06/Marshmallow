@@ -137,6 +137,10 @@ strip_pointer_reorder = true
 [keyboard]
 layout = "kr"
 options = "korean:ralt_hangul,korean:rctrl_hanja"
+# right_alt_hangul = true adds the xkb option korean:ralt_hangul to `options`
+# (once): Right Alt becomes the Hangul (한/영) key, for keyboards whose 한/영
+# key is a Right Alt. 설정 > 기기 > 키보드 접근성 switches this key.
+right_alt_hangul = false
 # repeat_delay = 200
 # repeat_rate = 25
 # repeat_delay: 0..60000 milliseconds; repeat_rate: 0..1000 Hz (0 disables repeat).

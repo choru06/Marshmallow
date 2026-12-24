@@ -2,15 +2,16 @@
 .pragma library
 
 // What the keyboard accessibility card knows and says: sticky keys, bounce
-// keys, slow keys and mouse keys. Everything comes from one JSON line of
+// keys, slow keys, mouse keys and the switch that makes Right Alt the Hangul
+// (한/영) key. Everything comes from one JSON line of
 // standalone/keyboard_access_settings.py; a line that is missing, malformed
 // or at odds with itself is not used, and no value is guessed here.
 
 // Read from QML and the tests, so these are `var`.
 // The order the helper keeps too (KEYS in keyboard_access_settings.py).
-var keys = ["sticky_keys", "bounce_keys_ms", "slow_keys_ms", "mouse_keys"];
+var keys = ["sticky_keys", "bounce_keys_ms", "slow_keys_ms", "mouse_keys", "right_alt_hangul"];
 // What "기본값으로" writes (DEFAULTS in keyboard_access_settings.py): all off.
-var defaults = {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: false};
+var defaults = {sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: false, right_alt_hangul: false};
 // The longest interval the compositor accepts (MAX_BOUNCE_MS).
 var maxBounceMs = 2000;
 // The slider: off, then up to one second in steps of 50 ms.
@@ -29,7 +30,7 @@ function plainObject(value) {
 }
 
 function validValue(key, value) {
-    if (key === "sticky_keys" || key === "mouse_keys") return typeof value === "boolean";
+    if (key === "sticky_keys" || key === "mouse_keys" || key === "right_alt_hangul") return typeof value === "boolean";
     if (key === "bounce_keys_ms") return Number.isInteger(value) && value >= 0 && value <= maxBounceMs;
     if (key === "slow_keys_ms") return Number.isInteger(value) && value >= 0 && value <= maxSlowMs;
     return false;
@@ -89,9 +90,15 @@ function interval(amount, limit) {
 function bounceValue(amount) { return interval(amount, maxBounceMs); }
 function slowValue(amount) { return interval(amount, maxSlowMs); }
 
+// False for a setting the helper cannot read in a file it can otherwise
+// change: its table is written in a way the helper does not edit.
+function settable(seen, key) {
+    return editable(seen) && keys.indexOf(key) >= 0 && seen.sources[key] !== "unknown";
+}
+
 // One setting as a request, or null when it is not a change worth asking for.
 function change(seen, key, value) {
-    if (!editable(seen) || keys.indexOf(key) < 0) return null;
+    if (!settable(seen, key)) return null;
     if (key === "bounce_keys_ms") value = bounceValue(value);
     if (key === "slow_keys_ms") value = slowValue(value);
     if (!validValue(key, value)) return null;
@@ -186,6 +193,9 @@ function outcomeText(result) {
 function sourceNote(seen, key, note) {
     if (seen && seen.sources[key] === "invalid")
         return note ? note + " 파일에 적힌 값이 올바르지 않아요." : "파일에 적힌 값이 올바르지 않아요.";
+    // The file can be changed, but not this setting's part of it.
+    if (editable(seen) && seen.sources[key] === "unknown")
+        return (note ? note + " " : "") + "설정 파일의 이 부분은 여기서 바꿀 수 없는 형식이에요. 파일에서 직접 바꿔 주세요.";
     return note || "";
 }
 

@@ -541,7 +541,7 @@ impl State {
             model: &keyboard.model,
             layout: &keyboard.layout,
             variant: &keyboard.variant,
-            options: keyboard.options.clone(),
+            options: keyboard.xkb_options(),
         };
         seat.add_keyboard(
             xkb,

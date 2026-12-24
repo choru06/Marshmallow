@@ -12,7 +12,7 @@ import "../../companion-shell" as Shell
 Item {
     id: root
     width: 480
-    height: 1040
+    height: 1240
 
     Shell.Config { id: config }
     Component {
@@ -44,16 +44,17 @@ Item {
         function readerOf(card) { return part(part(card, "keyboardAccessReader"), "bridgeWorker"); }
         function writerOf(card) { return part(part(card, "keyboardAccessWriter"), "bridgeWorker"); }
         function values(change) {
-            return Object.assign({sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: false},
-                                 change || {});
+            return Object.assign({sticky_keys: false, bounce_keys_ms: 0, slow_keys_ms: 0, mouse_keys: false,
+                                  right_alt_hangul: false}, change || {});
         }
         // What a new install leaves: no key is written down.
         function sources(change) {
             return Object.assign({sticky_keys: "default", bounce_keys_ms: "default", slow_keys_ms: "default",
-                                  mouse_keys: "default"}, change || {});
+                                  mouse_keys: "default", right_alt_hangul: "default"}, change || {});
         }
         function written() {
-            return {sticky_keys: "config", bounce_keys_ms: "config", slow_keys_ms: "config", mouse_keys: "config"};
+            return {sticky_keys: "config", bounce_keys_ms: "config", slow_keys_ms: "config", mouse_keys: "config",
+                    right_alt_hangul: "config"};
         }
         function reply(change) {
             return Object.assign({ok: true, values: values(), sources: sources(), revision: revision, writable: true,
@@ -332,6 +333,70 @@ Item {
             verify(part(card, "keyboardAccessReset").enabled, "a wrong line can be put right");
         }
 
+        function test_right_alt_becomes_the_hangul_key_with_a_switch_of_its_own() {
+            const card = shownCard();
+            const row = part(card, "keyboardAccessHangul");
+            const mouse = part(card, "keyboardAccessMouse");
+            const reset = part(card, "keyboardAccessReset");
+            compare(row.text, "오른쪽 Alt를 한/영 키로 쓰기");
+            compare(row.current, false);
+            verify(row.note.startsWith("한/영 키를 눌러도"), row.note);
+            // What it costs is said in plain words before it is switched on.
+            const help = part(card, "keyboardAccessHangulHelp");
+            verify(help.visible);
+            for (const words of ["오른쪽 Alt가 한/영 키가 되어", "오른쪽 Alt는 Alt로 쓸 수 없고", "왼쪽 Alt는 그대로"])
+                verify(help.text.indexOf(words) >= 0, words);
+            verify(!reset.enabled, "nothing to reset yet");
+
+            mouseClick(row);
+            compare(asked(card), ["set", '{"right_alt_hangul":true}', "--expected", revision]);
+            compare(row.current, true, "the switch does not wait for the helper");
+            compare(mouse.current, false, "the other switches are not touched");
+            verify(!row.enabled && !mouse.enabled, "nothing else changes meanwhile");
+            finish(card, applied({values: values({right_alt_hangul: true}), sources: sources({right_alt_hangul: "config"})}), 0);
+            compare(card.known.values.right_alt_hangul, true);
+            compare(part(card, "keyboardAccessMessage").text, "바꿨어요.");
+            verify(row.enabled && reset.enabled, "and it can be reset now");
+
+            // Off again from the keyboard, held against the file as it is now.
+            press(row);
+            compare(asked(card), ["set", '{"right_alt_hangul":false}', "--expected", next]);
+            compare(row.current, false);
+            finish(card, applied({revision: revision}), 0);
+            compare(card.known.values.right_alt_hangul, false);
+            tryVerify(() => row.activeFocus, 2000, "focus returned to the switch");
+        }
+
+        function test_reset_switches_the_hangul_key_off_with_the_rest() {
+            const card = shownCard(reply({values: values({right_alt_hangul: true}), sources: sources({right_alt_hangul: "config"})}));
+            const row = part(card, "keyboardAccessHangul");
+            const reset = part(card, "keyboardAccessReset");
+            compare(row.current, true);
+            verify(reset.enabled, "the switch alone is something to reset");
+            press(reset);
+            compare(asked(card), ["reset", "--expected", revision]);
+            compare(row.current, false, "the defaults are shown at once");
+            finish(card, applied(), 0);
+            verify(!reset.enabled, "nothing is left to reset");
+        }
+
+        function test_a_keyboard_part_that_cannot_be_edited_closes_only_its_own_switch() {
+            const card = shownCard(reply({sources: sources({right_alt_hangul: "unknown"})}));
+            const row = part(card, "keyboardAccessHangul");
+            const sticky = part(card, "keyboardAccessSticky");
+            verify(!row.enabled, "this switch cannot be changed in such a file");
+            verify(row.note.endsWith("파일에서 직접 바꿔 주세요."), row.note);
+            verify(sticky.enabled && part(card, "keyboardAccessMouse").enabled, "the rest of the card works");
+            verify(sticky.note.indexOf("바꿀 수 없는 형식") < 0, "only the row it is about");
+            // The other switches still change, and the unknown one is not sent along.
+            mouseClick(sticky);
+            compare(asked(card), ["set", '{"sticky_keys":true}', "--expected", revision]);
+            finish(card, applied({values: values({sticky_keys: true}),
+                                  sources: sources({sticky_keys: "config", right_alt_hangul: "unknown"})}), 0);
+            verify(!row.enabled && sticky.enabled);
+            compare(row.current, false);
+        }
+
         function test_a_hold_time_the_file_states_wrongly_is_said() {
             const card = shownCard(reply({sources: sources({slow_keys_ms: "invalid"})}));
             const help = part(card, "keyboardAccessSlowHelp").text;
@@ -454,7 +519,8 @@ Item {
             return [
                 {tag: "layout", reply: {writable: false, reason: "unsupported-layout",
                                         sources: {sticky_keys: "unknown", bounce_keys_ms: "unknown",
-                                                  slow_keys_ms: "unknown", mouse_keys: "unknown"}},
+                                                  slow_keys_ms: "unknown", mouse_keys: "unknown",
+                                                  right_alt_hangul: "unknown"}},
                  text: "설정 파일의 접근성 부분이"},
                 {tag: "safe mode", reply: {writable: false, reason: "safe-mode"}, text: "안전 모드에서는"},
                 {tag: "linked file", reply: {writable: false, reason: "symlink"}, text: "설정 파일을 안전하게 바꿀 수 없는"},
@@ -593,7 +659,7 @@ Item {
             const card = shownCard(reply({values: values({sticky_keys: true}), sources: written()}));
             const bottom = item => item.mapToItem(root, 0, item.height).y;
             for (const name of ["keyboardAccessSticky", "keyboardAccessBounceSlider", "keyboardAccessMouse",
-                                "keyboardAccessReset"]) {
+                                "keyboardAccessHangul", "keyboardAccessReset"]) {
                 const item = part(card, name);
                 verify(item.width >= 48 && item.height >= 48, name + " " + item.width + "x" + item.height);
             }

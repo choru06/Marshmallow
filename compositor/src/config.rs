@@ -321,6 +321,9 @@ pub struct Binding {
     pub allow_when_locked: bool,
 }
 
+/// The xkb option `[keyboard] right_alt_hangul` stands for.
+pub const RIGHT_ALT_HANGUL: &str = "korean:ralt_hangul";
+
 /// xkb keymap settings; empty strings mean the libxkbcommon defaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -330,6 +333,9 @@ pub struct KeyboardConfig {
     pub layout: String,
     pub variant: String,
     pub options: Option<String>,
+    /// Makes Right Alt the Hangul key by adding [`RIGHT_ALT_HANGUL`] to the
+    /// xkb options, for keyboards whose 한/영 key is a Right Alt.
+    pub right_alt_hangul: bool,
     pub repeat_delay: Option<i32>,
     pub repeat_rate: Option<i32>,
 }
@@ -340,6 +346,20 @@ impl KeyboardConfig {
         self.rules == other.rules && self.model == other.model
             && self.layout == other.layout && self.variant == other.variant
             && self.options == other.options
+            && self.right_alt_hangul == other.right_alt_hangul
+    }
+
+    /// `options` as xkb gets them: the user's own, with [`RIGHT_ALT_HANGUL`]
+    /// added once at the end while `right_alt_hangul` is set.
+    pub fn xkb_options(&self) -> Option<String> {
+        if !self.right_alt_hangul {
+            return self.options.clone();
+        }
+        match self.options.as_deref() {
+            Some(options) if options.split(',').any(|option| option.trim() == RIGHT_ALT_HANGUL) => Some(options.to_owned()),
+            Some(options) if !options.trim().is_empty() => Some(format!("{options},{RIGHT_ALT_HANGUL}")),
+            _ => Some(RIGHT_ALT_HANGUL.to_owned()),
+        }
     }
 
     pub fn xkb_config(&self) -> smithay::input::keyboard::XkbConfig<'_> {
@@ -348,7 +368,7 @@ impl KeyboardConfig {
             model: &self.model,
             layout: &self.layout,
             variant: &self.variant,
-            options: self.options.clone(),
+            options: self.xkb_options(),
         }
     }
 
@@ -2789,6 +2809,56 @@ action = "snap-group-move-to-workspace-3""#,
             config.map(|c| (c.keyboard.layout, c.keyboard.options)),
             Ok(("kr".to_owned(), Some("korean:ralt_hangul".to_owned())))
         );
+    }
+
+    #[test]
+    fn right_alt_hangul_adds_the_xkb_option_once() {
+        assert!(!Config::default().keyboard.right_alt_hangul);
+        assert_eq!(Config::default().keyboard.xkb_options(), None);
+        let on = parse("[keyboard]\nright_alt_hangul = true\n").unwrap().keyboard;
+        assert!(on.right_alt_hangul);
+        assert_eq!(on.xkb_options().as_deref(), Some("korean:ralt_hangul"));
+        // After the user's own options, which stay as they were written.
+        let with = parse("[keyboard]\noptions = \"ctrl:nocaps\"\nright_alt_hangul = true\n").unwrap().keyboard;
+        assert_eq!(with.xkb_options().as_deref(), Some("ctrl:nocaps,korean:ralt_hangul"));
+        assert_eq!(with.options.as_deref(), Some("ctrl:nocaps"));
+        // Never twice, and an empty list is no list.
+        let already = parse("[keyboard]\noptions = \"korean:ralt_hangul, korean:rctrl_hanja\"\nright_alt_hangul = true\n")
+            .unwrap().keyboard;
+        assert_eq!(already.xkb_options().as_deref(), Some("korean:ralt_hangul, korean:rctrl_hanja"));
+        let empty = parse("[keyboard]\noptions = \"\"\nright_alt_hangul = true\n").unwrap().keyboard;
+        assert_eq!(empty.xkb_options().as_deref(), Some("korean:ralt_hangul"));
+        // Off, the options are the user's own and nothing else.
+        let off = parse("[keyboard]\noptions = \"ctrl:nocaps\"\nright_alt_hangul = false\n").unwrap().keyboard;
+        assert_eq!(off.xkb_options().as_deref(), Some("ctrl:nocaps"));
+        assert_eq!(off.xkb_config().options.as_deref(), Some("ctrl:nocaps"));
+        assert_eq!(with.xkb_config().options.as_deref(), Some("ctrl:nocaps,korean:ralt_hangul"));
+        // Switching it is a new keymap; a repeat-only change still is not.
+        assert!(!on.same_keymap(&KeyboardConfig::default()));
+        assert!(on.same_keymap(&KeyboardConfig { repeat_rate: Some(30), ..on.clone() }));
+        for bad in ["right_alt_hangul = 1", "right_alt_hangul = \"yes\"", "right_alt_hangul = [true]", "rightalt_hangul = true"] {
+            assert!(parse(&format!("[keyboard]\n{bad}")).is_err(), "{bad}");
+        }
+        // The shipped example lists the key at its default.
+        assert!(!parse(include_str!("../compositor.example.toml")).unwrap().keyboard.right_alt_hangul);
+    }
+
+    #[test]
+    fn right_alt_is_the_hangul_key_in_the_keymap_only_when_asked() {
+        // The kernel's KEY_RIGHTALT (100) as an xkb keycode.
+        let right_alt = xkb::Keycode::new(108);
+        let name_of = |keyboard: &KeyboardConfig| {
+            let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+            let keymap = xkb::Keymap::new_from_names(&context, &keyboard.rules, &keyboard.model, &keyboard.layout,
+                &keyboard.variant, keyboard.xkb_options(), xkb::KEYMAP_COMPILE_NO_FLAGS).expect("a keymap");
+            xkb::keysym_get_name(xkb::State::new(&keymap).key_get_one_sym(right_alt))
+        };
+        let on = parse("[keyboard]\nright_alt_hangul = true\n").unwrap().keyboard;
+        assert_eq!(name_of(&on), "Hangul");
+        // Beside the user's own options too.
+        let with = parse("[keyboard]\noptions = \"ctrl:nocaps\"\nright_alt_hangul = true\n").unwrap().keyboard;
+        assert_eq!(name_of(&with), "Hangul");
+        assert_ne!(name_of(&KeyboardConfig::default()), "Hangul", "off, Right Alt stays what the layout makes it");
     }
 
     #[test]

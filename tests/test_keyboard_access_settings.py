@@ -43,7 +43,7 @@ bounce_keys_ms = 0
 [[window_rule]]
 app_id = "sticky_keys = true"
 """
-OFF = {"sticky_keys": False, "bounce_keys_ms": 0, "slow_keys_ms": 0, "mouse_keys": False}
+OFF = {"sticky_keys": False, "bounce_keys_ms": 0, "slow_keys_ms": 0, "mouse_keys": False, "right_alt_hangul": False}
 
 
 def said(source, **other):
@@ -88,7 +88,7 @@ class TextTests(unittest.TestCase):
             "bounce_keys_ms = 0", "bounce_keys_ms = 300") + "\n[other]\nsticky_keys = false\nbounce_keys_ms = 50\n"
         values, sources = ka.read_settings(text)
         self.assertEqual(values, dict(OFF, sticky_keys=True, bounce_keys_ms=300))
-        self.assertEqual(sources, said("config", slow_keys_ms="default", mouse_keys="default"))
+        self.assertEqual(sources, said("config", slow_keys_ms="default", mouse_keys="default", right_alt_hangul="default"))
         # The same names before the table, in another table or inside a string are not ours.
         elsewhere = "sticky_keys = true\n[input]\nbounce_keys_ms = 300\n[accessibility]\nscreen_reader = [\"sticky_keys = true\"]\n"
         self.assertEqual(ka.read_settings(elsewhere), (OFF, said("default")))
@@ -137,7 +137,7 @@ class TextTests(unittest.TestCase):
         # INSTALLED was written before the key existed: it goes after the table's last key.
         edited = ka.edit_text(INSTALLED, {"mouse_keys": True})
         self.assertEqual(edited, INSTALLED.replace("bounce_keys_ms = 0\n", "bounce_keys_ms = 0\nmouse_keys = true\n"))
-        self.assertEqual(ka.read_settings(edited), (dict(OFF, mouse_keys=True), said("config", slow_keys_ms="default")))
+        self.assertEqual(ka.read_settings(edited), (dict(OFF, mouse_keys=True), said("config", slow_keys_ms="default", right_alt_hangul="default")))
         # Then only its value changes, and off is not added where it is already meant.
         self.assertEqual(ka.edit_text(edited, {"mouse_keys": False}),
                          edited.replace("mouse_keys = true\n", "mouse_keys = false\n"))
@@ -150,11 +150,85 @@ class TextTests(unittest.TestCase):
         elsewhere = INSTALLED + "\n[other]\nmouse_keys = true\n"
         self.assertEqual(ka.read_settings(elsewhere)[0], OFF)
 
+    def test_the_hangul_key_switch_lives_in_the_keyboard_table(self):
+        self.assertEqual(ka.OTHER_TABLE, {"right_alt_hangul": "keyboard"})
+        self.assertEqual(ka.TABLES, ["accessibility", "keyboard"])
+        for token, value in (("true", True), ("false", False)):
+            with self.subTest(token):
+                values, sources = ka.read_settings("[keyboard]\nright_alt_hangul = %s # 한/영\n" % token)
+                self.assertEqual(values, dict(OFF, right_alt_hangul=value))
+                self.assertEqual(sources, said("default", right_alt_hangul="config"))
+                self.assertIs(type(values["right_alt_hangul"]), bool)
+        for line in ("right_alt_hangul = 1", 'right_alt_hangul = "true"', "right_alt_hangul = True"):
+            with self.subTest(line):
+                values, sources = ka.read_settings("[keyboard]\n" + line + "\n")
+                self.assertEqual((values, sources["right_alt_hangul"]), (OFF, "invalid"))
+        # The same name under [accessibility] is not this setting, and the
+        # other settings are not read from [keyboard].
+        self.assertEqual(ka.read_settings("[accessibility]\nright_alt_hangul = true\n"), (OFF, said("default")))
+        self.assertEqual(ka.read_settings("[keyboard]\nsticky_keys = true\nmouse_keys = true\n"), (OFF, said("default")))
+
+        # A file without [keyboard] gets one at the end; [accessibility] is not touched.
+        edited = ka.edit_text(INSTALLED, {"right_alt_hangul": True})
+        self.assertEqual(edited, INSTALLED + "\n[keyboard]\nright_alt_hangul = true\n")
+        self.assertEqual(ka.read_settings(edited)[0], dict(OFF, right_alt_hangul=True))
+        # An existing [keyboard] keeps its layout, options and comments; the key goes after its last one.
+        keyboard = INSTALLED + '\n[keyboard]\nlayout = "kr"   # 한국어\noptions = "ctrl:nocaps"\n# repeat_delay = 200\n\n[cursor]\nsize = 24\n'
+        edited = ka.edit_text(keyboard, {"right_alt_hangul": True})
+        self.assertEqual(edited, keyboard.replace('options = "ctrl:nocaps"\n', 'options = "ctrl:nocaps"\nright_alt_hangul = true\n'))
+        # Then only its value changes, and off is not added where it is already meant.
+        self.assertEqual(ka.edit_text(edited, {"right_alt_hangul": False}),
+                         edited.replace("right_alt_hangul = true\n", "right_alt_hangul = false\n"))
+        self.assertEqual(ka.edit_text(keyboard, {"right_alt_hangul": False}), keyboard)
+        # One request can change both tables: each key lands in its own.
+        both = ka.edit_text(keyboard, {"right_alt_hangul": True, "mouse_keys": True})
+        self.assertEqual(both, keyboard.replace("bounce_keys_ms = 0\n", "bounce_keys_ms = 0\nmouse_keys = true\n")
+                         .replace('options = "ctrl:nocaps"\n', 'options = "ctrl:nocaps"\nright_alt_hangul = true\n'))
+        self.assertEqual(ka.read_settings(both)[0], dict(OFF, right_alt_hangul=True, mouse_keys=True))
+        # In an empty file, with no [accessibility] to add.
+        self.assertEqual(ka.edit_text("", {"right_alt_hangul": True}), "[keyboard]\nright_alt_hangul = true\n")
+
+    def test_a_keyboard_table_it_cannot_edit_exactly_is_refused(self):
+        for text in ("keyboard = { layout = \"kr\" }\n",                     # an inline table
+                     "keyboard.layout = \"kr\"\n",                           # dotted keys at the top
+                     "[keyboard]\nlayout = \"kr\"\n[keyboard]\n",             # twice
+                     "[[keyboard]]\nlayout = \"kr\"\n",                      # an array of tables
+                     "[keyboard.extra]\nvalue = 1\n",                        # a table below it
+                     "[keyboard]\nright_alt_hangul = false\nright_alt_hangul = true\n",
+                     "[keyboard]\nright_alt_hangul = [\n  true,\n]\n"):
+            with self.subTest(text):
+                self.refused(text, {"right_alt_hangul": True})
+
+    def test_a_keyboard_table_it_cannot_edit_leaves_the_other_settings_working(self):
+        inline = 'keyboard = { layout = "kr" }\n' + INSTALLED
+        # Only the Hangul key switch is unknown; the rest reads as before.
+        values, sources = ka.read_settings(inline)
+        self.assertEqual(values, OFF)
+        self.assertEqual(sources, said("config", slow_keys_ms="default", mouse_keys="default", right_alt_hangul="unknown"))
+        # The accessibility keys are still edited, and [keyboard] is not looked at for them.
+        edited = ka.edit_text(inline, {"sticky_keys": True, "mouse_keys": True})
+        self.assertEqual(edited, inline.replace("sticky_keys = false ", "sticky_keys = true ")
+                         .replace("bounce_keys_ms = 0\n", "bounce_keys_ms = 0\nmouse_keys = true\n"))
+        # Asked for by name, the switch is refused, alone or with another setting: nothing is half done.
+        self.refused(inline, {"right_alt_hangul": True})
+        self.refused(inline, {"right_alt_hangul": False})
+        self.refused(inline, {"sticky_keys": True, "right_alt_hangul": True})
+        # `reset` and the writability probe name every setting and may leave this one out.
+        on = inline.replace("sticky_keys = false ", "sticky_keys = true ")
+        self.assertEqual(ka.edit_text(on, dict(ka.DEFAULTS), optional=tuple(ka.OTHER_TABLE)), inline)
+        self.refused(on, dict(ka.DEFAULTS))
+        # Only a setting outside [accessibility] can be left out that way.
+        broken = "accessibility = { sticky_keys = true }\n"
+        with self.assertRaises(ka.SettingsError):
+            ka.read_settings(broken)
+        with self.assertRaises(ka.SettingsError):
+            ka.edit_text(broken, dict(ka.DEFAULTS), optional=tuple(ka.KEYS))
+
     def test_slow_keys_join_a_table_written_before_they_existed(self):
         # INSTALLED has no slow_keys_ms line: the key goes after the table's last key.
         edited = ka.edit_text(INSTALLED, {"slow_keys_ms": 300})
         self.assertEqual(edited, INSTALLED.replace("bounce_keys_ms = 0\n", "bounce_keys_ms = 0\nslow_keys_ms = 300\n"))
-        self.assertEqual(ka.read_settings(edited), (dict(OFF, slow_keys_ms=300), said("config", mouse_keys="default")))
+        self.assertEqual(ka.read_settings(edited), (dict(OFF, slow_keys_ms=300), said("config", mouse_keys="default", right_alt_hangul="default")))
         # Changed in place from there on, and off again without leaving the line out.
         self.assertEqual(ka.edit_text(edited, {"slow_keys_ms": 150}),
                          edited.replace("slow_keys_ms = 300\n", "slow_keys_ms = 150\n"))
@@ -182,7 +256,7 @@ class TextTests(unittest.TestCase):
         edited = ka.edit_text(text, {"sticky_keys": True, "bounce_keys_ms": 300})
         self.assertEqual(edited, text.replace("]\n\n# pointer", "]\nsticky_keys = true\nbounce_keys_ms = 300\n\n# pointer"))
         self.assertEqual(ka.read_settings(edited), (dict(OFF, sticky_keys=True, bounce_keys_ms=300),
-                                                    said("config", slow_keys_ms="default", mouse_keys="default")))
+                                                    said("config", slow_keys_ms="default", mouse_keys="default", right_alt_hangul="default")))
         # A table with nothing in it, and one that ends the file without a newline.
         self.assertEqual(ka.edit_text("[accessibility]\n[input]\n", {"sticky_keys": True}),
                          "[accessibility]\nsticky_keys = true\n[input]\n")
@@ -210,7 +284,8 @@ class TextTests(unittest.TestCase):
         self.assertEqual(ka.edit_text("[accessibility]\nsticky_keys = true\n", OFF), "[accessibility]\nsticky_keys = false\n")
         # Asked for explicitly, both are written out.
         self.assertEqual(ka.edit_text("", OFF, explicit=True),
-                         "[accessibility]\nsticky_keys = false\nbounce_keys_ms = 0\nslow_keys_ms = 0\nmouse_keys = false\n")
+                         "[accessibility]\nsticky_keys = false\nbounce_keys_ms = 0\nslow_keys_ms = 0\nmouse_keys = false\n"
+                         "\n[keyboard]\nright_alt_hangul = false\n")
 
     def test_line_endings_and_indentation_are_kept(self):
         text = "[accessibility]\r\n  sticky_keys = false\r\n"
@@ -221,7 +296,7 @@ class TextTests(unittest.TestCase):
 
     def test_an_invalid_value_is_replaced_by_a_valid_one(self):
         text = "[accessibility]\nbounce_keys_ms = 5000 # too long\nsticky_keys = 1\n"
-        self.assertEqual(ka.read_settings(text)[1], said("invalid", slow_keys_ms="default", mouse_keys="default"))
+        self.assertEqual(ka.read_settings(text)[1], said("invalid", slow_keys_ms="default", mouse_keys="default", right_alt_hangul="default"))
         self.assertEqual(ka.edit_text(text, {"sticky_keys": True, "bounce_keys_ms": 2000}),
                          "[accessibility]\nbounce_keys_ms = 2000 # too long\nsticky_keys = true\n")
         # The other, still invalid, value is not touched by a change to one of them.
@@ -339,7 +414,14 @@ class SourceTests(unittest.TestCase):
         self.assertIn("Settings { sticky: raw.sticky_keys, bounce_ms: raw.bounce_keys_ms }", config)
         self.assertRegex(raw, r"#\[serde\(default\)\]\n\s*mouse_keys: bool,(\n|$)")
         self.assertIn("mouse_keys: raw.mouse_keys,", config)
-        self.assertEqual(list(ka.KEYS), ["sticky_keys", "bounce_keys_ms", "slow_keys_ms", "mouse_keys"])
+        # The Hangul key switch is a key of [keyboard], off while absent, and
+        # stands for the xkb option the example config names.
+        keyboard = config.split("pub struct KeyboardConfig {", 1)[1].split("\n}\n", 1)[0]
+        self.assertRegex(keyboard, r"\n\s*pub right_alt_hangul: bool,\n")
+        self.assertRegex(config, r"#\[serde\(default, deny_unknown_fields\)\]\npub struct KeyboardConfig \{")
+        self.assertRegex(config, r"\n\s*%s: KeyboardConfig,\n" % ka.OTHER_TABLE["right_alt_hangul"])
+        self.assertIn('pub const RIGHT_ALT_HANGUL: &str = "korean:ralt_hangul";', config)
+        self.assertEqual(list(ka.KEYS), ["sticky_keys", "bounce_keys_ms", "slow_keys_ms", "mouse_keys", "right_alt_hangul"])
         self.assertEqual(ka.DEFAULTS, OFF)
         self.assertEqual(ka.validated(ka.DEFAULTS), ka.DEFAULTS)
 
@@ -413,7 +495,7 @@ class FileTests(unittest.TestCase):
         self.assertEqual(compositor.checked, [text])
         self.assertEqual(reply["revision"], ka.base._revision(text.encode()))
         self.assertEqual(reply["values"], dict(OFF, bounce_keys_ms=75))
-        self.assertEqual(reply["sources"], said("config", slow_keys_ms="default", mouse_keys="default"))
+        self.assertEqual(reply["sources"], said("config", slow_keys_ms="default", mouse_keys="default", right_alt_hangul="default"))
         self.assertEqual(ka.current(self.environ, FakeCompositor(accepts=False))["accepted"], False)
         self.assertIsNone(ka.current(self.environ, None)["accepted"], "no compositor to ask")
         self.assertEqual(self.path.read_text(encoding="utf-8"), text)
@@ -451,7 +533,7 @@ class FileTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual((events[0]["ok"], events[0]["event"], events[0]["reload"]), (True, "applied", "confirmed"))
         self.assertEqual(events[0]["values"], dict(OFF, sticky_keys=True, bounce_keys_ms=300))
-        self.assertEqual(events[0]["sources"], said("config", slow_keys_ms="default", mouse_keys="default"))
+        self.assertEqual(events[0]["sources"], said("config", slow_keys_ms="default", mouse_keys="default", right_alt_hangul="default"))
         self.assertEqual(events[0]["revision"], ka.base._revision(expected.encode()))
         self.assertEqual(self.path.read_text(encoding="utf-8"), expected)
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o640, "the file keeps its mode")
@@ -579,7 +661,7 @@ class FileTests(unittest.TestCase):
         status, events, compositor = self.run_change({"slow_keys_ms": 300}, expected=ka.base._revision(INSTALLED.encode()))
         self.assertEqual((status, events[0]["event"], events[0]["reload"]), (0, "applied", "confirmed"))
         self.assertEqual(events[0]["values"], dict(OFF, slow_keys_ms=300))
-        self.assertEqual(events[0]["sources"], said("config", mouse_keys="default"))
+        self.assertEqual(events[0]["sources"], said("config", mouse_keys="default", right_alt_hangul="default"))
         written = self.path.read_text(encoding="utf-8")
         self.assertEqual(written, INSTALLED.replace("bounce_keys_ms = 0\n", "bounce_keys_ms = 0\nslow_keys_ms = 300\n"))
         self.assertEqual(compositor.checked, [written])
@@ -597,7 +679,7 @@ class FileTests(unittest.TestCase):
         status, events, compositor = self.run_change({"mouse_keys": True}, expected=ka.base._revision(INSTALLED.encode()))
         self.assertEqual((status, events[0]["event"], events[0]["reload"]), (0, "applied", "confirmed"))
         self.assertEqual(events[0]["values"], dict(OFF, mouse_keys=True))
-        self.assertEqual(events[0]["sources"], said("config", slow_keys_ms="default"))
+        self.assertEqual(events[0]["sources"], said("config", slow_keys_ms="default", right_alt_hangul="default"))
         written = self.path.read_text(encoding="utf-8")
         self.assertEqual(written, INSTALLED.replace("bounce_keys_ms = 0\n", "bounce_keys_ms = 0\nmouse_keys = true\n"))
         self.assertEqual(compositor.checked, [written])
@@ -614,6 +696,59 @@ class FileTests(unittest.TestCase):
         self.assertEqual(ka.change(changes, expected, environ=self.environ, compositor=FakeCompositor(), out=out), 0)
         self.assertEqual(json.loads(out.getvalue())["values"], OFF)
         self.assertEqual(self.path.read_text(encoding="utf-8"), written.replace("mouse_keys = true\n", "mouse_keys = false\n"))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_the_hangul_key_switch_is_changed_and_reset_like_the_others(self):
+        keyboard = INSTALLED + '\n[keyboard]\nlayout = "kr"\noptions = "ctrl:nocaps"\n'
+        self.write(keyboard)
+        status, events, compositor = self.run_change({"right_alt_hangul": True}, expected=ka.base._revision(keyboard.encode()))
+        self.assertEqual((status, events[0]["event"], events[0]["reload"]), (0, "applied", "confirmed"))
+        self.assertEqual(events[0]["values"], dict(OFF, right_alt_hangul=True))
+        self.assertEqual(events[0]["sources"], said("config", slow_keys_ms="default", mouse_keys="default"))
+        written = self.path.read_text(encoding="utf-8")
+        self.assertEqual(written, keyboard + "right_alt_hangul = true\n")
+        self.assertEqual(compositor.checked, [written])
+        self.assertEqual(compositor.reloads, 1)
+        # A compositor from before the key refuses it: nothing is written.
+        self.write(keyboard)
+        status, events, _ = self.run_change({"right_alt_hangul": True}, compositor=FakeCompositor(accepts=False))
+        self.assertEqual((status, events[-1]["error"]), (1, "config-rejected"))
+        self.assertEqual(self.path.read_text(encoding="utf-8"), keyboard)
+        # A keymap the compositor cannot build fails the reload: the old file comes back.
+        status, events, _ = self.run_change({"right_alt_hangul": True},
+                                            compositor=FakeCompositor(reload=ka.SettingsError("reload-failed")))
+        self.assertEqual((status, events[-1]["error"]), (1, "reload-failed"))
+        self.assertEqual(self.path.read_text(encoding="utf-8"), keyboard)
+        # `reset` turns it off again where it stands, and leaves the layout and options alone.
+        self.write(written)
+        out = io.StringIO()
+        _, changes, expected = ka.parse_arguments(["reset", "--expected", ka.base._revision(written.encode())])
+        self.assertEqual(ka.change(changes, expected, environ=self.environ, compositor=FakeCompositor(), out=out), 0)
+        self.assertEqual(json.loads(out.getvalue())["values"], OFF)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), keyboard + "right_alt_hangul = false\n")
+        self.assertEqual(self.leftovers(), [])
+
+    def test_a_keyboard_table_written_another_way_keeps_the_card_usable(self):
+        inline = 'keyboard = { layout = "kr" }\n' + INSTALLED.replace("sticky_keys = false ", "sticky_keys = true ")
+        self.write(inline)
+        reply = ka.current(self.environ, FakeCompositor())
+        self.assertEqual((reply["ok"], reply["writable"], reply["reason"]), (True, True, ""))
+        self.assertEqual(reply["values"], dict(OFF, sticky_keys=True))
+        self.assertEqual(reply["sources"]["right_alt_hangul"], "unknown")
+        self.assertEqual(reply["sources"]["sticky_keys"], "config")
+        # The switch itself cannot be changed in such a file, and nothing is written.
+        status, events, compositor = self.run_change({"right_alt_hangul": True})
+        self.assertEqual((status, events[-1]["error"]), (1, "unsupported-layout"))
+        self.assertEqual((self.path.read_text(encoding="utf-8"), compositor.reloads), (inline, 0))
+        # The command's `reset` still resets the accessibility keys and leaves [keyboard] alone.
+        out = io.StringIO()
+        with mock.patch.object(ka.base.Compositor, "find", return_value=FakeCompositor()), \
+                mock.patch.dict(os.environ, self.environ), redirect_stdout(out):
+            os.environ.pop("MARSHMALLOW_SESSION_SAFE_MODE", None)
+            self.assertEqual(ka.main(["reset", "--expected", ka.base._revision(inline.encode())]), 0)
+        reply = json.loads(out.getvalue())
+        self.assertEqual((reply["event"], reply["values"], reply["sources"]["right_alt_hangul"]), ("applied", OFF, "unknown"))
+        self.assertEqual(self.path.read_text(encoding="utf-8"), 'keyboard = { layout = "kr" }\n' + INSTALLED)
         self.assertEqual(self.leftovers(), [])
 
     def test_safe_mode_and_a_second_writer_are_refused(self):

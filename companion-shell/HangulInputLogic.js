@@ -198,6 +198,17 @@ function switchLine(keys) {
     return keys.length ? "한영 전환은 " + keys.join(" 또는 ") + " 키예요." : "";
 }
 
+// Many keyboards send Right Alt for their 한/영 key, and then fcitx5 never
+// sees a Hangul key. The keyboard accessibility card has the switch for that
+// (KeyboardAccessCard.qml, `right_alt_hangul`). It is pointed to when 한/영 is
+// one of the switch keys, or when the keys are not known: fcitx5's own
+// defaults include it.
+var hangulKeyName = "한/영";
+var hangulKeyHint = "한/영 키를 눌러도 바뀌지 않으면 설정의 키보드 접근성에서 ‘오른쪽 Alt를 한/영 키로 쓰기’를 켜 보세요.";
+function hangulHint(keys) {
+    return keys.length === 0 || keys.indexOf(hangulKeyName) >= 0 ? hangulKeyHint : "";
+}
+
 function sentence(first, second) { return second ? first + " " + second : first; }
 
 function card(title, body, note, action) {
@@ -217,8 +228,10 @@ function notice(state) {
     switch (seen.state) {
     case "ready":
         if (state.undo)
-            return card("한글 입력을 추가했어요", sentence("이제 한글을 입력할 수 있어요.", switchLine(seen.keys)), note, "restore");
-        return card("한글 입력이 준비되어 있어요", sentence("한글을 입력할 수 있어요.", switchLine(seen.keys)), note, "");
+            return card("한글 입력을 추가했어요",
+                        sentence(sentence("이제 한글을 입력할 수 있어요.", switchLine(seen.keys)), hangulHint(seen.keys)), note, "restore");
+        return card("한글 입력이 준비되어 있어요",
+                    sentence(sentence("한글을 입력할 수 있어요.", switchLine(seen.keys)), hangulHint(seen.keys)), note, "");
     case "engine-missing":
         if (seen.canAdd)
             return card("한글 입력이 아직 없어요", state.restored

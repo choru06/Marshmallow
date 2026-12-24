@@ -112,6 +112,13 @@ compositor/
 적용 결과와 오류는 기존 컴포지터 로그에 남습니다. `repeat_rate` 범위는 0~1000 Hz
 (0은 반복 없음), `repeat_delay`는 0~60000 ms이며 NUL이 포함된 XKB 문자열은 거절합니다.
 
+`[keyboard] right_alt_hangul = true`(기본 `false`)이면 XKB 옵션 `korean:ralt_hangul`을
+`options` 끝에 한 번 덧붙여 오른쪽 Alt를 한/영 키로 만듭니다. 한/영 키가 오른쪽 Alt로
+동작하는 키보드에서 입력기(Fcitx5)가 한/영 키를 받게 하려는 설정입니다. 사용자가 적은
+`options`는 그대로 두고, 이미 같은 옵션이 있으면 더하지 않습니다. 켜져 있는 동안 오른쪽
+Alt는 Alt(또는 AltGr)로 동작하지 않습니다. 셸의 설정 > 기기 > 키보드 접근성에 있는
+‘오른쪽 Alt를 한/영 키로 쓰기’가 이 키를 바꾸고, 다시 읽을 때 키맵이 교체됩니다.
+
 활성화 토큰, 패널 매핑과 리사이즈 응답의 개선·비교 근거·검증 범위는
 [입력·상태 품질 개선 기록](archive/COMPOSITOR-INTERACTION-QUALITY.ko.md)을 확인하세요.
 

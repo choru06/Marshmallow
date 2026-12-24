@@ -122,8 +122,23 @@ test('each state has its own words and at most one action', () => {
     assert.deepEqual([other.title, other.action, other.actionLabel], ['다른 입력기를 쓰고 있어요', '', '']);
     const fine = shown(ready({toggleKeys: ['Control+space', 'Hangul']}));
     assert.deepEqual([fine.title, fine.action], ['한글 입력이 준비되어 있어요', '']);
-    assert.equal(fine.body, '한글을 입력할 수 있어요. 한영 전환은 Ctrl+Space 또는 한/영 키예요.');
-    assert.equal(shown(ready()).body, '한글을 입력할 수 있어요.', 'keys the settings file does not list are never guessed');
+    // Where 한/영 is a switch key, the card also says where a keyboard that
+    // sends Right Alt for it can be put right.
+    assert.equal(fine.body, '한글을 입력할 수 있어요. 한영 전환은 Ctrl+Space 또는 한/영 키예요. ' + Logic.hangulKeyHint);
+    assert.match(Logic.hangulKeyHint, /설정의 키보드 접근성에서 ‘오른쪽 Alt를 한\/영 키로 쓰기’를 켜 보세요\.$/);
+    // Keys the settings file does not list are never guessed; fcitx5's own
+    // defaults include 한/영, so the same pointer is given.
+    assert.equal(shown(ready()).body, '한글을 입력할 수 있어요. ' + Logic.hangulKeyHint);
+    // Keys that are known and do not include 한/영: the switch would change nothing.
+    assert.equal(shown(ready({toggleKeys: ['Control+space']})).body, '한글을 입력할 수 있어요. 한영 전환은 Ctrl+Space 키예요.');
+    assert.equal(Logic.hangulHint(['Ctrl+Space', 'Shift+Space']), '');
+    assert.equal(Logic.hangulHint(['한/영']), Logic.hangulKeyHint);
+    assert.equal(Logic.hangulHint([]), Logic.hangulKeyHint);
+    // The card it points to has that switch under that name.
+    const access = fs.readFileSync(path.join(__dirname, '../companion-shell/KeyboardAccessCard.qml'), 'utf8');
+    assert.match(access, /objectName: "keyboardAccessHangul"[\s\S]{0,160}text: "오른쪽 Alt를 한\/영 키로 쓰기"/);
+    const launcher = fs.readFileSync(path.join(__dirname, '../companion-shell/LauncherLogic.js'), 'utf8');
+    assert.match(launcher, /\{id:"keyboard-access", name:"키보드 접근성", keywords:\[[^\]]*"한영 키"[^\]]*"오른쪽 Alt"/);
 });
 
 test('adding offers the way back, and taking it back offers adding again', () => {
@@ -134,7 +149,7 @@ test('adding offers the way back, and taking it back offers adding again', () =>
     const shown = plain(Logic.notice(added));
     assert.deepEqual([shown.title, shown.action, shown.actionLabel, shown.actionName],
                      ['한글 입력을 추가했어요', 'restore', '되돌리기', '한글 입력 추가 되돌리기']);
-    assert.equal(shown.body, '이제 한글을 입력할 수 있어요. 한영 전환은 한/영 키예요.');
+    assert.equal(shown.body, '이제 한글을 입력할 수 있어요. 한영 전환은 한/영 키예요. ' + Logic.hangulKeyHint);
     // Looking again keeps the way back while the list is still that one.
     assert.deepEqual(plain(Logic.reduce(added, 'status', ok(ready())).undo), plain(added.undo));
     for (const moved of [ready({ids: ['keyboard-us', 'hangul', 'mozc']}), ready({ids: ['keyboard-us', 'mozc', 'hangul', 'pinyin']}),

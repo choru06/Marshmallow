@@ -6,13 +6,14 @@ import Quickshell
 import "KeyboardAccessLogic.js" as Logic
 
 // Sticky keys, bounce keys, slow keys and mouse keys of the native Marshmallow
-// session. The values live in the [accessibility] table of the user's
-// compositor.toml; standalone/keyboard_access_settings.py reads and edits
-// only those four keys and reloads the compositor. None of them can leave
-// the keyboard unusable (slow keys from this slider asks for a second at
-// most, and a key held that long still types; mouse keys take the numeric
-// keypad only), so a change is not asked about again: it is applied, and one
-// line says how it went.
+// session, and the switch that makes Right Alt the Hangul (한/영) key. The
+// first four live in the [accessibility] table of the user's compositor.toml
+// and the last in [keyboard]; standalone/keyboard_access_settings.py reads
+// and edits only those five keys and reloads the compositor. None of them can
+// leave the keyboard unusable (slow keys from this slider asks for a second
+// at most, and a key held that long still types; mouse keys take the numeric
+// keypad only; the Hangul key switch changes Right Alt alone), so a change is
+// not asked about again: it is applied, and one line says how it went.
 ColumnLayout {
     id: card
     required property var theme
@@ -235,9 +236,21 @@ ColumnLayout {
             text: "마우스 키"
             note: Logic.sourceNote(card.known, "mouse_keys", "숫자 키패드로 포인터를 움직이고 클릭해요.")
             current: card.shown("mouse_keys") === true
-            divider: false
             enabled: card.editable
             onClicked: card.change("mouse_keys", !current, mouseRow)
+        }
+        ListRow {
+            id: hangulRow
+            objectName: "keyboardAccessHangul"
+            theme: card.theme
+            toggle: true
+            text: "오른쪽 Alt를 한/영 키로 쓰기"
+            note: Logic.sourceNote(card.known, "right_alt_hangul", "한/영 키를 눌러도 한글로 바뀌지 않는 키보드에서 켜요.")
+            current: card.shown("right_alt_hangul") === true
+            divider: false
+            // [keyboard] written in a way the helper does not edit: said on the row.
+            enabled: card.editable && Logic.settable(card.known, "right_alt_hangul")
+            onClicked: card.change("right_alt_hangul", !current, hangulRow)
         }
     }
     ToolLabel {
@@ -265,6 +278,12 @@ ColumnLayout {
         theme: card.theme
         visible: card.known !== null
         text: "마우스 키를 켜면 숫자 키패드가 숫자 대신 포인터를 움직여요. 5 둘레의 여덟 키로 움직이고, 꾹 누르면 빨라져요. 5는 클릭, +는 두 번 클릭, 0은 누른 채 끌기, .은 놓기예요. /, *, -로 왼쪽·가운데·오른쪽 버튼을 골라요."
+    }
+    ToolLabel {
+        objectName: "keyboardAccessHangulHelp"
+        theme: card.theme
+        visible: card.known !== null
+        text: "한/영 키가 오른쪽 Alt로 동작하는 키보드가 많아요. 켜면 오른쪽 Alt가 한/영 키가 되어 한글 입력기가 한영 전환에 써요. 그동안 오른쪽 Alt는 Alt로 쓸 수 없고, 왼쪽 Alt는 그대로예요."
     }
     TouchButton {
         id: resetButton

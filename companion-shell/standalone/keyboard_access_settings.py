@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Sticky keys, bounce keys, slow keys and mouse keys of the native Marshmallow session.
+"""Sticky keys, bounce keys, slow keys and mouse keys of the native Marshmallow
+session, and the switch that makes Right Alt the Hangul (한/영) key.
 
-The compositor reads them from the ``[accessibility]`` table of the user's
-``compositor.toml``. This helper changes only ``sticky_keys``,
-``bounce_keys_ms``, ``slow_keys_ms`` and ``mouse_keys`` there, in place: the
-other keys of that table, comments and every other byte of the file stay as
-they were. A file it cannot edit that way is refused, never rewritten.
+The compositor reads the first four from the ``[accessibility]`` table of the
+user's ``compositor.toml`` and ``right_alt_hangul`` from ``[keyboard]``. This
+helper changes only ``sticky_keys``, ``bounce_keys_ms``, ``slow_keys_ms`` and
+``mouse_keys`` in the one and ``right_alt_hangul`` in the other, in place: the
+other keys of those tables (the layout and its options among them), comments
+and every other byte of the file stay as they were. A file it cannot edit
+that way is refused, never rewritten.
 
     keyboard_access_settings.py get
     keyboard_access_settings.py set '{"sticky_keys": true, "bounce_keys_ms": 300}' [--expected REVISION]
@@ -18,8 +21,10 @@ place and followed by ``msg reload``; when the reload fails the previous file
 comes back. None of the settings can leave the keyboard or pointer unusable
 (slow keys at its longest still types a key that is held for two seconds, the
 pointer and the on-screen keyboard are never delayed, and mouse keys take
-only the numeric keypad, never the mouse or the rest of the keyboard), so
-there is no confirm-or-revert step.
+only the numeric keypad, never the mouse or the rest of the keyboard; the
+Hangul key switch changes Right Alt alone, and a keymap the compositor cannot
+build fails the reload, which puts the previous file back), so there is no
+confirm-or-revert step.
 
 Reading the TOML text and the file itself is done with the primitives of
 pointer_settings.py, used unchanged.
@@ -50,9 +55,14 @@ MAX_SLOW_MS = 2000
 MAX_REQUEST_CHARS = 4096
 TABLE = "accessibility"
 # setting -> kind
-KEYS = {"sticky_keys": "bool", "bounce_keys_ms": "interval", "slow_keys_ms": "interval", "mouse_keys": "bool"}
+KEYS = {"sticky_keys": "bool", "bounce_keys_ms": "interval", "slow_keys_ms": "interval", "mouse_keys": "bool",
+        "right_alt_hangul": "bool"}
+# The table of a setting that is not in [accessibility]. `right_alt_hangul`
+# is a key of [keyboard], beside the layout it changes.
+OTHER_TABLE = {"right_alt_hangul": "keyboard"}
 # What the compositor uses while a key is absent, and what `reset` asks for.
-DEFAULTS = {"sticky_keys": False, "bounce_keys_ms": 0, "slow_keys_ms": 0, "mouse_keys": False}
+DEFAULTS = {"sticky_keys": False, "bounce_keys_ms": 0, "slow_keys_ms": 0, "mouse_keys": False,
+            "right_alt_hangul": False}
 # The longest interval the compositor accepts for each "interval" setting.
 LIMITS = {"bounce_keys_ms": MAX_BOUNCE_MS, "slow_keys_ms": MAX_SLOW_MS}
 
@@ -83,13 +93,24 @@ def _render(kind, value):
     return str(value)
 
 
-class _Layout:
-    """Where the settings are, or could be added, in one config text."""
+def _table_of(setting):
+    return OTHER_TABLE.get(setting, TABLE)
 
-    def __init__(self, text):
+
+# Every table that holds a setting, [accessibility] first.
+TABLES = [TABLE] + sorted(set(OTHER_TABLE.values()))
+
+
+class _Layout:
+    """Where the settings of one table are, or could be added, in one config text."""
+
+    def __init__(self, text, name=TABLE):
+        self.name = name
+        # The settings that live in this table, in the order of KEYS.
+        self.keys = [setting for setting in KEYS if _table_of(setting) == name]
         self.lines = base._lines(text)
         self.newline = "\r\n" if self.lines and self.lines[0].endswith("\r\n") else "\n"
-        # Line of the [accessibility] header.
+        # Line of the table's header.
         self.header = None
         # (first, last) of every statement in that table.
         self.statements = []
@@ -113,7 +134,7 @@ class _Layout:
             if table == "":
                 # `accessibility = {...}` or `accessibility.sticky_keys = true`
                 # define the table another way.
-                if path[0] == TABLE:
+                if path[0] == self.name:
                     raise SettingsError("unsupported-layout")
                 continue
             self.statements.append((first, last))
@@ -124,18 +145,18 @@ class _Layout:
         path = base._key_path(match.group(2)) if match else None
         if path is None or (match.group(1), match.group(3)) not in (("[", "]"), ("[[", "]]")):
             raise SettingsError("unsupported-layout")
-        if path[0] != TABLE:
+        if path[0] != self.name:
             return None
         # A second [accessibility], an [[accessibility]] array or a table
         # below it is not something to edit.
         if len(path) != 1 or match.group(1) == "[[" or self.header is not None:
             raise SettingsError("unsupported-layout")
         self.header = first
-        return TABLE
+        return self.name
 
     def _key(self, path, body, equals, first, last):
         setting = path[0]
-        if setting not in KEYS:
+        if setting not in self.keys:
             return
         value = base._scalar(body, equals) if first == last and len(path) == 1 else None
         if value is None or setting in self.found:
@@ -143,8 +164,8 @@ class _Layout:
         self.found[setting] = (first, value[0], value[1])
 
     def read(self):
-        values = dict(DEFAULTS)
-        sources = {setting: "default" for setting in KEYS}
+        values = {setting: DEFAULTS[setting] for setting in self.keys}
+        sources = {setting: "default" for setting in self.keys}
         for setting, (line, start, end) in self.found.items():
             value = _parse(setting, base._body(self.lines[line])[start:end])
             if value is _INVALID:
@@ -160,15 +181,15 @@ class _Layout:
         added only for another value, or when ``explicit``.
         """
         return {setting: value for setting, value in changes.items()
-                if setting in self.found or explicit or value != DEFAULTS[setting]}
+                if setting in self.keys and (setting in self.found or explicit or value != DEFAULTS[setting])}
 
     def edited(self, changes, explicit=False):
         lines = list(self.lines)
         added = []
-        for setting, kind in KEYS.items():
+        for setting in self.keys:
             if setting not in self.written(changes, explicit):
                 continue
-            text = _render(kind, changes[setting])
+            text = _render(KEYS[setting], changes[setting])
             if setting in self.found:
                 line, start, end = self.found[setting]
                 body = base._body(lines[line])
@@ -183,7 +204,7 @@ class _Layout:
                 lines[-1] += self.newline
             if lines and base._body(lines[-1]).strip(" \t"):
                 lines.append(self.newline)
-            lines.append("[" + TABLE + "]" + self.newline)
+            lines.append("[" + self.name + "]" + self.newline)
             lines.extend(line + self.newline for line in added)
             return "".join(lines)
         at, indent = self._slot()
@@ -202,18 +223,53 @@ class _Layout:
 
 
 def read_settings(text):
-    """``(values, sources)`` of every setting in ``text``."""
-    return _Layout(text).read()
+    """``(values, sources)`` of every setting in ``text``, in the order of KEYS.
+
+    [accessibility] has to be written in a way this helper edits. Another
+    table that is not (``keyboard = {...}``, say) only leaves its own settings
+    "unknown": the rest of the card still works with such a file.
+    """
+    found = ({}, {})
+    for name in TABLES:
+        try:
+            values, sources = _Layout(text, name).read()
+        except SettingsError:
+            if name == TABLE:
+                raise
+            keys = [setting for setting in KEYS if _table_of(setting) == name]
+            values = {setting: DEFAULTS[setting] for setting in keys}
+            sources = {setting: "unknown" for setting in keys}
+        found[0].update(values)
+        found[1].update(sources)
+    return {setting: found[0][setting] for setting in KEYS}, {setting: found[1][setting] for setting in KEYS}
 
 
-def edit_text(text, changes, explicit=False):
-    """``text`` with only the given settings changed; refuses what it cannot verify."""
+def edit_text(text, changes, explicit=False, optional=()):
+    """``text`` with only the given settings changed; refuses what it cannot verify.
+
+    A setting named in ``optional`` is left as it is when its table cannot be
+    edited here. ``reset`` and the writability probe ask for every setting at
+    once and pass the ones outside [accessibility] that way; a `set` never does.
+    """
     if not changes:
         return text
-    layout = _Layout(text)
-    written = layout.written(changes, explicit)
-    edited = layout.edited(changes, explicit)
-    before = layout.read()
+    before = read_settings(text)
+    edited, written = text, {}
+    # One table at a time, each on the text the one before it left, and only
+    # the tables this request names a setting of.
+    for name in TABLES:
+        part = {setting: value for setting, value in changes.items() if _table_of(setting) == name}
+        if not part:
+            continue
+        try:
+            layout = _Layout(edited, name)
+        except SettingsError:
+            if name == TABLE or not all(setting in optional for setting in part):
+                raise
+            changes = {setting: value for setting, value in changes.items() if setting not in part}
+            continue
+        written.update(layout.written(part, explicit))
+        edited = layout.edited(part, explicit)
     values, sources = read_settings(edited)
     for setting in KEYS:
         if setting in changes:
@@ -234,11 +290,11 @@ def _same_document(text, edited, written):
         expected, actual = tomllib.loads(text), tomllib.loads(edited)
     except (tomllib.TOMLDecodeError, RecursionError):
         return False
-    if written:
-        target = expected.setdefault(TABLE, {})
+    for setting, value in written.items():
+        target = expected.setdefault(_table_of(setting), {})
         if not isinstance(target, dict):
             return False
-        target.update(written)
+        target[setting] = value
     return _identical(actual, expected)
 
 
@@ -363,7 +419,7 @@ class _File:
         os.fsync(self.directory)
 
 
-def apply(path, compositor, changes, expected=None):
+def apply(path, compositor, changes, expected=None, optional=()):
     """Write ``changes`` and reload; returns ``(snapshot, reload)``."""
     work = _File(path, compositor)
     try:
@@ -372,7 +428,7 @@ def apply(path, compositor, changes, expected=None):
         if expected is not None and expected != base._revision(data):
             raise SettingsError("conflict")
         text = base._decode(data)
-        written = edit_text(text, changes).encode("utf-8")
+        written = edit_text(text, changes, optional=optional).encode("utf-8")
         if written == (data or b""):
             # The file already says so, or it is absent and the compositor's
             # defaults are what was asked for: nothing to write or reload.
@@ -427,7 +483,7 @@ def current(environ=None, compositor=None):
         if environ.get("MARSHMALLOW_SESSION_SAFE_MODE") == "1":
             reply["reason"] = "safe-mode"
             return reply
-        edit_text(base._decode(data), dict(DEFAULTS), explicit=True)
+        edit_text(base._decode(data), dict(DEFAULTS), explicit=True, optional=tuple(OTHER_TABLE))
         reply["writable"] = True
         if data is None:
             reply["accepted"] = True
@@ -494,13 +550,14 @@ def parse_arguments(argv):
     raise SettingsError("invalid-request")
 
 
-def change(changes, expected, environ=None, compositor=None, out=None):
+def change(changes, expected, environ=None, compositor=None, out=None, optional=()):
     """Run ``set`` or ``reset``; prints its reply and returns the exit status."""
     environ = os.environ if environ is None else environ
     try:
         if environ.get("MARSHMALLOW_SESSION_SAFE_MODE") == "1":
             raise SettingsError("safe-mode")
-        snapshot, reload = apply(base.config_path(environ), compositor or base.Compositor.find(), changes, expected)
+        snapshot, reload = apply(base.config_path(environ), compositor or base.Compositor.find(), changes, expected,
+                                 optional)
         _emit(dict(snapshot, ok=True, event="applied", reload=reload), out)
         return 0
     except SettingsError as error:
@@ -528,7 +585,9 @@ def main(argv=None):
         except SettingsError as error:
             _emit({"ok": False, "error": error.code})
             return 1
-    return change(changes, expected)
+    # `reset` asks for every default: a [keyboard] this helper cannot edit
+    # keeps its own key, and the accessibility keys are still reset.
+    return change(changes, expected, optional=tuple(OTHER_TABLE) if verb == "reset" else ())
 
 
 if __name__ == "__main__":

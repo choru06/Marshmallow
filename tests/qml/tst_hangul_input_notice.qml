@@ -325,7 +325,7 @@ Item {
 
         function test_each_showing_looks_again_and_keeps_what_it_knew_meanwhile() {
             const card = shownCard(ready({toggleKeys: ["Hangul"]}));
-            compare(part(card, "hangulInputBody").text, "한글을 입력할 수 있어요. 한영 전환은 한/영 키예요.");
+            compare(part(card, "hangulInputBody").text, "한글을 입력할 수 있어요. 한영 전환은 한/영 키예요. " + "한/영 키를 눌러도 바뀌지 않으면 설정의 키보드 접근성에서 ‘오른쪽 Alt를 한/영 키로 쓰기’를 켜 보세요.");
             verify(!part(card, "hangulInputAction").visible);
             card.wanted = false;
             verify(!part(card, "bridgeWorker").running);
