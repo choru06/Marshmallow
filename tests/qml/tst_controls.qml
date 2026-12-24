@@ -1618,7 +1618,7 @@ Item {
                 verify(item.mapToItem(sheet, item.width, 0).x <= sheet.width + 1, name);
             }
             for (const name of ["audioDevicesToggle", "micVolumeSlider", "screenRecordingCard", "timerCard",
-                     "powerAndAwake", "systemTimeToggle", "systemUpdatesToggle", "fileBackupToggle", "diskSpaceToggle",
+                     "powerAndAwake", "systemTimeToggle", "systemUpdatesToggle", "appManagementToggle", "fileBackupToggle", "diskSpaceToggle",
                      "diskHealthToggle", "defaultAppsToggle",
                      "networkInfoToggle", "deviceInfoToggle", "recentFilesToggle", "quickAccessibilityToggle"]) {
                 verify(!get(name).visible, name + " waits for settings or activity");
@@ -4071,6 +4071,18 @@ Item {
             finishRequest(request, {mime:"application/pdf",current:null,apps:[a,a]});
             compare(card.snapshot,null,"duplicate ids are not accepted");
             controls.defaultAppsExpanded = false;
+        }
+        function test_app_management_opens_from_general_settings() {
+            Quickshell.testDaemon = "fixture-daemon";
+            const sheet = controlPage(true, 360);
+            verify(sheet.focusControl("appManagementToggle"));
+            compare(sheet.settingsCategory, "general");
+            verify(!sheet.appManagementExpanded && !findChild(sheet, "appListRequest"), "nothing is built or read before opening");
+            keyClick(Qt.Key_Return);
+            tryVerify(() => findChild(sheet, "appListRequest")?.running);
+            compare(findChild(findChild(sheet, "appListRequest"), "bridgeWorker").command, ["fixture-daemon", "--helper", "flatpak-apps"]);
+            sheet.settingsCategory = "network";
+            verify(!sheet.appManagementExpanded, "another category closes it");
         }
         function fileBackupPage(width) {
             Quickshell.testDaemon = "fixture-daemon";

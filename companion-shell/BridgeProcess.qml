@@ -184,6 +184,13 @@ Scope {
             worker.signal(9);
         } else worker.running = false;
     }
+    // Stop the running helper as its deadline would; it finishes with
+    // {ok:false, error:"timeout"}. Callers that cancel know they asked.
+    function cancel() {
+        if (!active || worker.exitDone || timedOut) return false;
+        expire(worker.ticket);
+        return true;
+    }
     function expire(ticket) {
         // Ignore an already observed exit and reentrant timeout publication.
         if (!active || ticket !== worker.ticket || worker.exitDone || timedOut) return;

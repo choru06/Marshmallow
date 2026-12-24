@@ -1089,6 +1089,7 @@ Item {
     property bool autoLockExpanded: false
     property bool systemTimeExpanded: false
     property bool systemUpdatesExpanded: false
+    property bool appManagementExpanded: false
     property bool fileBackupExpanded: false
     property bool diskSpaceExpanded: false
     property bool diskHealthExpanded: false
@@ -1477,6 +1478,7 @@ Item {
         autoLockExpanded = false;
         systemTimeExpanded = false;
         systemUpdatesExpanded = false;
+        appManagementExpanded = false;
         fileBackupExpanded = false;
         diskSpaceExpanded = false;
         diskHealthExpanded = false;
@@ -1616,7 +1618,7 @@ Item {
                 || name.startsWith("timerCustom"))
             settingsCategory = "tools";
         else if (["settingsAppearance", "settingsBrowseSearch", "quickAccessibilityToggle", "autoLockToggle",
-                  "systemTimeToggle", "systemUpdatesToggle", "fileBackupToggle", "diskSpaceToggle", "diskHealthToggle", "defaultAppsToggle", "magnifierToggle",
+                  "systemTimeToggle", "systemUpdatesToggle", "appManagementToggle", "fileBackupToggle", "diskSpaceToggle", "diskHealthToggle", "defaultAppsToggle", "magnifierToggle",
                   "dndToggle", "nightLightToggle"].includes(name))
             settingsCategory = "general";
         else if (["brightnessSlider", "volumeSlider", "audioOutputPicker", "audioInputPicker", "audioDevicesToggle",
@@ -5507,6 +5509,27 @@ Item {
                     theme: controls.theme
                     launcher: controls.stateModel.appLauncher || null
                     requested: controls.visible && controls.systemUpdatesExpanded && systemUpdatesToggle.visible
+                }
+            }
+
+            DisclosureRow {
+                id: appManagementToggle
+                objectName: "appManagementToggle"
+                visible: controls.settings && controls.general
+                text: qsTr("앱 관리")
+                label: expanded ? qsTr("앱 관리 접기") : qsTr("Flatpak 앱 업데이트·제거와 권한 보기")
+                symbol: "apps"
+                expanded: controls.appManagementExpanded
+                onClicked: controls.appManagementExpanded = !controls.appManagementExpanded
+            }
+            LazyReveal {
+                expanded: controls.appManagementExpanded && appManagementToggle.visible
+                opener: () => { controls.appManagementExpanded = true; }
+                AppManagementCard {
+                    objectName: "appManagementCard"
+                    theme: controls.theme
+                    launcher: controls.stateModel.appLauncher || null
+                    requested: controls.visible && controls.appManagementExpanded && appManagementToggle.visible
                 }
             }
 

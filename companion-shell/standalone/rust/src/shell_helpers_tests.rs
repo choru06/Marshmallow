@@ -355,8 +355,21 @@ fn flatpak_requests_are_checked_before_flatpak_runs() {
         assert_eq!(code(&["flatpak-permissions", id]), "flatpak-app-invalid", "{id:?}");
     }
     for bad in [&["flatpak-permissions", "org.example.App", "both"][..], &["flatpak-permissions", "org.example.App", "--user"],
-                &["flatpak-apps", "--refresh"], &["flatpak-apps", "--online", "x"], &["flatpak-apps", ""]] {
+                &["flatpak-apps", "--refresh"], &["flatpak-apps", "--online", "x"], &["flatpak-apps", ""],
+                &["flatpak-update"], &["flatpak-update", "app/org.example.App/x86_64/stable"],
+                &["flatpak-uninstall", "app/org.example.App/x86_64/stable", "user", "--keep-data"],
+                &["flatpak-uninstall", "app/org.example.App/x86_64/stable", "user", "--delete-data", "x"]] {
         assert_eq!(code(bad), "flatpak-option-invalid", "{bad:?}");
+    }
+    // Refs and installations are checked before flatpak is asked anything.
+    for bad in ["org.example.App", "runtime/org.example.Platform/x86_64/1", "app/org.example.App/x86_64/-b", "app/org.example.App/x86_64/stable;x",
+                "--delete-data", ""] {
+        assert_eq!(code(&["flatpak-update", bad, "user"]), "flatpak-ref-invalid", "{bad:?}");
+        assert_eq!(code(&["flatpak-uninstall", bad, "system", "--delete-data"]), "flatpak-ref-invalid", "{bad:?}");
+    }
+    for scope in ["other", "", "--user", "both"] {
+        assert_eq!(code(&["flatpak-update", "app/org.example.App/x86_64/stable", scope]), "flatpak-scope-invalid", "{scope:?}");
+        assert_eq!(code(&["flatpak-uninstall", "app/org.example.App/x86_64/stable", scope]), "flatpak-scope-invalid", "{scope:?}");
     }
 }
 

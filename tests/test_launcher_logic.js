@@ -267,6 +267,17 @@ test('file backup status opens a standalone setting, never an action', () => {
     }
 });
 
+test('app management searches focus the standalone Flatpak setting', () => {
+    for (const query of ['앱 관리', '앱 제거', '앱 업데이트', 'Flatpak', 'uninstall app']) {
+        const entry = logic.settingMatches(query, {standalone:true})[0];
+        assert.equal(entry?.id, 'app-management', query);
+        assert.equal(entry.page, 'settings');
+        assert.equal(logic.settingFocusTarget(entry), 'appManagementToggle');
+        assert.ok(!logic.settingMatches(query, {}).some(item => item.id === entry.id));
+    }
+    assert.equal(logic.settingMatches('시스템 업데이트', {standalone:true})[0]?.id, 'system-updates');
+});
+
 test('a shortage search focuses the manual disk check only in standalone settings', () => {
     for (const query of ['저장 장치별 여유 공간', '디스크별 여유 공간', '공간 부족', '디스크 부족', 'low disk space', 'mounted disks']) {
         const entry = logic.settingMatches(query, {standalone:true})[0];
@@ -302,7 +313,7 @@ test('settings only name allowlisted focus targets', () => {
         'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle',
         'screen-recording':'screenRecordingToggle', 'clipboard-history':'clipboardCurrent', 'timer-settings':'timerCurrent',
         'audio-output':'audioOutputPicker', 'audio-input':'audioInputPicker', 'app-audio':'audioDevicesToggle',
-        pointer:'pointerSettingsToggle', 'system-updates':'systemUpdatesToggle', 'file-backup':'fileBackupToggle',
+        pointer:'pointerSettingsToggle', 'system-updates':'systemUpdatesToggle', 'app-management':'appManagementToggle', 'file-backup':'fileBackupToggle',
         'disk-space':'diskSpaceToggle', 'disk-health':'diskHealthToggle',
         'input-test':'inputCheckToggle', 'keep-awake':'keepAwakeCurrent', 'do-not-disturb':'dndToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
