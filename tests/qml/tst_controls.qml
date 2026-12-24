@@ -821,6 +821,16 @@ Item {
             controls.switchUserConfirmation = false;
             controls.finishSwitchUserLock();
             controls.switchUserOffer = null;
+            // A --check another test's opening left unanswered must not hold the next one.
+            const switchUserCheck = findChild(controls, "standaloneSwitchUserCheck");
+            if (switchUserCheck?.running) {
+                const worker = findChild(switchUserCheck, "bridgeWorker");
+                worker.stdout.text = JSON.stringify({ok:false, error:"test-reset"});
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(1, 0);
+                tryVerify(() => !switchUserCheck.running);
+            }
             controls.diagnosticsExpanded = false;
             controls.systemTimeExpanded = false;
             controls.systemUpdatesExpanded = false;
@@ -5794,18 +5804,19 @@ Item {
             tryVerify(() => !request.running);
         }
         function test_switch_user_is_offered_only_after_the_check_and_asks_the_daemon_once() {
-            scene.standaloneMode = true;
+            const request = findChild(controls, "standaloneSessionRequest");
+            const daemon = request.daemon;
+            request.daemon = "/test/marshmallow-daemon";
             // The capability list never offers it by itself.
             scene.sessionActions = ["lock", "switch-user", "logout"];
-            wait(20);
-            const button = findChild(controls, "session_switch-user");
-            verify(button !== null);
-            verify(!button.visible, "hidden without the daemon's --check");
-            const request = findChild(controls, "standaloneSessionRequest");
-            request.daemon = "/test/marshmallow-daemon";
             try {
+                // Every opening of the standalone sheet asks --check once.
+                scene.standaloneMode = true;
+                wait(20);
+                const button = findChild(controls, "session_switch-user");
+                verify(button !== null);
+                verify(!button.visible, "hidden without the daemon's --check");
                 // No display manager route: hidden, with the reason kept for 점검.
-                controls.checkSwitchUser();
                 answerSwitchUserCheck({available:false, manager:null, localSession:true, locker:true});
                 verify(!button.visible);
                 compare(controls.sessionActions.indexOf("switch-user"), -1);
@@ -5845,20 +5856,20 @@ Item {
                 verify(!request.running, "no automatic retry");
                 verify(!button.visible);
             } finally {
-                request.daemon = "";
+                request.daemon = daemon;
             }
         }
         function test_switch_user_with_the_marshmallow_lock_waits_for_a_secure_lock() {
-            scene.standaloneMode = true;
             scene.sessionActions = ["lock", "logout"];
             const router = {nativeEffective:true, lockState:"unlocked", locks:0,
                             lockForSleep() { this.locks++; if (this.lockState === "unlocked") this.lockState = "pending"; return this.lockState; }};
             scene.lockRouter = router;
             const request = findChild(controls, "standaloneSessionRequest");
+            const daemon = request.daemon;
             request.daemon = "/test/marshmallow-daemon";
             try {
+                scene.standaloneMode = true;
                 const button = findChild(controls, "session_switch-user");
-                controls.checkSwitchUser();
                 // swaylock is not needed when the shell locks itself.
                 answerSwitchUserCheck({available:true, manager:"display-manager", localSession:true, locker:false});
                 tryVerify(() => button.visible);
@@ -5886,7 +5897,7 @@ Item {
                 verify(!controls.switchUserLocking);
                 compare(scene.actionMessage, "화면 잠금을 확인하지 못해 사용자를 전환하지 않았습니다.");
             } finally {
-                request.daemon = "";
+                request.daemon = daemon;
                 scene.lockRouter = null;
             }
         }
