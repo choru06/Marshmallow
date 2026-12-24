@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import "CaptureHistory.js" as History
+import "RecordingOptions.js" as Options
 
 // One recording lease across every output. No restart or automatic retries.
 Scope {
@@ -16,6 +17,23 @@ Scope {
     readonly property string statusLabel: phase === "recording" ? "녹화 중"
         : phase === "stopping" ? "녹화 종료 중" : busy ? "녹화 준비" : ""
     property string message: ""
+    // Choices for the next portal recording (RecordingSheet.qml). The native
+    // backend records one silent screen and ignores them.
+    property string audioChoice: "none"
+    property string targetKind: "monitor"
+    property bool multipleSources: false
+    readonly property string optionSummary: nativeMode ? "자체 화면 · 소리 없음"
+        : Options.summary({audio:audioChoice,target:targetKind,multiple:multipleSources})
+    // The choices of the recording in progress, fixed at start.
+    property var activeOptions: ({audio:"none",target:"monitor",multiple:false})
+    property var activeStreams: []
+    // The last finished recording for the top-bar report:
+    // {serial, kind:"saved"|"error", text, path}. A cancel leaves none.
+    property var lastResult: null
+    property int resultSerial: 0
+    function dismissResult(serial) {
+        if (lastResult && (serial===undefined || lastResult.serial===serial)) lastResult=null;
+    }
     property string lastPath: ""
     property var recentRecordings: []
     readonly property bool resultBusy: resultWorker.running
@@ -40,7 +58,8 @@ Scope {
     property var terminal: null
     property string stopReason: ""
     function stopLimitLabel() {
-        return stopReason === "time-limit" ? "30분 녹화 제한" : stopReason === "size-limit" ? "녹화 용량 제한" : "";
+        return stopReason === "time-limit" ? "30분 녹화 제한" : stopReason === "size-limit" ? "녹화 용량 제한"
+            : stopReason === "space-limit" ? "저장 공간 한도" : "";
     }
     property bool aborting: false
     property bool shutdownArmed: false
@@ -75,6 +94,10 @@ Scope {
 
     function start() {
         if (!allowed || busy || resultBusy || resultGate.attempt || launchGate.attempt || finishGate.attempt) return false;
+        const chosen=nativeMode ? {audio:"none",target:"monitor",multiple:false}
+            : {audio:audioChoice,target:targetKind,multiple:multipleSources};
+        const extra=nativeMode ? [] : Options.commandArgs(chosen);
+        if (!extra) return false;
         const attempt = {retired:false};
         launchGate.attempt = attempt;
         let dispatched = false;
@@ -92,12 +115,15 @@ Scope {
             exitStatus=-1;
             elapsed=0;
             startedAt=0;
+            activeOptions=chosen;
+            activeStreams=[];
+            lastResult=null;
             if (attempt.retired || !allowed) return false;
             phase="selecting";
             if (!startCurrent(attempt,ticket)) return false;
-            message=nativeMode ? "자체 녹화 요청을 보내고 있습니다." : "녹화할 화면을 선택하세요. 소리는 녹음하지 않습니다.";
+            message=nativeMode ? "자체 녹화 요청을 보내고 있습니다." : Options.selectingMessage(chosen);
             if (!startCurrent(attempt,ticket)) return false;
-            worker.command=["python3","-B",Quickshell.shellPath(nativeMode ? "native_record.py" : "portal_record.py"),"--shell"];
+            worker.command=["python3","-B",Quickshell.shellPath(nativeMode ? "native_record.py" : "portal_record.py"),"--shell"].concat(extra);
             if (!startCurrent(attempt,ticket)) return false;
             startup.ticket=ticket;
             startup.restart();
@@ -252,6 +278,8 @@ Scope {
             if (exitSeen) return;
             phase="connecting";
             if (!transitionCurrent(ticket,"connecting") || exitSeen) return;
+            activeStreams=Array.isArray(value.streams) ? value.streams.slice(0,4) : [];
+            if (!transitionCurrent(ticket,"connecting") || exitSeen) return;
             message="녹화 연결 중";
             if (!transitionCurrent(ticket,"connecting") || exitSeen) return;
             preparation.interval=30000;
@@ -263,13 +291,14 @@ Scope {
             startedAt=Date.now();
             if (!transitionCurrent(ticket,"recording") || exitSeen) return;
             preparation.stop();
-            if (transitionCurrent(ticket,"recording") && !exitSeen) message="녹화 중 · 소리 없음";
+            if (transitionCurrent(ticket,"recording") && !exitSeen)
+                message=Options.recordingMessage(activeOptions,activeStreams);
         } else if (value.phase==="stopping" && ["connecting","recording","stopping"].includes(phase)) {
             phase="stopping";
             if (!transitionCurrent(ticket,"stopping")) return;
             preparation.stop();
             if (!transitionCurrent(ticket,"stopping")) return;
-            if (!stopReason && ["manual","time-limit","size-limit"].includes(value.reason))
+            if (!stopReason && ["manual","time-limit","size-limit","space-limit"].includes(value.reason))
                 stopReason=value.reason;
             if (!transitionCurrent(ticket,"stopping")) return;
             const limit=stopLimitLabel();
@@ -346,7 +375,14 @@ Scope {
                     lastPath=attempt.previousPath;
                 if (attempt.reason) message=attempt.reason;
             }
+            const saved=attempt.publishedPath!==null && lastPath===attempt.publishedPath;
+            const cancelled=!saved && succeeded && !!receipt && receipt.phase==="cancelled" && !attempt.retired;
             finishGate.attempt=null;
+            if (!cancelled) {
+                const kind=saved ? "saved" : "error";
+                lastResult={serial:++resultSerial,kind:kind,path:saved ? attempt.publishedPath : "",
+                    text:Options.resultText(kind,attempt.publishedPath,limit ? limit + "에 도달하여" : "",message)};
+            }
         }
     }
     function lookupRecording(path) {

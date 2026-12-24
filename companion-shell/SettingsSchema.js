@@ -459,6 +459,8 @@ function normalize(data, design) {
         breakMinutes: Math.round(bounded(data.breakMinutes, 5, 1, 30)),
         // Local auditory preference, never imported or exported by look profiles.
         timerCompletionSound: flag(data.timerCompletionSound, false),
+        // Last screen recording sound choice; a device preference, never in a profile.
+        recordingAudio: choice(data.recordingAudio, ["none", "mic", "system", "both"], "none"),
         autoPowerMode: flag(data.autoPowerMode, false),
         // Rotation lock for this device's screen; never part of a profile.
         rotationLock: flag(data.rotationLock, false),

@@ -122,6 +122,7 @@ Scope {
     property int focusMinutes: 25
     property int breakMinutes: 5
     property bool timerCompletionSound: false
+    property string recordingAudio: "none"
     property bool autoPowerMode: false
     property bool rotationLock: false
     property int autoLockMinutes: 0

@@ -71,6 +71,14 @@ class AudioUnavailable(ValueError):
     pass
 
 
+class FinalizeFailed(ValueError):
+    """The stop path ran but the WebM was not published; reason says which check failed."""
+
+    def __init__(self, reason, message):
+        super().__init__(message)
+        self.reason = reason
+
+
 @contextmanager
 def recording_lease():
     runtime = Path(os.environ.get('XDG_RUNTIME_DIR', ''))
@@ -263,11 +271,11 @@ def _first_packet(probe, fd, selector):
 
 def verify_video(probe, fd, *, audio=False):
     if not container_finalized(os.pread(fd, 4096, 0), os.fstat(fd).st_size):
-        raise ValueError('Recording container not finalized')
+        raise FinalizeFailed('container', 'Recording container not finalized')
     if not _first_packet(probe, fd, 'v:0'):
-        raise ValueError('No video packet')
+        raise FinalizeFailed('video', 'No video packet')
     if audio and not _first_packet(probe, fd, 'a:0'):
-        raise ValueError('No audio packet')
+        raise FinalizeFailed('audio', 'No audio packet')
 
 
 def free_bytes(path):
@@ -345,7 +353,9 @@ def encode_video(executable, probe, node, remote_fd, output_fd, stopped, alive, 
         # gst-launch -e turns SIGINT into EOS: every source drains, the
         # muxer rewrites the Segment size, Duration and Cues, then exits 0.
         process.send_signal(signal.SIGINT)
-        if process.wait(timeout=FINALIZE_SECONDS) != 0 or not alive():
+        if process.wait(timeout=FINALIZE_SECONDS) != 0:
+            raise FinalizeFailed('encoder', 'Recording did not finalize')
+        if not alive():
             raise ValueError('Recording did not finalize')
         verify_video(probe, output_fd, audio=bool(audio))
         if not alive():
@@ -738,6 +748,13 @@ def recording_plan(inventory=None, folder=None, source_types=None):
     }
 
 
+# Why a stopped recording was not kept. save_video removes the staging file.
+FINALIZE_MESSAGES = {
+    'encoder': '녹화 인코더가 정상적으로 끝나지 않아 영상을 저장하지 않았습니다.',
+    'container': 'WebM 파일 마무리를 확인하지 못해 영상을 저장하지 않았습니다.',
+    'video': '영상 프레임이 기록되지 않아 저장하지 않았습니다.',
+    'audio': '소리가 기록되지 않아 저장하지 않았습니다. 음원 장치를 확인하세요.',
+}
 AUDIO_LABELS = {'none': '소리 없음', 'mic': '마이크', 'system': '시스템 소리', 'both': '마이크+시스템 소리'}
 AUDIO_REASONS = {'wpctl-missing': 'wpctl(WirePlumber)이 없어 음원을 확인할 수 없습니다.',
                  'gstreamer-audio-missing': 'GStreamer 오디오 플러그인(pulsesrc, opusenc 등)이 없어 음원을 확인할 수 없습니다.',
@@ -826,7 +843,9 @@ def main():
     try:
         audio = audio_devices(choice, audio_inventory()) if choice != 'none' else ()
     except AudioUnavailable:
-        emit('error', message='요청한 음원을 확인할 수 없습니다. --plan으로 선택 가능한 음원을 확인하세요.')
+        emit('error', reason='audio-unavailable',
+             message=(f'선택한 음원({AUDIO_LABELS[choice]})을 지금 확인할 수 없습니다. 소리 설정을 확인하거나 소리 없이 녹화하세요.'
+                      if shell else '요청한 음원을 확인할 수 없습니다. --plan으로 선택 가능한 음원을 확인하세요.'))
         return 1
     free = free_bytes(recording_folder())
     if free is not None and free < SPACE_RESERVE_BYTES:
@@ -862,6 +881,9 @@ def main():
         return 1
     except SourceTypeUnsupported:
         emit('error', message='ScreenCast Portal이 요청한 녹화 대상 종류를 지원하지 않습니다.')
+        return 1
+    except FinalizeFailed as error:
+        emit('error', reason='finalize-' + error.reason, message=FINALIZE_MESSAGES[error.reason])
         return 1
     except (PortalUnavailable, OSError, ValueError, subprocess.SubprocessError):
         emit('error', message='녹화를 저장하지 못했습니다. ScreenCast Portal, GStreamer 플러그인, 저장 공간을 확인하세요.')

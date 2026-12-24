@@ -4,13 +4,14 @@ const test=require("node:test");
 const fs=require("node:fs");
 const path=require("node:path");
 const History=require("./qml_js_loader.js")("CaptureHistory.js");
+const Options=require("./qml_js_loader.js")("RecordingOptions.js");
 const source=fs.readFileSync(path.join(__dirname,"../companion-shell/RecordingState.qml"),"utf8");
 function fixture(){
     const file="/tmp/Recordings/marshmallow-20261207-123456-"+"a".repeat(32)+".webm";
     const target={path:file,savedAt:1},calls=[];
     const s={allowed:true,busy:false,resultBusy:false,resultGate:{attempt:null},launchGate:{attempt:null},finishGate:{attempt:null},
         resultTarget:null,resultKind:"",resultTicket:0,resultEpoch:0,resultInfo:{old:true},message:"",recentRecordings:[target],
-        History,Quickshell:{shellPath:x=>x},resultWorker:{running:false,start(args){calls.push(args);this.running=true;return true}}};
+        History,Quickshell:{shellPath:x=>x},Options,audioChoice:"none",targetKind:"monitor",multipleSources:false,activeOptions:null,activeStreams:[],lastResult:null,resultSerial:0,resultWorker:{running:false,start(args){calls.push(args);this.running=true;return true}}};
     const names=[...source.matchAll(/^    function (\w+)\(/gm)].map(m=>m[1]);
     const funcs=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6)}).join("\n");
     Object.assign(s,new Function("s","with(s){"+funcs+";return {"+names.join(",")+"};}")(s));
