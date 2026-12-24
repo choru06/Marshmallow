@@ -148,7 +148,8 @@ function replyLine(text) {
 
 // The reply as rows, or null when it is not a usable reply. A row the guide
 // cannot show (a key it cannot read) is counted in `skipped`, never guessed.
-//   rows:     [{caps, id, action, shell, builtIn}], in the compositor's order
+//   rows:     [{caps, id, keys, action, shell, builtIn}], in the compositor's order;
+//             `keys` is the compositor's own spelling, for asking it to move the key
 //   superTap: null, or {shell} for what a tap on Super alone runs
 function parse(text) {
     if (typeof text !== "string" || text.length === 0 || text.length > maxLineLength) return null;
@@ -170,7 +171,7 @@ function parse(text) {
             continue;
         }
         seen[id] = true;
-        rows.push({caps: chord, id: id, action: action,
+        rows.push({caps: chord, id: id, keys: bind.keys, action: action,
                    shell: action === "spawn" ? word(bind.shell) : "", builtIn: bind["default"] === true});
     }
     var tap = plainObject(value.super_tap) ? {shell: word(value.super_tap.shell)} : null;

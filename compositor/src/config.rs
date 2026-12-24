@@ -745,6 +745,9 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     let defaults = if raw.default_bindings { default_bindings() } else { Vec::new() };
     // Validate every declaration, even if a later binding overrides it.
     let user = raw.binding.iter().map(|entry| {
+        if entry.action == UNBIND_ACTION {
+            return parse_unbind(entry).map(Declaration::Unbind);
+        }
         let binding = parse_binding(entry, &zones)?;
         if let Action::SnapGroupSaveProfile(name) | Action::SnapGroupRestoreProfile(name)
             | Action::SnapGroupLaunchProfile(name) = &binding.action {
@@ -755,9 +758,9 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
                 });
             }
         }
-        Ok(binding)
+        Ok(Declaration::Bind(binding))
     }).collect::<Result<Vec<_>, ConfigError>>()?;
-    let bindings = merge_bindings(defaults.into_iter().chain(user));
+    let bindings = merge_bindings(defaults.into_iter().map(Declaration::from).chain(user));
     let autostart: Vec<_> = raw.autostart.into_iter().filter(|argv| !argv.is_empty()).collect();
     if autostart.len() > MAX_AUTOSTART_COMMANDS {
         return Err(ConfigError::Toml(format!("at most {MAX_AUTOSTART_COMMANDS} autostart commands are supported")));
@@ -928,19 +931,52 @@ fn parse_accessibility(raw: RawAccessibilityConfig) -> Result<crate::a11y_keyboa
     })
 }
 
+/// The `action` of a `[[binding]]` that binds nothing. It is not an action the
+/// compositor can run, so `parse_action_name` (and with it IPC) never accepts it.
+const UNBIND_ACTION: &str = "none";
+
+/// One declaration of a key: a binding, or `action = "none"`, which only takes
+/// the key away from whatever was declared for it before, built-in or not.
+enum Declaration {
+    Bind(Binding),
+    Unbind(KeyCombo),
+}
+
+impl Declaration {
+    fn combo(&self) -> &KeyCombo {
+        match self {
+            Declaration::Bind(binding) => &binding.combo,
+            Declaration::Unbind(combo) => combo,
+        }
+    }
+}
+
+impl From<Binding> for Declaration {
+    fn from(binding: Binding) -> Self {
+        Declaration::Bind(binding)
+    }
+}
+
 // Use the canonical modifier/keysym identity, not the user's spelling.
 // Last declaration wins and moves to the end, exactly as retain+push did.
 // O(n log n) merge instead of scanning the growing vector for every binding.
-fn merge_bindings(bindings: impl IntoIterator<Item = Binding>) -> Vec<Binding> {
+// A key whose last declaration unbinds it is left out: nothing matches it, so
+// it reaches applications and no report or IPC reply lists it.
+fn merge_bindings<D: Into<Declaration>>(declarations: impl IntoIterator<Item = D>) -> Vec<Binding> {
     let mut latest = BTreeMap::new();
-    for (index, binding) in bindings.into_iter().enumerate() {
-        let m = binding.combo.modifiers;
-        let key = (m.logo, m.ctrl, m.alt, m.shift, binding.combo.keysym.raw());
-        latest.insert(key, (index, binding));
+    for (index, declaration) in declarations.into_iter().enumerate() {
+        let declaration = declaration.into();
+        let combo = declaration.combo();
+        let m = combo.modifiers;
+        let key = (m.logo, m.ctrl, m.alt, m.shift, combo.keysym.raw());
+        latest.insert(key, (index, declaration));
     }
     let mut ordered: Vec<_> = latest.into_values().collect();
     ordered.sort_unstable_by_key(|(index, _)| *index);
-    ordered.into_iter().map(|(_, binding)| binding).collect()
+    ordered.into_iter().filter_map(|(_, declaration)| match declaration {
+        Declaration::Bind(binding) => Some(binding),
+        Declaration::Unbind(_) => None,
+    }).collect()
 }
 
 // An empty argument after argv[0] is legitimate; never interpret argv as a
@@ -1220,6 +1256,21 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         parse_action_name(&raw.action, zones).map_err(|reason| error(&reason))?
     };
     Ok(Binding { combo, action, allow_when_locked: raw.allow_when_locked })
+}
+
+/// The key of a `[[binding]]` whose action is `none`. Whether it would have
+/// run while locked means nothing for a key that runs nothing, so
+/// `allow_when_locked` is read and ignored.
+fn parse_unbind(raw: &RawBinding) -> Result<KeyCombo, ConfigError> {
+    let error = |reason: &str| ConfigError::Binding {
+        keys: raw.keys.clone(),
+        reason: reason.to_owned(),
+    };
+    let combo = parse_combo(&raw.keys).map_err(|reason| error(&reason))?;
+    if !raw.command.is_empty() {
+        return Err(error("only spawn takes a command"));
+    }
+    Ok(combo)
 }
 
 /// Parses `"Super+Shift+Return"` style key combinations.
@@ -2670,6 +2721,84 @@ action = "snap-group-move-to-workspace-3""#,
             "#,
         );
         assert!(matches!(result, Err(ConfigError::Binding { .. })));
+    }
+
+    #[test]
+    fn none_unbinds_a_built_in_key() {
+        let defaults = parse("").unwrap();
+        assert_eq!(action_for(&defaults, "Super+Q"), Some(Action::CloseWindow));
+        let config = parse(r#"
+            [[binding]]
+            keys = "Super+Q"
+            action = "none"
+        "#).unwrap();
+        assert_eq!(action_for(&config, "Super+Q"), None);
+        // Only that key went: nothing else moved, and no report lists it.
+        assert_eq!(action_for(&config, "Super+Shift+E"), Some(Action::ConfirmQuit));
+        assert_eq!(config.bindings.len(), defaults.bindings.len() - 1);
+        assert!(binding_report(&defaults).lines().any(|line| line.starts_with("Super+Q\t")));
+        assert!(!binding_report(&config).lines().any(|line| line.starts_with("Super+Q\t")));
+        assert!(!binding_report(&config).contains("none"));
+    }
+
+    #[test]
+    fn the_last_declaration_of_a_key_decides_between_none_and_a_binding() {
+        // However the key is spelled, a later declaration binds it again.
+        let rebound = parse(r#"
+            [[binding]]
+            keys = "Super+Q"
+            action = "none"
+            [[binding]]
+            keys = "Win+q"
+            action = "minimize"
+        "#).unwrap();
+        assert_eq!(action_for(&rebound, "Super+Q"), Some(Action::Minimize));
+        assert_eq!(rebound.bindings.last().map(|binding| binding.action.clone()), Some(Action::Minimize));
+        let unbound = parse(r#"
+            [[binding]]
+            keys = "Super+Q"
+            action = "minimize"
+            [[binding]]
+            keys = "Logo+q"
+            action = "none"
+        "#).unwrap();
+        assert_eq!(action_for(&unbound, "Super+Q"), None);
+        // A user binding is taken away the same way as a built-in one.
+        let own = parse(r#"
+            default_bindings = false
+            [[binding]]
+            keys = "Super+T"
+            action = "close"
+            [[binding]]
+            keys = "Super+T"
+            action = "none"
+        "#).unwrap();
+        assert!(own.bindings.is_empty());
+    }
+
+    #[test]
+    fn none_takes_no_command_and_is_not_an_action() {
+        let result = parse(
+            r#"
+            [[binding]]
+            keys = "Super+Q"
+            action = "none"
+            command = ["x"]
+            "#,
+        );
+        assert!(matches!(result, Err(ConfigError::Binding { .. })));
+        // The key is still checked, though nothing is bound to it.
+        let result = parse("[[binding]]\nkeys = \"Hyper+Q\"\naction = \"none\"\n");
+        assert!(matches!(result, Err(ConfigError::Binding { .. })));
+        // Unbinding a key nothing uses changes nothing.
+        let unused = parse("[[binding]]\nkeys = \"Super+Ctrl+Alt+F12\"\naction = \"none\"\nallow_when_locked = true\n").unwrap();
+        assert_eq!(unused.bindings, parse("").unwrap().bindings);
+        // It exists only in the file: nothing can be asked to run it.
+        assert!(parse_action_name("none", &BTreeMap::new()).is_err());
+        // Each one still counts as a user binding.
+        let row = "[[binding]]\nkeys = \"Super+Q\"\naction = \"none\"\n";
+        assert!(parse(&row.repeat(MAX_USER_BINDINGS)).is_ok());
+        assert!(parse(&row.repeat(MAX_USER_BINDINGS + 1)).is_err());
     }
 
     #[test]
