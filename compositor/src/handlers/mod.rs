@@ -13,6 +13,7 @@ pub(crate) mod background_effect;
 mod activation;
 pub(crate) mod layer;
 mod lock;
+pub(crate) mod pointer_warp;
 mod popup;
 pub(crate) mod text_input_v1;
 mod xdg;

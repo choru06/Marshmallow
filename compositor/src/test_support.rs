@@ -63,6 +63,7 @@ use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
     zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
 };
+use wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1;
 use wayland_protocols::wp::pointer_constraints::zv1::client::{
     zwp_confined_pointer_v1::{self, ZwpConfinedPointerV1},
     zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
@@ -435,6 +436,7 @@ pub(crate) struct TestClientState {
     pub relative_motion: Vec<(f64, f64, f64, f64)>,
     pub pointer_constraints: Option<ZwpPointerConstraintsV1>,
     pub locked_events: Vec<(ZwpLockedPointerV1, bool)>,
+    pub pointer_warp: Option<WpPointerWarpV1>,
     pub confined_events: Vec<(ZwpConfinedPointerV1, bool)>,
     pub keyboard: Option<WlKeyboard>,
     pub touch: Option<WlTouch>,
@@ -494,6 +496,7 @@ impl Dispatch<WlRegistry, ()> for TestClientState {
                 "zwp_pointer_gestures_v1" => state.pointer_gestures = Some(registry.bind(name, version.min(3), qh, ())),
                 "zwp_relative_pointer_manager_v1" => state.relative_pointer = Some(registry.bind(name, 1, qh, ())),
                 "zwp_pointer_constraints_v1" => state.pointer_constraints = Some(registry.bind(name, 1, qh, ())),
+                "wp_pointer_warp_v1" => state.pointer_warp = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
                 "zxdg_decoration_manager_v1" => state.decoration_manager = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_dialog_v1" => state.dialog_manager = Some(registry.bind(name, 1, qh, ())),
@@ -544,6 +547,7 @@ impl Dispatch<membership::MarshmallowWindowWorkspaceManagerV1, ()> for TestClien
 }
 
 delegate_noop!(TestClientState: ignore WpPresentation);
+delegate_noop!(TestClientState: ignore WpPointerWarpV1);
 
 impl Dispatch<WpPresentationFeedback, u32> for TestClientState {
     fn event(
