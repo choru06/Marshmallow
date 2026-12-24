@@ -8,8 +8,9 @@ import "HangulInputLogic.js" as Logic
 // Whether Korean can be typed in this session, said in the guide a new user
 // is sent to. The standalone daemon's `hangul-input` helper does the looking;
 // the one change it offers (append the hangul engine to fcitx5's current
-// list) and its way back are each a single tap. Without that daemon, or
-// while nothing is known, the card is not there at all.
+// list) and its way back are each a single tap, and so is switching on an
+// installed fcitx5 that is not running. Without that daemon, or while nothing
+// is known, the card is not there at all.
 Group {
     id: card
     objectName: "hangulInputNotice"
@@ -19,7 +20,7 @@ Group {
     readonly property bool supported: daemon.length > 0
     // Logic.reduce() of every reply so far.
     property var known: Logic.start
-    // "status", "check", "after", "add" or "restore" while the helper runs.
+    // "status", "check", "after", "add", "restore" or "start" while the helper runs.
     property string pending: ""
     readonly property bool busy: pending !== ""
     readonly property var notice: Logic.notice(known)
@@ -36,8 +37,11 @@ Group {
         } else if (kind === "restore") {
             if (!known.undo) return false;
             list = JSON.stringify(known.undo);
+        } else if (kind === "start") {
+            // Only what the card offers: an installed fcitx5 that is not running.
+            if (!seen || seen.state !== "framework-missing" || !seen.installed) return false;
         }
-        const verb = kind === "add" || kind === "restore" ? kind : "status";
+        const verb = kind === "add" || kind === "restore" || kind === "start" ? kind : "status";
         const command = Logic.command(daemon, verb, list);
         // Reading a property for the first time evaluates its binding, and a
         // change handler it runs may have asked meanwhile: that request stays.
@@ -119,9 +123,9 @@ Group {
             visible: card.shown.action !== ""
             text: card.shown.actionLabel
             label: card.shown.actionName
-            accent: card.shown.action === "add"
+            accent: card.shown.action === "add" || card.shown.action === "start"
             enabled: !card.busy
-            disabledReason: "확인하는 중이에요."
+            disabledReason: card.pending === "start" ? "켜는 중이에요." : "확인하는 중이에요."
             onClicked: card.ask(card.shown.action)
         }
     }

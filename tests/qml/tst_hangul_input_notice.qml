@@ -107,6 +107,7 @@ Item {
                                                   ids: ["keyboard-us", "mozc", "hangul"]}, extra || {}));
         }
         function stopped() { return report("framework-missing", {framework: "not-running"}); }
+        function absent() { return report("framework-missing", {framework: "not-running", installed: false}); }
         // The words after `--helper hangul-input` of the request that is waiting.
         function asked(card) {
             const worker = part(card, "bridgeWorker");
@@ -229,8 +230,8 @@ Item {
             // fcitx5 stopped meanwhile: the refusal says nothing about the state, so the card looks again by itself.
             answer(card, {ok: false, error: "hangul-framework", message: "보이지 않는 문장"});
             compare(asked(card), ["status"]);
-            answer(card, {ok: true, value: stopped()});
-            compare(part(card, "hangulInputTitle").text, "입력기가 실행되고 있지 않아요");
+            answer(card, {ok: true, value: absent()});
+            compare(part(card, "hangulInputTitle").text, "한글 입력기가 설치되어 있지 않아요");
             verify(!note.visible);
             const button = part(card, "hangulInputAction");
             compare(button.text, "다시 확인");
@@ -238,7 +239,7 @@ Item {
             press(card);
             compare(asked(card), ["status"]);
             answer(card, {ok: false, error: "hangul-bus", message: "보이지 않는 문장"});
-            compare(part(card, "hangulInputTitle").text, "입력기가 실행되고 있지 않아요", "what was known stays");
+            compare(part(card, "hangulInputTitle").text, "한글 입력기가 설치되어 있지 않아요", "what was known stays");
             compare(note.text, "지금은 확인하지 못했어요. 잠시 뒤 다시 확인해 주세요.");
             press(card);
             answer(card, {ok: true, value: ready()});
@@ -246,9 +247,85 @@ Item {
             verify(!note.visible && !button.visible, "nothing left to do");
         }
 
+        function test_an_installed_input_method_that_is_off_is_switched_on_with_one_tap() {
+            const card = shownCard(stopped());
+            const title = part(card, "hangulInputTitle");
+            const note = part(card, "hangulInputNote");
+            const button = part(card, "hangulInputAction");
+            compare(title.text, "입력기가 실행되고 있지 않아요");
+            compare(part(card, "hangulInputBody").text, "Fcitx5가 꺼져 있어서 한글을 입력할 수 없어요. 여기서 바로 켤 수 있어요.");
+            compare(button.text, "Fcitx5 켜기");
+            compare(button.Accessible.name, "한글 입력기 Fcitx5 켜기");
+            verify(button.accent, "the one thing to do");
+            verify(!note.visible);
+            press(card);
+            compare(asked(card), ["start"], "nothing else is named: there is no list yet");
+            verify(!button.enabled, "one request at a time");
+            compare(button.disabledReason, "켜는 중이에요.");
+            // It came up with a list that has no hangul yet.
+            answer(card, {ok: true, value: {started: true, status: missing()}});
+            verify(!part(card, "bridgeWorker").running, "the reply already said what is true");
+            compare(title.text, "한글 입력이 아직 없어요");
+            verify(note.visible);
+            verify(note.text.startsWith("Fcitx5를 켰어요."), note.text);
+            verify(note.text.includes("이미 열려 있던 앱은 다시 열어야"), note.text);
+            compare(button.text, "한글 입력 추가");
+            // The next step is the tap that was already there.
+            press(card);
+            compare(asked(card)[0], "add");
+            answer(card, {ok: true, value: {added: true, undo: {group: "기본", ids: ["keyboard-us", "mozc"]}, status: ready()}});
+            compare(title.text, "한글 입력을 추가했어요");
+            verify(!note.visible, "the news of the start is over");
+        }
+
+        function test_a_start_that_fails_or_cannot_be_confirmed_leaves_the_card_true() {
+            const card = shownCard(stopped());
+            const title = part(card, "hangulInputTitle");
+            const note = part(card, "hangulInputNote");
+            const button = part(card, "hangulInputAction");
+            press(card);
+            compare(asked(card), ["start"]);
+            // fcitx5 did not come up: the refusal carries what is true, and the same tap stays.
+            answer(card, {ok: false, error: "hangul-start", message: "보이지 않는 문장", value: {status: stopped()}});
+            verify(!part(card, "bridgeWorker").running);
+            compare(title.text, "입력기가 실행되고 있지 않아요");
+            compare(note.text, "Fcitx5를 켜지 못했어요. 로그아웃했다가 다시 로그인해 보세요.");
+            compare(note.Accessible.role, Accessible.AlertMessage);
+            compare(button.text, "Fcitx5 켜기");
+            press(card);
+            compare(asked(card), ["start"]);
+            // No answer in time: nothing is claimed, and the card looks by itself.
+            answer(card, {ok: false, error: "hangul-unconfirmed", message: "보이지 않는 문장"});
+            compare(asked(card), ["status"]);
+            answer(card, {ok: true, value: ready()});
+            compare(title.text, "한글 입력이 준비되어 있어요");
+            verify(!note.visible && !button.visible);
+        }
+
+        function test_a_start_whose_list_is_not_readable_yet_is_looked_at_once_more() {
+            const card = shownCard(stopped());
+            const note = part(card, "hangulInputNote");
+            press(card);
+            answer(card, {ok: true, value: {started: true, status: report("unknown")}});
+            compare(asked(card), ["status"], "one more look, by itself");
+            answer(card, {ok: true, value: ready({toggleKeys: ["Hangul"]})});
+            compare(part(card, "hangulInputTitle").text, "한글 입력이 준비되어 있어요");
+            verify(note.visible && note.text.startsWith("Fcitx5를 켰어요."), note.text);
+            verify(!part(card, "bridgeWorker").running);
+        }
+
+        function test_a_start_is_only_asked_for_what_the_card_offers() {
+            // Not installed, another input method, or already running: there is nothing to switch on.
+            for (const value of [absent(), report("other-framework", {framework: "not-running"}), missing(), ready()]) {
+                const card = shownCard(value);
+                verify(!card.ask("start"), value.state);
+                verify(!part(card, "bridgeWorker").running, value.state);
+            }
+        }
+
         function test_each_showing_looks_again_and_keeps_what_it_knew_meanwhile() {
             const card = shownCard(ready({toggleKeys: ["Hangul"]}));
-            compare(part(card, "hangulInputBody").text, "한글을 입력할 수 있어요. 한영 전환은 한/영 키예요.");
+            compare(part(card, "hangulInputBody").text, "한글을 입력할 수 있어요. 한영 전환은 한/영 키예요. " + "한/영 키를 눌러도 바뀌지 않으면 설정의 키보드 접근성에서 ‘오른쪽 Alt를 한/영 키로 쓰기’를 켜 보세요.");
             verify(!part(card, "hangulInputAction").visible);
             card.wanted = false;
             verify(!part(card, "bridgeWorker").running);

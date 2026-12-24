@@ -63,7 +63,13 @@ def _widget(app):
 
         def keyPressEvent(self, event):
             if event.text() and event.text().isprintable():
-                if (not all(self.readiness()) or not self.retained() or event.isAutoRepeat()
+                # A key needs this window to be active and to hold the keyboard
+                # focus. Exposure is not part of that: Qt drops it whenever a
+                # frame callback is more than 100 ms late, which the headless
+                # compositor's 250 ms heartbeat makes routine, and a key that
+                # arrives in such a gap still reached the focused document.
+                _exposed, active, focused = self.readiness()
+                if (not (active and focused) or not self.retained() or event.isAutoRepeat()
                         or event.text() != _KEYS[self.edits:self.edits + 1]):
                     app.exit(2)
                     return

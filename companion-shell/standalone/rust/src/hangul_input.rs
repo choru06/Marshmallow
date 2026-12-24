@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: MIT
-//! `--helper hangul-input status|add|restore`: whether Korean can be typed in
-//! this session, and the one change the guide offers.
+//! `--helper hangul-input status|add|restore|start`: whether Korean can be
+//! typed in this session, and the changes the guide offers.
 //!
 //! `status` only reads. `add EXPECTED` appends the `hangul` engine to fcitx5's
 //! current group through fcitx5's own controller, and `restore EXPECTED` takes
 //! that one row back out. EXPECTED is `{"group": name, "ids": [id, ...]}` as
 //! `status` reported it: a group that changed since is left alone. Existing
-//! rows are never removed or reordered, no service is started and no package
-//! is installed. The group name is the user's own text; it is returned to the
+//! rows are never removed or reordered. `start` runs the installed
+//! `fcitx5 -d` for this session when fcitx5 is not running and no other input
+//! method is in charge, and waits for it to answer; it changes nothing that
+//! lasts beyond the session. Nothing else is started and no package is
+//! installed. The group name is the user's own text; it is returned to the
 //! shell for that comparison only and belongs in no log or report.
 use super::{shell_helpers::{home, refusal, which, Refusal, Reply}, unique_owner};
 use serde_json::{json, Value};
-use std::{env, fs::{self, File}, io::Read, path::PathBuf, time::Duration};
-use tokio::time::timeout;
+use std::{env, fs::{self, File}, io::Read, os::unix::process::CommandExt, path::PathBuf, process::{Command, Stdio},
+    time::{Duration, Instant}};
+use tokio::time::{sleep, timeout};
 use zbus::{zvariant::DynamicType, Connection, Message};
 
 #[path = "hangul_plan.rs"]
@@ -27,6 +31,10 @@ const CONTROLLER: &str = "org.fcitx.Fcitx.Controller1";
 const ANSWER: Duration = Duration::from_secs(3);
 /// Within the shell's own limit for one request, even if every call stalls.
 const TOTAL: Duration = Duration::from_secs(10);
+/// How long a started fcitx5 gets until its list can be read, and how often
+/// that is looked at. Well inside `TOTAL`.
+const START_WAIT: Duration = Duration::from_secs(5);
+const START_POLL: Duration = Duration::from_millis(250);
 const MAX_REQUEST: usize = 32 * 1024;
 const MAX_CONFIG: u64 = 64 * 1024;
 
@@ -40,13 +48,16 @@ const NO_ENGINE: Refusal = refusal("hangul-engine-missing", "한글 엔진(fcitx
 const NOT_ADDABLE: Refusal = refusal("hangul-not-addable", "이 입력기 목록에는 자동으로 추가할 수 없어요. Fcitx5 설정에서 직접 추가해 주세요.");
 const NOT_WRITTEN: Refusal = refusal("hangul-write", "입력기 목록을 바꾸지 못했어요. Fcitx5 설정에서 직접 바꿔 주세요.");
 const UNCONFIRMED: Refusal = refusal("hangul-unconfirmed", "바뀐 결과를 확인하지 못했어요. 다시 확인해 주세요.");
+const OTHER: Refusal = refusal("hangul-other-framework", "다른 입력기를 쓰고 있어서 Fcitx5를 켜지 않았어요.");
+const NOT_INSTALLED: Refusal = refusal("hangul-not-installed", "Fcitx5가 설치되어 있지 않아요. 설치한 뒤 다시 확인해 주세요.");
+const NOT_STARTED: Refusal = refusal("hangul-start", "Fcitx5를 켜지 못했어요. 로그아웃했다가 다시 로그인해 보세요.");
 
 /// The group the shell showed when the user tapped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Expected { group: String, ids: Vec<String> }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Request { Status, Add(Expected), Restore(Expected) }
+enum Request { Status, Add(Expected), Restore(Expected), Start }
 
 /// Exactly `{"group": name, "ids": [id, ...]}`, each part as `status` would report it.
 fn expected(raw: &str) -> Option<Expected> {
@@ -58,10 +69,11 @@ fn expected(raw: &str) -> Option<Expected> {
     unique_ids(&ids).then(|| Expected { group: group.to_owned(), ids })
 }
 
-/// None for anything that is not one of the three requests.
+/// None for anything that is not one of the four requests.
 fn parse(args: &[&str]) -> Option<Reply<Request>> {
     Some(match *args {
         ["hangul-input", "status"] => Ok(Request::Status),
+        ["hangul-input", "start"] => Ok(Request::Start),
         ["hangul-input", "add", raw] => expected(raw).map(Request::Add).ok_or(BAD_REQUEST),
         ["hangul-input", "restore", raw] => expected(raw).map(Request::Restore).ok_or(BAD_REQUEST),
         _ => return None,
@@ -223,15 +235,61 @@ async fn restore(conn: &Connection, expected: &Expected, local: &Local) -> Reply
     Ok(json!({"restored": true, "status": report(&after, local)}))
 }
 
+/// Runs the installed `fcitx5 -d`, the command the session starts it with at
+/// login, which puts itself in the background at once. It gets this
+/// session's environment, without what belongs to one launch only, and a
+/// process group of its own so that it outlives this helper. True when it
+/// could be run at all; whether fcitx5 came up is seen on the bus.
+fn launch_fcitx() -> bool {
+    let Some(program) = which("fcitx5") else { return false; };
+    Command::new(program).arg("-d")
+        .env_remove("WAYLAND_SOCKET").env_remove("XDG_ACTIVATION_TOKEN").env_remove("DESKTOP_STARTUP_ID")
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().is_ok()
+}
+
+/// Switch fcitx5 on for this session and wait up to `wait` for its list.
+/// `launch` is only called when fcitx5 is installed, is not running, and no
+/// other input method is in charge: a second one beside it would take the
+/// same keys.
+async fn start(conn: &Connection, local: &Local, wait: Duration, launch: impl FnOnce() -> bool) -> Reply<Value> {
+    let (seen, _) = observe(conn, local).await;
+    match seen.framework {
+        Framework::Running => return Ok(json!({"started": false, "status": report(&seen, local)})),
+        Framework::Unknown => return Err(UNREAD),
+        Framework::NotRunning => (),
+    }
+    if seen.other { return Err(with_status(OTHER, &seen, local)); }
+    if !local.installed { return Err(with_status(NOT_INSTALLED, &seen, local)); }
+    if !launch() { return Err(with_status(NOT_STARTED, &seen, local)); }
+    let deadline = Instant::now() + wait;
+    loop {
+        let (after, _) = observe(conn, local).await;
+        let running = matches!(after.framework, Framework::Running);
+        // Its list can be read: it is up.
+        if running && after.group.is_some() { return Ok(json!({"started": true, "status": report(&after, local)})); }
+        if Instant::now() >= deadline {
+            return match after.framework {
+                // Its name alone means it started; the shell looks at the list again.
+                Framework::Running => Ok(json!({"started": true, "status": report(&after, local)})),
+                Framework::NotRunning => Err(with_status(NOT_STARTED, &after, local)),
+                // The bus stopped answering: neither a start nor a failure was seen.
+                Framework::Unknown => Err(UNCONFIRMED),
+            };
+        }
+        sleep(START_POLL).await;
+    }
+}
+
 async fn serve(conn: Option<&Connection>, request: &Request, local: &Local) -> Reply<Value> {
     let Some(conn) = conn else {
-        // Without a bus nothing is known, and nothing is ever written.
+        // Without a bus nothing is known, and nothing is ever written or started.
         return match request { Request::Status => Ok(report(&Seen::unknown(), local)), _ => Err(NO_BUS) };
     };
     match request {
         Request::Status => Ok(report(&observe(conn, local).await.0, local)),
         Request::Add(expected) => add(conn, expected, local).await,
         Request::Restore(expected) => restore(conn, expected, local).await,
+        Request::Start => start(conn, local, START_WAIT, launch_fcitx).await,
     }
 }
 

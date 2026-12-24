@@ -37,7 +37,9 @@ autostart = [
 # Super+Ctrl+C centers a floating window without resizing it.
 # Super+Alt+= / Super+Alt+- / Super+Alt+0: zoom the screen in/out (25% steps, 100%..400%) or reset.
 #   The view follows the pointer, the lock screen is never magnified, and the
-#   hardware cursor plane and direct scanout stay off while zoomed.
+#   hardware cursor plane and direct scanout stay off while zoomed. After a
+#   key press, and until the pointer is used again, the view also goes to a
+#   window that takes the keyboard focus out of sight.
 # Super+Alt+S: start or stop the screen reader (see [accessibility] below).
 # Super+Shift+H/J/K/L moves a floating window left/down/up/right by 32 logical px.
 # Add Ctrl for fine movement (8 logical px).
@@ -137,6 +139,10 @@ strip_pointer_reorder = true
 [keyboard]
 layout = "kr"
 options = "korean:ralt_hangul,korean:rctrl_hanja"
+# right_alt_hangul = true adds the xkb option korean:ralt_hangul to `options`
+# (once): Right Alt becomes the Hangul (한/영) key, for keyboards whose 한/영
+# key is a Right Alt. 설정 > 기기 > 키보드 접근성 switches this key.
+right_alt_hangul = false
 # repeat_delay = 200
 # repeat_rate = 25
 # repeat_delay: 0..60000 milliseconds; repeat_rate: 0..1000 Hz (0 disables repeat).
@@ -320,7 +326,7 @@ command = ["kitty"]
 # Nothing is reported or grabbed while the session is locked, and VT
 # switching, quit and toggle-screen-reader are never grabbed.
 #
-# Keyboard help, both off by default:
+# Keyboard help, all off by default:
 # sticky_keys = true: press modifiers one at a time instead of holding them.
 #   Tap Shift, Ctrl, Alt, Super or AltGr once and it stays down for the next
 #   key or mouse click; tap it twice to lock it, a third time to release it.
@@ -328,7 +334,18 @@ command = ["kitty"]
 #   is on, a lone Super tap sticks Super instead of running super_tap_command.
 # bounce_keys_ms = 1..2000: ignore a second strike of the same key that
 #   comes within this many milliseconds of letting it go (0 = off).
-# Sticking and locking end at the lock screen, on unlock and on config reload.
+# slow_keys_ms = 1..2000: a key types only once it has been held down for
+#   this many milliseconds (0 = off); a key brushed in passing does nothing.
+#   Every key counts, modifiers too. The on-screen keyboard is not delayed.
+# mouse_keys = true: the numeric keypad moves the pointer instead of typing,
+#   whatever Num Lock says. The eight keys around 5 move it: a tap by one
+#   pixel, a held key further and faster. 5 clicks, + double-clicks, 0 holds
+#   the button down for dragging and . lets it go. / * and - choose the left,
+#   middle or right button for those. Keypad Enter and the digit row type as
+#   usual. Bounce keys do not apply to these keys.
+# Sticking and locking end at the lock screen, on unlock and on config reload;
+# a key still being held for slow_keys_ms there has to be pressed again, and
+# a button held with keypad 0 is let go.
 [accessibility]
 keyboard_monitor = "launched"
 screen_reader = ["orca"]
@@ -336,3 +353,5 @@ screen_reader_autostart = false
 # allowed_bus_names = ["org.gnome.Orca.KeyboardMonitor"]
 sticky_keys = false
 bounce_keys_ms = 0
+slow_keys_ms = 0
+mouse_keys = false

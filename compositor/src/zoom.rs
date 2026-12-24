@@ -3,11 +3,19 @@
 //! finished scene around the pointer, so the pointer hotspot never moves on
 //! screen and the viewport can never leave the output (no black bars).
 //!
+//! While the keyboard leads, a newly focused window or the text caret can
+//! stand in for the pointer as that point (`zoom_follow.rs` has the rules);
+//! everything below treats it exactly like the pointer.
+//!
 //! [`OutputZoom`] is the one description of that transform. The renderer takes
 //! its factor and pivot, and absolute input (touch, pen) maps what the user
 //! touched on screen back to the scene drawn there with the exact inverse.
 
-use smithay::{output::Output, utils::{Logical, Physical, Point, Size}};
+use smithay::{
+    output::Output,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Logical, Physical, Point, Rectangle, Size},
+};
 
 pub const MIN_ZOOM: f64 = 1.0;
 pub const MAX_ZOOM: f64 = 4.0;
@@ -152,28 +160,130 @@ impl crate::state::State {
         if self.lock.is_locked() { return; }
         let factor = clamp(factor);
         self.zoom_factor = factor;
+        // A magnifier that is switched off forgets where the keyboard was.
+        if !is_zoomed(factor) {
+            self.zoom_follow.clear();
+            self.zoom_follow_pending = None;
+        }
         self.show_osd(crate::osd::OsdKind::Zoom(percent(factor)));
         self.needs_redraw = true;
     }
 
-    /// Magnification and the global pointer position for `output`'s scene.
-    /// There is one zoom level, and it belongs to the output under the
-    /// pointer: moving the pointer to another display carries the
+    /// The scene point the magnified view is built around: the place the
+    /// keyboard led the view to (`zoom_follow.rs`), else the pointer. A
+    /// followed place that no display shows any more counts for nothing.
+    fn zoom_focal_point(&self) -> Option<Point<f64, Logical>> {
+        let pointer = self.seat.get_pointer()?.current_location();
+        let followed = self.zoom_follow.focus().map(Point::<f64, Logical>::from)
+            .filter(|focus| self.output_at(*focus).is_some());
+        Some(followed.unwrap_or(pointer))
+    }
+
+    /// Magnification and the global focal point for `output`'s scene. The
+    /// focal point is the pointer, or the place the keyboard led the view
+    /// to. There is one zoom level, and it belongs to the output that point
+    /// is on: moving the pointer to another display carries the
     /// magnification there and the display it left returns to 100%. `None`
-    /// while locked, at 100%, or when the pointer is not on `output`.
+    /// while locked, at 100%, or when the focal point is not on `output`.
     pub(crate) fn zoom_scene_on(&self, output: &smithay::output::Output)
         -> Option<(f64, smithay::utils::Point<f64, smithay::utils::Logical>)> {
         if self.lock.is_locked() || !is_zoomed(self.zoom_factor) { return None; }
-        let pointer = self.seat.get_pointer()?.current_location();
-        self.space.output_geometry(output)?.to_f64().contains(pointer).then_some((clamp(self.zoom_factor), pointer))
+        let focal = self.zoom_focal_point()?;
+        self.space.output_geometry(output)?.to_f64().contains(focal).then_some((clamp(self.zoom_factor), focal))
+    }
+
+    /// The part of the scene the magnified display shows now, in global
+    /// logical pixels. `None` when nothing is magnified.
+    fn zoom_view(&self) -> Option<crate::zoom_follow::Rect> {
+        if self.lock.is_locked() || !is_zoomed(self.zoom_factor) { return None; }
+        let focal = self.zoom_focal_point()?;
+        let output = self.output_at(focal)?;
+        let geometry = self.space.output_geometry(output)?;
+        let zoom = OutputZoom::for_output(output, self.zoom_factor, focal, geometry.loc,
+            output.current_scale().fractional_scale())?;
+        let corner = |x: i32, y: i32| zoom.to_scene((f64::from(x), f64::from(y)).into());
+        let (from, to) = (corner(geometry.loc.x, geometry.loc.y),
+            corner(geometry.loc.x + geometry.size.w, geometry.loc.y + geometry.size.h));
+        Some((from.x, from.y, to.x - from.x, to.y - from.y))
+    }
+
+    /// A key went down: until the pointer is used again, the magnified view
+    /// may follow the keyboard.
+    pub(crate) fn zoom_key_pressed(&mut self) {
+        self.zoom_follow.key_pressed();
+    }
+
+    /// The pointer was moved or clicked: the view is the pointer's again.
+    pub(crate) fn zoom_pointer_used(&mut self) {
+        self.zoom_follow_pending = None;
+        if self.zoom_follow.pointer_used() { self.needs_redraw = true; }
+    }
+
+    /// A finger or a pen came down: the keyboard no longer leads, and the
+    /// view stays put under the finger.
+    pub(crate) fn zoom_touched(&mut self) {
+        self.zoom_follow.touched();
+    }
+
+    /// The keyboard focus moved to `surface`. This runs inside Smithay's
+    /// keyboard handling, which can itself run inside its pointer handling
+    /// (a popup grab that ends on a click, a grab that is taken away): asking
+    /// the seat for anything here could wait on a lock that is already held.
+    /// So the surface is only noted, and `zoom_settle_focus` looks at it from
+    /// `refresh`, in the same turn of the event loop.
+    pub(crate) fn zoom_note_focus(&mut self, surface: &WlSurface) {
+        if is_zoomed(self.zoom_factor) && self.zoom_follow.keyboard_leads() {
+            self.zoom_follow_pending = Some(surface.clone());
+        }
+    }
+
+    /// Follows the keyboard focus noted by `zoom_note_focus`, if any.
+    pub(crate) fn zoom_settle_focus(&mut self) {
+        if let Some(surface) = self.zoom_follow_pending.take() {
+            self.zoom_follow_focus(&surface);
+        }
+    }
+
+    /// The keyboard focus is on `surface`. While the keyboard leads and
+    /// the screen is magnified, a window or panel the view does not show is
+    /// brought into it; a display it is on becomes the magnified one.
+    pub(crate) fn zoom_follow_focus(&mut self, surface: &WlSurface) {
+        let Some(view) = self.zoom_view() else { return; };
+        let Some(geometry) = self.surface_geometry(surface) else { return; };
+        // Only the part a display shows can be looked at: of the display
+        // that shows most of it.
+        let Some(shown) = self.outputs()
+            .filter_map(|output| self.space.output_geometry(output)?.intersection(geometry))
+            .max_by_key(|part| i64::from(part.size.w) * i64::from(part.size.h)) else { return; };
+        let window = (f64::from(shown.loc.x), f64::from(shown.loc.y), f64::from(shown.size.w), f64::from(shown.size.h));
+        if self.zoom_follow.window_focused(view, window) { self.needs_redraw = true; }
+    }
+
+    /// The text caret of `surface` is at `caret`, in that surface's own
+    /// coordinates. While the keyboard leads and the screen is magnified,
+    /// the view goes to a caret it does not show and then stays with it.
+    pub(crate) fn zoom_follow_caret(&mut self, surface: &WlSurface, caret: Rectangle<i32, Logical>) {
+        // A caret has a height. A report without one (an empty rectangle at
+        // the surface's corner, sent before there is a caret) is no place.
+        if caret.size.h <= 0 { return; }
+        let Some(view) = self.zoom_view() else { return; };
+        let Some(geometry) = self.surface_geometry(surface) else { return; };
+        let (x, y) = (geometry.loc.x.saturating_add(caret.loc.x), geometry.loc.y.saturating_add(caret.loc.y));
+        let (width, height) = (caret.size.w.max(1), caret.size.h);
+        let middle = (f64::from(x) + f64::from(width) / 2.0, f64::from(y) + f64::from(height) / 2.0);
+        // A caret no display shows is a client's mistake, not a place to look at.
+        if self.output_at(middle.into()).is_none() { return; }
+        if self.zoom_follow.caret_moved(view, (f64::from(x), f64::from(y), f64::from(width), f64::from(height))) {
+            self.needs_redraw = true;
+        }
     }
 
     /// Absolute input (touch, pen) on `output`: the scene position drawn
     /// where the user touched. `screen` is the global logical position the
     /// device maps to at 100%; on a magnified output it is taken through the
     /// renderer's exact inverse, so a tap hits what is visible under the
-    /// finger. Unzoomed outputs return it unchanged. The focal point stays
-    /// the pointer: touch and pen never move the magnified view.
+    /// finger. Unzoomed outputs return it unchanged. Touch and pen never
+    /// move the magnified view, wherever its focal point is.
     pub(crate) fn screen_to_scene(&self, output: &Output, screen: Point<f64, Logical>) -> Point<f64, Logical> {
         let Some((factor, pointer)) = self.zoom_scene_on(output) else { return screen; };
         let Some(origin) = self.space.output_geometry(output).map(|geometry| geometry.loc) else { return screen; };

@@ -269,6 +269,14 @@ pub struct State {
     pub a11y_bus: Option<crate::a11y_dbus::A11yBus>,
     /// Sticky and bounce keys (`input/sticky_keys.rs`).
     pub(crate) a11y_keys: crate::a11y_keys::KeyFilter,
+    /// The sticky-keys reading last sent to IPC subscribers.
+    pub(crate) a11y_keys_published: crate::a11y_keys::StickySnapshot,
+    /// Slow keys, in front of sticky and bounce keys (`input/slow_keys.rs`).
+    pub(crate) slow_keys: crate::a11y_slow_keys::SlowKeys,
+    /// Mouse keys, between slow keys and sticky keys (`input/mouse_keys.rs`).
+    pub(crate) mouse_keys: crate::a11y_mouse_keys::MouseKeys,
+    /// The mouse-keys reading IPC subscribers were last sent.
+    pub(crate) mouse_keys_published: crate::a11y_mouse_keys::MouseKeysSnapshot,
     pub screen_reader: crate::screen_reader::ScreenReader,
     pub(crate) quit_offer: crate::quit_offer::QuitOffer,
     // Focus loss can discard a release at the host. Keep tombstones for
@@ -315,6 +323,10 @@ pub struct State {
     pub(crate) buttons_down: Vec<u32>,
     /// Accessibility magnification, `1.0..=4.0`; runtime-only, bypassed while locked.
     pub zoom_factor: f64,
+    /// Where the magnified view looks while the keyboard leads (`zoom.rs`).
+    pub(crate) zoom_follow: crate::zoom_follow::Follow,
+    /// A surface that took the keyboard focus and has yet to be looked at.
+    pub(crate) zoom_follow_pending: Option<WlSurface>,
     pub overview: Option<crate::overview::Overview<Window>>,
     /// The output the Overview opened on (the one under the pointer). Only
     /// it draws the Overview and its exit transition; it stays set after a
@@ -533,7 +545,7 @@ impl State {
             model: &keyboard.model,
             layout: &keyboard.layout,
             variant: &keyboard.variant,
-            options: keyboard.options.clone(),
+            options: keyboard.xkb_options(),
         };
         seat.add_keyboard(
             xkb,
@@ -579,10 +591,18 @@ impl State {
         // One app icon cache for the Overview and the Alt+Tab switcher.
         let app_icons = std::rc::Rc::new(crate::app_icons::AppIcons::default());
         let a11y_keys = crate::a11y_keys::KeyFilter::new(config.accessibility.keys);
+        let a11y_keys_published = a11y_keys.snapshot();
+        let slow_keys = crate::a11y_slow_keys::SlowKeys::new(config.accessibility.slow_keys_ms);
+        let mouse_keys = crate::a11y_mouse_keys::MouseKeys::new(config.accessibility.mouse_keys);
+        let mouse_keys_published = mouse_keys.snapshot();
         let mut state = Self {
             a11y,
             a11y_bus: None,
             a11y_keys,
+            a11y_keys_published,
+            slow_keys,
+            mouse_keys,
+            mouse_keys_published,
             screen_reader: crate::screen_reader::ScreenReader::default(),
             quit_offer: crate::quit_offer::QuitOffer::default(),
             display_handle: dh,
@@ -705,6 +725,8 @@ impl State {
             hot_corner: crate::hot_corner::HotCorner::default(),
             buttons_down: Vec::new(),
             zoom_factor: 1.0,
+            zoom_follow: crate::zoom_follow::Follow::default(),
+            zoom_follow_pending: None,
             overview: None,
             overview_output: None,
             overview_input_epoch: 0,
@@ -890,6 +912,8 @@ impl State {
         self.apply_pending_gamma();
         self.refresh_adaptive_sync();
         crate::handlers::output_management::poll_outputs(self);
+        // After everything above that can move the keyboard focus or a window.
+        self.zoom_settle_focus();
         self.sync_ipc_events();
         if let Err(err) = self.display_handle.flush_clients() {
             warn!(%err, "cannot flush clients");
@@ -1080,6 +1104,11 @@ impl State {
     /// each change exactly once.
     fn sync_ipc_events(&mut self) {
         use crate::ipc::IpcEvent;
+        // Sticky keys publish at each transition (`input/sticky_keys.rs`). This
+        // catches one made while `poll_ipc` had the server, as a reload does.
+        self.publish_sticky_keys();
+        // The same for mouse keys (`input/mouse_keys.rs`).
+        self.publish_mouse_keys();
         // A normal request reads live state directly. Only event subscribers
         // need a baseline and a fresh copy of the focused window's metadata.
         if !self.ipc_server.as_ref().is_some_and(|ipc| ipc.subscriber_count() != 0) {
@@ -1194,6 +1223,8 @@ impl State {
                     window_count: self.stack.all().count(),
                     output_count: self.outputs().count(),
                     keyboard_layout: self.active_keyboard_layout_name(),
+                    sticky_keys: self.sticky_keys_snapshot(),
+                    mouse_keys: self.mouse_keys.snapshot(),
                     input: self.input_facts(),
                 };
                 snap.to_json()

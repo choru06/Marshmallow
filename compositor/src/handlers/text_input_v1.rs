@@ -322,8 +322,14 @@ impl State {
             }
             zwp_text_input_v1::Request::SetCursorRectangle { x, y, width, height } if is_active => {
                 let rect = Rectangle::new((x, y).into(), (width, height).into());
+                let mut typed_on = None;
                 if let Some(active) = self.text_input_v1.active.as_mut() {
                     active.cursor_rectangle = Some(rect);
+                    typed_on = Some(active.surface.clone());
+                }
+                // A magnified view keeps the text being typed in sight.
+                if let Some(surface) = typed_on {
+                    self.zoom_follow_caret(&surface, rect);
                 }
                 if let Some(mut popup) = self.text_input_v1.popup.clone().filter(PopupSurface::alive) {
                     if popup.get_parent().is_some() {

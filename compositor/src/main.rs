@@ -7,6 +7,8 @@
 mod a11y_dbus;
 mod a11y_keyboard;
 mod a11y_keys;
+mod a11y_mouse_keys;
+mod a11y_slow_keys;
 mod activation;
 mod app_icons;
 mod backend;
@@ -62,6 +64,7 @@ mod osd;
 mod osk_avoid;
 mod hot_corner;
 mod zoom;
+mod zoom_follow;
 mod ssd;
 mod toplevel_icon;
 mod touch;
