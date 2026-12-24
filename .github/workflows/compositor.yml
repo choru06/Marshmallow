@@ -93,8 +93,10 @@ jobs:
       # plane of the guest below lists no formats, so the compositor never
       # offers one there. VKMS on the runner lists them and reports a CRC of
       # what it shows, so this test runs here, as root (DRM master, debugfs).
-      # It takes the VKMS screen over from the kernel console.
-      - name: Verify the direct-scanout hand-off on VKMS
+      # It takes the VKMS screen over from the kernel console. The same CRC
+      # shows whether a gamma ramp (Night Light) changes the pixels on screen.
+      # Both tests need the one VKMS screen, so they run one after the other.
+      - name: Verify the direct-scanout hand-off and the gamma ramp on VKMS
         shell: bash
         run: |
           sudo modprobe vkms
@@ -103,9 +105,10 @@ jobs:
             | jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' | tail -n 1)
           test -x "$binary"
           log="$RUNNER_TEMP/marshmallow-vkms-scanout.log"
-          sudo "$binary" --ignored --exact --nocapture \
-            drm_probe::client_scanout::vkms::client_buffer_reaches_the_plane_and_is_held_until_replaced 2>&1 | tee "$log"
-          grep -Fq "test result: ok. 1 passed;" "$log"
+          sudo "$binary" --ignored --exact --nocapture --test-threads=1 \
+            drm_probe::client_scanout::vkms::client_buffer_reaches_the_plane_and_is_held_until_replaced \
+            drm_probe::client_scanout::vkms::gamma_ramp_changes_the_pixels_on_screen_and_identity_restores_them 2>&1 | tee "$log"
+          grep -Fq "test result: ok. 2 passed;" "$log"
 
   nested-overview:
     runs-on: ubuntu-24.04
