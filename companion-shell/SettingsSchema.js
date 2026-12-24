@@ -3,6 +3,7 @@
 .import "motion.js" as Motion
 .import "FavoriteFolderLogic.js" as Folders
 .import "NotificationPolicy.js" as NotificationPolicy
+.import "standalone/DisplayMemoryLogic.js" as DisplayMemory
 
 // Shared by Config.qml and the headless migration/backup tests. Keep this module pure.
 var schemaVersion = 5;
@@ -462,6 +463,10 @@ function normalize(data, design) {
         autoPowerMode: flag(data.autoPowerMode, false),
         // Rotation lock for this device's screen; never part of a profile.
         rotationLock: flag(data.rotationLock, false),
+        // Display settings confirmed per monitor (Marshmallow compositor):
+        // this device's hardware, never part of a profile.
+        displayMemoryEnabled: flag(data.displayMemoryEnabled, true),
+        displayMemory: DisplayMemory.normalizeMemory(data.displayMemory),
         // A security policy is private, not part of exported appearance presets.
         autoLockMinutes: choice(data.autoLockMinutes, [0, 5, 10, 15, 30], 0),
         islandEnabled: flag(data.islandEnabled, true),

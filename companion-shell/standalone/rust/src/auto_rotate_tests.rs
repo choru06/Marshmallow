@@ -8,7 +8,7 @@ fn out(name: &str, rotation: &str) -> Output {
 }
 
 fn session(backend: &str) -> Session {
-    Session { standalone: true, backend: backend.into(), wayland: true, hypr_format: String::new() }
+    Session { standalone: true, backend: backend.into(), wayland: true, hypr_format: String::new(), safe_mode: false }
 }
 
 /// A compositor double. A transform command changes the observed rotation

@@ -815,7 +815,7 @@ fn private_lock_rejects_symlink_and_competing_writer() {
 // ---- command line --------------------------------------------------------------
 
 fn session(backend: &str, hypr_format: &str) -> Session {
-    Session { standalone: true, backend: backend.into(), wayland: true, hypr_format: hypr_format.into() }
+    Session { standalone: true, backend: backend.into(), wayland: true, hypr_format: hypr_format.into(), safe_mode: false }
 }
 
 struct Run {
@@ -1017,7 +1017,7 @@ fn panel() -> Output {
              ..wlr("eDP-1", 1.5, "normal", "2256x1504@59.999001", &["2256x1504@59.999001", "1920x1200@59.999001", "1280x800@48.000000"]) }
 }
 fn monitor() -> Output {
-    Output { make: Some("Dell Inc.".into()), model: Some("DELL U2720Q".into()), position: Some("1504x0".into()),
+    Output { make: Some("Dell Inc.".into()), model: Some("DELL U2720Q".into()), serial: Some("ABC123".into()), position: Some("1504x0".into()),
              ..wlr("DP-2", 1.0, "90", "1920x1080@60.000000", &["3840x2160@59.997002", "1920x1080@60.000000", "1920x1080@50.000000"]) }
 }
 
@@ -1059,7 +1059,7 @@ fn wlr_heads_report_identity_and_advertised_modes() {
     let heads = parse_outputs("marshmallow", WLR_TWO_HEADS).unwrap();
     assert_eq!(heads, vec![panel(), monitor()]);
     assert_eq!(heads[1].to_json(), json!({"name": "DP-2", "scale": 1.0, "rotation": "90", "mode": "1920x1080@60.000000",
-        "position": "1504x0", "make": "Dell Inc.", "model": "DELL U2720Q", "modes": ["3840x2160@59.997002", "1920x1080@60.000000", "1920x1080@50.000000"]}));
+        "position": "1504x0", "make": "Dell Inc.", "model": "DELL U2720Q", "serial": "ABC123", "modes": ["3840x2160@59.997002", "1920x1080@60.000000", "1920x1080@50.000000"]}));
     // Without exactly one current mode, or with a line that is not a mode,
     // the head stays editable for scale and rotation but offers no mode.
     for modes in ["    1920x1080 px, 60.000000 Hz\n", "    1920x1080 px, 60.000000 Hz (current)\n    1280x720 px, 60.000000 Hz (current)\n",
@@ -1072,7 +1072,7 @@ fn wlr_heads_report_identity_and_advertised_modes() {
     let raw = "DP-1\n  Make: A\u{202e}B\n  Model:  \n  Enabled: yes\n  Modes:\n    1920x1080 px, 60.000000 Hz (current)\n    1920x1080 px, 60.000000 Hz\n  Transform: normal\n  Scale: 1.0\n";
     let head = &parse_outputs("marshmallow", raw).unwrap()[0];
     assert_eq!((head.make.as_deref(), head.model.as_deref(), head.modes.clone()), (None, None, vec!["1920x1080@60.000000".to_owned()]));
-    for duplicate in ["  Make: A\n  Make: B\n", "  Model: A\n  Model: B\n", "  Modes:\n    1920x1080 px, 60.000000 Hz (current)\n  Modes:\n"] {
+    for duplicate in ["  Make: A\n  Make: B\n", "  Model: A\n  Model: B\n", "  Serial: A\n  Serial: B\n", "  Modes:\n    1920x1080 px, 60.000000 Hz (current)\n  Modes:\n"] {
         let raw = format!("DP-1\n  Enabled: yes\n{duplicate}  Transform: normal\n  Scale: 1.0\n");
         assert!(parse_outputs("marshmallow", &raw).is_err(), "{duplicate:?}");
     }
@@ -1502,4 +1502,104 @@ fn gui_apply_places_the_chosen_output_and_names_the_placement() {
     assert_eq!(run.code, 1);
     assert_eq!(serde_json::from_str::<Value>(&run.out).unwrap(), json!({"event": "stale"}));
     assert!(host.runs.is_empty());
+}
+
+// ---- remembered settings (--restore) --------------------------------------------
+
+#[test]
+fn wlr_serial_identifies_a_monitor_when_it_is_reported() {
+    let heads = parse_outputs("marshmallow", WLR_TWO_HEADS).unwrap();
+    // wlr-randr prints "(null)" for a panel without a serial: no identity.
+    assert_eq!((heads[0].serial.as_deref(), heads[1].serial.as_deref()), (None, Some("ABC123")));
+    assert!(heads[0].to_json().get("serial").is_none());
+    for (line, serial) in [("  Serial: 0x01010101\n", Some("0x01010101")), ("  Serial:   \n", None),
+                           ("  Serial: A\u{202e}B\n", None), ("", None)] {
+        let raw = format!("DP-1\n  Make: A\n  Model: B\n{line}  Enabled: yes\n  Transform: normal\n  Scale: 1.0\n");
+        assert_eq!(parse_outputs("marshmallow", &raw).unwrap()[0].serial.as_deref(), serial, "{line:?}");
+    }
+    // Another monitor of the same model on the same connector is not the
+    // monitor that was observed: never write or restore its settings.
+    let other = Output { serial: Some("XYZ789".into()), ..monitor() };
+    assert!(check_identity("marshmallow", &monitor(), &other).is_err());
+    assert!(check_identity("marshmallow", &monitor(), &monitor()).is_ok());
+}
+
+#[test]
+fn restore_flag_requires_the_gui_confirmation_path() {
+    let token = "a".repeat(64);
+    let args = parse_args(&strings(&["--output", "DP-2", "--mode", "1920x1080@50.000000", "--apply", "--gui-confirm", "--restore", "--expected-state", &token])).unwrap();
+    assert!(args.restore && args.gui_confirm);
+    for argv in [vec!["--output", "DP-2", "--scale", "2", "--restore"], vec!["--output", "DP-2", "--scale", "2", "--apply", "--restore"],
+                 vec!["--output", "DP-2", "--scale", "2", "--apply", "--gui-confirm", "--restore=1", "--expected-state", &token]] {
+        assert!(parse_args(&strings(&argv)).is_err(), "{argv:?}");
+    }
+}
+
+#[test]
+fn restore_answer_keeps_unless_revert_arrives_in_time() {
+    let never = || false;
+    // Silence until the deadline keeps the remembered settings.
+    let mut wait = Clocked::new(100.0, b"", true);
+    assert_eq!(read_restore_answer(&mut wait, 0, 15.0, &never), Ok(true));
+    for (input, open, kept) in [(&b"REVERT\n"[..], true, false), (b"KEEP\n", true, true), (b"REVERT\r\n", true, false),
+                                (b"", false, false), (b"garbage\n", true, false)] {
+        let mut wait = Clocked::new(100.0, input, open);
+        assert_eq!(read_restore_answer(&mut wait, 0, 15.0, &never), Ok(kept), "{input:?} open={open}");
+    }
+    // A revert that is only read after the deadline is too late.
+    let mut wait = Clocked::new(100.0, b"REVERT\n", true);
+    wait.on_wait = Box::new(|clock, _, ready| {
+        *clock += 20.0;
+        ready
+    });
+    assert_eq!(read_restore_answer(&mut wait, 0, 15.0, &never), Ok(true));
+    let mut wait = Clocked::new(100.0, b"", true);
+    assert_eq!(read_restore_answer(&mut wait, 0, 15.0, &|| true), Err(Fail::Interrupted));
+}
+
+#[test]
+fn gui_restore_reapplies_without_asking_and_reverts_on_request() {
+    let dir = TestDir::new();
+    let token = states_fingerprint("marshmallow", &[panel(), monitor()]);
+    let argv = ["--output", "DP-2", "--mode", "1920x1080@50.000000", "--scale", "1.5", "--place", "left:eDP-1",
+                "--apply", "--gui-confirm", "--restore", "--expected-state", &token];
+    for (answer, open, last) in [(&b""[..], true, "kept"), (b"REVERT\n", true, "reverted"), (b"", false, "reverted")] {
+        let (state, mut host) = wlr_sim(vec![panel(), monitor()]);
+        host.managed = Some(dir.0.join("control"));
+        let mut wait = Clocked::new(0.0, answer, open);
+        let run = invoke(&argv, &session("marshmallow", ""), &mut host, &mut wait);
+        assert_eq!(run.code, 0, "{}", run.err);
+        let events: Vec<Value> = run.out.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(events[0], json!({"event": "pending", "seconds": 15, "restore": true, "output": "DP-2", "transform": "90",
+                                     "scale": 1.5, "mode": "1920x1080@50.000000", "place": "left:eDP-1"}));
+        assert_eq!(events[1], json!({"event": last}));
+        if last == "kept" {
+            let heads = state.borrow();
+            assert_eq!((heads[1].mode.as_deref(), heads[1].scale, heads[1].position.as_deref()), (Some("1920x1080@50.000000"), 1.5, Some("0x0")));
+            assert_eq!(heads[0].position.as_deref(), Some("720x0"));
+        } else {
+            assert_eq!(*state.borrow(), vec![panel(), monitor()]);
+        }
+    }
+    // A remembered size that would now cover the neighbour is refused before any write.
+    let (state, mut host) = wlr_sim(vec![panel(), monitor()]);
+    host.managed = Some(dir.0.join("control"));
+    let run = invoke(&["--output", "eDP-1", "--scale", "1", "--apply", "--gui-confirm", "--restore", "--expected-state", &token],
+                     &session("marshmallow", ""), &mut host, &mut Clocked::new(0.0, b"", true));
+    assert_eq!(run.code, 1);
+    assert!(run.err.contains("overlap"), "{}", run.err);
+    assert!(host.writes().is_empty());
+    assert_eq!(*state.borrow(), vec![panel(), monitor()]);
+    // Safe mode and the other backends never re-apply remembered settings.
+    for session in [Session { safe_mode: true, ..session("marshmallow", "") }, session("wayfire", "")] {
+        let (state, mut host) = wlr_sim(vec![monitor()]);
+        host.managed = Some(dir.0.join("control"));
+        let token = states_fingerprint(&session.backend, &[monitor()]);
+        let run = invoke(&["--output", "DP-2", "--scale", "1.5", "--apply", "--gui-confirm", "--restore", "--expected-state", &token],
+                         &session, &mut host, &mut Clocked::new(0.0, b"", true));
+        assert_eq!(run.code, 1, "{}", session.backend);
+        assert!(run.err.contains("remembered"), "{}", run.err);
+        assert!(host.writes().is_empty());
+        assert_eq!(*state.borrow(), vec![monitor()]);
+    }
 }

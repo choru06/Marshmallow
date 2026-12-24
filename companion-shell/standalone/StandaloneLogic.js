@@ -1749,7 +1749,7 @@ function displayOutputRow(row) {
             || typeof row.scale!=="number" || !Number.isFinite(row.scale) || row.scale<0.5 || row.scale>4
             || !["normal","90","180","270"].includes(row.rotation)) return null;
     const result={name:row.name,scale:row.scale,rotation:row.rotation,make:displayLabelText(row.make),
-        model:displayLabelText(row.model),mode:null,modes:[],position:displayPosition(row.position)};
+        model:displayLabelText(row.model),serial:displayLabelText(row.serial),mode:null,modes:[],position:displayPosition(row.position)};
     const modes=Array.isArray(row.modes) && row.modes.length<=256 ? row.modes : [];
     if (typeof row.mode==="string" && modes.includes(row.mode) && modes.every(mode=>displayModeText(mode))
             && new Set(modes).size===modes.length) {
