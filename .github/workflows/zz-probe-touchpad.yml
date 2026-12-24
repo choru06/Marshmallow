@@ -1,0 +1,66 @@
+name: zz probe touchpad (temporary)
+on:
+  push:
+    branches: ['zz/probe-vm-touch-pen']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Install system libraries and QEMU
+        run: |
+          bash .github/scripts/apt-update.sh
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
+            libegl-mesa0 libgl1-mesa-dri libseat-dev libinput-dev libudev-dev libgbm-dev \
+            seatd kbd jq busybox-static virtme-ng qemu-system-x86 qemu-system-modules-opengl
+      - name: Allow KVM, the runner kernel and a host render node for QEMU
+        run: |
+          sudo chmod a+rw /dev/kvm
+          sudo chmod a+r "/boot/vmlinuz-$(uname -r)"
+          sudo modprobe vgem
+          sudo chmod a+rw /dev/dri/renderD*
+      - name: Build the test binary
+        id: native-build
+        run: >-
+          cargo test --locked --features native-session --manifest-path compositor/Cargo.toml
+          --test native_two_screens --no-run &&
+          cargo test --locked --features native-session --manifest-path compositor/Cargo.toml
+          --test native_two_screens --no-run --message-format=json
+          | jq -r 'select(.reason == "compiler-artifact" and .executable != null)
+          | select(.target.name == "native_two_screens") | .executable'
+          > "$RUNNER_TEMP/bin"
+      - name: Touchpad, repeated
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 30
+        run: |
+          ok=0; bad=0
+          for i in $(seq 1 10); do
+            start=$(date +%s)
+            if bash compositor/tests/native-two-screens-vm.sh host "$(cat "$RUNNER_TEMP/bin")" "$RUNNER_TEMP/t$i" \
+                 keyboard_pointer::touchpad::native_touchpad_moves_scrolls_and_swipes > "$RUNNER_TEMP/t$i.log" 2>&1; then
+              ok=$((ok + 1)); echo "PROBE run $i ok in $(( $(date +%s) - start )) s"
+            else
+              bad=$((bad + 1)); echo "PROBE run $i FAILED in $(( $(date +%s) - start )) s"
+              grep -a -E "panicked|timed out|no workspace change|did not announce|assertion|left:|right:|test result|uinput: |ipc: |touchpad: |native input device connected|gesture|Gesture|error|must move" "$RUNNER_TEMP/t$i.log" | tail -70
+            fi
+          done
+          echo "PROBE total ok=$ok bad=$bad"
+          grep -a -E "test result|finished in" "$RUNNER_TEMP/t1.log" | tail -3
+          test "$bad" -eq 0
+      - name: Other fake-device guest tests once
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 12
+        run: |
+          bash compositor/tests/native-two-screens-vm.sh host "$(cat "$RUNNER_TEMP/bin")" "$RUNNER_TEMP/touch" touch_pen::native_touch_and_pen_map_to_the_right_screen
+          bash compositor/tests/native-two-screens-vm.sh host "$(cat "$RUNNER_TEMP/bin")" "$RUNNER_TEMP/kbd" keyboard_pointer::native_keyboard_and_mouse_reach_the_session
