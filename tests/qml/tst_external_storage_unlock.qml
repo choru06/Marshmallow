@@ -129,6 +129,22 @@ Item {
             compare(field().text, "");
         }
 
+        function test_undo_never_brings_a_passphrase_back() {
+            opened();
+            type(root.secret);
+            keyClick(Qt.Key_Return);
+            field().undo();
+            compare(field().text, "", "after submitting");
+            worker().started();
+            answer({ok: false, error: "storage-wrong-passphrase"}, 1);
+            type(root.secret);
+            field().selectAll();
+            keyClick(Qt.Key_Backspace);
+            form.close();
+            opened();
+            field().undo();
+            compare(field().text, "", "after deleting it by hand and closing");
+        }
         function test_a_wrong_passphrase_is_reported_once_and_never_retried() {
             opened();
             type("not it");

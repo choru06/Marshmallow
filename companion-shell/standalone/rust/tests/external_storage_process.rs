@@ -46,6 +46,7 @@ struct World {
     power: &'static str,
     mount_fails: bool,
     unmount_busy: bool,
+    unmount_slow: bool,
     passphrases: Vec<String>,
     // Method name and whether UDisks was allowed to ask through polkit.
     calls: Vec<(String, bool)>,
@@ -186,6 +187,10 @@ impl Filesystem {
         world.calls.push((format!("Unmount {}", self.1), interactive(&options)));
         world.option_keys.extend(options.keys().cloned());
         if world.unmount_busy { return Err(UdisksError::DeviceBusy("Error unmounting /dev/sdb1: target is busy".into())); }
+        if world.unmount_slow {
+            self.0.started.store(true, Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(500));
+        }
         if self.1 == CLEARTEXT { world.clear_mounted = false; } else { world.plain_mounted = false; }
         Ok(())
     }
@@ -388,6 +393,28 @@ fn private_bus_storage_busy_unmount_is_reported_never_forced() {
     let keys = fake.shared.world.lock().unwrap().option_keys.clone();
     assert_eq!(keys, ["auth.no_user_interaction"], "no force or lazy option");
     assert_eq!(fake.row("sdb1")["mounted"], true);
+}
+
+#[test]
+#[ignore = "requires a private dbus-daemon executable; explicitly run in CI"]
+fn private_bus_storage_relocks_even_if_the_panel_closes_during_unmount() {
+    let fake = serve(|world| world.unmount_slow = true);
+    let locked = fake.row("sdc1");
+    let (reply, _) = fake.run(&["unlock-external-storage", "sdc1", &token(&locked, "unlockToken")], Some(PASSPHRASE));
+    let mut child = fake.spawn(&["unmount-external-storage", "dm_2d0", &token(&find(&reply, "dm_2d0"), "unmountToken")], None);
+    let started = Instant::now();
+    while !fake.shared.started.load(Ordering::SeqCst) {
+        assert!(started.elapsed() < Duration::from_secs(10), "the helper never called Unmount");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // What Quickshell does to its child when the panel is destroyed.
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    while fake.shared.world.lock().unwrap().open {
+        assert!(started.elapsed() < Duration::from_secs(10), "the volume was left unlocked: {:?}", fake.calls());
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fake.calls()[2..], [(format!("Unmount {CLEARTEXT}"), false), ("Lock".to_owned(), true)]);
 }
 
 #[test]

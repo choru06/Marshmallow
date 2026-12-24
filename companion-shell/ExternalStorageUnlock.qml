@@ -34,11 +34,17 @@ ColumnLayout {
     // Escape from the field or a button closes the form, never the panel.
     Keys.onEscapePressed: event => { event.accepted = true; form.cancel(); }
 
+    // clear() can be undone, which would bring a passphrase back. Assigning
+    // text drops the undo history, but not when the field is already empty.
+    function wipe() {
+        passphrase.text = " ";
+        passphrase.text = "";
+    }
     function open(row) {
         if (running || blocked || !row || row.locked !== true || !row.unlockToken) return false;
         target = row;
         error = "";
-        passphrase.clear();
+        wipe();
         Qt.callLater(() => { if (form.target) passphrase.forceActiveFocus(Qt.OtherFocusReason); });
         return true;
     }
@@ -48,7 +54,7 @@ ColumnLayout {
         pending = "";
         // A helper still waiting for the line gets none.
         if (worker.running) worker.stdinEnabled = false;
-        passphrase.clear();
+        wipe();
         error = "";
         target = null;
         deadline.stop();
@@ -70,7 +76,7 @@ ColumnLayout {
         }
         pending = passphrase.text + "\n";
         // The field is cleared at once, before the helper even starts.
-        passphrase.clear();
+        wipe();
         error = "";
         worker.reply = "";
         worker.outputDone = false;
