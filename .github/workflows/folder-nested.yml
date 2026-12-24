@@ -1,0 +1,382 @@
+name: Nested Super+E
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/folder-nested.yml'
+      - 'tests/candidate_*'
+      - 'tests/test_installed_candidate.py'
+      - 'tests/test_candidate_install.py'
+      - 'tests/recovery_*.py'
+      - 'tests/test_recovery_login.py'
+      - 'tests/test_recovery_loss.py'
+      - 'tests/test_recovery_editor.py'
+      - 'tests/test_recovery_nested.py'
+      - 'tests/test_recovery_preview.py'
+      - 'tests/test_output_panel_unit.py'
+      - 'tests/test_output_panel.py'
+      - 'tests/test_panel_retirement.py'
+      - 'tests/panel_retirement.rs'
+      - 'companion-shell/Windows.qml'
+      - 'companion-shell/WindowSearchLogic.js'
+      - 'companion-shell/WindowSearchTool.qml'
+      - 'touch_session.py'
+      - 'touch_rollback.py'
+      - 'apps/native/native_package.py'
+      - 'apps/native/files_host.py'
+      - 'apps/native/files_open*.py'
+      - 'apps/native/qml/Files*.qml'
+      - 'companion-shell/standalone/rust/src/open_with.rs'
+      - 'companion-shell/standalone/rust/src/desktop_apps.rs'
+      - 'companion-shell/standalone/rust/src/output_control.rs'
+      - 'companion-shell/standalone/rust/src/virtual_keyboard.rs'
+      - 'companion-shell/standalone/rust/src/virtual_keymap.rs'
+      - 'protocols/virtual-keyboard-unstable-v1.xml'
+      - 'companion-shell/standalone/rust/src/auto_lock.rs'
+      - 'companion-shell/standalone/rust/src/main.rs'
+      - 'companion-shell/standalone/compositor_start_guard.py'
+      - 'companion-shell/standalone/marshmallow-session.sh'
+      - 'companion-shell/standalone/session_start_guard.py'
+      - 'companion-shell/standalone/NativeSwitcher.qml'
+      - 'companion-shell/standalone/recovery_ui*.py'
+      - 'companion-shell/standalone/RecoveryWindow.qml'
+      - 'companion-shell/standalone/session_supervisor.py'
+      - 'companion-shell/standalone/start.sh'
+      - 'companion-shell/bridge.py'
+      - 'companion-shell/start.sh'
+      - 'compositor/src/ipc.rs'
+      - 'compositor/src/spawn.rs'
+      - 'compositor/src/state.rs'
+      - 'compositor/src/main.rs'
+      - 'compositor/src/shell.rs'
+      - 'compositor/src/wm/focus.rs'
+      - 'compositor/src/handlers/layer.rs'
+      - 'compositor/src/handlers/mod.rs'
+      - 'compositor/src/backend/winit.rs'
+      - 'compositor/src/backend/headless.rs'
+      - 'compositor/src/handlers/output_management.rs'
+      - 'compositor/src/handlers/foreign_toplevel.rs'
+      - 'companion-shell/DockEntries.js'
+      - 'companion-shell/DockScene.qml'
+      - 'companion-shell/AppPointerActions.qml'
+      - 'companion-shell/SemanticKeys.js'
+      - 'companion-shell/DockState.qml'
+      - 'companion-shell/DockWindow.qml'
+      - 'companion-shell/app-icons/AppIcons.qml'
+      - 'companion-shell/standalone/StandaloneLogic.js'
+      - 'companion-shell/standalone/StandaloneWindowMonitor.qml'
+      - 'companion-shell/standalone/rust/src/marshmallow.rs'
+      - 'companion-shell/standalone/rust/src/window_actions.rs'
+      - 'companion-shell/standalone/rust/src/session_actions.rs'
+      - 'companion-shell/app-launch/AppLauncher.qml'
+      - 'companion-shell/BridgeProcess.qml'
+      - 'companion-shell/BridgeRequestLogic.js'
+      - 'companion-shell/RemoteState.qml'
+      - 'companion-shell/standalone/TouchKeyboardState.qml'
+      - 'companion-shell/standalone/TouchKeyboardEdits.js'
+      - 'companion-shell/standalone/TouchHangul.js'
+      - 'docs/FOLDER-NESTED.ko.md'
+      - 'tests/folder_bridge_qs.py'
+      - 'tests/folder_nested*.py'
+      - 'tests/test_quit_nested.py'
+      - 'compositor/src/config.rs'
+      - 'compositor/src/input.rs'
+      - 'compositor/src/quit*.rs'
+      - 'companion-shell/standalone/LogoutShortcut.qml'
+      - 'companion-shell/Controls.qml'
+      - 'companion-shell/Surface.qml'
+      - 'companion-shell/ScreenShell.qml'
+      - 'companion-shell/TouchButton.qml'
+      - 'tests/launch_wayland_qs.py'
+      - 'companion-shell/Launcher.qml'
+      - 'companion-shell/shell.qml'
+      - 'companion-shell/standalone/session_profile.py'
+      - 'tests/test_dock_activation.py'
+      - 'tests/dock_activation.qml'
+      - 'tests/dock_activation_client.py'
+      - 'tests/dock_activation_stage.py'
+      - 'tests/test_dock_repeat.py'
+      - 'tests/dock_repeat.qml'
+      - 'tests/dock_repeat_client.py'
+      - 'tests/test_manual_activation.py'
+      - 'tests/manual_activation_drawer.py'
+      - 'tests/manual_activation.qml'
+      - 'tests/test_startup_activation.py'
+      - 'tests/test_folder_activation.py'
+      - 'tests/remote_state_helper.py'
+      - 'tests/remote_state_qs.qml'
+      - 'tests/test_folder_nested.py'
+      - 'tests/touch_keyboard_qs.qml'
+
+permissions:
+  contents: read
+
+jobs:
+  folder-nested:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Provision the disposable container before checking out any PR code.
+      - name: Install Debian build and nested Wayland dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get -o Acquire::Retries=3 update
+          apt-get install -y --no-install-recommends ca-certificates git
+          echo 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian trixie-backports main' > /etc/apt/sources.list.d/marshmallow-backports.list
+          apt-get -o Acquire::Retries=3 update
+          qs='quickshell=0.3.0-1~bpo13+1'
+          apt-cache show "$qs" | grep -Fx 'SHA256: 012f56172843a5d51c08b93a713a5b9afb1bc4b926b645c5c7aba39f9783fd72'
+          apt-get install -y --no-install-recommends \
+            "$qs" libcpptrace1=1.0.4-2~bpo13+1 \
+            passwd util-linux build-essential pkg-config cargo rustc \
+            libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev \
+            libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libgl1 libxkbcommon-x11-0 \
+            libxcursor1 libxi6 libxrandr2 libx11-xcb1 libxcb-cursor0 \
+            xvfb xauth xdotool x11-utils x11-xkb-utils xkb-data wlr-randr \
+            dbus-daemon dbus-bin systemd libglib2.0-bin fonts-noto-cjk \
+            xdg-utils shared-mime-info file desktop-file-utils \
+            python3 python3-venv python3-pyside6.qtcore python3-pyside6.qtgui \
+            python3-pyside6.qtqml python3-pyside6.qtquick python3-pyside6.qtquickcontrols2 \
+            python3-gi gir1.2-glib-2.0 python3-pyside6.qtwidgets python3-pyside6.qttest \
+            qt6-wayland qt6-qpa-plugins qt6-svg-plugins \
+            qml6-module-qtcore qml6-module-qtqml qml6-module-qtqml-models qml6-module-qtqml-workerscript \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-dialogs \
+            qml6-module-qtquick-effects qml6-module-qtquick-layouts qml6-module-qtquick-shapes \
+            qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtmultimedia
+          useradd --create-home --shell /bin/bash nested
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Prepare a private checkout for the normal user
+        id: prepare
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          test "$(id -u)" -ne 0
+          mkdir "$HOME/src"
+          tar --exclude=.git -cf - . | tar -C "$HOME/src" -xf -
+          cd "$HOME/src"
+          qs --version
+          python3 -E -s -B -c 'from PySide6 import QtCore, QtGui, QtQml, QtQuick, QtQuickControls2; print(QtCore.qVersion())'
+          TEST
+      - name: Exercise the bridge with real Quickshell
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          python3 -B tests/folder_bridge_qs.py
+          TEST
+      - name: Exercise the on-screen keyboard state with real Quickshell
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
+          export DBUS_SESSION_BUS_ADDRESS=disabled: DBUS_SYSTEM_BUS_ADDRESS=disabled:
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          export HOME="$tmp" XDG_RUNTIME_DIR="$tmp/runtime"
+          mkdir -m 700 "$XDG_RUNTIME_DIR" "$tmp/standalone"
+          cp companion-shell/standalone/{TouchKeyboardState.qml,TouchKeyboardEdits.js,TouchHangul.js} "$tmp/standalone/"
+          cp tests/touch_keyboard_qs.qml "$tmp/shell.qml"
+          # A failed QML load can still leave qs with a zero exit status.
+          timeout -k 5s 15s qs --no-color --path "$tmp/shell.qml" 2>&1 | awk '
+            { print }
+            /[[:space:]]qml: MARSHMALLOW_KEYBOARD_QS_PASS$/ { passes++ }
+            /MARSHMALLOW_KEYBOARD_QS_FAIL|ERROR qml:|\.(qml|js)(:|\[)-?[0-9]/ { failed = 1 }
+            END { exit failed || passes != 1 }
+          '
+          TEST
+      - name: Exercise remote desktop launch and retry with a local stand-in
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
+          export DBUS_SESSION_BUS_ADDRESS=disabled: DBUS_SYSTEM_BUS_ADDRESS=disabled:
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          export HOME="$tmp" XDG_RUNTIME_DIR="$tmp/runtime"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          cp companion-shell/{RemoteState.qml,BridgeProcess.qml,BridgeRequestLogic.js} "$tmp/"
+          cp tests/remote_state_qs.qml "$tmp/shell.qml"
+          # Never run the real remote client, even when a local one is installed.
+          export MM_REMOTE_QS_FIXTURE="$tmp/remote.py"
+          cp tests/remote_state_helper.py "$MM_REMOTE_QS_FIXTURE"
+          # A failed QML load can still leave qs with a zero exit status.
+          timeout -k 5s 15s qs --no-color --path "$tmp/shell.qml" 2>&1 | awk '
+            { print }
+            /[[:space:]]qml: MARSHMALLOW_REMOTE_QS_PASS$/ { passes++ }
+            /MARSHMALLOW_REMOTE_QS_FAIL|ERROR qml:|Cannot assign QJSValue to QVariantHash|\.(qml|js)(:|\[)-?[0-9]/ { failed = 1 }
+            END { exit failed || passes != 1 }
+          '
+          TEST
+      - name: Check the nested Super+E harness
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          python3 -B tests/test_folder_nested.py -v
+          TEST
+      - name: Check the disposable install and rollback fixture
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_candidate_install.py -v
+          TEST
+      - name: Check ownership, recovery, editor and preview witnesses before live checks
+        id: recovery_fixture
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_recovery_login.py -v
+          /usr/bin/python3 -B tests/test_recovery_loss.py -v
+          /usr/bin/python3 -B tests/test_recovery_editor.py -v
+          cd tests
+          /usr/bin/python3 -B -m unittest -v test_recovery_preview.PreviewUnitTests
+          TEST
+      - name: Check the nested panel pointer witnesses
+        id: panel_fixture
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_output_panel_unit.py -v
+          TEST
+      - name: Build the shared compositor and daemon for live checks
+        id: native_build
+        # A focused test failure must not leave the other routes without binaries.
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          cargo build --locked --manifest-path compositor/Cargo.toml --bin marshmallow-compositor
+          cargo build --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --bin marshmallow-daemon
+          TEST
+      # This is the project's headless Wayland backend, not the Xvfb route below.
+      - name: Exercise installed Wayland candidate before and after rollback
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
+        timeout-minutes: 6
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_installed_candidate.py -v
+          TEST
+      - name: Verify guarded logout and shell-independent emergency exit on a private nested display
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_quit_nested.py -v
+          TEST
+      - name: Check unsaved editor input across daemon and shell loss in a private nested session
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' && steps.recovery_fixture.outcome == 'success' }}
+        timeout-minutes: 4
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_recovery_nested.py -v
+          TEST
+      - name: Verify both focus controls, preview rollback and Keep on private Wayland
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' && steps.recovery_fixture.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          receipts=$(mktemp)
+          trap 'rm -f "$receipts"' EXIT
+          /usr/bin/python3 -B tests/test_recovery_preview.py -v | tee "$receipts"
+          for case_name in test_untouched_first_keys test_settings_close_without_apply \
+            test_lost_owner_reverts test_unanswered_preview_expires test_explicit_keep_persists; do
+            test "$(grep -Fxc "PASS headless: $case_name" "$receipts")" -eq 1
+          done
+          TEST
+      # A real shell panel on one nested display. No connector is removed here.
+      - name: Click the nested panel and resume typing in the same unsaved editor
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' && steps.recovery_fixture.outcome == 'success' && steps.panel_fixture.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          receipt=$(mktemp)
+          trap 'rm -f "$receipt"' EXIT
+          /usr/bin/python3 -B tests/test_output_panel.py -v | tee "$receipt"
+          test "$(grep -Fxc 'PASS nested panel: pointer opened windows, activated original draft, new edit received' "$receipt")" -eq 1
+          TEST
+      # An instrumented CPU-headless copy, not native KMS or host input.
+      - name: Retire a virtual display, click the surviving panel and reconnect
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' && steps.recovery_fixture.outcome == 'success' && steps.panel_fixture.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          receipt=$(mktemp)
+          trap 'rm -f "$receipt"' EXIT
+          /usr/bin/python3 -B tests/test_panel_retirement.py -v | tee "$receipt"
+          test "$(grep -Fxc 'PASS headless retirement: surviving panel activated original draft, new edit, fresh second output' "$receipt")" -eq 1
+          TEST
+      - name: Verify both routes with live nested Super+E input
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          python3 -B tests/folder_nested.py
+          TEST
+      - name: Check direct launch and repair on headless Marshmallow Wayland
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          python3 -B tests/launch_wayland_qs.py
+          TEST
+
+      - name: Open a cold D-Bus app from the Wayland menu with login autostart off
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_manual_activation.py -v
+          TEST
+
+      - name: Open a cold D-Bus app and refocus its window from a Wayland dock pin
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_dock_activation.py -v
+          TEST
+
+      - name: Check rapid dock clicks, new windows and retries on headless Marshmallow Wayland
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
+        run: |
+          runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -euo pipefail <<'TEST'
+          cd "$HOME/src"
+          /usr/bin/python3 -B tests/test_dock_repeat.py -v
+          TEST

@@ -114,6 +114,21 @@ fn output_period(output: &smithay::output::Output) -> Option<Duration> {
 /// A frame KMS shows straight from the fullscreen client's buffer.
 type DirectFrame = (ClientScanout, smithay::desktop::Window);
 
+/// Both output paths must reserve a pending presentation only for a queued flip.
+fn direct_scanout_feedback(scene: &Scene<'_>, direct: Option<&DirectFrame>) -> Option<OutputPresentationFeedback> {
+    match direct {
+        Some((ClientScanout::Queued, window)) => Some(render::take_direct_scanout_feedback(scene, window)),
+        Some((ClientScanout::Unchanged, window)) => {
+            // The same buffer can regain this output after another one
+            // disappears. Refresh callback ownership, but there is no new
+            // flip: do not let this commit's requests claim a later one.
+            render::take_direct_scanout_feedback(scene, window).discarded();
+            None
+        }
+        Some((ClientScanout::Declined, _)) | None => None,
+    }
+}
+
 /// Offer `scene`'s fullscreen client buffer to `backend`'s primary plane,
 /// for the primary and every secondary output alike. The planner judges the
 /// scene against this output's own mode and plane formats. `Ok(None)` means
@@ -458,10 +473,9 @@ impl State {
             let feedback = if let Ok(Some(states)) = &result {
                 render::update_primary_outputs(&scene, states);
                 Some(render::take_presentation_feedback(&scene, states))
-            } else if let (true, Some((_, window))) = (direct_queued, &direct) {
-                // Every queued flip needs its presentation for the completion.
-                Some(render::take_direct_scanout_feedback(&scene, window))
-            } else { None };
+            } else {
+                direct_scanout_feedback(&scene, direct.as_ref())
+            };
             render::send_frames(&scene, time);
             let period = output_period(scene.output).unwrap_or(Duration::from_micros(16_667));
             released = render::release_frame_barriers(&scene, time, period);
@@ -639,8 +653,19 @@ impl State {
                 // A VT switch in between rebuilt the output from scratch.
                 if &self.output != output || backend.kms_generation() != generation
                     || backend.is_suspended() || !backend.recovery_pending { return; }
+                if backend.parked() {
+                    // A failed nonblocking unpark (e.g. EBUSY) leaves the
+                    // display parked. Another udev event is not guaranteed.
+                    // Probe again: the display may have gone away or changed
+                    // modes, or the user may have turned it off meanwhile.
+                    #[cfg(feature = "native-session")]
+                    self.probe_primary_with(true, headless::HeadlessBackend::reprobe_native_connector,
+                        headless::HeadlessBackend::unpark_kms);
+                    #[cfg(not(feature = "native-session"))]
+                    { backend.recovery_pending = false; }
+                    return;
+                }
                 backend.recovery_pending = false;
-                if backend.parked() { return; }
                 backend.recover_kms(&self.output)
             }
             KmsTarget::Extra(name) => {
@@ -682,6 +707,19 @@ impl State {
         self.vrr_failed.remove(&name);
         // Dropping disables the CRTC and frees its cursor and framebuffers.
         drop(extra);
+        // With no active secondary to run the lock completion path, the
+        // primary's unchanged scene could skip every remaining frame. Let its
+        // next scheduled redraw confirm a fresh frame, not a receipt checked
+        // before the rest of this hotplug batch or recovery has settled.
+        if matches!(self.lock, LockState::Pending(_))
+            && self.primary_lock_epoch == Some(self.lock_epoch)
+            && self.extra_outputs.iter().all(|extra| extra.backend.parked())
+        {
+            if let Backend::Headless(backend) = &mut self.backend {
+                self.primary_lock_epoch = None;
+                backend.reset_damage(&self.output);
+            }
+        }
         // Output slots shifted; decoded cursor images are re-resolved lazily.
         self.hw_cursor_images.clear();
         self.needs_redraw = true;
@@ -698,18 +736,44 @@ impl State {
     /// [`Self::refit_output_mode`].
     #[cfg(feature = "native-session")]
     pub(crate) fn reconcile_primary_connector(&mut self) {
+        let Backend::Headless(backend) = &mut self.backend else { return };
+        // Coalesce hotplug bursts during backoff. The timer takes a fresh
+        // probe, not a snapshot of the original connection.
+        if backend.parked() && backend.recovery_pending { return; }
+        let parked = backend.parked();
+        self.probe_primary_with(parked, headless::HeadlessBackend::reprobe_native_connector,
+            headless::HeadlessBackend::unpark_kms);
+    }
+
+    #[cfg(feature = "native-session")]
+    fn probe_primary_with(&mut self, parked: bool,
+        probe: impl FnOnce(&mut headless::HeadlessBackend) -> Result<crate::drm_probe::plan::ConnectorStatus, String>,
+        unpark: impl FnOnce(&mut headless::HeadlessBackend, &smithay::output::Output) -> Result<(), String>,
+    ) {
         use crate::backend::kms_recovery::{connector_action, ConnectorAction};
         let Backend::Headless(backend) = &mut self.backend else { return };
-        let status = match backend.reprobe_native_connector() {
+        // A parked display with a pending recovery reaches this point only
+        // from the timer. Release the slot before scheduling another retry.
+        let retry = parked && backend.recovery_pending;
+        if retry {
+            backend.recovery_pending = false;
+            if self.primary_off.requested { return; }
+        }
+        let status = match probe(backend) {
             Ok(status) => status,
             Err(err) => {
                 warn!(%err, "cannot query the primary connector after a hotplug event");
+                // An inconclusive probe during recovery must not consume the
+                // only wakeup. Ordinary hotplug probes still just warn.
+                if retry { self.primary_reconnect_fault(&err); }
                 return;
             }
         };
-        match connector_action(backend.parked(), status) {
+        match connector_action(parked, status) {
             ConnectorAction::Keep => {
-                if backend.parked() && !self.primary_off.requested {
+                if parked && !self.primary_off.requested {
+                    // A real unplug ends this recovery burst.
+                    backend.recovery.record_success();
                     info!(output = %self.output.name(), "primary display still missing; output stays off");
                 }
             }
@@ -720,20 +784,37 @@ impl State {
             // Turned off through output management or by the lid: the
             // display being there is no reason to turn it on.
             ConnectorAction::Unpark if self.primary_off.requested => {}
-            ConnectorAction::Unpark => match backend.unpark_kms(&self.output) {
+            ConnectorAction::Unpark => match unpark(backend, &self.output) {
                 Ok(()) => {
                     info!(output = %self.output.name(), "primary display reconnected");
                     self.reapply_gamma_after_resume();
                     self.primary_dirty = true;
                     self.needs_redraw = true;
                     self.primary_display_returned();
+                    if retry { self.apply_lid_policy(); }
                 }
-                Err(err) => self.kms_fault(KmsTarget::Primary, &err),
+                Err(err) => self.primary_reconnect_fault(&err),
             },
             ConnectorAction::Refit => {
-                self.refit_output_mode(&KmsTarget::Primary);
+                if self.refit_output_mode(&KmsTarget::Primary) && retry { self.apply_lid_policy(); }
             }
         }
+    }
+
+    /// An exhausted reconnect must not end a usable secondary desktop.
+    /// If the primary is the only display, keep the usual greeter fallback.
+    #[cfg(feature = "native-session")]
+    fn primary_reconnect_fault(&mut self, error: &str) {
+        let Backend::Headless(backend) = &mut self.backend else { return };
+        if backend.recovery.failures() >= kms_recovery::MAX_ATTEMPTS
+            && self.extra_outputs.iter().any(|extra| self.space.output_geometry(&extra.output).is_some()
+                && !extra.backend.failed() && !extra.backend.is_suspended() && !extra.backend.halted())
+        {
+            warn!(%error, "primary display stayed off; waiting for another hotplug event");
+            backend.recovery = Default::default();
+            return;
+        }
+        self.kms_fault(KmsTarget::Primary, error);
     }
 
     /// Turn the primary output off while its display is gone or unusable,
@@ -1285,14 +1366,9 @@ impl State {
             }
             Ok(None) => {
                 if pending && extra.lock_epoch != Some(epoch) { extra.dirty = true; }
-                match &direct {
-                    Some((ClientScanout::Queued, window)) => {
-                        let mark = self.frame_stats.rendered(&output_name, time, Duration::from(self.clock.now()));
-                        // Every queued flip needs its presentation for the completion.
-                        Some((render::take_direct_scanout_feedback(&scene, window), mark))
-                    }
-                    _ => None,
-                }
+                let mark = matches!(direct, Some((ClientScanout::Queued, _)))
+                    .then(|| self.frame_stats.rendered(&output_name, time, Duration::from(self.clock.now())));
+                direct_scanout_feedback(&scene, direct.as_ref()).zip(mark)
             }
             Err(err) => {
                 self.frame_stats.render_failed(&output_name);
@@ -1323,6 +1399,13 @@ impl State {
         render::send_frames(&scene, time);
         let period = output_period(scene.output).unwrap_or(Duration::from_micros(16_667));
         let released = render::release_frame_barriers(&scene, time, period);
+        // Windows whose primary scanout output is this one get its own
+        // scanout tranche, as the primary's windows get the primary's.
+        let own = extra.backend.scanout_feedback().map(|dmabuf| (&dmabuf.render, &dmabuf.scanout));
+        let primary_default = self.scanout_feedback.as_ref().map(|dmabuf| &dmabuf.render);
+        if let Some((default, scanout)) = output_features::secondary_output_feedback(own, primary_default) {
+            render::send_dmabuf_feedback(&scene, default, scanout);
+        }
         self.finish_barrier_release(released);
         if let Err(err) = headless::ensure_watchdog(self) {
             self.fail_kms(&err);
@@ -1732,6 +1815,74 @@ mod tests {
             let interval = frame_clock::FrameClock::interval_for(rate).unwrap();
             assert!(interval.as_nanos() <= u128::from(u32::MAX));
             assert_eq!(refresh_for_rate(Some(rate)), Refresh::fixed(interval));
+        }
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn primary_reconnect_retries_a_busy_modeset_and_an_inconclusive_probe() {
+        use crate::drm_probe::plan::ConnectorStatus::Ready;
+        let mut server = TestServer::new();
+        let state = &mut server.state;
+        let extras = headless::virtual_outputs(&state.output, &[((640, 480), 60_000)]).unwrap();
+        state.add_extra_outputs(extras);
+        state.primary_display_lost();
+        state.primary_dirty = false;
+        state.needs_redraw = false;
+
+        // Feed the same parked state and probe results as the DRM callbacks.
+        // A nonblocking modeset can fail without a second hotplug event.
+        state.probe_primary_with(true, |_| Ok(Ready), |_, _| Err("EBUSY".into()));
+        assert!(matches!(&state.backend, Backend::Headless(b) if b.recovery_pending && b.recovery.failures() == 1));
+        state.probe_primary_with(true, |_| Err("unknown".into()), |_, _| unreachable!());
+        assert!(matches!(&state.backend, Backend::Headless(b) if b.recovery_pending && b.recovery.failures() == 2));
+        assert!(state.space.output_geometry(&state.output).is_none());
+        assert!(!state.primary_dirty);
+
+        state.probe_primary_with(true, |_| Ok(Ready), |_, _| Ok(()));
+        assert!(matches!(&state.backend, Backend::Headless(b) if !b.recovery_pending && !b.failed()));
+        assert!(state.space.output_geometry(&state.output).is_some());
+        assert!(state.primary_dirty && state.needs_redraw);
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn primary_reconnect_stops_on_disconnect_or_explicit_off() {
+        use crate::drm_probe::plan::ConnectorStatus::{Disconnected, Ready};
+        for (requested, status) in [(false, Disconnected), (true, Ready)] {
+            let mut server = TestServer::new();
+            let state = &mut server.state;
+            state.primary_dirty = false;
+            state.probe_primary_with(true, |_| Ok(Ready), |_, _| Err("EBUSY".into()));
+            state.primary_off.requested = requested;
+            state.probe_primary_with(true, |_| {
+                assert!(!requested, "do not probe an explicitly disabled panel on retry");
+                Ok(status)
+            }, |_, _| panic!("must not light the panel"));
+            assert!(matches!(&state.backend, Backend::Headless(b) if !b.recovery_pending && !b.failed()));
+            assert!(!state.primary_dirty);
+        }
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn primary_reconnect_budget_protects_a_working_secondary_only() {
+        use crate::drm_probe::plan::ConnectorStatus::Ready;
+        for secondary in [false, true] {
+            let mut server = TestServer::new();
+            let state = &mut server.state;
+            if secondary {
+                let extras = headless::virtual_outputs(&state.output, &[((640, 480), 60_000)]).unwrap();
+                state.add_extra_outputs(extras);
+                state.primary_display_lost();
+            }
+            for _ in 0..=kms_recovery::MAX_ATTEMPTS {
+                state.probe_primary_with(true, |_| Ok(Ready), |_, _| Err("EBUSY".into()));
+            }
+            let Backend::Headless(backend) = &state.backend else { unreachable!() };
+            assert!(!backend.recovery_pending);
+            assert_eq!(backend.failed(), !secondary);
+            if secondary { assert!(!state.extra_outputs[0].backend.failed()); }
         }
     }
 

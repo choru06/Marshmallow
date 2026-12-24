@@ -27,6 +27,7 @@ Item {
         property bool soundMuted: false
         property bool gesturesEnabled: false
         property bool refuseOpen: false
+        property bool standaloneMode: false
         property color dockColor: config.card
         property string page: ""
         property string origin: ""
@@ -52,6 +53,7 @@ Item {
             config.highContrast = false;
             scene.flatClock = false;
             scene.refuseOpen = false;
+            scene.standaloneMode = false;
             scene.page = "";
             scene.origin = "";
             scene.focusedSetting = "";
@@ -83,6 +85,12 @@ Item {
             compare(scene.focusedSetting, "");
         }
 
+        function test_standalone_battery_opens_the_detailed_settings() {
+            scene.standaloneMode = true;
+            click("batterySegment");
+            tryCompare(scene, "page", "settings");
+            compare(scene.focusedSetting, "batteryInfoStatus");
+        }
         function test_disappearing_reading_falls_back_to_general_controls() {
             const pos = pointIn("batterySegment");
             mousePress(chip, pos.x, pos.y);

@@ -270,6 +270,7 @@ pub struct State {
     /// Sticky and bounce keys (`input/sticky_keys.rs`).
     pub(crate) a11y_keys: crate::a11y_keys::KeyFilter,
     pub screen_reader: crate::screen_reader::ScreenReader,
+    pub(crate) quit_offer: crate::quit_offer::QuitOffer,
     // Focus loss can discard a release at the host. Keep tombstones for
     // consumed contacts until their next release or a fresh press.
     pub discarded_overview_buttons: Vec<u32>,
@@ -583,6 +584,7 @@ impl State {
             a11y_bus: None,
             a11y_keys,
             screen_reader: crate::screen_reader::ScreenReader::default(),
+            quit_offer: crate::quit_offer::QuitOffer::default(),
             display_handle: dh,
             loop_handle,
             loop_signal,

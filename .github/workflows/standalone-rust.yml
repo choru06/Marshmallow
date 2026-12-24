@@ -10,6 +10,27 @@ on:
       - 'compositor/**'
       - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/NanumSquareRoundR.ttf'
       - 'companion-shell/standalone/**'
+      - 'companion-shell/shell.qml'
+      - 'companion-shell/BridgeProcess.qml'
+      - 'companion-shell/BridgeRequestLogic.js'
+      - 'touch_session.py'
+      - 'laptop.py'
+      - 'apps/native/native_package.py'
+      - 'apps/native/files_launch.py'
+      - 'tests/dock_fixture.py'
+      - 'tests/test_folder_shortcut.py'
+      - 'tests/test_folder_activation.py'
+      - 'tests/test_default_apps.py'
+      - 'tests/test_power_confirmation.py'
+      - 'tests/test_file_backup_schedule.py'
+      - 'tests/qml/backup-schedule/**'
+      - 'companion-shell/FileBackupCard.qml'
+      - 'tests/test_open_with.py'
+      - 'tests/test_files_other_app_qt.py'
+      - 'apps/native/files_open*.py'
+      - 'apps/native/files_host.py'
+      - 'apps/native/qml/Files*.qml'
+      - 'tests/test_startup_activation.py'
       - 'tests/qml_js_loader.js'
       - 'tests/test_marshmallow_backend.js'
       - 'tests/test_standalone_logic.js'
@@ -23,6 +44,27 @@ on:
       - 'compositor/**'
       - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/NanumSquareRoundR.ttf'
       - 'companion-shell/standalone/**'
+      - 'companion-shell/shell.qml'
+      - 'companion-shell/BridgeProcess.qml'
+      - 'companion-shell/BridgeRequestLogic.js'
+      - 'touch_session.py'
+      - 'laptop.py'
+      - 'apps/native/native_package.py'
+      - 'apps/native/files_launch.py'
+      - 'tests/dock_fixture.py'
+      - 'tests/test_folder_shortcut.py'
+      - 'tests/test_folder_activation.py'
+      - 'tests/test_default_apps.py'
+      - 'tests/test_power_confirmation.py'
+      - 'tests/test_file_backup_schedule.py'
+      - 'tests/qml/backup-schedule/**'
+      - 'companion-shell/FileBackupCard.qml'
+      - 'tests/test_open_with.py'
+      - 'tests/test_files_other_app_qt.py'
+      - 'apps/native/files_open*.py'
+      - 'apps/native/files_host.py'
+      - 'apps/native/qml/Files*.qml'
+      - 'tests/test_startup_activation.py'
       - 'tests/qml_js_loader.js'
       - 'tests/test_marshmallow_backend.js'
       - 'tests/test_standalone_logic.js'
@@ -40,7 +82,7 @@ jobs:
       - name: Install headless Wayland and Qt client dependencies
         run: |
           bash .github/scripts/apt-update.sh
-          sudo apt-get install --no-install-recommends -y pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data libgl1 libegl1 libxkbcommon-x11-0 python3-venv
+          sudo apt-get install --no-install-recommends -y pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data libgl1 libegl1 libxkbcommon-x11-0 python3-venv dbus-daemon libglib2.0-bin python3-gi
           python3 -m venv "$RUNNER_TEMP/window-contract-qt"
           "$RUNNER_TEMP/window-contract-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
           echo "$RUNNER_TEMP/window-contract-qt/bin" >> "$GITHUB_PATH"
@@ -48,6 +90,35 @@ jobs:
         run: |
           cargo build --locked --manifest-path compositor/Cargo.toml --bin marshmallow-compositor
           cargo build --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --bin marshmallow-daemon
+      - name: Verify checked power requests on a private bus with a recording login1 fixture
+        run: /usr/bin/python3 -B tests/test_power_confirmation.py -v
+      - name: Read synthetic backup schedules through the Rust helper and real systemctl on a private bus
+        env:
+          MARSHMALLOW_QT_PYTHON: ${{ runner.temp }}/window-contract-qt/bin/python
+        run: /usr/bin/python3 -B tests/test_file_backup_schedule.py -v
+      - name: Exercise Super+E and directory activation in a private session
+        run: |
+          # Qt lives in the venv; python3-gi belongs to Ubuntu's Python.
+          python3 -B tests/test_folder_shortcut.py -v
+          /usr/bin/python3 -B tests/test_folder_activation.py -v
+      - name: Verify grouped defaults and single-format exceptions against GIO in a private XDG profile
+        run: /usr/bin/python3 -B tests/test_default_apps.py -v
+      - name: Verify one-time file receipts via Exec and private D-Bus Open
+        run: /usr/bin/python3 -B tests/test_open_with.py -v
+      - name: Verify the Files chooser with Qt and the built Rust daemon
+        env:
+          QT_QPA_PLATFORM: offscreen
+          MARSHMALLOW_DAEMON: ${{ github.workspace }}/companion-shell/standalone/rust/target/debug/marshmallow-daemon
+        run: python3 -B tests/test_files_other_app_qt.py -v
+      - name: Open one document from installed Files on the headless Wayland compositor
+        env:
+          MARSHMALLOW_DAEMON: ${{ github.workspace }}/companion-shell/standalone/rust/target/debug/marshmallow-daemon
+          MM_TEST_OPEN_WITH_COMPOSITOR: ${{ github.workspace }}/compositor/target/debug/marshmallow-compositor
+        run: python3 -B tests/test_files_other_app_qt.py -v InstalledOpenWithTests.test_same_name_app_receives_only_the_one_file_from_installed_qml
+      - name: Verify private startup activation, shell restarts and a native Wayland window
+        env:
+          MARSHMALLOW_QT_PYTHON: ${{ runner.temp }}/window-contract-qt/bin/python
+        run: /usr/bin/python3 -B tests/test_startup_activation.py -v
       - name: Verify live Rust window records and workspace commands
         env:
           MARSHMALLOW_REQUIRE_HEADLESS: '1'
@@ -59,7 +130,7 @@ jobs:
           MARSHMALLOW_COMPOSITOR_BIN: ${{ github.workspace }}/compositor/target/debug/marshmallow-compositor
         run: |
           # The package index was refreshed by the install step above.
-          sudo apt-get install --no-install-recommends -y wlr-randr dbus-daemon
+          sudo apt-get install --no-install-recommends -y wlr-randr
           cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --test auto_rotate_process headless_auto_rotate_turns_the_compositor_output -- --ignored --exact
       - name: Verify virtual keyboard typing into a focused Qt field
         env:

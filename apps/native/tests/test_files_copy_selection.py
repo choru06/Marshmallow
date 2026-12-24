@@ -1,5 +1,7 @@
+import errno
 import unittest
 
+from apps.native.files_batch_copy import BatchItem, BatchResult
 from apps.native.files_copy_selection import CopySelection, make_plan, selection_path_text
 from apps.native.files_progress import CopyProgress
 
@@ -60,6 +62,36 @@ class CopySelectionTests(unittest.TestCase):
         self.snapshot['directoryIdentity'] = None
         with self.assertRaises(ValueError):
             make_plan(self.snapshot, self.rows, ('/work/a',))
+
+    def test_remaining_plan_requires_exact_approved_suffix_and_known_stop(self):
+        from apps.native.files_copy_selection import remaining_batch_plan
+        plan = make_plan(self.snapshot, self.rows, ('/work/a', '/work/b'))
+        a, b = (BatchItem(item.path, item.expected) for item in plan.items)
+        for result, offset in (
+                (BatchResult('collision', (), a, (b,), errno.EEXIST), 1),
+                (BatchResult('cancelled', (), None, (a, b)), 0),
+                (BatchResult('cancelled', (a,), None, (b,)), 1),
+                (BatchResult('cancelled', (), a, (b,)), 1)):
+            with self.subTest(result=result):
+                remaining = remaining_batch_plan(plan, result)
+                self.assertEqual(remaining.kind, 'batch')
+                self.assertEqual(remaining.items, plan.items[offset:])
+                self.assertEqual(remaining.parent_id, plan.parent_id)
+                self.assertEqual(remaining.total, 9 if offset else 14)
+        stale = BatchItem(b.path, a.expected)
+        for result in (BatchResult('collision', (a,), b, (), errno.EEXIST),
+                       BatchResult('collision', (a,), None, (b,), errno.EEXIST),
+                       BatchResult('collision', (), a, (b,), errno.EFBIG),
+                       BatchResult('cancelled', (a,), None, (b,), errno.EIO),
+                       BatchResult('cancelled', (), None, (b,)),
+                       BatchResult('cancelled', (a,), None, (a, b)),
+                       BatchResult('cancelled', (a,), None, (stale,)),
+                       BatchResult('cancelled', (), None, (b, a)),
+                       BatchResult('cleanup-warning', (a,), None, (b,)),
+                       BatchResult('check-required', (), a, (b,), errno.EFBIG),
+                       BatchResult('unknown', (), a, (b,))):
+            with self.subTest(result=result):
+                self.assertIsNone(remaining_batch_plan(plan, result))
 
     def test_unknown_progress_then_fixed_total(self):
         progress = CopyProgress()

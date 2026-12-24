@@ -9,7 +9,10 @@ from threading import Event
 from unittest.mock import patch
 
 from apps.native.archive_fs import CopyCancelled, directory_identity, entry_identity
-from apps.native.archive_zip import create_zip, extract_zip
+from apps.native.archive_zip import ArchiveSpaceError, StagingLeftError, create_zip, extract_zip
+from apps.native.archive_errors import (ARCHIVE_MESSAGES, LEFT_BY_JOB, archive_error_code,
+                                        archive_failure, unsupported_format, with_open_with)
+from apps.native import open_with
 
 
 class ZipTests(unittest.TestCase):
@@ -347,3 +350,192 @@ class ZipTests(unittest.TestCase):
         info = zipfile.ZipInfo('file')
         info.date_time = (2024, 2, 31, 0, 0, 0)
         self.assertIsNone(_zip_mtime(info))
+
+
+class ArchiveFailureTests(unittest.TestCase):
+    """Distinct codes, no overwrite, no partial tree and alternatives for other formats."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.dest = self.root / '풀 곳 #1 & (최종)'
+        self.dest.mkdir()
+        self.archive = self.dest / "자료 [v2] it's.zip"
+        self.output = self.dest / '풀린 자료'
+        self.cancel = Event()
+
+    def write_zip(self, entries, compression=zipfile.ZIP_DEFLATED):
+        with zipfile.ZipFile(self.archive, 'w', compression=compression) as archive:
+            for name, value in entries:
+                archive.writestr(name, value)
+
+    def extract(self):
+        return extract_zip(str(self.archive), entry_identity(self.archive.lstat()), str(self.dest),
+                           directory_identity(self.dest.stat()), self.output.name, self.cancel)
+
+    def failure(self):
+        with self.assertRaises(Exception) as caught:
+            self.extract()
+        # Staged extraction never leaves a partial tree or staging folder.
+        self.assertEqual(sorted(self.dest.iterdir()), [self.archive])
+        result = archive_failure(caught.exception, job='extract')
+        if result['code'] not in ('cancelled', 'exists'):
+            self.assertTrue(result['message'].endswith(LEFT_BY_JOB['extract']), result['message'])
+        self.assertEqual(result['leftover'], '')
+        return result['code']
+
+    def test_hangul_space_and_special_character_round_trip(self):
+        self.write_zip([('문서 폴더/보고서 #1 (최종) & 메모.txt', '안녕'.encode()), ('빈 폴더/', b'')])
+        self.assertTrue(self.extract())
+        self.assertEqual((self.output / '문서 폴더/보고서 #1 (최종) & 메모.txt').read_text(), '안녕')
+        self.assertTrue((self.output / '빈 폴더').is_dir())
+
+    def test_unsafe_paths_links_and_encryption(self):
+        for name in ('../밖으로', '/절대 경로', 'a/../../outside', 'a\\b'):
+            with self.subTest(name=name):
+                self.write_zip([(name, b'bad')])
+                self.assertEqual(self.failure(), 'unsafe-path')
+        self.assertFalse((self.root / '밖으로').exists())
+        link = zipfile.ZipInfo('링크')
+        link.create_system = 3
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        self.write_zip([(link, b'../../etc/passwd')])
+        self.assertEqual(self.failure(), 'unsafe-path')
+        # zipfile clears flag bits when writing; set the encryption bit in
+        # both the local and the central header of a plain archive.
+        self.write_zip([('비밀.txt', b'secret')], compression=zipfile.ZIP_STORED)
+        data = bytearray(self.archive.read_bytes())
+        for signature, offset in ((b'PK\x03\x04', 6), (b'PK\x01\x02', 8)):
+            data[data.index(signature) + offset] |= 1
+        self.archive.write_bytes(bytes(data))
+        self.assertEqual(self.failure(), 'encrypted')
+
+    def test_corrupt_archives_built_from_bytes(self):
+        self.archive.write_bytes(b'\x89PNG not a zip at all')
+        self.assertEqual(self.failure(), 'corrupt')
+        self.write_zip([('큰 파일.txt', b'abcdefgh' * 4096)], compression=zipfile.ZIP_STORED)
+        data = bytearray(self.archive.read_bytes())
+        self.archive.write_bytes(bytes(data[:len(data) // 2]))
+        self.assertEqual(self.failure(), 'corrupt')
+        index = data.index(b'abcdefgh')
+        data[index] ^= 1
+        self.archive.write_bytes(bytes(data))
+        self.assertEqual(self.failure(), 'corrupt')
+
+    def test_unsupported_method_and_limits(self):
+        self.write_zip([('압축.txt', b'x' * 100)], compression=zipfile.ZIP_BZIP2)
+        self.assertEqual(self.failure(), 'unsupported')
+        self.write_zip([('큰.txt', b'x' * 10000)])
+        with patch('apps.native.archive_zip.MAX_BYTES', 1000):
+            self.assertEqual(self.failure(), 'too-large')
+
+    def test_free_space_is_checked_before_the_first_write(self):
+        self.write_zip([('폴더/a.bin', b'a' * 100000), ('b.bin', b'b')])
+
+        class Full:
+            f_frsize = f_bsize = 4096
+            f_bavail = 10
+
+        written = []
+        real_open = open
+
+        def tracking_open(path, *args, **kwargs):
+            written.append(path)
+            return real_open(path, *args, **kwargs)
+
+        with patch('apps.native.archive_zip.os.statvfs', return_value=Full()), \
+                patch('builtins.open', side_effect=tracking_open):
+            with self.assertRaises(ArchiveSpaceError) as caught:
+                self.extract()
+        self.assertGreater(caught.exception.needed, caught.exception.available)
+        self.assertFalse([path for path in written if str(path).endswith('.bin')])
+        self.assertEqual(sorted(self.dest.iterdir()), [self.archive])
+        self.assertEqual(archive_error_code(caught.exception), 'no-space')
+        self.assertTrue(self.extract())
+
+    def test_disk_full_while_writing_removes_partial_output(self):
+        import errno
+        self.write_zip([('a.txt', b'first'), ('b.txt', b'second')])
+        calls = []
+
+        def full(fd, mtime):
+            calls.append(fd)
+            if len(calls) == 2:
+                raise OSError(errno.ENOSPC, 'No space left on device')
+
+        with patch('apps.native.archive_zip._restore_mtime', side_effect=full):
+            self.assertEqual(self.failure(), 'no-space')
+        self.assertEqual(len(calls), 2)
+
+    def test_existing_target_is_never_overwritten(self):
+        self.write_zip([('a.txt', b'new')])
+        self.output.mkdir()
+        (self.output / 'a.txt').write_text('기존')
+        with self.assertRaises(FileExistsError) as caught:
+            self.extract()
+        self.assertEqual((self.output / 'a.txt').read_text(), '기존')
+        result = archive_failure(caught.exception, job='extract')
+        self.assertEqual((result['code'], result['message']), ('exists', ARCHIVE_MESSAGES['exists']))
+
+    def test_unremovable_staging_folder_is_reported(self):
+        self.write_zip([('a.txt', b'x')])
+
+        def fail(*args):
+            raise ValueError('changed directory')
+
+        with patch('apps.native.archive_zip._plan', side_effect=fail), \
+                patch('apps.native.archive_zip._remove_staged_output', side_effect=OSError('busy')):
+            with self.assertRaises(StagingLeftError) as caught:
+                self.extract()
+        leftover = Path(caught.exception.leftover)
+        self.assertEqual(leftover.parent, self.dest)
+        self.assertTrue(leftover.name.startswith('.mallow-zip-'))
+        self.assertTrue(leftover.is_dir())
+        self.assertFalse(self.output.exists())
+        result = archive_failure(caught.exception, job='extract')
+        self.assertEqual(result['code'], 'staging-left')
+        self.assertEqual(result['leftover'], str(leftover))
+        self.assertIn(leftover.name, result['message'])
+
+    def test_other_formats_and_corrupt_zip_list_installed_alternatives(self):
+        data = self.root / 'share'
+        (data / 'applications').mkdir(parents=True)
+        (data / 'applications/ark.desktop').write_text(
+            '[Desktop Entry]\nType=Application\nName=Ark\nName[ko]=압축 도구\nExec=/bin/true %f\n'
+            'MimeType=application/zip;application/x-compressed-tar;\n', encoding='utf-8')
+        env = {'XDG_DATA_HOME': str(data), 'XDG_DATA_DIRS': str(self.root / 'none'),
+               'XDG_CONFIG_HOME': str(self.root / 'config'), 'LANG': 'ko_KR.UTF-8'}
+        open_with._CACHE.clear()
+        self.addCleanup(open_with._CACHE.clear)
+        result = unsupported_format(str(self.dest / '백업 #2.tar.gz'), env=env)
+        self.assertEqual(result['code'], 'unsupported-format')
+        self.assertEqual(result['message'], ARCHIVE_MESSAGES['unsupported-format'])
+        self.assertEqual(result['openWith']['mime'], 'application/x-compressed-tar')
+        self.assertEqual([row['name'] for row in result['openWith']['apps']], ['압축 도구'])
+        self.archive.write_bytes(b'PK\x03\x04 broken')
+        with self.assertRaises(ValueError) as caught:
+            with_open_with(self.extract, str(self.archive), env=env)()
+        result = archive_failure(caught.exception, job='extract')
+        self.assertEqual(result['code'], 'corrupt')
+        self.assertEqual([row['id'] for row in result['openWith']['apps']], ['ark.desktop'])
+        # An existing target is not a format problem: no alternatives.
+        self.assertEqual(archive_failure(FileExistsError(), open_with=result['openWith'])['openWith'],
+                         {'mime': '', 'apps': []})
+
+    def test_historical_error_texts_map_to_codes(self):
+        for detail, code in (('source changed or unsupported', 'changed'),
+                             ('links, special files and nested mounts unsupported', 'unsupported-source'),
+                             ('nonempty ZIP directory', 'corrupt'),
+                             ('unsupported ZIP entry: nonempty directory', 'corrupt'),
+                             ('unsupported ZIP entry: compression method', 'unsupported'),
+                             ('ZIP64 unsupported', 'unsupported'),
+                             ('folder copy limit exceeded', 'too-large'),
+                             ('published ZIP tree changed', 'changed'),
+                             ('destination inside source', 'failed'),
+                             ('invalid ZIP data', 'corrupt')):
+            with self.subTest(detail=detail):
+                self.assertEqual(archive_error_code(ValueError(detail)), code)
+        self.assertEqual(archive_error_code(CopyCancelled('copy cancelled')), 'cancelled')
+        self.assertEqual(archive_error_code(PermissionError()), 'permission')
+        self.assertTrue(all(ARCHIVE_MESSAGES.values()))

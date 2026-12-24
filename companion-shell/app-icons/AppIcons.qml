@@ -10,6 +10,8 @@ Scope {
     property var originals: ({})
     property var overrides: ({})
     property var profiles: ({})
+    // null: pending or unavailable. An empty successful snapshot is distinct.
+    property var desktopSources: null
     property string iconMode: "custom"
     property string selectedPack: ""
     property bool overlayCustom: false
@@ -104,9 +106,15 @@ Scope {
         overrideReload.stop();
         if (labScan.running) { overrideRefreshPending = true; return; }
         overrideRefreshPending = false;
-        labScan.start(["python3", Quickshell.shellPath("../apps/lab/cli.py"), "--request", '{"op":"overrides"}']);
+        // Opt in to the Lab catalogue, not the daemon's icon-only fast path.
+        labScan.start(["python3", Quickshell.shellPath("../apps/lab/cli.py"), "--request",
+            '{"op":"overrides","includeDesktopSources":true}']);
+    }
+    function requestDesktopSources() {
+        if (!labScan.running && !overrideReload.running && !overrideRefreshPending) refreshOverrides();
     }
     function queueCatalogRefresh() {
+        desktopSources = null;
         refreshPending = true;
         reload.restart();
         overrideReload.restart();
@@ -141,6 +149,10 @@ Scope {
         if (result.ok === true && mapValue(result.icons) && mapValue(result.profiles)) {
             overrides = result.icons;
             profiles = result.profiles;
+            // A catalogue change can arrive either during the debounce or
+            // while an earlier helper is still running. Skip its old snapshot.
+            if (!overrideReload.running && !overrideRefreshPending && mapValue(result.desktopSources))
+                desktopSources = result.desktopSources;
         }
     }
     // Share the existing EOF/exit/deadline transaction. A failed scan must

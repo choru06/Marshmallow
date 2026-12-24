@@ -16,7 +16,7 @@ use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
 
 // Use the existing socket-pair fixture and queue without changing its shared
 // registry bindings. Only this additional registry discovers the inhibitor.
-type InhibitorRegistry = Arc<OnceLock<ZwpKeyboardShortcutsInhibitManagerV1>>;
+pub(super) type InhibitorRegistry = Arc<OnceLock<ZwpKeyboardShortcutsInhibitManagerV1>>;
 
 impl Dispatch<WlRegistry, InhibitorRegistry> for TestClientState {
     fn event(

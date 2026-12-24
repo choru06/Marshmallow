@@ -545,6 +545,33 @@ mod tests {
     }
 
     #[test]
+    fn mapped_panel_edge_is_valid_for_pen_but_an_outside_sample_ends_the_stroke() {
+        use smithay::{backend::input::InputEvent, utils::Transform};
+        let mut server = TestServer::new();
+        server.state.output.change_current_state(None, Some(Transform::_180), None, None);
+        let mut client = server.connect();
+        let window = server.window(&mut client, 200, 180);
+        server.state.space.map_element(window.window.clone(), (600, 420), true);
+        let _subscription = subscribe(&mut server, &mut client);
+        let edge = Sample { device: DeviceId("pen"), time: 1, x: 0.0, y: 0.0,
+            pressure: 0.0, in_range: true, down: false };
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity { event: edge });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: Sample { time: 2, down: true, ..edge } });
+        server.roundtrip(&mut client);
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e,
+            protocol::Event::ProximityIn { surface, .. } if surface == &window.surface)));
+        assert!(server.state.tablet_contact_active());
+
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolAxis {
+            event: Sample { time: 3, x: -1.0, down: true, ..edge }
+        });
+        server.roundtrip(&mut client);
+        assert!(!server.state.tablet_contact_active());
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::Up)));
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::ProximityOut)));
+    }
+
+    #[test]
     fn axis_contract_and_half_open_output_bounds() {
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(finite_axis(bad, 0.0, 1.0), None);

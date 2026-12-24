@@ -78,7 +78,7 @@ QtObject {
     property int pending: 0
     // A non-notifying reservation protects synchronous property handlers
     // while a request is being published or its old metadata is retired.
-    readonly property var windowRequestGate: ({launching:false,retiring:false})
+    readonly property var windowRequestGate: ({launching:false,retiring:false,receipt:null})
     property int pendingCount: 0
     property bool started: false
     property bool terminating: false
@@ -226,7 +226,7 @@ QtObject {
     signal sessionRequested(string request)
     function complete(ok, message) {
         if (!pending || windowRequestGate.retiring) return;
-        const owner = pendingOwner, verb = pendingVerb;
+        const owner = pendingOwner, verb = pendingVerb, receipt = windowRequestGate.receipt;
         windowRequestGate.retiring = true;
         try {
             if (verb === "move-workspace-ref" && workspaceUndoRecord) {
@@ -237,9 +237,16 @@ QtObject {
             clearPending();
         } finally { windowRequestGate.retiring = false; }
         actionFinished(owner, verb, ok, message);
+        // Only this request owns the receipt, even if a signal handler has
+        // already started another action on the same output.
+        if (receipt) {
+            try { receipt(ok); }
+            catch (_) { console.warn("Window action receipt handler failed"); }
+        }
     }
     function clearPending() {
         deadline.stop();
+        windowRequestGate.receipt = null;
         pendingCount = 0; pendingOwner = null; pendingVerb = "";
         // Publish idle only after all previous metadata and timers are gone.
         pending = 0;
@@ -602,7 +609,7 @@ QtObject {
     // The request belongs to the observation used to validate its targets.
     // Publishing pending/undo properties can synchronously retire it. Never
     // stamp the newer connection epoch onto a request from the old one.
-    function dispatchWindowRequest(request, owner, resetUndo, undoRecord, errorMessage) {
+    function dispatchWindowRequest(request, owner, resetUndo, undoRecord, errorMessage, receipt) {
         if (!windowRequestAvailable()) return false;
         const observed = snapshot;
         windowRequestGate.launching = true;
@@ -626,10 +633,12 @@ QtObject {
             if (pending !== id || snapshot !== observed || !helper.running || terminating || windowRecoveryPending)
                 return false;
             try {
+                windowRequestGate.receipt = receipt || null;
                 helper.write(JSON.stringify(request) + "\n");
                 sent = true;
                 return true;
             } catch (_) {
+                windowRequestGate.receipt = null;
                 stopUnresponsive(errorMessage);
                 return false;
             }
@@ -643,7 +652,7 @@ QtObject {
             windowRequestGate.launching = false;
         }
     }
-    function send(verb, rows, owner, workspace) {
+    function send(verb, rows, owner, workspace, receipt) {
         if (!windowRequestAvailable() || !rows.length || rows.length > 16) return false;
         if (!rows.every(row => Logic.canWindowAction(row, verb, capabilities))) return false;
         if (verb === "move-workspace") {
@@ -651,7 +660,7 @@ QtObject {
         } else if (workspace !== undefined) return false;
         const request = {version:1, verb:verb, targets:rows.map(row => ({id:row.id,appId:row.appId}))};
         if (workspace !== undefined) request.workspace = workspace;
-        return dispatchWindowRequest(request,owner,verb==="move-workspace",null,"창 작업을 전달하지 못했습니다.");
+        return dispatchWindowRequest(request,owner,verb==="move-workspace",null,"창 작업을 전달하지 못했습니다.",receipt);
     }
     function moveToWorkspace(windowId,id,owner,expected) {
         return dispatchWorkspaceMove(windowId,id,owner,false,expected);
@@ -693,6 +702,12 @@ QtObject {
     }
     function windowAction(verb, id, owner, workspace) {
         return send(verb, windows.filter(row => row.id === id), owner, workspace);
+    }
+    // A true return means the focus request was sent, not that it succeeded.
+    // Only the matching daemon result or retirement settles the receipt.
+    function windowActionWithResult(verb, id, owner, receipt) {
+        if (verb !== "activate" || typeof receipt !== "function") return false;
+        return send(verb, windows.filter(row => row.id === id), owner, undefined, receipt);
     }
     function activateApp(appId, rect, owner, outputName) {
         const output = Logic.dockOutput(Array.from(Quickshell.screens), rect, outputName);

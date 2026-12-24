@@ -61,7 +61,10 @@ def parse_header(read):
 def extract_thumbnail(read_at, size, *, check_cancel=None, raw_above=None):
     """read_at(offset, count) reads from a pinned regular file."""
     def read(offset, count):
-        if offset < 0 or count < 0 or offset + count > min(size, MAX_PREFIX):
+        if offset < 0 or count < 0 or offset + count > size:
+            # The file ends before its declared header or block.
+            raise ValueError('truncated blend file')
+        if offset + count > MAX_PREFIX:
             raise ValueError('thumbnail outside preview limit')
         data = read_at(offset, count)
         if len(data) != count:

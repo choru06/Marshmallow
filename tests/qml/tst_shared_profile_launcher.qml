@@ -33,6 +33,35 @@ Item {
             process.running = false;
             process.exited(payload.ok ? 0 : 1, 0);
         }
+        function test_direct_pin_survives_output_removal_but_not_window_close() {
+            const shared = launcher(null), left = launcher(shared), right = launcher(shared);
+            const id = "org.example.Cold";
+            let executions = 0;
+            left.launch({id: id, execute: () => { ++executions; }}, false, "");
+            compare(executions, 1);
+            left.destroy();
+            wait(0);
+            verify(right.hasRecentDispatch(id));
+            verify(!right.hasPendingProfile(id));
+            shared.visibleAppIds = [id];
+            shared.visibleAppIds = [];
+            verify(!right.hasRecentDispatch(id), "closing a visible window permits immediate relaunch");
+        }
+        function test_menu_receipt_is_not_shared_with_a_duplicate_or_another_output() {
+            const shared = launcher(null), left = launcher(shared), right = launcher(shared);
+            tryVerify(() => findChild(shared, "appLabProcess") !== null);
+            const process = findChild(shared, "appLabProcess");
+            const outcomes = [];
+            left.launchWithResult({id:"a"}, false, "", kind => outcomes.push("first:" + kind));
+            left.launchWithResult({id:"a"}, false, "", kind => outcomes.push("repeat:" + kind));
+            right.launchWithResult({id:"b"}, false, "", kind => outcomes.push("other:" + kind));
+            compare(outcomes, ["repeat:failed"]);
+            reply(process, {ok:true});
+            compare(outcomes, ["repeat:failed", "first:accepted"]);
+            tryVerify(() => JSON.parse(process.command[3]).appId === "profile-b");
+            reply(process, {ok:false, message:"failed"});
+            compare(outcomes, ["repeat:failed", "first:accepted", "other:failed"]);
+        }
         function test_shared_queue_routes_result_and_uses_one_helper() {
             const shared = launcher(null), left = launcher(shared), right = launcher(shared);
             const acceptedLeft = spy(left, "profileLaunchAccepted");

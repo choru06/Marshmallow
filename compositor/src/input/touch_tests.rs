@@ -1127,6 +1127,50 @@ fn map_touch_to(server: &mut TestServer, output: &str) {
 }
 
 #[test]
+fn mapped_panel_edge_cannot_focus_the_adjacent_output() {
+    use smithay::utils::Transform;
+    let mut server = TestServer::new();
+    let other = second_output(&mut server);
+    let panel = server.state.output.clone();
+    panel.change_current_state(None, Some(Transform::Flipped), None, None);
+    map_touch_to(&mut server, &panel.name());
+    let mut app = server.connect();
+    let target = server.window(&mut app, 200, 180);
+    let neighbor = server.window(&mut app, 200, 180);
+    // An explicit, full-sized wl_region is tested at rounded integer
+    // coordinates by Smithay. Merely subtracting an epsilon drops the tap.
+    let region = app.data.compositor.as_ref().unwrap().create_region(&app.queue.handle(), ());
+    region.add(0, 0, 200, 180);
+    target.surface.set_input_region(Some(&region));
+    region.destroy();
+    target.surface.commit();
+    server.roundtrip(&mut app);
+    server.state.space.map_element(target.window.clone(), (600, 100), true);
+    server.state.space.map_element(neighbor.window.clone(), (800, 100), true);
+    assert_eq!(server.state.output_at((800.0, 140.0).into()), Some(&other));
+
+    // A physical x=0 on a flipped panel is its last column, not x=0
+    // on the next screen. Exercise dispatch and the actual wl_touch target.
+    let mapped_x = |x| server.state.map_direct_input::<TouchBackend, _>(&sample(0, x, 140.0, 1)).x;
+    assert_eq!(mapped_x(0.75), 799.25, "preserve interior subpixel precision");
+    assert_eq!(mapped_x(801.0), -1.0, "do not pull an outside sample onto the panel");
+    let edge = sample(0, 0.0, 140.0, 1);
+    send(&mut server, InputEvent::TouchDown { event: edge });
+    frame(&mut server);
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 2) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert_eq!(touch_down_at(&app, &neighbor.surface), None);
+    assert_eq!(touch_down_at(&app, &target.surface), Some((200.0 - (0.5 + 1.0 / 256.0), 40.0)));
+    assert_eq!(server.state.focused_window().as_ref(), Some(&target.window));
+
+    send(&mut server, InputEvent::PointerMotionAbsolute { event: edge });
+    let pointer = server.state.seat.get_pointer().unwrap();
+    assert_eq!(server.state.output_at(pointer.current_location()), Some(&panel));
+    assert_eq!(pointer.current_focus().as_ref(), Some(&target.server_surface));
+}
+
+#[test]
 fn touch_and_absolute_pointer_follow_map_to_output_with_its_transform_and_scale() {
     use smithay::utils::Transform;
     use crate::output_config::{apply_output_configs, OutputConfig};
@@ -1155,8 +1199,9 @@ fn touch_and_absolute_pointer_follow_map_to_output_with_its_transform_and_scale(
             let label = format!("{transform:?} scale={scale}");
             assert!((min_x - f64::from(bounds.loc.x)).abs() < 1e-6, "{label}");
             assert!((min_y - f64::from(bounds.loc.y)).abs() < 1e-6, "{label}");
-            assert!((max_x - f64::from(bounds.loc.x + bounds.size.w)).abs() < 1e-6, "{label}");
-            assert!((max_y - f64::from(bounds.loc.y + bounds.size.h)).abs() < 1e-6, "{label}");
+            assert_eq!(max_x, f64::from(bounds.loc.x + bounds.size.w) - (0.5 + 1.0 / 256.0), "{label}");
+            assert_eq!(max_y, f64::from(bounds.loc.y + bounds.size.h) - (0.5 + 1.0 / 256.0), "{label}");
+            assert!(corners.iter().all(|point| server.state.output_at(*point) == Some(&output)), "{label}");
             if transform == Transform::Normal {
                 assert_eq!(corners[0], bounds.loc.to_f64(), "{label}");
             }

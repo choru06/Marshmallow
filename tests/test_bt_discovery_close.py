@@ -7,10 +7,7 @@ from PySide6.QtCore import QObject
 import test_standalone_monitor as fixture
 
 
-class DiscoveryCloseTests(unittest.TestCase):
-    setUp = fixture.MonitorTests.setUp
-    tearDown = fixture.MonitorTests.tearDown
-    accept = fixture.MonitorTests.accept
+class DiscoveryCloseTests(fixture.MonitorFixture):
 
     def start(self, owner, verb="discover-start", arg=None):
         self.monitor.setProperty("radioControls", {"bluetoothPairing": True})

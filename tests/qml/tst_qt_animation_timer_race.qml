@@ -9,6 +9,7 @@ import QtTest
 
 TestCase {
     id: root
+    QtWarningPolicy { id: warningPolicy }
     name: "QtAnimationTimerRace"
     property real value: 0
     property int fired: 0
@@ -24,6 +25,7 @@ TestCase {
     }
 
     function init() {
+        failOnWarning(warningPolicy.unexpected)
         fired = 0
         wait(150)
     }
@@ -49,6 +51,13 @@ TestCase {
         tryCompare(root, "fired", 1, 3000)
         wait(150)
         compare(fired, 1)
+    }
+
+    function test_only_exact_driver_warning_reaches_runner() {
+        const message = "QUnifiedTimer::stopAnimationDriver: driver is not running"
+        verify(!warningPolicy.unexpected.test(message))
+        for (const warning of ["Binding loop detected", "qml: " + message, message + "!", message + "\n"])
+            verify(warningPolicy.unexpected.test(warning), warning)
     }
 
     function test_cancelled_pending_timer() { finishThenStartPauseOnly(otherTimer) }

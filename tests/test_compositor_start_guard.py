@@ -101,7 +101,7 @@ class PureLogicTests(unittest.TestCase):
     def test_damaged_records_start_fresh(self):
         for raw in (b"", b"{", b"[]", b'{"version": 2}', b'{"version": 1, "normal_failures": "x"}',
                     b'{"version": 1, "normal_failures": [-1], "pending": {"mode": "x"}}',
-                    b"\xff\xfe"):
+                    b"[" * 2000 + b"]" * 2000, b"\xff\xfe"):
             with self.subTest(raw=raw):
                 record = guard.decode_record(raw)
                 self.assertEqual(record["pending"], None)
@@ -454,6 +454,78 @@ class SessionLauncherTests(unittest.TestCase):
         self.assertEqual(self.launch("--reset-recovery").returncode, 0)
         self.assertEqual(json.loads(self.launch("--recovery-status").stdout)["recentFailures"], 0)
 
+    def test_damaged_timestamps_do_not_block_login_status_or_reset(self):
+        state = self.root / "state" / "marshmallow"
+        state.mkdir(parents=True)
+        record = state / "session-recovery.json"
+        damaged = json.dumps(dict(guard.empty_record(), normal_failures=[10 ** 400]))
+        for args in (("--native",), ("--native", "--safe-mode"), ("--recovery-status",), ("--reset-recovery",)):
+            with self.subTest(args=args):
+                record.write_text(damaged)
+                self.trace.unlink(missing_ok=True)
+                result = self.launch(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if args[0] == "--native":
+                    starts = [line for line in self.trace.read_text().splitlines() if line != "--help"]
+                    self.assertEqual(len(starts), 1 if "--safe-mode" in args else 2)
+                    self.assertIn("--config", starts[-1])
+                elif args[0] == "--recovery-status":
+                    self.assertEqual(json.loads(result.stdout)["next"], "normal")
+                    self.assertEqual(record.read_text(), damaged, "status must not modify recovery state")
+                else:
+                    self.assertEqual(json.loads(record.read_text()), guard.empty_record())
+
+    def test_bad_notice_fields_do_not_erase_valid_safe_mode_hold(self):
+        state = self.root / "state" / "marshmallow"
+        state.mkdir(parents=True)
+        record = state / "session-recovery.json"
+        failures = [time.time()] * guard.SAFE_AFTER
+        pending = {"mode": "safe", "kind": "both", "status": "exit 4", "seconds": 1,
+                   "at": failures[-1], "log": "/failed.log"}
+        for field, value in (("at", 1e200), ("status", "\ud800"), ("log", "/failed-\ud800.log"),
+                             ("status", "exit\0"), ("log", "/failed\0.log")):
+            with self.subTest(field=field):
+                record.write_text(json.dumps({"version": 1, "normal_failures": failures,
+                                              "pending": {**pending, field: value}}))
+                status = self.launch("--recovery-status")
+                self.assertEqual(status.returncode, 0, status.stderr)
+                parsed = json.loads(status.stdout)
+                self.assertEqual(parsed["next"], "safe")
+                self.assertEqual(parsed["pending"], dict(pending, log=None) if field == "log" else None)
+                self.trace.unlink(missing_ok=True)
+                result = self.launch("--native")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                starts = [line for line in self.trace.read_text().splitlines() if line != "--help"]
+                self.assertEqual(len(starts), 1)
+                self.assertIn("--config", starts[0])
+                self.assertEqual(json.loads(record.read_text())["normal_failures"], failures)
+
+    def test_reset_reports_lock_and_publication_failures(self):
+        state = self.root / "state" / "marshmallow"
+        state.mkdir(parents=True)
+        record = state / "session-recovery.json"
+        failures = json.dumps(dict(guard.empty_record(), normal_failures=[time.time()] * guard.SAFE_AFTER))
+        record.write_text(failures)
+        lock = state / "session-recovery.lock"
+        lock.mkdir()
+        with self.subTest(failure="lock"):
+            result = self.launch("--reset-recovery")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("cleared", result.stdout)
+            self.assertIn("start recovery unavailable", result.stderr)
+            self.assertEqual(record.read_text(), failures)
+            self.assertEqual(json.loads(self.launch("--recovery-status").stdout)["next"], "safe")
+        lock.rmdir()
+        record.unlink()
+        record.mkdir()
+        with self.subTest(failure="publish"):
+            result = self.launch("--reset-recovery")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("cleared", result.stdout)
+            self.assertIn("start recovery unavailable", result.stderr)
+            self.assertTrue(record.is_dir())
+            self.assertEqual(list(state.glob(".session-recovery.*.tmp")), [])
+
     def test_guarded_start_logs_missing_xwayland(self):
         warning = "xwayland-satellite not found; X11-only apps will not open"
         log = self.root / "state/marshmallow/compositor.log"
@@ -473,13 +545,16 @@ class SessionLauncherTests(unittest.TestCase):
 
     def test_without_the_guard_the_launcher_starts_directly(self):
         (self.shell / "standalone" / MODULE.name).unlink()
+        # A custom shell can include a copied launcher without shipping
+        # Marshmallow's managed login bundle.
+        shutil.copy2(STANDALONE / "marshmallow-session.sh", self.shell / "standalone")
         result = self.launch("--native")
         self.assertEqual(result.returncode, 4)
         self.assertEqual(len(self.trace.read_text().splitlines()), 1)
         self.assertEqual(self.launch("--native", "--safe-mode").returncode, 1)
         self.assertEqual(self.launch("--recovery-status").returncode, 1)
 
-    def managed_bundle(self):
+    def managed_bundle(self, *, trace_guard=False):
         runtime = self.root / "runtime"
         runtime.mkdir(mode=0o700)
         self.env.update(XDG_RUNTIME_DIR=str(runtime), MARSHMALLOW_SESSION_CONTROL="/stale/control")
@@ -488,6 +563,13 @@ class SessionLauncherTests(unittest.TestCase):
             shutil.copy2(STANDALONE / name, standalone / name)
         for name in ("qs", "busctl", "marshmallow-daemon"):
             (self.tools / name).symlink_to("/bin/true")
+        if trace_guard:
+            # Stop at the guard boundary, before even opening a control socket.
+            # The direct compositor stub in setUp also records unguarded starts.
+            (standalone / MODULE.name).write_text(
+                "import os, sys\nfrom pathlib import Path\n"
+                "Path(os.environ['HOME'], 'trace').write_text(' '.join(sys.argv[1:3]))\n")
+            return runtime
         # Exercise the actual shell start guard on a user-owned socket, with
         # no desktop, real display, suspend or system-wide service activation.
         (self.shell / "start.sh").write_text(
@@ -519,6 +601,77 @@ if endpoint and endpoint != "/stale/control":
                 replies.write(peer.recv(32))
 """)
         return runtime
+
+    def test_incomplete_shipped_bundle_never_downgrades_to_direct_login(self):
+        self.managed_bundle(trace_guard=True)
+        standalone = self.shell / "standalone"
+        for name in ("marshmallow-session.sh", "marshmallow-safe-mode.desktop"):
+            shutil.copy2(STANDALONE / name, standalone / name)
+        for name in (MODULE.name, "session_supervisor.py", "session_start_guard.py", "start.sh"):
+            helper = standalone / name
+            original = self.root / name
+            helper.rename(original)
+            try:
+                for damage in ("missing", "empty", "directory"):
+                    if damage == "empty":
+                        helper.touch()
+                    elif damage == "directory":
+                        helper.unlink()
+                        helper.mkdir()
+                    for extra in ((), ("--safe-mode",)):
+                        with self.subTest(helper=name, damage=damage, flags=extra):
+                            self.trace.unlink(missing_ok=True)
+                            result = self.launch("--native", "--no-xwayland", *extra)
+                            self.assertFalse(self.trace.exists(), result.stderr)
+                            self.assertEqual(result.returncode, 1, result.stderr)
+                            self.assertIn(name, result.stderr)
+            finally:
+                if helper.is_dir():
+                    helper.rmdir()
+                original.rename(helper)
+
+    def test_managed_login_checks_shell_dependencies_before_display_takeover(self):
+        self.managed_bundle(trace_guard=True)
+        for name in ("qs", "python3", "busctl", "marshmallow-daemon"):
+            tool = self.tools / name
+            hidden = self.root / name
+            tool.rename(hidden)
+            try:
+                for extra in ((), ("--safe-mode",)):
+                    with self.subTest(missing=name, flags=extra):
+                        self.trace.unlink(missing_ok=True)
+                        result = self.launch("--native", "--no-xwayland", *extra)
+                        self.assertFalse(self.trace.exists(), result.stderr)
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn(name, result.stderr)
+            finally:
+                hidden.rename(tool)
+        self.trace.unlink(missing_ok=True)
+        ready = self.launch("--native", "--no-xwayland")
+        self.assertEqual(ready.returncode, 0, ready.stderr)
+        self.assertEqual(self.trace.read_text(), "run --managed")
+
+    def test_managed_login_rejects_unusable_daemon_override_in_check_and_run(self):
+        self.managed_bundle(trace_guard=True)
+        disabled = self.root / "non-executable daemon"
+        disabled.write_text("#!/bin/sh\nexit 0\n")
+        disabled.chmod(0o600)
+        for path in (self.root / "missing daemon", self.tools, disabled):
+            with self.subTest(override=path):
+                self.trace.unlink(missing_ok=True)
+                self.env["MARSHMALLOW_DAEMON"] = str(path)
+                checked = self.launch("--check")
+                self.assertEqual(checked.returncode, 1, checked.stdout)
+                self.assertIn("required: marshmallow-daemon: missing", checked.stdout)
+                result = self.launch("--native", "--no-xwayland")
+                self.assertFalse(self.trace.exists(), result.stderr)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(str(path), result.stderr)
+        self.env["MARSHMALLOW_DAEMON"] = str(disabled)
+        disabled.chmod(0o700)
+        ready = self.launch("--native", "--safe-mode", "--no-xwayland")
+        self.assertEqual(ready.returncode, 0, ready.stderr)
+        self.assertEqual(self.trace.read_text(), "run --managed")
 
     def test_native_login_owns_control_socket_and_starts_guarded_shell(self):
         runtime = self.managed_bundle()
