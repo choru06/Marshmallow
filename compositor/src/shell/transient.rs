@@ -4,10 +4,10 @@
 //! xdg-dialog-v1 marks modal redirects its parent's activation to itself.
 
 use smithay::{
-    desktop::Window,
+    desktop::{find_popup_root_surface, Window},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     wayland::{
-        compositor::with_states,
+        compositor::{get_parent, with_states},
         shell::xdg::{ToplevelSurface, XdgToplevelSurfaceData},
     },
 };
@@ -44,6 +44,23 @@ impl State {
     /// `window` itself.
     pub(crate) fn modal_target(&self, window: &Window) -> Window {
         self.stack.modal_target(window, window_is_modal)
+    }
+
+    /// Whether `surface` (a toplevel, or a subsurface or popup rooted at
+    /// one) belongs to a window blocked by its mapped modal dialog. Such a
+    /// window gets no new pointer button, scroll or touch-down events.
+    pub(crate) fn input_blocked_by_modal(&self, surface: &WlSurface) -> bool {
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        let root = self
+            .popups
+            .find_popup(&root)
+            .and_then(|popup| find_popup_root_surface(&popup).ok())
+            .unwrap_or(root);
+        self.window_for_surface(&root)
+            .is_some_and(|window| self.modal_target(&window) != window)
     }
 
     /// A toplevel's xdg-dialog-v1 modal hint changed. A newly modal dialog
