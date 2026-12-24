@@ -569,6 +569,12 @@ var settingPages = [
     {id:"notifications", name:"알림과 방해 금지", keywords:["알림","방해 금지","방해금지","notifications","dnd","do not disturb"], page:"controls", hint:"제어 센터 · 알림"},
     {id:"do-not-disturb", name:"방해 금지", keywords:["방해 금지","방해금지","알림 끄기","알림 일시 중지","dnd","do not disturb","silence notifications"], page:"controls", hint:"제어 센터 · 방해 금지", feature:"doNotDisturb", focusTarget:"dndToggle"},
     {id:"auto-lock", name:"자동 잠금", keywords:["자동 잠금","화면 잠금","유휴 잠금","잠금 시간","auto lock","automatic lock","screen lock","idle lock"], page:"controls", hint:"제어 센터 · 자동 잠금", feature:"autoLock", focusTarget:"autoLockToggle"},
+    {id:"accounts", name:"계정", keywords:["계정","사용자 계정","내 계정","암호 변경","비밀번호 변경","로그인 암호","관리자 계정","사용자 관리","사용자 추가",
+        "user accounts","account","change password","users"],
+        page:"settings", hint:"설정 · 일반 · 계정", feature:"standalone", focusTarget:"accountsToggle"},
+    {id:"keyring", name:"키 저장소", keywords:["키 저장소","키링","암호 보관함","비밀번호 보관","저장된 암호","키 저장소 잠그기","keyring","secret service",
+        "gnome keyring","kwallet","password storage"],
+        page:"settings", hint:"설정 · 일반 · 키 저장소", feature:"standalone", focusTarget:"keyringToggle"},
     {id:"system-time", name:"날짜와 시간", keywords:["날짜와 시간","날짜 설정","시간 설정","시간대","표준시","자동 시간 동기화","시간 동기화","date and time","time zone","timezone","ntp","time synchronization"], page:"controls", hint:"제어 센터 · 날짜와 시간", feature:"standalone", focusTarget:"systemTimeToggle"},
     {id:"home-storage", name:"저장 공간", keywords:["저장 용량","저장공간","디스크 공간","디스크 용량","남은 용량","storage","disk space","storage capacity","free space"], page:"controls", hint:"제어 센터 · 기기 정보 · 내 파일 저장 공간", focusTarget:"homeStorageRefresh"},
     {id:"external-storage", name:"외부 저장 장치", keywords:["usb","외장 하드","이동식 디스크","usb drive","removable drive","external storage"], page:"controls", hint:"제어 센터 · 기기 정보 · 외부 저장 장치", focusTarget:"externalStorageRefresh"},
@@ -727,7 +733,8 @@ var settingFocusTargets = ["displaySettingsHeading", "pointerSettingsToggle", "s
     "wifiToggle", "networkInfoToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
     "fontSelector", "backupSection", "reachHandSelector", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "magnifierToggle", "autoPowerModeToggle", "autoLockToggle", "systemTimeToggle", "startupAppsToggle",
     "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle",
-    "screenRecordingToggle", "clipboardCurrent", "timerCurrent", "audioOutputPicker", "audioInputPicker", "audioDevicesToggle", "inputCheckToggle", "keepAwakeCurrent", "dndToggle"];
+    "screenRecordingToggle", "clipboardCurrent", "timerCurrent", "audioOutputPicker", "audioInputPicker", "audioDevicesToggle", "inputCheckToggle", "keepAwakeCurrent", "dndToggle",
+    "accountsToggle", "keyringToggle"];
 function settingFocusTarget(entry) {
     if (entry && entry.module && entry.module === entry.focusTarget && inputSettingModules.includes(entry.module))
         return entry.focusTarget;

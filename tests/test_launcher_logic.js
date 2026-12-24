@@ -291,6 +291,20 @@ test('drive health searches focus an unopened native setting, never a diagnostic
     }
 });
 
+test('account and keyring searches focus their standalone settings rows', () => {
+    for (const [query, id, target] of [['계정', 'accounts', 'accountsToggle'], ['암호 변경', 'accounts', 'accountsToggle'],
+            ['사용자 관리', 'accounts', 'accountsToggle'], ['change password', 'accounts', 'accountsToggle'],
+            ['키 저장소', 'keyring', 'keyringToggle'], ['키링', 'keyring', 'keyringToggle'],
+            ['keyring', 'keyring', 'keyringToggle'], ['kwallet', 'keyring', 'keyringToggle']]) {
+        const entry = logic.settingMatches(query, {standalone:true})[0];
+        assert.equal(entry?.id, id, query);
+        assert.equal(entry.page, 'settings');
+        assert.equal(entry.hint, id === 'accounts' ? '설정 · 일반 · 계정' : '설정 · 일반 · 키 저장소');
+        assert.equal(logic.settingFocusTarget(entry), target);
+        assert.ok(!logic.settingMatches(query, {}).some(item => item.id === id), 'standalone only: ' + query);
+    }
+});
+
 test('settings only name allowlisted focus targets', () => {
     const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget && !entry.module)
         .map(entry => [entry.id, logic.settingFocusTarget(entry)]));
@@ -304,7 +318,8 @@ test('settings only name allowlisted focus targets', () => {
         'audio-output':'audioOutputPicker', 'audio-input':'audioInputPicker', 'app-audio':'audioDevicesToggle',
         pointer:'pointerSettingsToggle', 'system-updates':'systemUpdatesToggle', 'file-backup':'fileBackupToggle',
         'disk-space':'diskSpaceToggle', 'disk-health':'diskHealthToggle',
-        'input-test':'inputCheckToggle', 'keep-awake':'keepAwakeCurrent', 'do-not-disturb':'dndToggle'});
+        'input-test':'inputCheckToggle', 'keep-awake':'keepAwakeCurrent', 'do-not-disturb':'dndToggle',
+        accounts:'accountsToggle', keyring:'keyringToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');
 });
