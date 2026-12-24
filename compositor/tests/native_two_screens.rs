@@ -77,6 +77,9 @@ mod secondary_edits;
 #[path = "native_two_screens/touch_pen.rs"]
 mod touch_pen;
 
+#[path = "native_two_screens/keyboard_pointer.rs"]
+mod keyboard_pointer;
+
 /// Hotplug, VT switches and modesets on a software GPU in a guest are slower
 /// than headless frames.
 const TIMEOUT: Duration = Duration::from_secs(20);
