@@ -1205,11 +1205,12 @@ impl State {
                     .map(|(index, output)| {
                         let loc = output.current_location();
                         let mode = output.current_mode();
-                        let props = output.physical_properties();
+                        let identity = self.output_identity(output);
                         OutputSnapshot {
                             name: output.name(),
-                            make: props.make,
-                            model: props.model,
+                            make: identity.make,
+                            model: identity.model,
+                            serial: identity.serial,
                             x: loc.x,
                             y: loc.y,
                             width: mode.map_or(0, |m| m.size.w),

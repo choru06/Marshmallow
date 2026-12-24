@@ -64,6 +64,16 @@ impl State {
         self.extra_outputs.iter_mut().find(|extra| &extra.output == output).map(|extra| &mut extra.backend)
     }
 
+    /// Make, model and serial of the monitor on `output`. A display whose
+    /// EDID was read again after a hotplug (another monitor on the same
+    /// connector) shows up with its new identity here, even though the
+    /// wl_output keeps the make and model it was created with.
+    pub(crate) fn output_identity(&self, output: &Output) -> crate::edid::MonitorIdentity {
+        let live = self.output_backend(output).and_then(HeadlessBackend::monitor_identity);
+        crate::edid::remember(output, live);
+        crate::edid::identity(output)
+    }
+
     /// `(vrr_capable, vrr_enabled)` as observed on the KMS output.
     pub(crate) fn output_vrr(&self, output: &Output) -> (bool, bool) {
         self.output_backend(output)

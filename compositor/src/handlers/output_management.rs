@@ -43,6 +43,8 @@ struct Snapshot {
     physical_size: (i32, i32),
     make: String,
     model: String,
+    /// The monitor's EDID serial; empty on the wire when unknown.
+    serial: Option<String>,
     modes: Vec<ModeSpec>,
     preferred: Option<ModeSpec>,
     current: Option<ModeSpec>,
@@ -87,6 +89,7 @@ fn snapshots(state: &State) -> Vec<Snapshot> {
             let (vrr_capable, vrr_enabled) = state.output_vrr(output);
             let offered = state.output_backend(output).and_then(|backend| backend.native_mode_choices());
             let (modes, preferred) = protocol_modes(output, offered);
+            let identity = state.output_identity(output);
             Snapshot {
                 vrr_capable,
                 vrr_enabled,
@@ -95,8 +98,9 @@ fn snapshots(state: &State) -> Vec<Snapshot> {
                 name: output.name(),
                 description: output.description(),
                 physical_size: (physical.size.w, physical.size.h),
-                make: physical.make,
-                model: physical.model,
+                make: identity.make,
+                model: identity.model,
+                serial: identity.serial,
                 modes,
                 preferred,
                 current: output.current_mode().map(mode_spec),
@@ -151,9 +155,9 @@ impl AdvertisedHead {
             if resource.version() >= 2 {
                 resource.make(next.make.clone());
                 resource.model(next.model.clone());
-                // Smithay 0.7 PhysicalProperties has no monitor serial number.
-                // An empty serial explicitly advertises that it is unknown.
-                resource.serial_number(String::new());
+                // The serial comes from the monitor's EDID. An empty serial
+                // explicitly advertises that it is unknown.
+                resource.serial_number(next.serial.clone().unwrap_or_default());
             }
         }
         if resource.version() >= 4 && (initial || self.snapshot.vrr_enabled != next.vrr_enabled) {
@@ -285,6 +289,7 @@ impl Subscription {
                     && old.physical_size == row.physical_size
                     && old.make == row.make
                     && old.model == row.model
+                    && old.serial == row.serial
                 {
                     if self.heads[index].update(&client, dh, row, false).is_err() {
                         self.finish();

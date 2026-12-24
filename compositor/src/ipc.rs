@@ -236,6 +236,8 @@ pub struct OutputSnapshot {
     pub name: String,
     pub make: String,
     pub model: String,
+    /// The monitor's EDID serial, `null` when unknown.
+    pub serial: Option<String>,
     pub x: i32,
     pub y: i32,
     pub width: i32,
@@ -261,7 +263,7 @@ pub fn outputs_to_json(outputs: &[OutputSnapshot]) -> String {
         };
         format!(
             concat!(
-                "{{\"name\":{},\"make\":{},\"model\":{},\"x\":{},\"y\":{},",
+                "{{\"name\":{},\"make\":{},\"model\":{},\"serial\":{},\"x\":{},\"y\":{},",
                 "\"width\":{},\"height\":{},\"refresh_mhz\":{},\"scale\":{},",
                 "\"transform\":{},\"primary\":{},",
                 "\"gamma_size\":{},\"gamma_active\":{},",
@@ -270,6 +272,7 @@ pub fn outputs_to_json(outputs: &[OutputSnapshot]) -> String {
             json_escape(&output.name),
             json_escape(&output.make),
             json_escape(&output.model),
+            optional_json_string(&output.serial),
             output.x,
             output.y,
             output.width,
@@ -908,6 +911,7 @@ mod tests {
             name: "DP-1".into(),
             make: "Maker".into(),
             model: "Panel".into(),
+            serial: Some("SN\"1".into()),
             x: -100,
             y: 20,
             width: 1920,
@@ -924,12 +928,14 @@ mod tests {
         };
         assert_eq!(
             outputs_to_json(&[output.clone()]),
-            r#"{"ok":true,"outputs":[{"name":"DP-1","make":"Maker","model":"Panel","x":-100,"y":20,"width":1920,"height":1080,"refresh_mhz":60000,"scale":1.25,"transform":"normal","primary":true,"gamma_size":256,"gamma_active":false,"vrr_capable":true,"vrr_enabled":false,"direct_scanout":false}]}"#
+            r#"{"ok":true,"outputs":[{"name":"DP-1","make":"Maker","model":"Panel","serial":"SN\"1","x":-100,"y":20,"width":1920,"height":1080,"refresh_mhz":60000,"scale":1.25,"transform":"normal","primary":true,"gamma_size":256,"gamma_active":false,"vrr_capable":true,"vrr_enabled":false,"direct_scanout":false}]}"#
         );
         for scale in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             output.scale = scale;
             assert!(outputs_to_json(&[output.clone()]).contains("\"scale\":null"));
         }
+        output.serial = None;
+        assert!(outputs_to_json(&[output.clone()]).contains("\"model\":\"Panel\",\"serial\":null,\"x\":-100"));
         let window = WindowSnapshot {
             id: u64::MAX,
             app_id: "app".into(),

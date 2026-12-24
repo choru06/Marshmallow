@@ -20,6 +20,7 @@ mod controller;
 mod controller_device;
 mod drm_lease;
 mod drm_probe;
+mod edid;
 mod focus_ring;
 mod frame_barriers;
 mod frame_stats;
