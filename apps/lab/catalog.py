@@ -2,6 +2,7 @@
 """Read installed desktop entries without changing or executing them."""
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+import hashlib
 import importlib.util
 import os
 import re
@@ -94,32 +95,63 @@ def read_desktop(path, app_id, env):
     # Raw keys let the launch adapter apply the two Exec escaping layers once.
     return {**keys, "id": app_id, "name": name, "genericName": localized(keys, "GenericName", env)[:256],
             "icon": decode_string(keys.get("Icon", "")), "desktopFile": str(path.resolve()),
+            "desktopSource": str(path),
             "Path": decode_string(keys.get("Path", "")), "rawExec": keys.get("Exec", ""), "keys": keys}
 
 
-def applications(environment=None):
-    env = os.environ if environment is None else environment
-    entries, seen = {}, set()
+def _selected_entries(env, *, launch_sources=False):
+    seen = set()
     for root in data_dirs(env):
         directory = root / "applications"
         try:
             paths = sorted(directory.rglob("*.desktop"))
         except OSError:
             continue
+        candidates, ambiguous = {}, set()
         for path in paths:
             identifier = str(path.relative_to(directory)).replace(os.sep, "-")[:-8]
             if identifier in seen:
                 continue
-            # A hidden or malformed higher-priority entry must not reveal the
-            # lower-priority system app it intentionally shadows.
-            seen.add(identifier)
+            # Only IDs containing both a dot and a dash can name a nested
+            # D-Bus application. Don't open every desktop file at shell startup.
+            if launch_sources and ("-" not in identifier or "." not in identifier):
+                continue
+            if identifier not in candidates:
+                candidates[identifier] = path
+            else:
+                # XDG defines no winner for two paths with the same ID in one
+                # root. Keep the legacy row, but never derive a bus name from it.
+                ambiguous.add(identifier)
+        # Even a hidden, ambiguous or malformed winner masks lower roots.
+        seen.update(candidates)
+        for identifier, path in candidates.items():
+            if launch_sources and identifier in ambiguous:
+                continue
             try:
                 entry = read_desktop(path, identifier, env)
             except (OSError, UnicodeError, ValueError):
                 continue
             if entry is not None:
-                entries[identifier] = entry
-    return entries
+                entry["desktopAmbiguous"] = identifier in ambiguous
+                yield identifier, entry
+
+
+def applications(environment=None):
+    return dict(_selected_entries(os.environ if environment is None else environment))
+
+
+def desktop_sources(environment=None):
+    """Small selection witnesses for IDs Quickshell may have flattened."""
+    env = os.environ if environment is None else environment
+    return {
+        identifier: {
+            "desktopFile": entry["desktopSource"],
+            "dbus": entry.get("DBusActivatable", "").lower() == "true",
+            "terminal": entry.get("Terminal", "").lower() in ("true", "1"),
+            "execFingerprint": hashlib.md5(entry["rawExec"].encode(), usedforsecurity=False).hexdigest(),
+        }
+        for identifier, entry in _selected_entries(env, launch_sources=True)
+    }
 
 
 def original_icons(environment=None):

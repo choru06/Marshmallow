@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import "../../../../../companion-shell/ThemeCatalog.js" as Catalog
 import "../../../../../companion-shell" as Shell
@@ -95,13 +96,16 @@ Rectangle {
     }
     Loader {
         id: finish
-        anchors.fill: parent
         active: surface.supported && surface.finishContributes(surface.material, surface.decorative,
             surface.gloss, surface.texture, surface.theme.decoration, surface.ornaments,
             surface.decorativeLayers, surface.effects, surface.width, surface.height)
         enabled: false
         opacity: surface.opticalOpacity / 3
+        // Leave this Loader unsized: the Canvas owns its cached raster size
+        // and scales it once to the current surface during a throttled resize.
         sourceComponent: Shell.MaterialDecoration {
+            targetWidth: surface.width
+            targetHeight: surface.height
             theme: surface.theme
             surfaceColor: surface.color
             cornerRadius: surface.radius

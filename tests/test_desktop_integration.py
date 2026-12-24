@@ -194,23 +194,19 @@ class BundleManifestTests(unittest.TestCase):
                 self.assertTrue((SHELL / name).is_file())
                 self.assertTrue(bundled(self.repository_path(name)), "missing from touch_session.BUNDLE_FILES")
 
+    def test_packaged_daemon_can_recognize_the_files_fallback(self):
+        # The daemon discovers the bundle by these Files runtime entries.
+        with patch.object(sys, "path", [str(ROOT), *sys.path]):
+            from apps.native.native_package import native_sources
+            installed = native_sources(ROOT)
+        for name in ("__main__.py", "files_launch.py", "qml/Files.qml"):
+            self.assertIn("apps/native/" + name, installed)
+
     def test_files_the_runtime_opens_are_required_and_installed(self):
         names = set(required_files())
         referenced = set()
         for qml in SHELL.rglob("*.qml"):
             text = qml.read_text(encoding="utf-8")
-            if qml == SHELL / "shell.qml":
-                # The file manager runs a Python module from the bundle root.
-                # Validate that directory and its module separately, keeping
-                # every other shellPath reference subject to the file check.
-                cwd = 'workingDirectory: Quickshell.shellPath("..")'
-                self.assertEqual(text.count(cwd), 1)
-                self.assertEqual((SHELL / "..").resolve(), ROOT.resolve())
-                self.assertIn('"-m", "apps.native.files_launch"', text)
-                with patch.object(sys, "path", [str(ROOT), *sys.path]):
-                    from apps.native.native_package import native_sources
-                    self.assertIn("apps/native/files_launch.py", native_sources(ROOT))
-                text = text.replace(cwd, "")
             referenced.update(re.findall(r'shellPath\("([^"]+)"\)', text))
         # The Rust daemon is a build product: callers probe it with [ -x ] and fall
         # back to PATH, and touch_session ships it apart from this source manifest.

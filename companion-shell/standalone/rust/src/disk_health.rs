@@ -6,6 +6,7 @@
 //! Usage per folder stays in apps/native/disk_scan.py.
 use super::{shell_helpers::{hidden, home, on_bus, refusal, which, Refusal, Reply}, unique_owner};
 use crate::capture::which_in;
+use futures_util::stream::{self, StreamExt};
 use serde_json::{json, Value};
 use std::{collections::HashMap, ffi::{CString, OsStr}, fs::File, io::Read, os::unix::ffi::OsStrExt,
           path::{Path, PathBuf}, sync::mpsc, thread, time::{Duration, Instant}};
@@ -27,6 +28,13 @@ const DRIVE: &str = "org.freedesktop.UDisks2.Drive";
 const ATA: &str = "org.freedesktop.UDisks2.Drive.Ata";
 const NVME: &str = "org.freedesktop.UDisks2.NVMe.Controller";
 const MAX_DRIVES: usize = 32;
+const MAX_DEVICES: usize = 32;
+const MAX_OBJECTS: usize = 4096;
+/// Last second representable by a JavaScript Date.
+const MAX_UPDATED: u64 = 8_640_000_000_000;
+const BUS_LIMIT: Duration = Duration::from_secs(10);
+const LOG_BUDGET: Duration = Duration::from_secs(4);
+const LOG_LIMIT: Duration = Duration::from_secs(2);
 const NO_SERVICE: Refusal = refusal("disk-health-no-service", "디스크 관리 서비스(UDisks)가 실행 중이 아니어서 디스크 상태를 확인할 수 없습니다.");
 const DENIED: Refusal = refusal("disk-health-denied", "디스크 상태를 읽을 권한이 없습니다. 시스템 권한 설정을 확인하세요.");
 const UNREADABLE: Refusal = refusal("disk-health-unavailable", "디스크 상태를 확인하지 못했습니다. 다시 확인하세요.");
@@ -121,11 +129,27 @@ fn read_log(smart: &mut Smart, log: Option<&Log>) {
         Some(Ok(fields)) => {
             let get = |key: &str| fields.get(key).and_then(number);
             smart.log = "read";
-            smart.percent_used = get("percent_used");
-            smart.available_spare = get("avail_spare");
-            smart.spare_threshold = get("spare_thresh");
+            smart.percent_used = get("percent_used").filter(|v| *v <= u64::from(u8::MAX));
+            smart.available_spare = get("avail_spare").filter(|v| *v <= 100);
+            smart.spare_threshold = get("spare_thresh").filter(|v| *v <= 100);
             smart.media_errors = get("media_errors");
         }
+    }
+}
+
+/// Incomplete evidence can still establish a warning, but never a clean bill of health.
+fn complete(smart: &Smart) -> bool {
+    if !smart.missing.is_empty() || !matches!(smart.updated, Some(1..=MAX_UPDATED))
+        || celsius(smart.kelvin).is_none() {
+        return false;
+    }
+    match smart.kind {
+        "ata" => smart.supported == Some(true) && smart.enabled == Some(true) && smart.failing.is_some()
+            && [smart.failing_attributes, smart.bad_sectors].iter().all(|n| n.is_some_and(|n| (0..=SAFE_INTEGER as i64).contains(&n))),
+        "nvme" => smart.warnings.is_some() && smart.log == "read" && smart.percent_used.is_some()
+            && smart.available_spare.is_some() && smart.spare_threshold.is_some()
+            && smart.media_errors.is_some_and(|n| n <= SAFE_INTEGER),
+        _ => false,
     }
 }
 
@@ -140,20 +164,21 @@ fn verdict(smart: &Smart) -> &'static str {
     }
     match smart.updated { None => return "unknown", Some(0) => return "not-collected", Some(_) => () }
     if smart.kind == "nvme" {
-        let Some(warnings) = &smart.warnings else { return "unknown" };
+        let warnings = smart.warnings.as_deref().unwrap_or_default();
         // Spare, reliability, read-only or backup memory: everything but heat.
         if warnings.iter().any(|warning| warning.as_str() != "temperature") { return "failing"; }
         let worn = smart.percent_used.is_some_and(|used| used >= 100)
             || matches!((smart.available_spare, smart.spare_threshold), (Some(spare), Some(least)) if spare < least);
-        return if !warnings.is_empty() || worn || smart.media_errors.is_some_and(|errors| errors > 0) { "warning" } else { "ok" };
+        if !warnings.is_empty() || worn || smart.media_errors.is_some_and(|errors| errors > 0) { return "warning"; }
+        return if complete(smart) { "ok" } else { "unknown" };
     }
     // UDisks reports -1 for a count it does not know: not a warning, and no proof either.
     let above = |count: Option<i64>| count.is_some_and(|count| count > 0);
     match smart.failing {
-        None => "unknown",
         Some(true) => "failing",
-        Some(false) if above(smart.failing_attributes) || above(smart.bad_sectors) => "warning",
-        Some(false) => "ok",
+        _ if above(smart.failing_attributes) || above(smart.bad_sectors) => "warning",
+        Some(false) if complete(smart) => "ok",
+        _ => "unknown",
     }
 }
 
@@ -171,10 +196,10 @@ fn smart_value(smart: &Smart) -> Value {
     if !smart.log.is_empty() { row["log"] = smart.log.into(); }
     // Values kept for a drive that was not or cannot be read say nothing.
     if matches!(state, "unsupported" | "disabled" | "not-collected" | "not-reported") { return row; }
-    let count = |count: Option<i64>| count.filter(|count| *count >= 0).map(Value::from);
+    let count = |count: Option<i64>| count.filter(|count| (0..=SAFE_INTEGER as i64).contains(count)).map(Value::from);
     let small = |value: Option<u64>| value.filter(|value| *value <= SAFE_INTEGER).map(Value::from);
     for (key, value) in [
-        ("updatedAt", small(smart.updated)),
+        ("updatedAt", small(smart.updated.filter(|v| *v <= MAX_UPDATED))),
         ("temperatureC", celsius(smart.kelvin).map(Value::from)),
         ("powerOnHours", small(smart.power_on_hours.filter(|hours| *hours > 0))),
         ("failingAttributes", count(smart.failing_attributes)),
@@ -212,52 +237,101 @@ fn label(raw: &str) -> String {
     clean.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(64).collect()
 }
 
-/// NVMe drives with collected data, whose cached health log is worth asking for.
-fn wanted_logs(objects: &Objects) -> Vec<String> {
-    let mut paths: Vec<String> = objects.iter().filter(|(path, interfaces)| path.as_str().starts_with(DRIVES)
-            && interfaces.get(DRIVE).is_some_and(|drive| unsigned(drive, "Size").is_some_and(|size| size > 0))
-            && interfaces.get(NVME).is_some_and(|nvme| unsigned(nvme, "SmartUpdated").is_some_and(|updated| updated > 0)))
-        .map(|(path, _)| path.as_str().to_owned()).collect();
-    paths.sort();
-    paths.truncate(MAX_DRIVES);
-    paths
+/// Object paths are for the optional read only; never serialize them.
+#[derive(Default)]
+struct Inventory {
+    rows: Vec<(String, Disk)>,
+    partial: bool,
+    truncated: bool,
 }
 
-/// Drives with media, each with its whole-disk block devices; true when cut short.
-fn list_disks(objects: &Objects, logs: &HashMap<String, Log>) -> Option<(Vec<Disk>, bool)> {
-    if objects.len() > 4096 { return None; }
+impl Inventory {
+    fn value(&self) -> Value {
+        let partial = self.partial || self.truncated || self.rows.iter().any(|(_, disk)| !complete(&disk.smart));
+        json!({"drives": self.rows.iter().map(|(_, disk)| disk.value()).collect::<Vec<_>>(),
+               "truncated": self.truncated, "partial": partial})
+    }
+
+    /// Enrich only displayed controllers. Include proxy creation in each timeout;
+    /// a slow controller must not discard other drives or consume the bus deadline.
+    async fn read_logs<F, Fut>(&mut self, deadline: Instant, fetch: F)
+    where F: Fn(String) -> Fut, Fut: std::future::Future<Output = Log> {
+        let deadline = deadline.min(Instant::now() + LOG_BUDGET);
+        let wanted = self.rows.iter_mut().filter(|(_, disk)| {
+            disk.smart.kind == "nvme" && disk.smart.updated.is_some_and(|time| time > 0)
+        });
+        stream::iter(wanted).for_each_concurrent(4, |(path, disk)| {
+            let fetch = &fetch;
+            async move {
+                let Some(left) = deadline.checked_duration_since(Instant::now()) else { return };
+                let log = timeout(left.min(LOG_LIMIT), fetch(path.clone())).await.unwrap_or(Err("unavailable"));
+                read_log(&mut disk.smart, Some(&log));
+            }
+        }).await;
+    }
+}
+
+fn drive_info(interfaces: &HashMap<String, Fields>) -> Option<Disk> {
+    let drive = interfaces.get(DRIVE)?;
+    let size = unsigned(drive, "Size").filter(|size| *size <= SAFE_INTEGER)?;
+    let bus = text(drive, "ConnectionBus")?;
+    let bus = if bus.len() <= 16 && bus.bytes().all(|b| b.is_ascii_alphanumeric()) { bus } else { String::new() };
+    let smart = match (interfaces.get(ATA), interfaces.get(NVME)) {
+        (Some(fields), _) => ata(fields),
+        (None, Some(fields)) => nvme(fields),
+        (None, None) => Smart::default(),
+    };
+    Some(Disk { devices: Vec::new(), vendor: label(&text(drive, "Vendor")?), model: label(&text(drive, "Model")?),
+                size, bus, removable: flag(drive, "Removable")?, smart })
+}
+
+/// Only trust a well-formed row or association. A bad sibling is not a reason
+/// to lose a known warning; a malformed-only list is not an empty machine.
+fn list_disks(objects: &Objects) -> Option<Inventory> {
+    if objects.len() > MAX_OBJECTS { return None; }
+    let mut inventory = Inventory::default();
     let mut whole: HashMap<String, Vec<String>> = HashMap::new();
     for (path, interfaces) in objects {
-        let Some(device) = path.as_str().strip_prefix(BLOCKS).filter(|device| device_id(device)) else { continue };
+        let Some(device) = path.as_str().strip_prefix(BLOCKS) else { continue };
         let Some(block) = interfaces.get(BLOCK) else { continue };
         if interfaces.contains_key(PARTITION) { continue; }
-        let drive = block.get("Drive")?.downcast_ref::<ObjectPath>().ok()?;
+        let Some(drive) = block.get("Drive").and_then(|v| v.downcast_ref::<ObjectPath>().ok()) else {
+            inventory.partial = true;
+            continue;
+        };
+        if drive.as_str() == "/" { continue; }
+        if !device_id(device) || !drive.as_str().starts_with(DRIVES) {
+            inventory.partial = true;
+            continue;
+        }
         whole.entry(drive.as_str().to_owned()).or_default().push(device.to_owned());
     }
-    let mut disks = Vec::new();
     for (path, interfaces) in objects {
-        let Some(drive) = interfaces.get(DRIVE).filter(|_| path.as_str().starts_with(DRIVES)) else { continue };
-        // An absent or mistyped drive property fails the whole listing: never guess about a device.
-        let size = unsigned(drive, "Size").filter(|size| *size <= SAFE_INTEGER)?;
-        // No media: an empty card reader or optical drive.
-        if size == 0 { continue; }
-        let bus = text(drive, "ConnectionBus")?;
-        let bus = if bus.len() <= 16 && bus.bytes().all(|b| b.is_ascii_alphanumeric()) { bus } else { String::new() };
-        let mut smart = match (interfaces.get(ATA), interfaces.get(NVME)) {
-            (Some(fields), _) => ata(fields),
-            (None, Some(fields)) => nvme(fields),
-            (None, None) => Smart::default(),
-        };
-        if smart.kind == "nvme" { read_log(&mut smart, logs.get(path.as_str())); }
+        if !path.as_str().starts_with(DRIVES) { continue; }
         let mut devices = whole.remove(path.as_str()).unwrap_or_default();
+        // No media: an empty reader does not have to report a model.
+        if interfaces.get(DRIVE).and_then(|drive| unsigned(drive, "Size")) == Some(0) { continue; }
+        let Some(mut disk) = drive_info(interfaces) else { inventory.partial = true; continue };
         devices.sort();
-        disks.push(Disk { devices, vendor: label(&text(drive, "Vendor")?), model: label(&text(drive, "Model")?), size, bus,
-                          removable: flag(drive, "Removable")?, smart });
+        if devices.len() > MAX_DEVICES {
+            inventory.truncated = true;
+            devices.truncate(MAX_DEVICES);
+        }
+        disk.devices = devices;
+        inventory.rows.push((path.as_str().to_owned(), disk));
     }
-    disks.sort_by(|a, b| (a.devices.first(), &a.model).cmp(&(b.devices.first(), &b.model)));
-    let truncated = disks.len() > MAX_DRIVES;
-    disks.truncate(MAX_DRIVES);
-    Some((disks, truncated))
+    inventory.partial |= !whole.is_empty();
+    if inventory.rows.is_empty() && inventory.partial { return None; }
+    inventory.rows.sort_by(|(p, a), (q, b)| (a.devices.first(), &a.model, p).cmp(&(b.devices.first(), &b.model, q)));
+    if inventory.rows.len() > MAX_DRIVES {
+        // Prefer known failures and warnings to a healthy alphabetic prefix.
+        inventory.rows.sort_by_key(|(_, disk)| match verdict(&disk.smart) {
+            "failing" => 0, "warning" => 1, _ => 2,
+        });
+        inventory.truncated = true;
+        inventory.rows.truncate(MAX_DRIVES);
+    }
+    Some(inventory)
 }
 
 fn refused_name(name: &str) -> bool {
@@ -268,10 +342,11 @@ fn denied(error: &zbus::Error) -> bool {
     matches!(error, zbus::Error::MethodError(name, _, _) if refused_name(name.as_str()))
 }
 
-enum Bus { Absent, Denied, Read(Objects, HashMap<String, Log>) }
+enum Bus { Absent, Denied, Read(Option<Value>) }
 
 fn read_udisks() -> Option<Bus> {
-    on_bus(Duration::from_secs(10), async {
+    on_bus(BUS_LIMIT, async {
+        let deadline = Instant::now() + BUS_LIMIT - LOG_LIMIT;
         let conn = Connection::system().await?;
         // UDisks is not started just to look.
         let Some(owner) = unique_owner(&conn, UDISKS).await? else { return Ok(Bus::Absent) };
@@ -281,28 +356,27 @@ fn read_udisks() -> Option<Bus> {
             Err(error) if denied(&error) => return Ok(Bus::Denied),
             Err(error) => return Err(error),
         };
-        let mut logs = HashMap::new();
-        for path in wanted_logs(&objects) {
+        let Some(mut inventory) = list_disks(&objects) else { return Ok(Bus::Read(None)) };
+        inventory.read_logs(deadline, |path| async {
             // The cached log only: never SmartUpdate, which would query the device.
             let options = HashMap::from([("auth.no_user_interaction", Variant::from(true))]);
-            let controller = Proxy::new(&conn, owner.clone(), path.clone(), NVME).await?;
-            let reply = timeout(Duration::from_secs(2), controller.call::<_, _, Fields>("SmartGetAttributes", &(options,))).await;
-            let log = match reply {
-                Ok(Ok(fields)) => Ok(fields),
-                Ok(Err(error)) if denied(&error) => Err("denied"),
-                _ => Err("unavailable"),
-            };
-            logs.insert(path, log);
-        }
-        Ok(Bus::Read(objects, logs))
+            let reply = async {
+                let controller = Proxy::new(&conn, owner.clone(), path, NVME).await?;
+                controller.call::<_, _, Fields>("SmartGetAttributes", &(options,)).await
+            }.await;
+            match reply {
+                Ok(fields) => Ok(fields),
+                Err(error) if denied(&error) => Err("denied"),
+                Err(_) => Err("unavailable"),
+            }
+        }).await;
+        Ok(Bus::Read(Some(inventory.value())))
     })
 }
 
 pub(super) fn health() -> Reply<Value> {
     match read_udisks() {
-        Some(Bus::Read(objects, logs)) => list_disks(&objects, &logs).map(|(disks, truncated)| {
-            json!({"drives": disks.iter().map(Disk::value).collect::<Vec<_>>(), "truncated": truncated})
-        }).ok_or(UNREADABLE),
+        Some(Bus::Read(value)) => value.ok_or(UNREADABLE),
         Some(Bus::Absent) => Err(NO_SERVICE),
         Some(Bus::Denied) => Err(DENIED),
         None => Err(UNREADABLE),
@@ -376,28 +450,6 @@ fn on_disk(mount: &Mount) -> bool {
     !NOT_DISKS.contains(&mount.kind.as_str()) && (mount.source.starts_with("/dev/") || mount.kind == "zfs")
 }
 
-struct Group { points: Vec<PathBuf>, kind: String, source: String, read_only: bool }
-
-/// One entry per filesystem: bind mounts and btrfs subvolumes share a device number.
-fn groups(mounts: Vec<Mount>) -> Vec<Group> {
-    let mut found: Vec<(String, Group)> = Vec::new();
-    for mount in mounts.into_iter().filter(on_disk) {
-        match found.iter().position(|(key, _)| *key == mount.key) {
-            Some(at) => {
-                let group = &mut found[at].1;
-                group.points.push(mount.point);
-                group.read_only &= mount.read_only;
-            }
-            None => found.push((mount.key, Group { points: vec![mount.point], kind: mount.kind, source: mount.source,
-                                                   read_only: mount.read_only })),
-        }
-    }
-    found.into_iter().map(|(_, mut group)| {
-        group.points.sort_by(|a, b| (a.components().count(), a).cmp(&(b.components().count(), b)));
-        group
-    }).collect()
-}
-
 fn shown(path: &Path) -> Option<&str> {
     path.to_str().filter(|text| text.len() <= 4096 && !text.chars().any(hidden))
 }
@@ -410,10 +462,10 @@ fn device_label(source: &str) -> &str {
 /// Bytes as df counts them: "available" excludes blocks reserved for root.
 fn space(fragment: u64, block: u64, blocks: u64, free: u64, available: u64) -> Option<Space> {
     let unit = if fragment != 0 { fragment } else { block };
-    if unit == 0 || blocks == 0 || free > blocks || available > blocks { return None; }
+    if unit == 0 || blocks == 0 || free > blocks || available > free { return None; }
     let bytes = |count: u64| unit.checked_mul(count).filter(|bytes| *bytes <= SAFE_INTEGER);
     Some(Space { total: bytes(blocks)?, used: bytes(blocks - free)?, available: bytes(available)?,
-                 reserved: bytes(free.saturating_sub(available))? })
+                 reserved: bytes(free - available)? })
 }
 
 fn used_percent(space: &Space) -> u64 {
@@ -470,23 +522,36 @@ fn measure_all(points: Vec<PathBuf>, limit: Duration) -> Vec<Option<(Space, bool
 /// Shortage ("level") and incomplete measurement ("partial") are reported apart.
 fn space_report(mounts: Vec<Mount>, malformed: bool, measure: impl FnOnce(Vec<PathBuf>) -> Vec<Option<(Space, bool)>>) -> Value {
     let mut partial = malformed;
-    let mut named: Vec<(PathBuf, Group)> = Vec::new();
-    for mut group in groups(mounts) {
-        // Measured and shown at its shortest mount point that can be displayed.
-        let Some(at) = group.points.iter().position(|point| shown(point).is_some()) else { partial = true; continue };
-        named.push((group.points.remove(at), group));
+    // statvfs sees only the top mount. Never attribute its bytes to a covered
+    // filesystem, including when the covering mount itself is not a disk.
+    let mut repeated = HashMap::new();
+    for mount in &mounts {
+        repeated.entry(&mount.point).and_modify(|duplicate| *duplicate = true).or_insert(false);
     }
-    named.sort_by(|a, b| a.0.cmp(&b.0));
+    // Bind mounts and btrfs subvolumes can share space but not their read-only flag.
+    let mut groups: HashMap<&str, Vec<&Mount>> = HashMap::new();
+    for mount in mounts.iter().filter(|mount| on_disk(mount)) {
+        if repeated.get(&mount.point) == Some(&true) || shown(&mount.point).is_none() { partial = true; continue; }
+        groups.entry(&mount.key).or_default().push(mount);
+    }
+    let mut named = Vec::new();
+    for mut aliases in groups.into_values() {
+        // Prefer the shortest writable path. Probe and report the same mount:
+        // statvfs on a read-only alias would hide an actionable shortage.
+        aliases.sort_by_key(|mount| (mount.read_only, mount.point.components().count(), &mount.point));
+        named.push((aliases.remove(0), aliases));
+    }
+    named.sort_by_key(|(mount, _)| (&mount.point, &mount.key));
     if named.len() > MAX_FILESYSTEMS { partial = true; named.truncate(MAX_FILESYSTEMS); }
-    let measured = measure(named.iter().map(|(point, _)| point.clone()).collect());
+    let measured = measure(named.iter().map(|(mount, _)| mount.point.clone()).collect());
     let (mut rows, mut unmeasured) = (Vec::new(), Vec::new());
-    for ((point, group), result) in named.iter().zip(measured.into_iter().chain(std::iter::repeat(None))) {
-        let mount_point = shown(point).unwrap_or_default();
+    for ((mount, aliases), result) in named.iter().zip(measured.into_iter().chain(std::iter::repeat(None))) {
+        let mount_point = shown(&mount.point).unwrap_or_default();
         let Some((space, flagged)) = result else { partial = true; unmeasured.push(mount_point); continue };
-        let read_only = group.read_only || flagged;
-        let also: Vec<&str> = group.points.iter().filter_map(|other| shown(other)).take(4).collect();
-        rows.push(json!({"mountPoint": mount_point, "alsoMountedAt": also, "device": device_label(&group.source),
-            "type": group.kind, "total": space.total, "used": space.used, "available": space.available,
+        let read_only = mount.read_only || flagged;
+        let also: Vec<&str> = aliases.iter().take(4).filter_map(|other| shown(&other.point)).collect();
+        rows.push(json!({"mountPoint": mount_point, "alsoMountedAt": also, "device": device_label(&mount.source),
+            "type": mount.kind, "total": space.total, "used": space.used, "available": space.available,
             "reserved": space.reserved, "usedPercent": used_percent(&space), "readOnly": read_only,
             "level": level(&space, read_only)}));
     }

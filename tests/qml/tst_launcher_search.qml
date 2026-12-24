@@ -114,10 +114,22 @@ Item {
         function openFavoriteFolder(path) { openedPlaces = openedPlaces.concat([path]); return true; }
         function cancelFilePlace() { filePlaceMessage = ""; }
         function showNotice(message) { notice = message; }
+        property var appLauncher: null
         property var trackLaunch: null
         property var launchPinned: null
         property var focusSetting: null
         function openPage(page) { if (refuse) return false; model.page = page; return true; }
+    }
+    QtObject {
+        id: delayed
+        property var receipts: []
+        property string dispatchedId: ""
+        function hasRecentDispatch(id) { return id === dispatchedId; }
+        function launch(entry, enabled, flavour) { Quickshell.testLastLaunch = entry.id; }
+        function launchWithResult(entry, enabled, flavour, callback) {
+            launch(entry, enabled, flavour);
+            receipts = receipts.concat([callback]);
+        }
     }
     QtObject {
         id: plasma
@@ -128,6 +140,12 @@ Item {
     }
     QtObject {
         id: standalone
+        property var receipt: null
+        function windowActionWithResult(verb, id, owner, callback) {
+            if (typeof callback !== "function" || !windowAction(verb, id, owner)) return false;
+            receipt = callback;
+            return true;
+        }
         property var requests: []
         property bool accepts: true
         property bool ready: true
@@ -209,6 +227,10 @@ Item {
             model.runningIds = [];
             model.taskMonitor = null;
             model.standaloneMonitor = false;
+            model.appLauncher = null;
+            delayed.receipts = [];
+            delayed.dispatchedId = "";
+            standalone.receipt = null;
             model.trackLaunch = null;
             model.launchPinned = null;
             model.focusSetting = null;
@@ -1090,6 +1112,24 @@ Item {
             compare(launcher.actions.length, 0);
             compare(model.shellTimer.started, 0);
         }
+        function test_standalone_settings_command_keeps_app_tiles_and_refuses_stale_results() {
+            model.standaloneMode = true;
+            withApps([{id: "thirdparty", name: "Settings Manager", keywords: [], categories: ["Settings"]}], () => {
+                search.text = "Settings";
+                tryCompare(grid, "count", 1);
+                compare(launcher.enterTarget, "action");
+                const action = launcher.actions[0];
+                compare(action.destination, "settings//");
+                search.text = "Settings Manager";
+                action.run();
+                compare(model.page, "apps");
+                search.text = "설정";
+                search.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                tryCompare(model, "page", "settings");
+                compare(Quickshell.testLastLaunch, "");
+            });
+        }
         function test_everyday_settings_routes_reject_old_queries_and_lost_capabilities() {
             let focused = "";
             model.focusSetting = target => { focused = target; };
@@ -1102,25 +1142,25 @@ Item {
                     ["앱별 음량","audioDevicesToggle"],["키보드 테스트","inputCheckToggle"],["화면 켜 두기","keepAwakeCurrent"]]) {
                 model.page = "apps";
                 search.text = "설정: " + query;
-                const action = launcher.actions.find(row=>row.destination === "controls//" + target);
+                const action = launcher.actions.find(row=>row.destination === "settings//" + target);
                 verify(!!action, query);
                 search.text = "설정: 글꼴";
                 action.run();
                 compare(model.page,"apps");
                 search.text = "설정: " + query;
-                launcher.actions.find(row=>row.destination === "controls//" + target).run();
-                compare(model.page,"controls");
+                launcher.actions.find(row=>row.destination === "settings//" + target).run();
+                compare(model.page,"settings");
                 compare(focused,target);
                 compare(model.shellTimer.started,0);
                 compare(Quickshell.testLastLaunch,"");
             }
             model.page = "apps";
             search.text = "설정: 화면 녹화";
-            const stale = launcher.actions.find(row=>row.destination === "controls//screenRecordingToggle");
+            const stale = launcher.actions.find(row=>row.destination === "settings//screenRecordingToggle");
             model.recordingTool = null;
             stale.run();
             compare(model.page,"apps");
-            verify(!launcher.actions.some(row=>row.destination === "controls//screenRecordingToggle"));
+            verify(!launcher.actions.some(row=>row.destination === "settings//screenRecordingToggle"));
         }
         function test_quiet_search_never_starts_focus_and_respects_capability() {
             let focused = "";
@@ -1265,6 +1305,247 @@ Item {
             verify(launcher.actions.some(action => action.label === "날씨와 배경"));
             search.text = "날씨 정보";
             verify(launcher.actions.some(action => action.label === "날씨와 배경"), "longer keywords still match as a prefix");
+        }
+        function appButton(recent) {
+            model.appLauncher = delayed;
+            model.standaloneMonitor = true;
+            model.taskMonitor = standalone;
+            colors.recentApps = ["org.kde.kate", "firefox"];
+            const name = recent ? "recentApp-1"
+                                : "appTile-" + launcher.entries.findIndex(row => row.id === "firefox");
+            tryVerify(() => !!findChild(launcher, name));
+            const button = findChild(launcher, name);
+            waitForRendering(launcher);
+            verify(button.visible && button.enabled);
+            compare(button.Accessible.name, "Firefox");
+            return button;
+        }
+        function tileAndRecent() {
+            return [{tag: "tile", recent: false}, {tag: "recent", recent: true}];
+        }
+        function test_touch_tap_only_launches_data() { return tileAndRecent(); }
+        function test_touch_tap_only_launches(data) {
+            const button = appButton(data.recent);
+            const menu = findChild(launcher, "appContextMenu");
+            const finger = touchEvent(button);
+            const x = button.width / 2, y = button.height / 2;
+            finger.press(0, button, x, y).commit();
+            wait(Math.max(1, Math.round(Qt.styleHints.mousePressAndHoldInterval / 16)));
+            finger.release(0, button, x, y).commit();
+            tryCompare(model, "page", "");
+            compare(Quickshell.testLastLaunch, "firefox");
+            compare(delayed.receipts.length, 1);
+            const opened = menu.visible;
+            if (opened) {
+                menu.close();
+                tryCompare(menu, "visible", false);
+            }
+            verify(!opened, "touch must not also synthesize a context action");
+        }
+        function test_touch_hold_only_opens_menu_data() { return tileAndRecent(); }
+        function test_touch_hold_only_opens_menu(data) {
+            const button = appButton(data.recent);
+            const menu = findChild(launcher, "appContextMenu");
+            const finger = touchEvent(button);
+            const x = button.width / 2, y = button.height / 2;
+            finger.press(0, button, x, y).commit();
+            try {
+                tryCompare(menu, "opened", true);
+            } finally {
+                finger.release(0, button, x, y).commit();
+            }
+            compare(launcher.menuSource, button);
+            compare(delayed.receipts.length, 0);
+            compare(model.page, "apps");
+            menu.close();
+            tryCompare(menu, "visible", false);
+        }
+        function test_middle_click_new_window_data() { return tileAndRecent(); }
+        function test_middle_click_new_window(data) {
+            model.runningIds = ["firefox"];
+            delayed.dispatchedId = "firefox";
+            const button = appButton(data.recent);
+            mouseClick(button, button.width / 2, button.height / 2, Qt.MiddleButton);
+            compare(standalone.requests, []);
+            compare(Quickshell.testLastLaunch, "firefox");
+            compare(delayed.receipts.length, 1);
+            compare(model.page, "");
+            compare(colors.recentApps, ["org.kde.kate", "firefox"]);
+            delayed.receipts[0]("dispatched");
+            compare(colors.recentApps, ["firefox", "org.kde.kate"]);
+        }
+        function test_middle_drag_cancels_even_after_return_data() { return tileAndRecent(); }
+        function test_middle_drag_cancels_even_after_return(data) {
+            const button = appButton(data.recent);
+            const x = button.width / 2, y = button.height / 2;
+            mousePress(button, x, y, Qt.MiddleButton);
+            mouseMove(button, button.width + Qt.styleHints.startDragDistance, y, -1, Qt.MiddleButton);
+            mouseMove(button, x, y, -1, Qt.MiddleButton);
+            mouseRelease(button, x, y, Qt.MiddleButton);
+            compare(delayed.receipts.length, 0);
+            compare(model.page, "apps");
+            verify(!findChild(launcher, "appContextMenu").visible);
+        }
+        function test_stale_pointer_release_data() { return tileAndRecent(); }
+        function test_stale_pointer_release(data) {
+            const button = appButton(data.recent);
+            const point = button.mapToItem(fixture, button.width / 2, button.height / 2);
+            mousePress(fixture, point.x, point.y, Qt.MiddleButton);
+            if (data.recent)
+                colors.recentApps = ["firefox", "org.kde.kate"];
+            else {
+                model.page = "";
+                model.page = "apps";
+            }
+            mouseRelease(fixture, point.x, point.y, Qt.MiddleButton);
+            compare(Quickshell.testLastLaunch, "");
+            compare(delayed.receipts.length, 0);
+            compare(model.page, "apps");
+        }
+        function test_right_click_context_does_not_launch_data() { return tileAndRecent(); }
+        function test_right_click_context_does_not_launch(data) {
+            const button = appButton(data.recent);
+            const menu = findChild(launcher, "appContextMenu");
+            const forget = findChild(launcher, "forgetRecentAppAction");
+            mouseClick(button, button.width / 2, button.height / 2, Qt.RightButton);
+            tryCompare(menu, "opened", true);
+            compare(launcher.menuSource, button);
+            compare(launcher.menuEntry.id, "firefox");
+            verify(forget.visible && forget.enabled);
+            mouseClick(forget);
+            tryCompare(menu, "opened", false);
+            tryCompare(colors, "recentApps", ["org.kde.kate"]);
+            compare(delayed.receipts.length, 0);
+            compare(Quickshell.testLastLaunch, "");
+            compare(model.page, "apps");
+        }
+        function test_recent_dispatch_skips_only_cold_ordinary_click_data() { return tileAndRecent(); }
+        function test_recent_dispatch_skips_only_cold_ordinary_click(data) {
+            const button = appButton(data.recent);
+            let tracked = 0;
+            model.trackLaunch = () => { ++tracked; };
+            delayed.dispatchedId = "firefox";
+            mouseClick(button);
+            compare(delayed.receipts.length, 0);
+            compare(tracked, 0);
+            compare(colors.recentApps, ["org.kde.kate", "firefox"]);
+            compare(model.page, "");
+
+            model.page = "apps";
+            model.runningIds = ["firefox"];
+            mouseClick(button);
+            compare(standalone.requests, [["activate", "0x2"]]);
+            standalone.receipt(true);
+            compare(colors.recentApps, ["firefox", "org.kde.kate"]);
+            compare(delayed.receipts.length, 0);
+        }
+        function test_modified_app_activation_data() { return tileAndRecent(); }
+        function test_modified_app_activation(data) {
+            const button = appButton(data.recent);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            for (const key of [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Select]) {
+                for (const modifier of [Qt.ControlModifier, Qt.ShiftModifier, Qt.AltModifier, Qt.MetaModifier]) {
+                    verify(button.activeFocus);
+                    keyClick(key, modifier);
+                    compare(delayed.receipts.length, 0, "modified key: " + key + "/" + modifier);
+                }
+            }
+            compare(model.page, "apps");
+            keyClick(Qt.Key_Select);
+            compare(delayed.receipts.length, 1);
+            compare(Quickshell.testLastLaunch, "firefox");
+        }
+        function test_delayed_history_data() {
+            return [{tag:"refused", outcome:"failed"}, {tag:"unknown", outcome:"unknown"},
+                    {tag:"clear", change:"clear"}, {tag:"off-on", change:"disable"},
+                    {tag:"forget-target", change:"firefox"}, {tag:"forget-other", change:"org.kde.kate"}];
+        }
+        function test_delayed_history(data) {
+            const history = ["org.kde.dolphin", "org.kde.kate", "firefox"];
+            colors.recentApps = history.slice();
+            model.appLauncher = delayed;
+            launcher.launch(app("firefox"));
+            compare(colors.recentApps, history, "sending the request must not promote an old row");
+            compare(delayed.receipts.length, 1);
+            model.page = "apps";
+            let expected = history;
+            if (data.change === "clear" || data.change === "disable") {
+                launcher.recentClearTarget = history.slice();
+                launcher.recentDisableRequested = data.change === "disable";
+                verify(launcher.applyRecentClear());
+                if (data.change === "disable") {
+                    compare(colors.recentAppsRecording, false);
+                    colors.setOption("recentAppsRecording", true);
+                }
+                expected = [];
+            } else if (data.change) {
+                verify(launcher.forgetRecent({id:data.change, ids:history.slice()}));
+                expected = data.change === "firefox" ? ["org.kde.dolphin", "org.kde.kate"]
+                                                      : ["firefox", "org.kde.dolphin"];
+            }
+            delayed.receipts[0](data.outcome || "accepted");
+            compare(colors.recentApps, expected, "a late result cannot undo the user's changes");
+        }
+        function test_recording_disabled_and_reenabled_after_page_destruction() {
+            model.appLauncher = delayed;
+            const page = shortLived.createObject(fixture);
+            page.launch(app("firefox"));
+            page.destroy();
+            wait(0);
+            compare(delayed.receipts.length, 1);
+            colors.setOption("recentAppsRecording", false);
+            colors.setOption("recentAppsRecording", true);
+            delayed.receipts[0]("accepted");
+            compare(colors.recentApps, []);
+        }
+        function test_late_acceptance_preserves_click_order_and_pending_edits() {
+            model.appLauncher = delayed;
+            colors.editingOptions = {recentApps: ["org.kde.dolphin"], pinnedApps: ["firefox"]};
+            launcher.launch(app("firefox"));
+            model.page = "apps";
+            launcher.launch(app("org.kde.kate"));
+            compare(delayed.receipts.length, 2);
+            delayed.receipts[1]("dispatched");
+            compare(colors.editingOptions.recentApps, ["org.kde.kate", "org.kde.dolphin"]);
+            delayed.receipts[0]("accepted");
+            compare(colors.editingOptions.recentApps, ["org.kde.kate", "firefox", "org.kde.dolphin"]);
+            compare(colors.editingOptions.pinnedApps, ["firefox"]);
+            compare(colors.recentApps, [], "nothing saved yet");
+        }
+        function test_native_focus_still_works_with_history_disabled() {
+            model.standaloneMonitor = true;
+            model.taskMonitor = standalone;
+            model.runningIds = ["firefox"];
+            colors.recentAppsRecording = false;
+            launcher.launch(app("firefox"));
+            compare(standalone.requests, [["activate", "0x2"]]);
+            compare(model.page, "");
+            if (standalone.receipt) standalone.receipt(true);
+            compare(colors.recentApps, []);
+            compare(Quickshell.testLastLaunch, "");
+        }
+        function test_running_app_waits_for_its_native_activation_result() {
+            model.standaloneMonitor = true;
+            model.taskMonitor = standalone;
+            model.runningIds = ["firefox"];
+            const before = ["org.kde.kate", "firefox"];
+            colors.recentApps = before.slice();
+            for (const ok of [false, true]) {
+                model.page = "apps";
+                standalone.receipt = null;
+                const index = launcher.entries.findIndex(row => row.id === "firefox");
+                const tile = findChild(launcher, "appTile-" + index);
+                verify(!!tile && tile.visible);
+                waitForRendering(launcher);
+                mouseClick(tile, 35, 55);
+                compare(model.page, "");
+                compare(colors.recentApps, before);
+                verify(typeof standalone.receipt === "function");
+                standalone.receipt(ok);
+                compare(colors.recentApps, ok ? ["firefox", "org.kde.kate"] : before);
+            }
+            compare(standalone.requests, [["activate","0x2"], ["activate","0x2"]]);
+            compare(Quickshell.testLastLaunch, "", "a focus refusal must not start a second instance");
         }
         function test_two_quick_launches_keep_both_recents() {
             colors.recentApps = ["org.kde.dolphin"];
@@ -1575,6 +1856,7 @@ Item {
             model.runningIds = ["firefox"];
             launcher.launch(app("firefox"));
             compare(JSON.stringify(standalone.requests), JSON.stringify([["activate", "0x2"]]));
+            if (standalone.receipt) standalone.receipt(true);
             compare(model.page, "");
             model.page = "apps";
             standalone.accepts = false;

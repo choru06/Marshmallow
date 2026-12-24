@@ -8,6 +8,8 @@ QtObject {
     signal launchFailed(string appId, string appName, string message)
     signal launchOutcomeUnknown(string appId, string appName)
     signal profileLaunchAccepted(string appId)
+    property var dispatchedIds: []
+    function hasRecentDispatch(id) { return dispatchedIds.includes(id); }
     property var pendingProfiles: []
     property var awaitingProfiles: []
     function profileWindowWaitRemaining(appId) { return awaitingProfiles.includes(String(appId)) ? 1000 : 0; }

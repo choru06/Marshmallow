@@ -12,6 +12,10 @@ class MoveUncertain(ValueError):
     """Rename committed, but the resulting paths or inode could not be verified."""
 
 
+class CrossDeviceMove(OSError):
+    """A cross-device rejection witnessed before publication, not a late I/O error."""
+
+
 def _rename_noreplace(source_fd, name, destination_fd, cancel=None, revalidate=None):
     libc = ctypes.CDLL(None, use_errno=True)
     rename = getattr(libc, 'renameat2', None)
@@ -55,8 +59,6 @@ def move_file(source, expected, source_directory, destination, destination_id, c
                 raise ValueError('destination directory changed')
             if actual == source_directory:
                 raise FileExistsError(errno.EEXIST, 'same directory', name)
-            if actual[0] != source_directory[0]:
-                raise OSError(errno.EXDEV, 'cross-device move unsupported')
             pinned = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=source_fd)
             try:
                 info = os.fstat(pinned)
@@ -72,7 +74,18 @@ def move_file(source, expected, source_directory, destination, destination_id, c
 
                 # RENAME_NOREPLACE protects the destination atomically, not the
                 # source name. Keep the approved inode pinned through the syncs.
-                _rename_noreplace(source_fd, name, destination_fd, cancel, revalidate)
+                try:
+                    if actual[0] != source_directory[0]:
+                        raise OSError(errno.EXDEV, 'cross-device move unsupported')
+                    _rename_noreplace(source_fd, name, destination_fd, cancel, revalidate)
+                except OSError as error:
+                    if error.errno != errno.EXDEV:
+                        raise
+                    # Equal device numbers need not mean the same mount. Never
+                    # promote EXDEV from verification, sync or close to an offer.
+                    revalidate()
+                    check_cancel(cancel)
+                    raise CrossDeviceMove(errno.EXDEV, 'cross-device move unsupported') from error
                 try:
                     receipt = entry_identity(os.fstat(pinned))
                 except OSError:

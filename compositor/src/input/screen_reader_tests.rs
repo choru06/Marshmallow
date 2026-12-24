@@ -14,6 +14,9 @@ const KEY_A: u32 = 38;
 const SUPER_L: u32 = 133;
 const SHIFT_L: u32 = 50;
 const KEY_E: u32 = 26;
+const CTRL_L: u32 = 37;
+const ALT_L: u32 = 64;
+const ESC: u32 = 9;
 // evdev codes the client sees.
 const EV_INSERT: u32 = 110;
 const EV_A: u32 = 30;
@@ -83,7 +86,7 @@ fn locked_session_reports_nothing_and_grabs_nothing() {
 }
 
 #[test]
-fn a_full_keyboard_grab_cannot_take_the_quit_shortcut() {
+fn a_full_grab_owns_the_normal_request_but_not_the_emergency_exit() {
     let (mut server, mut signals) = monitored_server();
     {
         let mut monitor = server.state.a11y.monitor();
@@ -93,13 +96,21 @@ fn a_full_keyboard_grab_cannot_take_the_quit_shortcut() {
     for key in [SUPER_L, SHIFT_L, KEY_E] {
         server.state.on_key(Keycode::from(key), KeyState::Pressed, 10);
     }
-    assert!(
-        server.state.suppressed_keys.contains(&Keycode::from(KEY_E)),
-        "the compositor, not the reader, consumed Super+Shift+E"
-    );
-    assert!(drain(&mut signals).iter().any(|d| d.event.keycode == KEY_E as u16), "a watching reader is still told");
+    assert!(server.state.suppressed_keys.is_empty(), "the reader owns normal shortcuts");
     for key in [KEY_E, SHIFT_L, SUPER_L] {
         server.state.on_key(Keycode::from(key), KeyState::Released, 11);
     }
+    for key in [SUPER_L, CTRL_L, ALT_L, ESC] {
+        server.state.on_key(Keycode::from(key), KeyState::Pressed, 12);
+    }
+    assert_eq!(server.state.suppressed_keys, [Keycode::from(ESC)], "the compositor owns emergency exit");
+    for key in [ESC, ALT_L, CTRL_L, SUPER_L] {
+        server.state.on_key(Keycode::from(key), KeyState::Released, 13);
+    }
     assert!(server.state.suppressed_keys.is_empty());
+    let seen: Vec<_> = drain(&mut signals).iter()
+        .filter(|d| [KEY_E, ESC].contains(&u32::from(d.event.keycode)))
+        .map(|d| (u32::from(d.event.keycode), d.event.released))
+        .collect();
+    assert_eq!(seen, [(KEY_E, false), (KEY_E, true), (ESC, false), (ESC, true)]);
 }

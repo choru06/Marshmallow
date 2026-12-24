@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! Default apps by category, read by the XDG MIME Applications Associations
 //! rules (mimeapps.list), and opening a folder when its default cannot be used.
-use super::{desktop_apps::{label, lock, private, sorted, valid_id, App, Catalog},
-            shell_helpers::{hidden, home, readable_dir, refusal, which, Refusal, Reply, NO_FILE_MANAGER}};
+use super::{desktop_apps::{bus_name, effective_apps, label, lock, private, sorted, valid_id, App, Catalog},
+            shell_helpers::{hidden, home, readable_dir, refusal, run_tool_in, which, Refusal, Reply, NO_FILE_MANAGER}};
 use crate::capture::hand_off;
 use serde_json::{json, Value};
 use std::{collections::{HashMap, HashSet}, env, fs::{self, File, OpenOptions}, io::{self, Read, Write},
-          os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt}, path::{Path, PathBuf}};
+          os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt}, path::{Path, PathBuf},
+          process::{Command, Stdio}, time::Duration};
 
 const MAX_LIST: u64 = 1 << 20;
 const LIST: &str = "mimeapps.list";
@@ -38,6 +39,7 @@ const SHADOWED: Refusal = refusal("association-shadowed", "데스크톱 전용 �
 const UNCONFIRMED: Refusal = refusal("association-unconfirmed", "변경 결과를 확인하지 못했습니다. 새로 고침하세요.");
 const NO_FOLDER: Refusal = refusal("folder-invalid", "열 수 있는 폴더의 절대 경로를 입력하세요.");
 const OPEN_FAILED: Refusal = refusal("file-manager-open-failed", "파일 관리자를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
+const OPEN_UNKNOWN: Refusal = refusal("file-manager-open-unknown", "파일 관리자가 폴더 열기 요청을 받았는지 확인하지 못했습니다. 열린 창을 확인하세요.");
 
 // ---- mimeapps.list ---------------------------------------------------------------
 
@@ -112,7 +114,16 @@ fn read_lists(paths: &[PathBuf]) -> Vec<(PathBuf, MimeApps)> {
 // ---- resolution ------------------------------------------------------------------
 
 /// Installed and able to take the type; GLib skips a default that cannot open an address.
-fn usable(app: &App, mime: &str) -> bool { !app.hidden && app.runs && (app.uris || !mime.starts_with("x-scheme-handler/")) }
+fn usable(app: &App, mime: &str) -> bool {
+    if app.hidden { return false; }
+    if mime == FOLDER {
+        // A flat/nested collision can mix Exec and D-Bus entries. Neither
+        // should win just because the directory happened to list it last.
+        if app.ambiguous { return false; }
+        if app.dbus { return bus_name(app).is_some(); }
+    }
+    app.runs && (app.uris || !mime.starts_with("x-scheme-handler/"))
+}
 
 /// An app chosen for a type, and the list that named it: None for an associated fallback.
 #[derive(Debug, PartialEq)]
@@ -176,14 +187,17 @@ fn candidates(resolved: &[Resolved], apps: &HashMap<String, App>) -> Vec<(String
 
 /// A category's row and every candidate ID.
 fn category_row(lists: &[(PathBuf, MimeApps)], apps: &HashMap<String, App>, category: &Category) -> (Value, Vec<String>) {
+    let resolved: Vec<_> = category.2.iter().map(|mime| resolve(lists, apps, mime)).collect();
+    render_category(&resolved, apps, category)
+}
+
+fn render_category(resolved: &[Resolved], apps: &HashMap<String, App>, category: &Category) -> (Value, Vec<String>) {
     let (name, title, types) = *category;
-    let resolved: Vec<Resolved> = types.iter().map(|mime| resolve(lists, apps, mime)).collect();
-    let current = |found: &Resolved| found.current.as_ref().map(|choice| choice.id.clone());
-    // For the web, http and https opening in different browsers.
-    let mismatch = resolved.iter().any(|found| current(found) != current(&resolved[0]));
-    let rows = candidates(&resolved, apps);
+    let current = |i: usize| resolved[i].current.as_ref().map(|choice| &choice.id);
+    let mismatch = (1..resolved.len()).any(|i| current(i) != current(0));
+    let rows = candidates(resolved, apps);
     let listed: Vec<Value> = rows.iter().take(100).map(|(id, label)| json!({"id": id, "label": label})).collect();
-    let by_type: Vec<Value> = types.iter().zip(&resolved).map(|(mime, found)| {
+    let by_type: Vec<Value> = types.iter().zip(resolved).map(|(mime, found)| {
         json!({"mime": mime, "current": choice_row(apps, found.current.as_ref()), "configured": found.configured})
     }).collect();
     let row = json!({"category": name, "label": title, "types": types, "current": choice_row(apps, resolved[0].current.as_ref()),
@@ -196,6 +210,42 @@ fn default_apps() -> Reply<Value> {
     let (lists, apps) = (read_lists(&places.lists), Catalog::current().apps());
     let rows: Vec<Value> = CATEGORIES.iter().map(|category| category_row(&lists, &apps, category).0).collect();
     Ok(json!({"categories": rows, "file": places.config.join(LIST).to_string_lossy()}))
+}
+
+// Settings offers two pairs in addition to the original per-type editor.
+// Its effective defaults must agree with that editor, even when GIO's
+// implicit handler differs from the first desktop ID in alphabetical order.
+struct Snapshot {
+    row: Value,
+    candidates: Vec<String>,
+    current: Vec<Option<Choice>>,
+    shadowed: Option<PathBuf>,
+}
+
+fn snapshot(places: &Places, category: &Category, use_gio: bool) -> Reply<Snapshot> {
+    let lists = read_lists(&places.lists);
+    let catalog = Catalog::current();
+    let apps = catalog.apps();
+    let mut resolved = Vec::new();
+    for &mime in category.2 {
+        let mut found = resolve(&lists, &apps, mime);
+        if use_gio {
+            let (current, recommended) = effective_apps(&catalog, mime)?;
+            if found.current.as_ref().map(|choice| &choice.id) != current.as_ref() {
+                found.current = current.map(|id| Choice { id, file: None });
+            }
+            let recommended: HashSet<_> = recommended.into_iter().collect();
+            found.associated.retain(|id| recommended.contains(id) && apps.get(id).is_some_and(|app| !app.ambiguous));
+        }
+        resolved.push(found);
+    }
+    let (row, candidates) = render_category(&resolved, &apps, category);
+    let shadowed = shadowing(&lists, &places.lists, &places.config.join(LIST), &apps, category.2).map(Path::to_owned);
+    Ok(Snapshot { row, candidates, current: resolved.into_iter().map(|found| found.current).collect(), shadowed })
+}
+
+fn pair(name: &str) -> Option<&'static Category> {
+    CATEGORIES.iter().find(|category| category.0 == name && category.2.len() == 2)
 }
 
 // ---- setting a default -----------------------------------------------------------
@@ -243,8 +293,16 @@ fn signature(info: &fs::Metadata) -> Signature {
     (info.dev(), info.ino(), info.size(), info.mtime(), info.mtime_nsec(), info.ctime(), info.ctime_nsec())
 }
 
+fn list_signature(path: &Path) -> Reply<Option<Signature>> {
+    match fs::symlink_metadata(path) {
+        Ok(info) => Ok(Some(signature(&info))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(UNSAFE),
+    }
+}
+
 /// Replace the user's own list atomically; never through a link or a shared file.
-fn write_defaults(folder: &Path, types: &[&str], id: &str) -> Reply<()> {
+fn write_defaults(folder: &Path, types: &[&str], id: &str, expected: Option<Signature>) -> Reply<()> {
     // SAFETY: no arguments.
     let uid = unsafe { libc::getuid() };
     match fs::DirBuilder::new().mode(0o700).create(folder) {
@@ -268,7 +326,11 @@ fn write_defaults(folder: &Path, types: &[&str], id: &str) -> Reply<()> {
             (text, Some(signature(&info)), info.mode() & 0o644)
         }
     };
+    // The shared lock excludes other Marshmallow writers, not external
+    // preference editors running while the two GIO lookups are in flight.
+    if before != expected { return Err(CHANGED); }
     let updated = set_defaults(&text, types, id);
+    if updated.len() as u64 > MAX_LIST { return Err(NOT_WRITTEN); }
     let staged = folder.join(format!(".{LIST}.marshmallow-{}", std::process::id()));
     let save = || -> io::Result<()> {
         let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&staged)?;
@@ -276,12 +338,9 @@ fn write_defaults(folder: &Path, types: &[&str], id: &str) -> Reply<()> {
         file.set_permissions(fs::Permissions::from_mode(mode))?;
         file.sync_all()?;
         // Another program may have written the list since it was read.
-        let unchanged = match (before, fs::symlink_metadata(&target)) {
-            (None, Err(error)) => error.kind() == io::ErrorKind::NotFound,
-            (Some(before), Ok(info)) => signature(&info) == before,
-            _ => false,
-        };
-        if !unchanged { return Err(io::ErrorKind::WouldBlock.into()); }
+        if !matches!(list_signature(&target), Ok(now) if now == before) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         fs::rename(&staged, &target)
     };
     // Left by an earlier process with this ID.
@@ -314,25 +373,34 @@ fn runtime_lock() -> Option<File> {
     lock(&runtime.join("marshmallow-default-apps.lock"))
 }
 
-fn set_default(name: &str, id: &str) -> Reply<Value> {
-    let category = CATEGORIES.iter().find(|category| category.0 == name).ok_or(NO_CATEGORY)?;
-    if !valid_id(id) { return Err(BAD_ID); }
+fn set_default(name: &str, id: &str, expected: Option<[&str; 2]>) -> Reply<Value> {
+    let category = if expected.is_some() { pair(name) } else {
+        CATEGORIES.iter().find(|category| category.0 == name)
+    }.ok_or(NO_CATEGORY)?;
+    if !valid_id(id) || expected.is_some_and(|ids| ids.iter().any(|s| !s.is_empty() && !valid_id(s))) {
+        return Err(BAD_ID);
+    }
     let places = places().ok_or(NO_CONFIG)?;
     let _lock = runtime_lock().ok_or(BUSY)?;
-    let apps = Catalog::current().apps();
-    let lists = read_lists(&places.lists);
-    if !category_row(&lists, &apps, category).1.iter().any(|item| item == id) { return Err(BAD_ID); }
     let target = places.config.join(LIST);
-    if let Some(file) = shadowing(&lists, &places.lists, &target, &apps, category.2) {
+    let before = list_signature(&target)?;
+    let state = snapshot(&places, category, expected.is_some())?;
+    if !state.candidates.iter().any(|item| item == id) { return Err(BAD_ID); }
+    if let Some(file) = state.shadowed {
         return Err(Refusal { value: Some(json!({"file": file.to_string_lossy()})), ..SHADOWED });
     }
-    write_defaults(&places.config, category.2, id)?;
-    let lists = read_lists(&places.lists);
-    let (row, _) = category_row(&lists, &apps, category);
-    let confirmed = category.2.iter().all(|mime| resolve(&lists, &apps, mime).current
+    if let Some(ids) = expected {
+        let current = state.current.iter().map(|choice| choice.as_ref().map_or("", |c| c.id.as_str()));
+        if !current.eq(ids) { return Err(CHANGED); }
+    }
+    write_defaults(&places.config, category.2, id, before)?;
+    // Both the explicit user file and both effective handlers must agree;
+    // never call a write successful merely because a fallback has the same ID.
+    let after = snapshot(&places, category, expected.is_some()).map_err(|_| UNCONFIRMED)?;
+    let confirmed = after.current.iter().all(|item| item.as_ref()
         .is_some_and(|choice| choice.id == id && choice.file.as_deref() == Some(target.as_path())));
-    if !confirmed { return Err(Refusal { value: Some(row), ..UNCONFIRMED }); }
-    Ok(row)
+    if !confirmed { return Err(Refusal { value: Some(after.row), ..UNCONFIRMED }); }
+    Ok(after.row)
 }
 
 // ---- opening a folder --------------------------------------------------------------
@@ -366,15 +434,19 @@ fn folder_path(value: &str) -> Option<String> {
 }
 
 /// One request: how, the program in a row and its full argument list.
-struct Plan { route: &'static str, app: Value, argv: Vec<String> }
+struct Plan { route: &'static str, app: Value, argv: Vec<String>, dbus: bool }
 
 /// The folder default, else an installed file manager, else Marshmallow's own Files app.
 /// Also says why the default was passed over.
 fn plan(folder: &str, resolved: &Resolved, apps: &HashMap<String, App>, desktops: &[String],
         find: impl Fn(&str) -> Option<PathBuf>, bundle: Option<&Path>) -> (Option<Plan>, Option<&'static str>) {
-    let gio = find("gio").and_then(|gio| text(&gio));
-    let launch = |route, id: &str, app: &App| Some(Plan { route, app: app_row(apps, id),
-        argv: vec![gio.clone()?, "launch".into(), text(&app.path)?, folder.to_owned()] });
+    let launch = |route, id: &str, app: &App| {
+        // gio launch loads a key file without its bus identity. Passing one
+        // path to gapplication selects Open (one URI), not Activate.
+        let (tool, target) = if app.dbus { ("gapplication", bus_name(app)?.to_owned()) } else { ("gio", text(&app.path)?) };
+        Some(Plan { route, app: app_row(apps, id), dbus: app.dbus,
+            argv: vec![text(&find(tool)?)?, "launch".into(), target, folder.to_owned()] })
+    };
     let skipped = match resolved.current.as_ref().and_then(|choice| Some((choice, apps.get(&choice.id)?))) {
         Some((choice, app)) => match launch("default", &choice.id, app) {
             Some(plan) => return (Some(plan), None),
@@ -385,7 +457,7 @@ fn plan(folder: &str, resolved: &Resolved, apps: &HashMap<String, App>, desktops
     };
     for name in file_managers(desktops) {
         if let Some(program) = find(name).and_then(|program| text(&program)) {
-            return (Some(Plan { route: "file-manager", app: json!({"program": name}), argv: vec![program, folder.to_owned()] }), Some(skipped));
+            return (Some(Plan { route: "file-manager", dbus: false, app: json!({"program": name}), argv: vec![program, folder.to_owned()] }), Some(skipped));
         }
     }
     if let Some(plan) = apps.get(MARSHMALLOW_FILES).filter(|app| usable(app, FOLDER)).and_then(|app| launch("marshmallow", MARSHMALLOW_FILES, app)) {
@@ -395,7 +467,7 @@ fn plan(folder: &str, resolved: &Resolved, apps: &HashMap<String, App>, desktops
         Some(vec![text(&find("sh")?)?, "-c".into(), BUNDLE_FILES.into(), "marshmallow-files".into(),
             text(bundle?)?, text(&find("python3")?)?, folder.to_owned()])
     };
-    let plan = bundled().map(|argv| Plan { route: "marshmallow", app: json!({"program": "apps.native files"}), argv });
+    let plan = bundled().map(|argv| Plan { route: "marshmallow", dbus: false, app: json!({"program": "apps.native files"}), argv });
     (plan, Some(skipped))
 }
 
@@ -404,7 +476,25 @@ fn bundle() -> Option<PathBuf> {
     let program = env::current_exe().ok()?.canonicalize().ok()?;
     let ships = |dir: &Path| ["apps/native/__main__.py", "apps/native/files_launch.py", "apps/native/qml/Files.qml"]
         .iter().all(|name| dir.join(name).is_file());
-    program.ancestors().skip(1).take(5).find(|dir| ships(dir)).map(Path::to_path_buf)
+    program.ancestors().skip(1).take(5).find(|dir| ships(dir)).map(Path::to_path_buf).or_else(|| {
+        // install_compositor.py may install the daemon outside the session bundle.
+        let shell = var_path("MARSHMALLOW_SHELL_DIR")?;
+        let dir = shell.parent()?;
+        (shell.is_dir() && ships(dir)).then(|| dir.to_path_buf())
+    })
+}
+
+fn request_open(plan: &Plan) -> Reply<()> {
+    if !plan.dbus { return hand_off(&plan.argv).map_err(|_| OPEN_FAILED); }
+    // gapplication waits for the Open reply. Do not report success on a
+    // short hand-off grace period; only the launcher, not the app, is timed out.
+    let mut command = Command::new(&plan.argv[0]);
+    command.args(&plan.argv[1..]).stdin(Stdio::null());
+    match run_tool_in(command, Duration::from_secs(8), 4096, "C.UTF-8") {
+        Some((0, _)) => Ok(()),
+        Some((code, _)) if code > 0 => Err(OPEN_FAILED),
+        _ => Err(OPEN_UNKNOWN),
+    }
 }
 
 fn open_folder(value: &str) -> Reply<Value> {
@@ -417,7 +507,7 @@ fn open_folder(value: &str) -> Reply<Value> {
     let default = json!({"current": choice_row(&apps, resolved.current.as_ref()), "configured": resolved.configured, "skipped": skipped});
     let Some(plan) = plan else { return Err(Refusal { value: Some(json!({"default": default})), ..NO_FILE_MANAGER }) };
     // One request only: a second opener could show the folder twice.
-    hand_off(&plan.argv).map_err(|_| Refusal { value: Some(json!({"route": plan.route, "app": plan.app})), ..OPEN_FAILED })?;
+    request_open(&plan).map_err(|error| Refusal { value: Some(json!({"route": plan.route, "app": plan.app})), ..error })?;
     Ok(json!({"path": folder, "route": plan.route, "app": plan.app, "default": default, "requested": true}))
 }
 
@@ -425,7 +515,12 @@ fn open_folder(value: &str) -> Reply<Value> {
 pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {
     Some(match *args {
         ["default-apps"] => default_apps(),
-        ["set-default-app", category, id, "--confirm"] => set_default(category, id),
+        ["default-apps", name] => {
+            let category = pair(name)?;
+            places().ok_or(NO_CONFIG).and_then(|places| snapshot(&places, category, true)).map(|state| state.row)
+        }
+        ["set-default-app", category, id, "--confirm", first, second] => set_default(category, id, Some([first, second])),
+        ["set-default-app", category, id, "--confirm"] => set_default(category, id, None),
         ["set-default-app", category, _] if CATEGORIES.iter().any(|known| known.0 == category) => Err(NO_CONFIRM),
         ["open-folder", folder] => open_folder(folder),
         _ => return None,
