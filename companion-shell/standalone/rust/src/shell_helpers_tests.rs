@@ -358,6 +358,19 @@ fn flatpak_requests_are_checked_before_flatpak_runs() {
                 &["flatpak-apps", "--refresh"], &["flatpak-apps", "--online", "x"], &["flatpak-apps", ""]] {
         assert_eq!(code(bad), "flatpak-option-invalid", "{bad:?}");
     }
+    // Installing and removing: refused before anything runs or is locked.
+    for bad in [&["flatpak-install"][..], &["flatpak-remove"], &["flatpak-install-plan"]] {
+        assert!(ask(bad).is_none(), "{bad:?}");
+    }
+    let calculator = "app/org.gnome.Calculator/x86_64/stable";
+    assert_eq!(code(&["flatpak-install-plan", "https://example.org/x.flatpakref"]), "flatpak-ref-invalid");
+    assert_eq!(code(&["flatpak-install-plan", "org.gnome.Calculator", "--remote", "https://example.org/repo"]), "flatpak-option-invalid");
+    assert_eq!(code(&["flatpak-install", "org.gnome.Calculator", "--remote", "flathub", "--confirm"]), "flatpak-ref-invalid");
+    assert_eq!(code(&["flatpak-install", calculator, "--remote", "flathub"]), "flatpak-confirm");
+    assert_eq!(code(&["flatpak-install", calculator, "--confirm"]), "flatpak-option-invalid");
+    assert_eq!(code(&["flatpak-remove", "org.gnome.Calculator", "--delete-data"]), "flatpak-confirm");
+    assert_eq!(code(&["flatpak-remove", "org.gnome.Calculator", "--user", "--system", "--confirm"]), "flatpak-option-invalid");
+    assert_eq!(code(&["flatpak-remove", calculator, "--confirm"]), "flatpak-app-invalid");
 }
 
 #[test]
