@@ -79,6 +79,41 @@ pub enum Tick {
     Move { dx: f64, dy: f64 },
 }
 
+/// The buttons in the order they are reported, with the names IPC uses.
+const BUTTONS: [(u32, &str); 3] = [(BTN_LEFT, "left"), (BTN_MIDDLE, "middle"), (BTN_RIGHT, "right")];
+
+/// What mouse keys are set to and hold, as `status` and the `mouse_keys`
+/// event report it: the setting, the button the keypad acts on, and the
+/// buttons that stay down until `.` lets go. Nothing about the pointer or
+/// about which keys are down.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MouseKeysSnapshot {
+    /// `[accessibility] mouse_keys`.
+    enabled: bool,
+    /// Index into [`BUTTONS`]. The left button while mouse keys are off.
+    selected: usize,
+    /// Held until let go; indexed like [`BUTTONS`].
+    held: [bool; 3],
+}
+
+impl MouseKeysSnapshot {
+    /// The three members without surrounding braces, shared by the `status`
+    /// reply and the `mouse_keys` event. Every value is a JSON literal or a
+    /// fixed word, so nothing needs escaping.
+    pub fn json_fields(&self) -> String {
+        let held: Vec<String> = BUTTONS.iter().zip(self.held.iter())
+            .filter(|(_, on)| **on)
+            .map(|((_, name), _)| format!("\"{name}\""))
+            .collect();
+        format!(
+            "\"enabled\":{},\"button\":\"{}\",\"held\":[{}]",
+            self.enabled,
+            BUTTONS[self.selected].1,
+            held.join(","),
+        )
+    }
+}
+
 #[derive(Debug)]
 pub struct MouseKeys {
     enabled: bool,
@@ -136,6 +171,23 @@ impl MouseKeys {
     #[cfg(test)]
     pub fn run(&self) -> u64 {
         self.run
+    }
+
+    /// The setting, the chosen button and the buttons that stay down until
+    /// they are let go. Reading it changes nothing. A button key 5 holds only
+    /// for as long as that key is down is a click, not a hold.
+    pub fn snapshot(&self) -> MouseKeysSnapshot {
+        if !self.enabled {
+            return MouseKeysSnapshot::default();
+        }
+        let mut snapshot = MouseKeysSnapshot { enabled: true, ..MouseKeysSnapshot::default() };
+        for (index, (button, _)) in BUTTONS.iter().enumerate() {
+            if *button == self.selected {
+                snapshot.selected = index;
+            }
+            snapshot.held[index] = self.held.contains(button) && self.click != Some(*button);
+        }
+        snapshot
     }
 
     /// True while no key event can concern mouse keys.
@@ -582,6 +634,73 @@ mod tests {
         assert_eq!(keys.key_released(KEY_KP0), Some(vec![]));
         assert!(keys.is_idle());
         assert_eq!(keys.configure(false), vec![]);
+    }
+
+    fn reading(keys: &MouseKeys) -> String {
+        keys.snapshot().json_fields()
+    }
+
+    #[test]
+    fn the_reading_names_the_setting_the_button_and_what_stays_down() {
+        assert_eq!(reading(&MouseKeys::new(false)), r#""enabled":false,"button":"left","held":[]"#);
+        assert_eq!(MouseKeys::new(false).snapshot(), MouseKeysSnapshot::default());
+        let mut keys = on();
+        assert_eq!(reading(&keys), r#""enabled":true,"button":"left","held":[]"#);
+        // Choosing a button is part of the reading; moving the pointer is not.
+        keys.key_pressed(KEY_KPMINUS).unwrap();
+        keys.key_released(KEY_KPMINUS).unwrap();
+        assert_eq!(reading(&keys), r#""enabled":true,"button":"right","held":[]"#);
+        let before = keys.snapshot();
+        keys.key_pressed(KEY_KP6).unwrap();
+        assert_eq!(keys.snapshot(), before);
+        keys.key_released(KEY_KP6).unwrap();
+        assert_eq!(keys.snapshot(), before);
+        // 0 holds the chosen button. Buttons are always named in the same order.
+        keys.key_pressed(KEY_KP0).unwrap();
+        keys.key_released(KEY_KP0).unwrap();
+        assert_eq!(reading(&keys), r#""enabled":true,"button":"right","held":["right"]"#);
+        keys.key_pressed(KEY_KPSLASH).unwrap();
+        keys.key_pressed(KEY_KP0).unwrap();
+        assert_eq!(reading(&keys), r#""enabled":true,"button":"left","held":["left","right"]"#);
+        keys.key_pressed(KEY_KPASTERISK).unwrap();
+        assert_eq!(reading(&keys), r#""enabled":true,"button":"middle","held":["left","right"]"#);
+        // `.` lets go of everything; the chosen button stays chosen.
+        keys.key_pressed(KEY_KPDOT).unwrap();
+        assert_eq!(reading(&keys), r#""enabled":true,"button":"middle","held":[]"#);
+    }
+
+    #[test]
+    fn a_click_is_not_reported_as_a_hold() {
+        let mut keys = on();
+        keys.key_pressed(KEY_KP5).unwrap();
+        assert_eq!(reading(&keys), r#""enabled":true,"button":"left","held":[]"#);
+        // 0 while 5 is down turns the click into a hold.
+        keys.key_pressed(KEY_KP0).unwrap();
+        assert_eq!(reading(&keys), r#""enabled":true,"button":"left","held":["left"]"#);
+        keys.key_released(KEY_KP5).unwrap();
+        keys.key_released(KEY_KP0).unwrap();
+        assert_eq!(reading(&keys), r#""enabled":true,"button":"left","held":["left"]"#);
+        // 5 on a held button is the click that ends the hold.
+        keys.key_pressed(KEY_KP5).unwrap();
+        assert_eq!(reading(&keys), r#""enabled":true,"button":"left","held":[]"#);
+        keys.key_released(KEY_KP5).unwrap();
+        assert_eq!(reading(&keys), r#""enabled":true,"button":"left","held":[]"#);
+    }
+
+    #[test]
+    fn a_reset_and_switching_off_leave_nothing_held_in_the_reading() {
+        let mut keys = on();
+        keys.key_pressed(KEY_KPMINUS).unwrap();
+        keys.key_pressed(KEY_KP0).unwrap();
+        keys.reset();
+        assert_eq!(reading(&keys), r#""enabled":true,"button":"right","held":[]"#);
+        keys.key_released(KEY_KP0).unwrap();
+        keys.key_pressed(KEY_KP0).unwrap();
+        keys.configure(false);
+        assert_eq!(keys.snapshot(), MouseKeysSnapshot::default());
+        // Switched on again, the button that was chosen is still the one.
+        keys.configure(true);
+        assert_eq!(reading(&keys), r#""enabled":true,"button":"right","held":[]"#);
     }
 
     #[test]

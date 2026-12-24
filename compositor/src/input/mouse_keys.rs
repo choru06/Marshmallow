@@ -18,6 +18,13 @@
 //!
 //! Virtual-keyboard keys do not pass through `on_key` and never move the
 //! pointer.
+//!
+//! IPC: after every key mouse keys take, and when they are configured or
+//! reset, the reading of [`crate::a11y_mouse_keys::MouseKeysSnapshot`] is
+//! compared with the one last sent, and a `mouse_keys` event goes to
+//! `subscribe` clients when it differs. `status` carries the same reading:
+//! the setting, the button the keypad acts on and the buttons that stay down
+//! until they are let go. The pointer's travel and clicks are not part of it.
 
 use std::time::Duration;
 
@@ -30,6 +37,7 @@ use tracing::warn;
 
 use crate::{
     a11y_mouse_keys::{Effect, Tick, HOLD_DELAY_MS, TICK_MS},
+    ipc::IpcEvent,
     state::State,
 };
 
@@ -55,6 +63,7 @@ impl State {
         // Super held around a keypad key was not a lone Super tap.
         self.super_tap_armed = None;
         self.run_mouse_keys(effects, time);
+        self.publish_mouse_keys();
         true
     }
 
@@ -63,6 +72,7 @@ impl State {
     pub(crate) fn configure_mouse_keys(&mut self, enabled: bool) {
         let effects = self.mouse_keys.configure(enabled);
         self.run_mouse_keys_now(effects);
+        self.publish_mouse_keys();
     }
 
     /// Stops the pointer and lets go of every button mouse keys hold. Called
@@ -70,6 +80,7 @@ impl State {
     pub(crate) fn reset_mouse_keys(&mut self) {
         let effects = self.mouse_keys.reset();
         self.run_mouse_keys_now(effects);
+        self.publish_mouse_keys();
     }
 
     /// One step of the travel timer of `run`. `false`: that run is over.
@@ -82,6 +93,23 @@ impl State {
                 true
             }
         }
+    }
+
+    /// Sends a `mouse_keys` event when the reading differs from the one
+    /// subscribers were last sent. Runs after every transition here and once
+    /// per event-loop turn (`sync_ipc_events`).
+    pub(crate) fn publish_mouse_keys(&mut self) {
+        let snapshot = self.mouse_keys.snapshot();
+        if snapshot == self.mouse_keys_published {
+            return;
+        }
+        // `poll_ipc` lends the server out while it answers a request. A
+        // change made then stays unpublished until the next call.
+        let Some(ipc) = &self.ipc_server else {
+            return;
+        };
+        ipc.broadcast(&IpcEvent::MouseKeys(snapshot));
+        self.mouse_keys_published = snapshot;
     }
 
     fn run_mouse_keys_now(&mut self, effects: Vec<Effect>) {

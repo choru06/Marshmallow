@@ -10,7 +10,7 @@ import "PolkitLogic.js" as Placement
 // compositor, the one that reports what sticky keys is holding.
 //
 // One small layer surface on the output in use, and only while a modifier is
-// held. Its input region is empty and it never takes keyboard focus, so every
+// held or mouse keys have something to tell. Its input region is empty and it never takes keyboard focus, so every
 // click, tap and key goes to whatever is under it. It sits under the top row
 // of chips, in the upper part of the screen: 화면 자판 along the bottom edge
 // and the compositor's own display above it stay uncovered.
@@ -22,6 +22,8 @@ Scope {
     property string outputName: ""
     // CompositorInputState.sticky of the reader that is running.
     property var sticky: null
+    // CompositorInputState.mouse of the same reader.
+    property var mouse: null
     property var targetScreen: null
 
     function place() {
@@ -59,6 +61,7 @@ Scope {
                 anchors.centerIn: parent
                 theme: host.theme
                 sticky: host.sticky
+                mouse: host.mouse
             }
         }
     }

@@ -11,6 +11,8 @@
 // `sticky_keys` member of the status reply and the `sticky_keys` event. That
 // reading is kept apart from the four values above (stickyOff, sticky,
 // stickyStatus), and a compositor that does not send it reads as "off".
+// Mouse keys are read the same way from the `mouse_keys` member and event
+// (mouseOff, mouse, mouseStatus).
 //
 // Pure: no QML and no processes; CompositorInputState.qml runs the client.
 // Only these values are read. Whatever else is on a line (window titles,
@@ -25,6 +27,9 @@ var retryDelays = [1000, 3000, 10000, 30000];
 // The modifiers sticky keys can hold, as the compositor names them and in the
 // order it lists them (a11y_keys.rs).
 var modifierNames = ["shift", "ctrl", "alt", "super", "altgr", "meta", "hyper"];
+// The buttons mouse keys can choose and hold, named and ordered as the
+// compositor does (a11y_mouse_keys.rs).
+var buttonNames = ["left", "middle", "right"];
 
 function initial() {
     return {available: false, tabletMode: false, touchPresent: false, pointing: "pointer", textInputActive: false};
@@ -131,18 +136,55 @@ function sameSticky(a, b) {
         && left.locked.join(",") === right.locked.join(",");
 }
 
+// Mouse keys off: the reading before the compositor has said anything, and
+// for a compositor that never does.
+function mouseOff() {
+    return {enabled: false, button: "left", held: []};
+}
+
+// A checked mouse keys reading from an event, the `mouse_keys` member of the
+// status reply, or an earlier reading: the setting, the button the keypad
+// acts on and the buttons that stay down, each once and in the fixed order.
+// Whatever is missing or of the wrong type means "off", "left" or "not held".
+function mouse(object) {
+    if (!plainObject(object) || !own(object, "enabled") || object.enabled !== true) return mouseOff();
+    var button = own(object, "button") && buttonNames.indexOf(object.button) >= 0 ? object.button : "left";
+    var held = [];
+    if (own(object, "held") && Array.isArray(object.held)) {
+        for (var i = 0; i < buttonNames.length; i++)
+            if (object.held.indexOf(buttonNames[i]) >= 0) held.push(buttonNames[i]);
+    }
+    return {enabled: true, button: button, held: held};
+}
+
+// The mouse keys reading of a `msg status` reply. An older compositor
+// answers without the member: off.
+function mouseStatus(line) {
+    var value = parse(line);
+    if (!value || value.ok !== true || !own(value, "mouse_keys")) return mouseOff();
+    return mouse(value.mouse_keys);
+}
+
+function sameMouse(a, b) {
+    var left = mouse(a);
+    var right = mouse(b);
+    return left.enabled === right.enabled && left.button === right.button && left.held.join(",") === right.held.join(",");
+}
+
 // One line of `msg subscribe`:
 // - "subscribed": the acknowledgement; events follow.
 // - "refused": the compositor answered with an error instead (too many subscribers).
 // - "input": the input facts changed. `values` holds the members that were
 //   readable and `complete` says whether all four were.
 // - "sticky": what sticky keys holds changed; `sticky` is the whole reading.
+// - "mouse": what mouse keys are set to or hold changed; `mouse` is the whole reading.
 // - "ignored": another event (focus, workspace, ...) or not a record at all.
 function event(line) {
     var value = parse(line);
     if (!value) return {kind: "ignored"};
     if (own(value, "event")) {
         if (value.event === "sticky_keys") return {kind: "sticky", sticky: sticky(value)};
+        if (value.event === "mouse_keys") return {kind: "mouse", mouse: mouse(value)};
         if (value.event !== "input") return {kind: "ignored"};
         var found = read(value);
         return found.count > 0 ? {kind: "input", values: found.values, complete: found.complete} : {kind: "ignored"};

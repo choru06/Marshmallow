@@ -189,6 +189,7 @@ test("the subscription is retried with growing waits", () => {
 const stickyStatusLine = '{"ok":true,"version":"0.1.0","socket":"wayland-0","backend":"winit","locked":false,"workspace":2,'
     + '"focused_app_id":"org.test","focused_title":null,"window_count":3,"output_count":1,"keyboard_layout":"English (US)",'
     + '"sticky_keys":{"enabled":true,"latched":["shift"],"locked":["ctrl"]},'
+    + '"mouse_keys":{"enabled":true,"button":"right","held":["right"]},'
     + '"tablet_mode":true,"touch_present":true,"pointing":"touch","text_input_active":false}';
 const stickyLine = '{"event":"sticky_keys","enabled":true,"latched":["shift"],"locked":["ctrl"]}';
 const held = {enabled: true, latched: ["shift"], locked: ["ctrl"]};
@@ -322,4 +323,88 @@ test("the sticky keys names match the compositor's, and the reader follows one s
     assert.equal(state.split("adoptSticky(Facts.stickyOff());").length - 1, 3, "retired, failed and unsupported");
     // Still the same two clients and no third.
     assert.equal(state.split("Process {").length - 1, 2);
+});
+
+// Mouse keys: the same two sources, read apart from everything else.
+const mouseLine = '{"event":"mouse_keys","enabled":true,"button":"right","held":["right"]}';
+const mouseHeld = {enabled: true, button: "right", held: ["right"]};
+const mouseOff = {enabled: false, button: "left", held: []};
+
+test("mouse keys are off until the compositor says otherwise", () => {
+    assert.deepEqual(plain(facts.mouseOff()), mouseOff);
+    assert.notEqual(facts.mouseOff(), facts.mouseOff(), "each caller gets its own copy");
+    assert.notEqual(facts.mouseOff().held, facts.mouseOff().held);
+    assert.deepEqual(plain(facts.buttonNames), ["left", "middle", "right"]);
+});
+
+test("the mouse keys event and the status member give the same reading", () => {
+    assert.deepEqual(plain(facts.event(mouseLine)), {kind: "mouse", mouse: mouseHeld});
+    assert.deepEqual(plain(facts.mouseStatus(stickyStatusLine)), mouseHeld);
+    // The other readings of the same reply are read as before.
+    assert.deepEqual(plain(facts.status(stickyStatusLine)), {kind: "facts", values: reading});
+    assert.deepEqual(plain(facts.stickyStatus(stickyStatusLine)), held);
+    assert.equal(JSON.stringify(facts.mouseStatus(stickyStatusLine)).includes("org.test"), false);
+    assert.deepEqual(plain(facts.event('{"event":"mouse_keys","enabled":true,"button":"left","held":[]}')),
+                     {kind: "mouse", mouse: {enabled: true, button: "left", held: []}});
+    assert.deepEqual(plain(facts.event('{"event":"mouse_keys","enabled":false,"button":"left","held":[]}')),
+                     {kind: "mouse", mouse: mouseOff});
+    assert.deepEqual(plain(facts.event('{"event":"mouse_keys","enabled":true,"button":"middle","held":["left","middle","right"]}').mouse),
+                     {enabled: true, button: "middle", held: ["left", "middle", "right"]});
+});
+
+test("a compositor without the mouse keys member reads as off and still reports the rest", () => {
+    assert.deepEqual(plain(facts.mouseStatus(statusLine)), mouseOff);
+    assert.deepEqual(plain(facts.status(statusLine)), {kind: "facts", values: reading});
+    for (const line of ['{"ok":true}', '{"ok":false,"error":"locked"}', "", "not json", "[]", "null", 7, null, undefined,
+                        '{"ok":true,"mouse_keys":null}', '{"ok":true,"mouse_keys":[]}', '{"ok":true,"mouse_keys":true}',
+                        '{"ok":true,"mouse_keys":"left"}', '{"ok":true,"mouse_keys":{}}',
+                        '{"mouse_keys":{"enabled":true,"button":"right","held":["right"]}}', mouseLine])
+        assert.deepEqual(plain(facts.mouseStatus(line)), mouseOff, String(line).slice(0, 60));
+});
+
+test("missing or unknown mouse keys fields mean off, the left button or not held", () => {
+    // Without a true `enabled` nothing is chosen or held, whatever the rest says.
+    for (const head of ['', '"enabled":false,', '"enabled":"true",', '"enabled":1,', '"enabled":null,'])
+        assert.deepEqual(plain(facts.event('{"event":"mouse_keys",' + head + '"button":"right","held":["left"]}').mouse), mouseOff, head);
+    assert.deepEqual(plain(facts.event('{"event":"mouse_keys"}')), {kind: "mouse", mouse: mouseOff});
+    // A missing or unknown button is the left one; a missing or malformed list is empty.
+    assert.deepEqual(plain(facts.event('{"event":"mouse_keys","enabled":true}').mouse), {enabled: true, button: "left", held: []});
+    for (const button of ['"wheel"', '"Right"', '7', 'null', '["right"]', '{"0":"right"}'])
+        assert.deepEqual(plain(facts.event('{"event":"mouse_keys","enabled":true,"button":' + button + ',"held":"left"}').mouse),
+                         {enabled: true, button: "left", held: []}, button);
+    // Unknown names, other types and repeats are dropped; the order is the compositor's.
+    assert.deepEqual(plain(facts.event('{"event":"mouse_keys","enabled":true,"button":"right",'
+        + '"held":["right","side","Left","left",7,null,["middle"],"left","BTN_LEFT"]}').mouse),
+                     {enabled: true, button: "right", held: ["left", "right"]});
+    // Members inherited from a prototype are not the compositor's.
+    assert.deepEqual(plain(facts.event('{"event":"mouse_keys","__proto__":{"enabled":true,"held":["left"]}}').mouse), mouseOff);
+    // Anything else on the line is not kept.
+    const extra = facts.event('{"event":"mouse_keys","enabled":true,"button":"left","held":["left"],"x":3,"title":"secret"}');
+    assert.deepEqual(Object.keys(plain(extra.mouse)).sort(), ["button", "enabled", "held"]);
+    assert.equal(JSON.stringify(extra).includes("secret"), false);
+    // The same members on another event are not a mouse keys reading.
+    for (const line of ['{"event":"input","enabled":true,"button":"right","held":["left"]}',
+                        '{"event":"sticky_keys","enabled":true,"button":"right","held":["left"]}'])
+        assert.notEqual(facts.event(line).kind, "mouse", line);
+});
+
+test("two mouse keys readings are the same when they say the same", () => {
+    assert.equal(facts.sameMouse(mouseHeld, {enabled: true, button: "right", held: ["right"]}), true);
+    assert.equal(facts.sameMouse(mouseOff, null), true);
+    assert.equal(facts.sameMouse(mouseOff, {enabled: false, button: "right", held: ["left"]}), true, "off is off");
+    assert.equal(facts.sameMouse(mouseHeld, {enabled: true, button: "left", held: ["right"]}), false);
+    assert.equal(facts.sameMouse(mouseHeld, {enabled: true, button: "right", held: []}), false);
+    assert.equal(facts.sameMouse(mouseHeld, mouseOff), false);
+});
+
+test("the reader keeps mouse keys the way it keeps sticky keys", () => {
+    const state = fs.readFileSync(path.join(__dirname, "../companion-shell/standalone/CompositorInputState.qml"), "utf8");
+    assert.match(state, /property var mouse: Facts\.mouseOff\(\)\n/);
+    assert.match(state, /\} else if \(record\.kind === "mouse" && subscribed\) \{\s+mouseSeen = true;\s+adoptMouse\(record\.mouse\);/);
+    // An event of this subscription is newer than the status reply that is still on its way.
+    assert.match(state, /if \(!mouseSeen\) adoptMouse\(Facts\.mouseStatus\(line\)\);/);
+    assert.match(state, /stickySeen = false;\s+mouseSeen = false;\s+replied = false;/);
+    // A held button nobody can confirm is not shown: retired, failed and unsupported.
+    assert.equal(state.split("adoptMouse(Facts.mouseOff());").length - 1, 3);
+    assert.equal(state.split("Process {").length - 1, 2, "still the same two clients");
 });

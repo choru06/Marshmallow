@@ -6,11 +6,16 @@
 //! their own and never run the event loop while a direction key is down, so
 //! that nothing here depends on how fast the machine is.
 
-use std::time::Instant;
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    time::Instant,
+};
 
 use super::*;
 use crate::{
     a11y_keys::Settings,
+    ipc::IpcRequest,
     test_support::{TestClient, TestServer, TestWindow},
 };
 use wayland_client::{
@@ -388,4 +393,83 @@ fn a_config_reload_switches_mouse_keys() {
     assert_eq!(seat_keys(&server), [KP_6]);
     assert_eq!(pointer(&server), (201.0, 200.0));
     release(&mut server, KP_6, 21);
+}
+
+/// A server with one IPC `subscribe` client attached and mouse keys still
+/// off, so the first `mouse_keys` line read afterwards is the first change.
+fn subscribed(name: &str) -> (TestServer, BufReader<UnixStream>) {
+    let mut server = TestServer::new();
+    let path = std::env::temp_dir().join(format!("mm-ipc-mouse-keys-{name}-{}.sock", std::process::id()));
+    server.state.ipc_server = Some(crate::ipc::IpcServer::bind(path.clone()).unwrap());
+    let mut subscriber = UnixStream::connect(&path).unwrap();
+    subscriber.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    subscriber.write_all(b"subscribe\n").unwrap();
+    server.state.poll_ipc();
+    let mut lines = BufReader::new(subscriber);
+    let mut line = String::new();
+    lines.read_line(&mut line).expect("the subscription is acknowledged");
+    assert_eq!(line, "{\"ok\":true,\"subscribed\":true}\n");
+    (server, lines)
+}
+
+/// The next `mouse_keys` event; lines about anything else are skipped.
+fn mouse_line(lines: &mut BufReader<UnixStream>) -> String {
+    loop {
+        let mut line = String::new();
+        let read = lines.read_line(&mut line).expect("an IPC line before the read timeout");
+        assert_ne!(read, 0, "the IPC stream closed");
+        if line.starts_with("{\"event\":\"mouse_keys\",") {
+            return line;
+        }
+    }
+}
+
+/// The event line for this reading; `held` is the content of its JSON array.
+fn mouse_event(enabled: bool, button: &str, held: &str) -> String {
+    format!("{{\"event\":\"mouse_keys\",\"enabled\":{enabled},\"button\":\"{button}\",\"held\":[{held}]}}\n")
+}
+
+fn mouse_status(server: &mut TestServer) -> String {
+    let status = server.state.handle_ipc_request(IpcRequest::Status);
+    let start = status.find("\"mouse_keys\":").expect("status has a mouse_keys member");
+    let end = start + status[start..].find('}').expect("the member is an object") + 1;
+    status[start..end].to_owned()
+}
+
+#[test]
+fn subscribers_are_told_the_chosen_button_and_what_stays_down() {
+    let (mut server, mut lines) = subscribed("events");
+    assert_eq!(mouse_status(&mut server), "\"mouse_keys\":{\"enabled\":false,\"button\":\"left\",\"held\":[]}");
+    server.state.configure_mouse_keys(true);
+    assert_eq!(mouse_line(&mut lines), mouse_event(true, "left", ""));
+
+    // Moving the pointer and clicking are not news: the next line is the next choice.
+    tap(&mut server, KP_6, 10);
+    tap(&mut server, KP_5, 20);
+    tap(&mut server, KP_PLUS, 30);
+    tap(&mut server, KP_MINUS, 40);
+    assert_eq!(mouse_line(&mut lines), mouse_event(true, "right", ""));
+    // 0 keeps the chosen button down until `.` lets go.
+    tap(&mut server, KP_0, 50);
+    assert_eq!(mouse_line(&mut lines), mouse_event(true, "right", "\"right\""));
+    assert_eq!(mouse_status(&mut server), "\"mouse_keys\":{\"enabled\":true,\"button\":\"right\",\"held\":[\"right\"]}");
+    // Holding it again changes nothing, so nothing is sent.
+    tap(&mut server, KP_0, 60);
+    tap(&mut server, KP_DOT, 70);
+    assert_eq!(mouse_line(&mut lines), mouse_event(true, "right", ""));
+
+    // A hold that is ended for the user (lock, reload, a lost keyboard) is told as well.
+    tap(&mut server, KP_0, 80);
+    assert_eq!(mouse_line(&mut lines), mouse_event(true, "right", "\"right\""));
+    server.state.reset_a11y_keys();
+    assert_eq!(mouse_line(&mut lines), mouse_event(true, "right", ""));
+    assert_eq!(mouse_status(&mut server), "\"mouse_keys\":{\"enabled\":true,\"button\":\"right\",\"held\":[]}");
+
+    // Switched off, the reading is the plain one again.
+    tap(&mut server, KP_0, 90);
+    assert_eq!(mouse_line(&mut lines), mouse_event(true, "right", "\"right\""));
+    server.state.configure_mouse_keys(false);
+    assert_eq!(mouse_line(&mut lines), mouse_event(false, "left", ""));
+    assert_eq!(mouse_status(&mut server), "\"mouse_keys\":{\"enabled\":false,\"button\":\"left\",\"held\":[]}");
+    assert!(server.state.buttons_down.is_empty(), "no button is left down");
 }

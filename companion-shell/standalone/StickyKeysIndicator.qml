@@ -5,7 +5,9 @@ import "StickyKeysLogic.js" as Logic
 
 // The pill that says which modifiers sticky keys is holding: "Shift" for one
 // that lasts until the next key, "Ctrl 고정" for one that stays until it is
-// pressed again. It is up only while sticky keys is on and holds something.
+// pressed again. It is up only while sticky keys is on and holds something,
+// or while mouse keys keep a button down ("왼쪽 버튼 고정") or click a button
+// other than the left one ("오른쪽 버튼").
 //
 // It only tells. There is nothing to press here and it never has focus;
 // StickyKeysHost.qml puts it in a window that passes every click through.
@@ -14,10 +16,12 @@ Item {
     required property var theme
     // CompositorInputState.sticky: {enabled, latched, locked}. Anything else is "off".
     property var sticky: null
-    readonly property var entries: Logic.entries(sticky)
+    // CompositorInputState.mouse: {enabled, button, held}. Anything else is "off".
+    property var mouse: null
+    readonly property var entries: Logic.entries(sticky, mouse)
     readonly property bool shown: entries.length > 0
-    readonly property string summary: Logic.summary(sticky)
-    readonly property string signature: Logic.signature(sticky)
+    readonly property string summary: Logic.summary(sticky, mouse)
+    readonly property string signature: Logic.signature(sticky, mouse)
     readonly property bool motionAllowed: theme.motionEnabled === true && theme.reducedMotion !== true
     readonly property bool strong: theme.highContrast === true
     // True only during the short arrival pulse.
@@ -29,8 +33,8 @@ Item {
     Accessible.role: Accessible.StaticText
     Accessible.name: summary
 
-    // A newly held or newly locked modifier draws the eye once. Reduced
-    // motion keeps the pill still.
+    // A newly held or newly locked modifier or button draws the eye once.
+    // Reduced motion keeps the pill still.
     onSignatureChanged: {
         // `signature` is the value that just changed; `shown` may not have followed yet.
         if (signature !== "" && motionAllowed) arrival.restart();

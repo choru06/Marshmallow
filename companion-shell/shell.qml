@@ -652,8 +652,9 @@ ShellRoot {
         function show(): string { return touchKeyboardChoice.item ? touchKeyboardChoice.item.request("show") : "disabled"; }
         function hide(): string { return touchKeyboardChoice.item ? touchKeyboardChoice.item.request("hide") : "disabled"; }
     }
-    // 고정 키 표시: which modifiers sticky keys is holding, in the Marshmallow
-    // compositor's native session only. The reading comes over the compositor's
+    // 고정 키 표시: which modifiers sticky keys is holding, and which button
+    // mouse keys keep down or click, in the Marshmallow compositor's native
+    // session only. The reading comes over the compositor's
     // one `msg subscribe` stream. 화면 자판 already keeps that stream while it
     // follows touch use, and then its reader is the one read here; this reader
     // runs only while that one does not, so there is one client either way.
@@ -673,6 +674,12 @@ ShellRoot {
             target: stickyKeysChoice.item
             property: "sticky"
             value: root.keyboardReadsInput && touchKeyboardChoice.item ? touchKeyboardChoice.item.input.sticky : stickyKeysReader.sticky
+            when: stickyKeysChoice.item !== null
+        }
+        Binding {
+            target: stickyKeysChoice.item
+            property: "mouse"
+            value: root.keyboardReadsInput && touchKeyboardChoice.item ? touchKeyboardChoice.item.input.mouse : stickyKeysReader.mouse
             when: stickyKeysChoice.item !== null
         }
     }

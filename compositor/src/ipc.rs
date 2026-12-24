@@ -206,6 +206,9 @@ pub struct StatusSnapshot {
     pub keyboard_layout: Option<String>,
     /// The `sticky_keys` member: the setting and the modifiers it holds.
     pub sticky_keys: crate::a11y_keys::StickySnapshot,
+    /// The `mouse_keys` member: the setting, the chosen button and the
+    /// buttons that stay down.
+    pub mouse_keys: crate::a11y_mouse_keys::MouseKeysSnapshot,
     /// `tablet_mode`, `touch_present`, `pointing` and `text_input_active`.
     pub input: crate::input_state::InputFacts,
 }
@@ -217,7 +220,7 @@ impl StatusSnapshot {
                 "{{\"ok\":true,\"version\":{},\"socket\":{},\"backend\":{},",
                 "\"locked\":{},\"workspace\":{},\"focused_app_id\":{},",
                 "\"focused_title\":{},\"window_count\":{},\"output_count\":{},\"keyboard_layout\":{},",
-                "\"sticky_keys\":{{{}}},{}}}"
+                "\"sticky_keys\":{{{}}},\"mouse_keys\":{{{}}},{}}}"
             ),
             json_escape(&self.version),
             json_escape(&self.socket),
@@ -230,6 +233,7 @@ impl StatusSnapshot {
             self.output_count,
             optional_json_string(&self.keyboard_layout),
             self.sticky_keys.json_fields(),
+            self.mouse_keys.json_fields(),
             self.input.json_fields(),
         )
     }
@@ -372,6 +376,9 @@ pub enum IpcEvent {
     /// The sticky-keys setting or the modifiers it holds changed. Always all
     /// three members, and only modifier names: never an ordinary key.
     StickyKeys(crate::a11y_keys::StickySnapshot),
+    /// The mouse-keys setting, the button the keypad acts on or the buttons
+    /// it keeps down changed. Always all three members.
+    MouseKeys(crate::a11y_mouse_keys::MouseKeysSnapshot),
 }
 
 impl IpcEvent {
@@ -395,6 +402,7 @@ impl IpcEvent {
             Self::ConfigReloaded => "{\"event\":\"config_reloaded\"}".into(),
             Self::Input(input) => format!("{{\"event\":\"input\",{}}}", input.json_fields()),
             Self::StickyKeys(sticky) => format!("{{\"event\":\"sticky_keys\",{}}}", sticky.json_fields()),
+            Self::MouseKeys(mouse) => format!("{{\"event\":\"mouse_keys\",{}}}", mouse.json_fields()),
         }
     }
 }
@@ -807,6 +815,17 @@ mod tests {
         filter.snapshot()
     }
 
+    /// Mouse keys on, with the right button chosen and held down.
+    fn mouse_keys() -> crate::a11y_mouse_keys::MouseKeysSnapshot {
+        let mut keys = crate::a11y_mouse_keys::MouseKeys::new(true);
+        // The kernel's KEY_KPMINUS (the right button) and KEY_KP0 (hold).
+        for key in [74, 82] {
+            keys.key_pressed(key);
+            keys.key_released(key);
+        }
+        keys.snapshot()
+    }
+
     fn serve_one(server: &IpcServer, mut handle: impl FnMut(IpcRequest) -> String) {
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut accepted = false;
@@ -920,16 +939,23 @@ mod tests {
             output_count: 1,
             keyboard_layout: Some("English (US)".into()),
             sticky_keys: sticky_keys(),
+            mouse_keys: mouse_keys(),
             input: input_facts(),
         };
         assert_eq!(
             status.to_json(),
-            r#"{"ok":true,"version":"0.1.0","socket":"wayland-0","backend":"winit","locked":false,"workspace":2,"focused_app_id":"org.test","focused_title":null,"window_count":3,"output_count":1,"keyboard_layout":"English (US)","sticky_keys":{"enabled":true,"latched":["shift"],"locked":["ctrl"]},"tablet_mode":true,"touch_present":true,"pointing":"touch","text_input_active":false}"#
+            r#"{"ok":true,"version":"0.1.0","socket":"wayland-0","backend":"winit","locked":false,"workspace":2,"focused_app_id":"org.test","focused_title":null,"window_count":3,"output_count":1,"keyboard_layout":"English (US)","sticky_keys":{"enabled":true,"latched":["shift"],"locked":["ctrl"]},"mouse_keys":{"enabled":true,"button":"right","held":["right"]},"tablet_mode":true,"touch_present":true,"pointing":"touch","text_input_active":false}"#
         );
         // Off, the member is still there with both lists empty.
         let off = StatusSnapshot { sticky_keys: crate::a11y_keys::StickySnapshot::default(), ..status.clone() };
         assert!(
-            off.to_json().contains(r#","sticky_keys":{"enabled":false,"latched":[],"locked":[]},"tablet_mode":"#),
+            off.to_json().contains(r#","sticky_keys":{"enabled":false,"latched":[],"locked":[]},"mouse_keys":{"#),
+            "{}", off.to_json()
+        );
+        // The same for mouse keys: off, it names the left button and holds nothing.
+        let off = StatusSnapshot { mouse_keys: Default::default(), ..status.clone() };
+        assert!(
+            off.to_json().contains(r#","mouse_keys":{"enabled":false,"button":"left","held":[]},"tablet_mode":"#),
             "{}", off.to_json()
         );
         let mut output = OutputSnapshot {
@@ -1375,6 +1401,14 @@ mod tests {
         assert_eq!(
             IpcEvent::StickyKeys(crate::a11y_keys::StickySnapshot::default()).to_json(),
             r#"{"event":"sticky_keys","enabled":false,"latched":[],"locked":[]}"#
+        );
+        assert_eq!(
+            IpcEvent::MouseKeys(mouse_keys()).to_json(),
+            r#"{"event":"mouse_keys","enabled":true,"button":"right","held":["right"]}"#
+        );
+        assert_eq!(
+            IpcEvent::MouseKeys(Default::default()).to_json(),
+            r#"{"event":"mouse_keys","enabled":false,"button":"left","held":[]}"#
         );
     }
 

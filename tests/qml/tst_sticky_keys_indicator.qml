@@ -3,7 +3,7 @@ import QtQuick
 import QtTest
 import "../../companion-shell/standalone" as Standalone
 
-// The sticky keys pill, and the reading it shows. The compositor's `msg`
+// The sticky keys pill, and the readings it shows (sticky keys and mouse keys). The compositor's `msg`
 // client is the Process stand-in here, so nothing is asked of a real
 // compositor; the tests print what `msg subscribe` and `msg status` would
 // print. How a line is read is checked in tests/test_compositor_input_facts.js,
@@ -62,6 +62,7 @@ Item {
         when: windowShown
         readonly property string ack: '{"ok":true,"subscribed":true}'
         readonly property string off: '{"enabled":false,"latched":[],"locked":[]}'
+        readonly property string mouseOff: '{"enabled":false,"button":"left","held":[]}'
 
         function init() {
             failOnWarning(/.?/);
@@ -86,6 +87,8 @@ Item {
             timer.triggered();
         }
         function held(latched, locked) { return {enabled: true, latched: latched || [], locked: locked || []}; }
+        // Mouse keys on, acting on `button` and keeping `down` pressed.
+        function keypad(button, down) { return {enabled: true, button: button || "left", held: down || []}; }
         function makePill(sticky) {
             const pill = createTemporaryObject(pillComponent, root, sticky === undefined ? {} : {sticky: sticky});
             verify(pill);
@@ -108,6 +111,14 @@ Item {
             return JSON.stringify(reply);
         }
         function stickyLine(sticky) { return JSON.stringify(Object.assign({event: "sticky_keys"}, sticky)); }
+        function mouseLine(mouse) { return JSON.stringify(Object.assign({event: "mouse_keys"}, mouse)); }
+        // The status reply for both readings.
+        function fullStatusLine(sticky, mouse) {
+            const reply = JSON.parse(statusLine(sticky));
+            reply.mouse_keys = mouse;
+            return JSON.stringify(reply);
+        }
+        function mouseReading(source) { return JSON.stringify(source.mouse); }
         function reading(source) { return JSON.stringify(source.sticky); }
         function makeSource(properties) {
             const source = createTemporaryObject(sourceComponent, root, properties || {wanted: true});
@@ -153,6 +164,106 @@ Item {
             pill.sticky = held();
             verify(!pill.visible && !pill.shown);
             compare(pill.Accessible.name, "");
+        }
+
+        function test_mouse_keys_show_a_button_kept_down_and_a_button_other_than_the_left() {
+            const pill = makePill();
+            pill.mouse = keypad();
+            verify(!pill.visible && !pill.shown, "on with the left button and nothing kept down: nothing to tell");
+            compare(pill.Accessible.name, "");
+
+            pill.mouse = keypad("left", ["left"]);
+            verify(pill.visible && pill.shown);
+            compare(names(pill), ["mouse-left"]);
+            const left = part(pill, "stickyKey-mouse-left");
+            compare(left.modelData.text, "왼쪽 버튼 고정");
+            verify(left.locked, "kept down is told like a locked modifier");
+            compare(pill.Accessible.name, "마우스 키: 왼쪽 버튼 고정");
+
+            pill.mouse = keypad("right");
+            compare(names(pill), ["mouse-right"]);
+            const right = part(pill, "stickyKey-mouse-right");
+            compare(right.modelData.text, "오른쪽 버튼");
+            verify(!right.locked);
+            compare(pill.Accessible.name, "마우스 키: 오른쪽 버튼 선택");
+
+            // Held modifiers come first, mouse keys after them, in one pill.
+            pill.sticky = held(["shift"]);
+            pill.mouse = keypad("right", ["left"]);
+            compare(names(pill), ["shift", "mouse-left", "mouse-right"]);
+            compare(pill.Accessible.name, "고정 키: Shift 눌림. 마우스 키: 왼쪽 버튼 고정, 오른쪽 버튼 선택");
+            const body = part(pill, "stickyKeysPill");
+            tryVerify(() => pill.implicitWidth === body.width && body.width <= root.width, 2000, "the pill still fits");
+
+            // Off is off, whatever else the reading says.
+            pill.mouse = {enabled: false, button: "right", held: ["left"]};
+            compare(names(pill), ["shift"]);
+            pill.mouse = "left";
+            compare(names(pill), ["shift"]);
+            pill.sticky = held();
+            verify(!pill.visible && !pill.shown);
+        }
+
+        function test_mouse_keys_come_over_the_same_subscription() {
+            const source = makeSource();
+            const listener = part(source, "compositorInputListener");
+            const probe = part(source, "compositorInputProbe");
+            compare(mouseReading(source), mouseOff);
+            // Before the acknowledgement an event belongs to nobody.
+            listener.stdout.read(mouseLine(keypad("right")));
+            compare(mouseReading(source), mouseOff);
+            listener.stdout.read(ack);
+            verify(probe.running);
+            probe.stdout.read(fullStatusLine(held(["shift"]), keypad("right", ["right"])));
+            probe.running = false;
+            compare(source.phase, "listening");
+            compare(mouseReading(source), '{"enabled":true,"button":"right","held":["right"]}');
+            compare(reading(source), '{"enabled":true,"latched":["shift"],"locked":[]}', "sticky keys come from the same reply");
+
+            const pill = makePill();
+            pill.sticky = Qt.binding(() => source.sticky);
+            pill.mouse = Qt.binding(() => source.mouse);
+            compare(names(pill), ["shift", "mouse-right"]);
+            verify(part(pill, "stickyKey-mouse-right").locked);
+            // From here every change is one line of the same subscription.
+            listener.stdout.read(mouseLine(keypad("right")));
+            compare(mouseReading(source), '{"enabled":true,"button":"right","held":[]}');
+            verify(!part(pill, "stickyKey-mouse-right").locked, "let go, the right button is still the chosen one");
+            // Each reading changes only with its own event.
+            const before = source.mouse;
+            listener.stdout.read(stickyLine(held()));
+            listener.stdout.read('{"event":"input","pointing":"touch","button":"middle","held":["left"]}');
+            compare(source.mouse, before);
+            compare(names(pill), ["mouse-right"]);
+            const sticky = source.sticky;
+            listener.stdout.read(mouseLine(keypad("left")));
+            compare(source.sticky, sticky);
+            verify(!pill.visible, "the left button and nothing kept down");
+
+            // A lost subscription keeps no button down either.
+            listener.stdout.read(mouseLine(keypad("left", ["left"])));
+            verify(pill.visible);
+            listener.running = false;
+            tryCompare(source, "phase", "connecting");
+            compare(mouseReading(source), mouseOff, "a button nobody can confirm is not shown as kept down");
+            verify(!pill.visible);
+            compare(listener.writes.length, 0, "nothing is written to the compositor");
+        }
+
+        function test_a_mouse_keys_event_newer_than_the_status_reply_wins() {
+            const source = makeSource();
+            const listener = part(source, "compositorInputListener");
+            const probe = part(source, "compositorInputProbe");
+            listener.stdout.read(ack);
+            listener.stdout.read(mouseLine(keypad("middle")));
+            probe.stdout.read(fullStatusLine(held(), keypad("right", ["right"])));
+            probe.running = false;
+            compare(source.phase, "listening");
+            compare(mouseReading(source), '{"enabled":true,"button":"middle","held":[]}', "the reply was already out of date");
+            // An older compositor says nothing about mouse keys: off.
+            const older = listeningSource(held(["shift"]));
+            compare(mouseReading(older), mouseOff);
+            compare(reading(older), '{"enabled":true,"latched":["shift"],"locked":[]}');
         }
 
         function test_it_lists_every_held_modifier_in_one_order() {
