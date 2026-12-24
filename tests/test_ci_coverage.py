@@ -80,6 +80,12 @@ class CoverageTests(unittest.TestCase):
             with self.subTest(event=event):
                 self.assertEqual(sorted(paths - covered), [])
 
+    def test_mallowkit_template_runs_in_native_ci(self):
+        source = (WORKFLOWS / "native-apps.yml").read_text(encoding="utf-8")
+        self.assertEqual(source.count("      - 'examples/mallowkit/**'"), 2)
+        steps = list(native_test_commands(source))
+        self.assertIn(['$RUNNER_TEMP/mallowkit-qt/bin/python', '-B', 'examples/mallowkit/smoke.py'], steps)
+
     def test_primary_ci_uses_pr_lane_and_preserves_main_tag_manual_checks(self):
         # The checked-in event block is intentionally simple YAML; no new
         # dependency is needed to check its explicit event/path contract.

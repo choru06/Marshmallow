@@ -9,10 +9,10 @@ name: Sugar Pore paired evidence
       - 'tests/render_sugar_skin.py'
       - 'tests/render_sugar_pore.py'
       - 'tests/qml_fixtures.py'
-      - 'companion-shell/EdgeDetail.js'
+      - 'companion-shell/mallow-kit/EdgeDetail.js'
       - 'companion-shell/MaterialSurface.qml'
-      - 'companion-shell/MaterialDecoration.qml'
-      - 'companion-shell/MaterialFinishPolicy.js'
+      - 'companion-shell/mallow-kit/MaterialDecoration.qml'
+      - 'companion-shell/mallow-kit/MaterialFinishPolicy.js'
       - '.github/workflows/sugar-pore-evidence.yml'
 
 permissions:

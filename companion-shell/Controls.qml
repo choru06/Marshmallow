@@ -4,6 +4,9 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQml.Models
 import "FocusGeometry.js" as Geometry
+import "mallow-kit" as Kit
+import "mallow-kit/SemanticKeys.js" as SemanticKeys
+import "mallow-kit/LayoutOrder.js" as LayoutOrder
 import Quickshell
 import Quickshell.Io
 import "icons/Fluent.js" as Fluent
@@ -1633,7 +1636,7 @@ Item {
     // Moves keyboard focus to a named control (e.g. "wifiToggle",
     // "brightnessSlider") and scrolls it into view without activating it.
     // Returns false when that control is absent, hidden or disabled.
-    function focusControl(targetName) {
+    function focusControl(targetName, reason = Qt.TabFocusReason) {
         // Resolve the timer's current surface when focus arrives, not when
         // the launcher created its search result (completion can race navigation).
         let name = String(targetName || "");
@@ -1665,7 +1668,7 @@ Item {
         if (!target) return false;
         openDisclosuresAround(target);
         if (!target.visible || !target.enabled) return false;
-        target.forceActiveFocus(Qt.TabFocusReason);
+        target.forceActiveFocus(reason);
         if (!target.activeFocus) return false;
         revealItem(target);
         // A section that just opened is laid out on a later frame. The owned
@@ -1692,8 +1695,7 @@ Item {
         baseHeight: 48
         property var keyboardAction: () => click()
         function activateFromKey(event) {
-            event.accepted = true;
-            if (!event.isAutoRepeat && enabled) keyboardAction();
+            SemanticKeys.buttonPress(event, enabled, () => keyboardAction());
         }
         Keys.onReturnPressed: event => activateFromKey(event)
         Keys.onEnterPressed: event => activateFromKey(event)
@@ -2148,8 +2150,8 @@ Item {
     readonly property var layoutOptions: theme.queuedOptions || theme.pendingOptions || theme
     readonly property var hiddenShortcuts: layoutOptions.controlCenterHidden || []
     readonly property string orderedKeys: {
-        const order = layoutOptions.controlCenterShortcuts || SettingsSchema.defaultShortcuts;
-        return order.concat(SettingsSchema.shortcutIds.filter(id => !order.includes(id))).join(",");
+        return LayoutOrder.resolve(SettingsSchema.shortcutIds,
+            layoutOptions.controlCenterShortcuts || SettingsSchema.defaultShortcuts).join(",");
     }
     readonly property var shortcutOrder: orderedKeys.split(",")
     function lockedShortcut(id) { return id === "appearance" || id === "tips"; }
@@ -2163,18 +2165,10 @@ Item {
     // Any saved reorder or hide choice keeps the user's original six slots.
     readonly property bool foldedShortcuts: compact && hiddenShortcuts.length === 0
         && orderedKeys === SettingsSchema.shortcutIds.join(",")
-    function moveShortcut(id, offset, restoreFocus) {
-        const order = shortcutOrder.slice();
-        const from = order.indexOf(id);
-        const to = from + offset;
-        if (from < 0 || to < 0 || to >= order.length) return;
-        order.splice(from, 1);
-        order.splice(to, 0, id);
-        if (theme.setOption("controlCenterShortcuts", order) && restoreFocus) {
-            const earlier = to === order.length - 1 || (offset < 0 && to > 0);
-            Qt.callLater(() => focusControl((earlier ? "earlier_" : "later_") + id));
-        }
-    }
+    readonly property int shortcutCapacity: SettingsSchema.defaultShortcuts.length
+    readonly property string dragShortcutId: shortcutEditor.page?.picked ?? ""
+    readonly property string dropShortcutId: shortcutEditor.page?.anchor ?? ""
+    readonly property bool dropShortcutAfter: shortcutEditor.page?.after ?? false
     function shortcutNote(id) {
         switch (id) {
         case "notifications": {
@@ -2219,6 +2213,7 @@ Item {
                 objectName: info[0]
                 text: info[1]
                 symbol: info[2]
+                plain: controls.foldedShortcuts && modelData === "notifications" && !contrastMode
                 stacked: grid.threeAcross
                 Layout.fillHeight: true
                 note: controls.shortcutNote(modelData)
@@ -2253,7 +2248,7 @@ Item {
         Binding { target: background; property: "bottomLeftRadius"; value: Design.spacing[0] }
     }
 
-    component RadioTile: RowLayout {
+    component RadioTile: Item {
         id: radio
         property alias text: power.text
         property alias on: power.on
@@ -2263,45 +2258,75 @@ Item {
         // When set, a tap opens the radio's list instead of switching it off.
         property bool opensList: false
         readonly property bool expanded: radioDrawer.expanded && radioDrawer.isWifi === (action === "wifi")
+        // High contrast and full settings keep their separate button faces.
+        readonly property bool quiet: controls.compact && !controls.theme.highContrast
+        objectName: action + "RadioTile"
         z: Math.max(power.z, toggleDrawer.z)
         Layout.fillWidth: true
         Layout.preferredWidth: 1
-        spacing: Design.spacing[0]
+        Layout.fillHeight: true
+        implicitHeight: radioRow.implicitHeight
 
-        ToggleTile {
-            id: power
-            split: true
-            objectName: radio.action + "Toggle"
-            symbol: radio.action
-            Accessible.description: radio.opensList ? status + ". 누르면 네트워크 목록을 엽니다" : status
-            onClicked: {
-                if (radio.opensList) {
-                    controls.openWifiNetworks();
-                    return;
-                }
-                controls.stateModel.runAction(radio.action, on ? "off" : "on");
-                if (!on && radio.expanded)
-                    controls.stateModel.runAction(radio.action === "wifi" ? "wifi-list" : "bt-list", "");
+        // One shared card, still two independent targets. Keep the seam
+        // stationary in the gap while either face follows a press or drag.
+        Rectangle {
+            visible: radio.quiet
+            anchors.fill: parent
+            color: controls.theme.card
+            radius: Math.min(controls.splitTileRadius, width / 2, height / 2)
+            Accessible.ignored: true
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                x: toggleDrawer.x - radioRow.spacing / 2
+                width: Catalog.controlStroke(Design.spacing, false)
+                height: Design.spacing[4]
+                color: controls.theme.stroke
+                Accessible.ignored: true
             }
         }
-        TileDetail {
-            id: toggleDrawer
-            objectName: radio.action + "Settings"
-            label: radio.drawerLabel
-            accent: radio.expanded
-            Component.onCompleted: A11y.bindDisclosure(Accessible, () => radio.expanded)
-            contentItem: Item {
-                transform: Translate {
-                    x: toggleDrawer.background.contentOffsetX
-                    y: toggleDrawer.background.contentOffset
-                }
-                Chevron {
-                    anchors.centerIn: parent
-                    expanded: radio.expanded
-                    tone: toggleDrawer.background.foreground
+
+        RowLayout {
+            id: radioRow
+            anchors.fill: parent
+            spacing: Design.spacing[0]
+
+            ToggleTile {
+                id: power
+                quietRadio: radio.quiet
+                split: true
+                objectName: radio.action + "Toggle"
+                symbol: radio.action
+                Accessible.description: radio.opensList ? status + ". 누르면 네트워크 목록을 엽니다" : status
+                onClicked: {
+                    if (radio.opensList) {
+                        controls.openWifiNetworks();
+                        return;
+                    }
+                    controls.stateModel.runAction(radio.action, on ? "off" : "on");
+                    if (!on && radio.expanded)
+                        controls.stateModel.runAction(radio.action === "wifi" ? "wifi-list" : "bt-list", "");
                 }
             }
-            onClicked: controls.toggleRadioDrawer(radio.action)
+            TileDetail {
+                id: toggleDrawer
+                objectName: radio.action + "Settings"
+                label: radio.drawerLabel
+                accent: radio.expanded
+                plain: radio.quiet
+                Component.onCompleted: A11y.bindDisclosure(Accessible, () => radio.expanded)
+                contentItem: Item {
+                    transform: Translate {
+                        x: toggleDrawer.background.contentOffsetX
+                        y: toggleDrawer.background.contentOffset
+                    }
+                    Chevron {
+                        anchors.centerIn: parent
+                        expanded: radio.expanded
+                        tone: toggleDrawer.background.foreground
+                    }
+                }
+                onClicked: controls.toggleRadioDrawer(radio.action)
+            }
         }
     }
 
@@ -2311,10 +2336,11 @@ Item {
     readonly property bool tileFinishAllowed: visible && !theme.highContrast
         && (theme.effectiveGraphicsQuality || theme.graphicsQuality) !== "simple"
 
-    component ToggleTile: Button {
+    component ToggleTile: Kit.MallowAction {
         id: tile
         property bool on: false
         property bool split: false
+        property bool quietRadio: false
         property string title: text
         property string symbol: ""
         property string status: ""
@@ -2324,11 +2350,12 @@ Item {
         Layout.fillHeight: true
         implicitWidth: Design.touchTarget
         // Reserve both lines before layout so the first tap stays on its target.
-        implicitHeight: Math.max(split ? 72 : 60, tileTextColumn.implicitHeight + Design.spacing[3])
+        readonly property bool tall: split && (!quietRadio || tileTextColumn.stackedStatus)
+        implicitHeight: Math.max(Design.touchTarget + (tall ? Design.spacing[4] : Design.spacing[2]),
+                                 tileTextColumn.implicitHeight + Design.spacing[3])
         padding: 0
         leftPadding: width < 160 ? Design.spacing[1] : Design.spacing[2]
         rightPadding: leftPadding
-        focusPolicy: Qt.StrongFocus
         Accessible.name: text
         Accessible.description: status
         Accessible.role: Accessible.CheckBox
@@ -2337,15 +2364,8 @@ Item {
         Accessible.onToggleAction: if (tile.enabled) tile.click()
         readonly property bool visualPressed: pressed || down || tilePull.tracking
         z: (visualPressed || tilePull.activeMotion) ? 20 : 0
-        readonly property bool lit: on && (visualPressed || !visualFocus)
-        Keys.onReturnPressed: event => {
-            event.accepted = true;
-            if (!event.isAutoRepeat && enabled) click();
-        }
-        Keys.onEnterPressed: event => {
-            event.accepted = true;
-            if (!event.isAutoRepeat && enabled) click();
-        }
+        readonly property bool strongFace: on && !quietRadio
+        readonly property bool lit: strongFace && (visualPressed || !visualFocus)
         PointerPull { id: tilePull; objectName: "tilePointerPull"; control: tile; theme: controls.theme; pressed: tile.pressed || tile.down }
         background: Rectangle {
             id: tileFace
@@ -2356,10 +2376,9 @@ Item {
             bottomRightRadius: topRightRadius
             border.width: tile.visualFocus || controls.theme.highContrast ? 2 : 0
             border.color: tile.visualFocus ? controls.theme.berry : controls.theme.ink
-            readonly property color targetColor: tile.visualPressed && tile.on ? controls.theme.pressedStrong
+            readonly property color targetColor: tile.visualPressed && tile.strongFace ? controls.theme.pressedStrong
                 : tile.visualPressed || tile.visualFocus ? controls.theme.pressed
-                // A switched-on tile stays recognisably on under the pointer.
-                : tile.on ? controls.theme.berry
+                : tile.strongFace ? controls.theme.berry
                 : tile.hovered ? controls.theme.hover : controls.theme.card
             color: targetColor
             // Restrict the sugar-coated finish to the edges. The central
@@ -2434,7 +2453,8 @@ Item {
                 height: width
                 y: tileTextColumn.stackedStatus ? tileTextColumn.topInset : Math.round((parent.height - height) / 2)
                 radius: tile.on ? 10 : 15
-                color: tile.lit ? controls.theme.paper : controls.theme.tint
+                readonly property bool accented: tile.quietRadio && tile.on
+                color: accented ? controls.theme.berry : tile.lit ? controls.theme.paper : controls.theme.tint
                 Accessible.ignored: true
                 ShellGlyph {
                     objectName: "tileCandyGlyph"
@@ -2442,7 +2462,7 @@ Item {
                     width: 18
                     height: width
                     theme: controls.theme
-                    tone: controls.theme.berry
+                    tone: iconPlate.accented ? controls.theme.paper : controls.theme.berry
                     source: Fluent.urlFor(tile.symbol)
                 }
                 // Shape follows reported state, not a press or a pending command.
@@ -2648,11 +2668,10 @@ Item {
                 columns: controls.foldedShortcuts ? 2 : 1
                 uniformCellWidths: true
                 columnSpacing: 8
-                ActionButton {
+                ShortcutTile {
                     objectName: "openSettings"
-                    Layout.fillWidth: true
+                    plain: !contrastMode
                     Layout.fillHeight: true
-                    Layout.preferredWidth: 1
                     text: width >= 5 * controls.theme.typeScale.control + 50 ? qsTr("모든 설정") : qsTr("설정")
                     symbol: "settings"
                     onClicked: controls.settingsRequested()
@@ -3937,7 +3956,8 @@ Item {
                     ToolLabel {
                         theme: controls.theme
                         Layout.fillWidth: true
-                        text: "오디오 입력 연결 중 · " + (controls.audioInputActive ? controls.privacyState.activeInputStreams : 0) + "개 스트림"
+                        objectName: "audioInputPrivacyLabel"
+                        text: qsTr("마이크 사용 중")
                         Accessible.role: Accessible.StaticText
                     }
                 }
@@ -4844,64 +4864,319 @@ Item {
                 expanded: controls.editingShortcuts
                 opener: () => { controls.editingShortcuts = true; }
                 ColumnLayout {
-                    spacing: 8
+                    id: editList
+                    spacing: Design.spacing[1]
+                    // The model never moves during a gesture. Only an explicit
+                    // drop on another currently visible shortcut may write it.
+                    property string picked: ""
+                    property string anchor: ""
+                    property bool after: false
+                    property bool pointerMode: false
+                    property point pointInView
+                    property bool atScrollLimit: false
+                    onPointInViewChanged: atScrollLimit = false
+                    readonly property bool inView: pointInView.x >= 0 && pointInView.x < scroller.width
+                        && pointInView.y >= 0 && pointInView.y < scroller.height
+                    readonly property real edgeBand: Math.min(Design.touchTarget, scroller.height / 4)
+                    readonly property real edgeSpeed: !pointerMode || !picked || !inView || edgeBand <= 0 ? 0
+                        : Math.max(0, 1 - (scroller.height - pointInView.y) / edgeBand)
+                         - Math.max(0, 1 - pointInView.y / edgeBand)
+
+                    function clear() {
+                        picked = "";
+                        anchor = "";
+                        after = false;
+                        pointerMode = false;
+                    }
+                    function start(id, pointer) {
+                        clear();
+                        if (!controls.editingShortcuts || !controls.visibleShortcuts.includes(id)) return;
+                        pointerMode = pointer;
+                        atScrollLimit = false;
+                        picked = id;
+                        scroller.suspendFollowing();
+                        scroller.cancelFlick();
+                    }
+                    function commit() {
+                        const id = picked;
+                        const target = anchor;
+                        const placeAfter = after;
+                        const reason = pointerMode ? Qt.MouseFocusReason : Qt.TabFocusReason;
+                        clear();
+                        if (!controls.editingShortcuts || !controls.visibleShortcuts.includes(id)
+                                || !controls.visibleShortcuts.includes(target)) return;
+                        const order = LayoutOrder.place(controls.shortcutOrder, id, target, placeAfter);
+                        if (order.indexOf(id) === controls.shortcutOrder.indexOf(id)) return;
+                        if (controls.theme.setOption("controlCenterShortcuts", order))
+                            Qt.callLater(() => {
+                                if (controls.editingShortcuts) controls.focusControl("drag_" + id, reason);
+                            });
+                    }
+                    function preview(point) {
+                        pointInView = point;
+                        anchor = "";
+                        if (!inView || !picked || !pointerMode) return;
+                        const rows = [];
+                        for (let i = 0; i < items.count; i++) {
+                            const row = items.itemAt(i);
+                            if (!row) return;
+                            rows.push({id: row.slot < 0 ? "" : row.modelData, top: row.y, height: row.height});
+                        }
+                        const y = mapFromItem(scroller, point.x, point.y).y;
+                        const hit = LayoutOrder.targetAt(rows, y, picked);
+                        if (hit) {
+                            anchor = hit.anchor;
+                            after = hit.after;
+                        }
+                    }
+                    function keyboardStep(key) {
+                        const ids = controls.visibleShortcuts;
+                        const from = ids.indexOf(picked);
+                        if (from < 0 || pointerMode) return;
+                        const current = anchor ? ids.indexOf(anchor) : from;
+                        const to = key === Qt.Key_Home ? 0 : key === Qt.Key_End ? ids.length - 1
+                            : Geometry.clamp(current + (key === Qt.Key_Up ? -1 : 1), 0, ids.length - 1);
+                        anchor = to === from ? "" : ids[to];
+                        after = to > from;
+                        const row = items.itemAt(controls.shortcutOrder.indexOf(ids[to]));
+                        if (!row) return;
+                        controls.revealItem(row);
+                        scroller.suspendFollowing();
+                    }
+                    onVisibleChanged: if (!visible) clear()
+                    Connections {
+                        target: controls
+                        function onEditingShortcutsChanged() { editList.clear(); }
+                        function onOrderedKeysChanged() { editList.clear(); }
+                        function onVisibleKeysChanged() { editList.clear(); }
+                    }
+                    Connections {
+                        target: scroller.Window.window
+                        function onWidthChanged() { editList.clear(); }
+                        function onHeightChanged() { editList.clear(); }
+                        function onActiveChanged() {
+                            if (!scroller.Window.window?.active) editList.clear();
+                        }
+                    }
+                    // One viewport overlay, even for a long list. Clamp the stroke
+                    // to the visible edge when only part of the destination is on screen.
+                    Rectangle {
+                        id: cue
+                        parent: scroller
+                        readonly property Item row: editList.anchor
+                            ? items.itemAt(controls.shortcutOrder.indexOf(editList.anchor)) : null
+                        objectName: "dropLine_" + editList.anchor
+                        visible: !!row && editList.visible
+                        x: Design.spacing[0]
+                        width: scroller.width - 2 * x
+                        height: Catalog.controlStroke(Design.spacing, true)
+                        y: {
+                            if (!row) return 0;
+                            const edge = row.y + (editList.after ? row.height + editList.spacing / 2 : -editList.spacing / 2);
+                            const local = editList.mapToItem(scroller.contentItem, 0, edge).y - scroller.contentY;
+                            return Geometry.clamp(local - height / 2, 0, scroller.height - height);
+                        }
+                        radius: height / 2
+                        color: controls.theme.berry
+                        Accessible.ignored: true
+                    }
+                    Label {
+                        parent: scroller
+                        objectName: "shortcutCarry"
+                        visible: editList.pointerMode && editList.inView && !!editList.picked
+                        text: controls.shortcutInfo[editList.picked]?.[1] ?? ""
+                        padding: Design.spacing[1]
+                        font.family: controls.theme.fontFamily
+                        font.pixelSize: controls.theme.typeScale.control
+                        font.weight: Font.DemiBold
+                        color: controls.theme.paper
+                        x: Geometry.clamp(editList.pointInView.x + padding, 0, scroller.width - width)
+                        y: {
+                            const edge = cue.visible ? cue.y : editList.pointInView.y;
+                            const above = edge - height - padding;
+                            return above >= 0 ? above : Math.min(edge + padding, scroller.height - height);
+                        }
+                        background: Rectangle {
+                            color: controls.theme.berry
+                            radius: Catalog.controlFaceRadius(controls.theme, width, height, 0)
+                        }
+                        Accessible.ignored: true
+                    }
+                    FrameAnimation {
+                        running: !editList.atScrollLimit && editList.edgeSpeed !== 0
+                        onTriggered: {
+                            const first = items.itemAt(0);
+                            const last = items.itemAt(items.count - 1);
+                            if (!first || !last) return;
+                            const range = Geometry.range(scroller.originY, scroller.contentHeight, scroller.height);
+                            const step = editList.edgeSpeed * Design.touchTarget * Math.min(1, frameTime * 1000 / Design.closeMs);
+                            const edge = step < 0 ? first.mapToItem(scroller, 0, 0).y
+                                : last.mapToItem(scroller, 0, last.height).y - scroller.height;
+                            if (edge * step <= 0) {
+                                editList.atScrollLimit = true;
+                                return;
+                            }
+                            const delta = step < 0 ? Math.max(step, edge) : Math.min(step, edge);
+                            const next = Geometry.clamp(scroller.contentY + delta, range.low, range.high);
+                            editList.atScrollLimit = next === scroller.contentY;
+                            scroller.contentY = next;
+                            editList.preview(editList.pointInView);
+                        }
+                    }
                     Text {
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
                         font.family: controls.theme.fontFamily
                         font.pixelSize: controls.theme.typeScale.caption
                         color: controls.theme.secondary
-                        text: "표시된 항목 중 처음 6개가 바로 가기에 표시됩니다. 모양 바꾸기와 쓰는 법은 항상 표시됩니다."
+                        text: qsTr("왼쪽 손잡이를 끌어 원하는 자리에 놓으세요. 모양 바꾸기와 쓰는 법은 숨길 수 없습니다.")
                     }
                     Repeater {
+                        id: items
                         model: shortcutEditor.visible ? controls.shortcutOrder : []
-                        GridLayout {
+                        Item {
                             id: editRow
                             required property string modelData
                             required property int index
                             readonly property string title: controls.shortcutInfo[modelData][1]
+                            readonly property bool hidden: controls.hiddenShortcuts.includes(modelData)
+                            readonly property int slot: controls.visibleShortcuts.indexOf(modelData)
+                            readonly property bool lifted: editList.picked === modelData
+                            objectName: "editRow_" + modelData
                             Layout.fillWidth: true
-                            columns: width >= 340 ? 4 : 2
-                            rowSpacing: 0
-                            columnSpacing: 4
-                            Text {
-                                Layout.fillWidth: true
-                                text: editRow.title
-                                font.family: controls.theme.fontFamily
-                                font.pixelSize: controls.theme.typeScale.control
-                                color: controls.theme.ink
-                                elide: Text.ElideRight
-                            }
-                            ActionButton {
-                                objectName: "visibility_" + editRow.modelData
-                                enabled: !controls.lockedShortcut(editRow.modelData)
-                                plain: true
-                                text: !enabled ? "항상 표시" : controls.hiddenShortcuts.includes(editRow.modelData) ? "숨김" : "표시"
-                                label: editRow.title + " " + text
-                                Accessible.checkable: true
-                                Accessible.checked: !enabled || !controls.hiddenShortcuts.includes(editRow.modelData)
-                                onClicked: {
-                                    const key = editRow.modelData;
-                                    const hidden = controls.hiddenShortcuts;
-                                    controls.theme.setOption("controlCenterHidden", hidden.includes(key)
-                                        ? hidden.filter(id => id !== key) : hidden.concat(key));
+                            Layout.leftMargin: Design.spacing[0]
+                            Layout.rightMargin: Layout.leftMargin
+                            implicitHeight: line.implicitHeight
+
+                            RowLayout {
+                                id: line
+                                anchors.fill: parent
+                                spacing: Design.spacing[0]
+                                ActionButton {
+                                    id: grip
+                                    objectName: "drag_" + editRow.modelData
+                                    enabled: editRow.slot >= 0
+                                    implicitWidth: Design.touchTarget
+                                    baseHeight: Design.touchTarget
+                                    plain: !contrastMode
+                                    accent: editRow.lifted
+                                    label: qsTr("%1, %2, 위치 변경").arg(editRow.title).arg(slotLabel.text)
+                                    Accessible.description: editRow.lifted && editList.anchor
+                                        ? qsTr("%1 %2에 놓기").arg(controls.shortcutInfo[editList.anchor][1])
+                                            .arg(editList.after ? qsTr("뒤") : qsTr("앞"))
+                                        : qsTr("끌어 놓거나 Enter로 선택 후 방향키로 자리를 고르고 Enter로 놓으세요. Esc로 취소합니다.")
+                                    onClicked: {
+                                        if (editList.pointerMode) return;
+                                        if (editRow.lifted) editList.commit();
+                                        else editList.start(editRow.modelData, false);
+                                    }
+                                    onActiveFocusChanged: if (!activeFocus && editRow.lifted && !editList.pointerMode) editList.clear()
+                                    Keys.onShortcutOverride: event => {
+                                        if (editRow.lifted && event.key === Qt.Key_Escape) event.accepted = true;
+                                    }
+                                    Keys.onPressed: event => {
+                                        if (editRow.lifted && event.key === Qt.Key_Escape) {
+                                            event.accepted = true;
+                                            editList.clear();
+                                            controls.revealItem(grip);
+                                        } else if (editRow.lifted && !editList.pointerMode && event.modifiers === Qt.NoModifier
+                                                && [Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End].includes(event.key)) {
+                                            event.accepted = true;
+                                            editList.keyboardStep(event.key);
+                                        }
+                                        // MallowAction itself handles Enter, Space and Select.
+                                        // Handling them here too would lift and drop at once.
+                                    }
+                                    contentItem: Item {
+                                        Grid {
+                                            anchors.centerIn: parent
+                                            columns: 2
+                                            spacing: Catalog.controlStroke(Design.spacing, true)
+                                            Repeater {
+                                                model: 6
+                                                Rectangle {
+                                                    width: Design.spacing[0]
+                                                    height: width
+                                                    radius: width / 2
+                                                    color: grip.background.foreground
+                                                }
+                                            }
+                                        }
+                                    }
+                                    MouseArea {
+                                        id: contact
+                                        anchors.fill: parent
+                                        preventStealing: true
+                                        cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                        property point origin
+                                        property bool armed: false
+                                        onPressed: mouse => {
+                                            armed = true;
+                                            editList.clear();
+                                            scroller.suspendFollowing();
+                                            scroller.cancelFlick();
+                                            origin = mapToItem(scroller, mouse.x, mouse.y);
+                                        }
+                                        onPositionChanged: mouse => {
+                                            if (!pressed) return;
+                                            const p = mapToItem(scroller, mouse.x, mouse.y);
+                                            if (armed && !editList.picked && Math.hypot(p.x - origin.x, p.y - origin.y) >= Qt.styleHints.startDragDistance) {
+                                                armed = false;
+                                                grip.forceActiveFocus(Qt.MouseFocusReason);
+                                                editList.start(editRow.modelData, true);
+                                            }
+                                            if (editRow.lifted && editList.pointerMode) editList.preview(p);
+                                        }
+                                        onReleased: mouse => {
+                                            if (!editRow.lifted || !editList.pointerMode) return;
+                                            editList.preview(mapToItem(scroller, mouse.x, mouse.y));
+                                            editList.commit();
+                                        }
+                                        onCanceled: editList.clear()
+                                    }
                                 }
-                            }
-                            ActionButton {
-                                objectName: "earlier_" + editRow.modelData
-                                Layout.fillWidth: true
-                                text: "앞으로"
-                                label: editRow.title + " 앞으로"
-                                enabled: editRow.index > 0
-                                onClicked: controls.moveShortcut(editRow.modelData, -1, visualFocus)
-                            }
-                            ActionButton {
-                                objectName: "later_" + editRow.modelData
-                                Layout.fillWidth: true
-                                text: "뒤로"
-                                label: editRow.title + " 뒤로"
-                                enabled: editRow.index < controls.shortcutOrder.length - 1
-                                onClicked: controls.moveShortcut(editRow.modelData, 1, visualFocus)
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 0
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: editRow.title
+                                        font.weight: Font.DemiBold
+                                        font.family: controls.theme.fontFamily
+                                        font.pixelSize: controls.theme.typeScale.control
+                                        color: editRow.lifted ? controls.theme.berry : controls.theme.ink
+                                        wrapMode: Text.Wrap
+                                    }
+                                    Text {
+                                        id: slotLabel
+                                        objectName: "slot_" + editRow.modelData
+                                        Layout.fillWidth: true
+                                        text: editRow.hidden ? qsTr("숨김")
+                                            : editRow.slot < 0 ? qsTr("현재 사용 불가")
+                                            : controls.foldedShortcuts ? (editRow.slot === 0 ? qsTr("상단") : qsTr("펼치면 표시"))
+                                            : editRow.slot < controls.shortcutCapacity ? qsTr("바로 가기 %1").arg(editRow.slot + 1)
+                                            : qsTr("더 보기 %1").arg(editRow.slot + 1 - controls.shortcutCapacity)
+                                        color: controls.theme.secondary
+                                        font.family: controls.theme.fontFamily
+                                        font.pixelSize: controls.theme.typeScale.caption
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                                ActionButton {
+                                    objectName: "visibility_" + editRow.modelData
+                                    enabled: !controls.lockedShortcut(editRow.modelData)
+                                    plain: !contrastMode
+                                    text: !enabled ? qsTr("필수") : editRow.hidden ? qsTr("보이기") : qsTr("숨기기")
+                                    label: editRow.title + " " + (!enabled ? qsTr("항상 표시") : qsTr("표시"))
+                                    Accessible.checkable: true
+                                    Accessible.checked: !editRow.hidden
+                                    onClicked: {
+                                        const key = editRow.modelData;
+                                        const hidden = controls.hiddenShortcuts;
+                                        controls.theme.setOption("controlCenterHidden", hidden.includes(key)
+                                            ? hidden.filter(id => id !== key) : hidden.concat(key));
+                                    }
+                                }
                             }
                         }
                     }
@@ -4916,7 +5191,7 @@ Item {
             ShortcutGrid {
                 objectName: "shellPageShortcuts"
                 visible: !controls.settings && !controls.foldedShortcuts
-                keys: controls.settings || controls.foldedShortcuts ? [] : controls.visibleShortcuts.slice(0, 6)
+                keys: controls.settings || controls.foldedShortcuts ? [] : controls.visibleShortcuts.slice(0, controls.shortcutCapacity)
             }
 
             Loader {
@@ -4934,7 +5209,7 @@ Item {
                 id: moreToggle
                 objectName: "moreShortcutsToggle"
                 visible: controls.tools && !controls.foldedShortcuts
-                    && ((!controls.settings && controls.visibleShortcuts.length > 6) || !!controls.stateModel.sessionExtras)
+                    && ((!controls.settings && controls.visibleShortcuts.length > controls.shortcutCapacity) || !!controls.stateModel.sessionExtras)
                 text: controls.settings ? qsTr("클립보드와 세션 도구") : "더 보기"
                 label: controls.settings ? text : controls.moreExpanded ? "바로 가기 접기" : "바로 가기 더 보기"
                 note: ""
@@ -4956,7 +5231,7 @@ Item {
                     visible: active && !controls.settings
                     sourceComponent: ShortcutGrid {
                         objectName: "secondaryShortcuts"
-                        keys: controls.visibleShortcuts.slice(controls.foldedShortcuts ? 1 : 6)
+                        keys: controls.visibleShortcuts.slice(controls.foldedShortcuts ? 1 : controls.shortcutCapacity)
                     }
                 }
                 // Clipboard history, the input candidate window and window previews.
@@ -6897,7 +7172,10 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
+        // Keep the edit viewport for layout targets, not system actions.
+        // Do not hide an already-open system confirmation.
         visible: !controls.settings && (controls.sessionMenu.length > 0 || controls.powerConfirmation)
+            && (!controls.editingShortcuts || controls.confirming)
         radius: Math.min(controls.cardRadius, width / 2, height / 2)
         color: Qt.rgba(controls.theme.card.r, controls.theme.card.g, controls.theme.card.b,
             controls.theme.reduceTransparency === true || controls.theme.highContrast === true ? 1 : 0.84)

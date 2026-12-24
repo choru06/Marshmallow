@@ -2,7 +2,7 @@ import QtQuick
 import Quickshell
 import "motion.js" as Motion
 import "ShadowLighting.js" as Lighting
-import "MaterialFinishPolicy.js" as FinishPolicy
+import "mallow-kit/MaterialFinishPolicy.js" as FinishPolicy
 
 // Default: cached raster shadow. Opt-in: scene-graph rounded gradient geometry.
 Item {

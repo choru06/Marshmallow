@@ -48,3 +48,18 @@ test("only bounded local file maps can replace the current pack",()=>{
         {editor:"file://host/a.svg"},{editor:1},Object.fromEntries(Array.from({length:4097},(_,i)=>["icon"+i,"file:///a.svg"]))])
         assert.equal(policy.validPack(bad),false);
 });
+test("Marshmallow artwork uses per-app XDG names without overriding user or pack picks", () => {
+    for (const app of ["files", "notes", "photos"]) {
+        const id = "org.marshmallow." + app;
+        const entry = {id, icon: id};
+        const fallback = {[id]: "file:///hicolor/" + id + ".png"};
+        const custom = {[id]: "file:///own/" + app + ".svg"};
+        const pack = {[id]: "file:///pack/" + app + ".svg"};
+        assert.equal(result("custom", entry, fallback, {}, {}).file, fallback[id]);
+        assert.deepEqual(result("custom", entry, {}, {}, {}), {file: "", name: id});
+        assert.deepEqual(result("system", entry, fallback, custom, pack), {file: "", name: id});
+        assert.equal(result("original", entry, fallback, custom, pack).file, fallback[id]);
+        assert.equal(result("custom", entry, fallback, custom, pack).file, custom[id]);
+        assert.equal(result("pack", entry, fallback, custom, pack).file, pack[id]);
+    }
+});

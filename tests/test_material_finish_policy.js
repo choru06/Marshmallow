@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const P = require("./qml_js_loader")("MaterialFinishPolicy.js");
+const P = require("./qml_js_loader")("mallow-kit/MaterialFinishPolicy.js");
 test("semantic, contrast and battery/simple policies dominate every finish", () => {
     for (const quality of ["simple","balanced","detail"])
     for (const hc of [false,true]) for (const preserve of [false,true])

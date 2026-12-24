@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const edge = require("./qml_js_loader")("EdgeDetail.js");
+const edge = require("./qml_js_loader")("mallow-kit/EdgeDetail.js");
 
 test("edge plans are centred, bounded and density follows quality", () => {
     for (const length of [0,24,48,72,100,260,420,1920,3840,7680])
@@ -133,7 +133,7 @@ test("pores are finite, separated and stay in the straight-edge gutter", () => {
 
 test("pore seed work is bounded across resize, band and quality changes", () => {
     const vm = require("node:vm");
-    const fresh = require("./qml_js_loader")("EdgeDetail.js");
+    const fresh = require("./qml_js_loader")("mallow-kit/EdgeDetail.js");
     vm.runInContext(`var imulCalls=0; const oldImul=Math.imul;
         Math.imul=(...args)=>{imulCalls++;return oldImul(...args);};`, fresh);
     assert.equal(fresh.porePlan(12, 12, 4, 0, true).length, 0);

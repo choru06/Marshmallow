@@ -164,6 +164,14 @@ MallowWindow {
                             RowLayout {
                                 MallowButton {
                                     theme: root.theme
+                                    objectName: "samplePlainButton"
+                                    text: qsTr("보조")
+                                    plain: true
+                                    Layout.fillWidth: true
+                                    onClicked: root.statusText = qsTr("보조 버튼을 눌렀습니다.")
+                                }
+                                MallowButton {
+                                    theme: root.theme
                                     objectName: "sampleNormalButton"
                                     text: qsTr("일반")
                                     Layout.fillWidth: true

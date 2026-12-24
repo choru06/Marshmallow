@@ -3,7 +3,7 @@ import re
 import stat
 from pathlib import Path
 
-from .app_catalog import REQUIRED_QML
+from .app_catalog import ARTWORK_IDS, CATALOG, REQUIRED_QML, artwork_path
 from .bundle_guard import bundle_lock, installed_bundle_guard
 from .task_launcher import desktop_entry
 
@@ -13,7 +13,20 @@ COMPAT_RUNTIME = frozenset('apps/compat/' + name for name in (
     'backup.py', 'energy.py', 'engines.py', 'graphics.py', 'measurement.py', 'pressure.py', 'scopes.py',
 ))
 
+# Selected and copied by the shell installer, not copied a second time by
+# native_sources: overlapping parent and child payloads would break staging.
+SHARED_KIT_FILES = frozenset({
+    'companion-shell/mallow-kit/MallowAction.qml',
+    'companion-shell/mallow-kit/SemanticKeys.js',
+    'companion-shell/mallow-kit/LayoutOrder.js',
+    'companion-shell/mallow-kit/MaterialDecoration.qml',
+    'companion-shell/mallow-kit/MaterialFinishPolicy.js',
+    'companion-shell/mallow-kit/CrystalFinish.js',
+    'companion-shell/mallow-kit/EdgeDetail.js',
+})
+
 REQUIRED = COMPAT_RUNTIME | REQUIRED_QML | frozenset({
+    *(f'apps/native/icons/{app_id}.svg' for app_id in ARTWORK_IDS),
     'apps/native/app_catalog.py', 'apps/native/launcher.py', 'apps/native/photos_launcher.py',
     'apps/native/files_compat.py', 'apps/native/qml/FilesCompatDialog.qml',
     'apps/native/files_open_with.py', 'apps/native/qml/FilesOpenWithDialog.qml',
@@ -71,7 +84,9 @@ REQUIRED = COMPAT_RUNTIME | REQUIRED_QML | frozenset({
     *('apps/native/qml/Marshmallow/Kit/' + name for name in (
         'MallowWindow.qml', 'MallowLabel.qml', 'MallowButton.qml', 'MallowCard.qml',
         'MallowConfirmDialog.qml', 'MallowField.qml', 'MallowInputWell.qml', 'MallowMaterialSurface.qml',
-        'MallowLocalBlur.qml', 'MallowPageMotion.qml', 'MallowPressMotion.qml', 'MallowTactileRim.qml', 'MallowKeys.js', 'MallowContact.js',
+        'MallowLocalBlur.qml', 'MallowPageMotion.qml', 'MallowPressMotion.qml', 'MallowTactileRim.qml', 'MallowContact.js',
+        'MallowAdaptivePane.qml', 'MallowSwitch.qml', 'MallowTabBar.qml', 'MallowTabButton.qml',
+        'MallowTextArea.qml', 'BlockLayout.js', 'MallowDialogGeometry.js', 'MallowPaneGeometry.js',
     )),
 })
 
@@ -92,6 +107,16 @@ def native_sources(root):
     qml = native / 'qml'
     for folder in (root/'apps', native, qml, root/'source', root/'apps/compat'):
         _directory(folder)
+    for folder in (root/'companion-shell', root/'companion-shell/mallow-kit'):
+        try:
+            _directory(folder)
+        except FileNotFoundError as error:
+            raise ValueError(f'missing shared MallowKit directory: {folder.relative_to(root)}') from error
+    for relative in sorted(SHARED_KIT_FILES):
+        try:
+            _regular(root / relative)
+        except FileNotFoundError as error:
+            raise ValueError(f'missing shared MallowKit file: {relative}') from error
     files = {}
 
     def add(path):
@@ -101,6 +126,11 @@ def native_sources(root):
     for child in sorted(native.iterdir()):
         if child.suffix == '.py' or child.name == 'README.ko.md':
             add(child)
+    _directory(native / 'icons')
+    for app_id in sorted(ARTWORK_IDS):
+        icon = artwork_path(root, app_id, 'svg')
+        if icon.exists() or icon.is_symlink():
+            add(icon)
     pending = [qml]
     while pending:
         folder = pending.pop()
@@ -129,6 +159,18 @@ def managed_entry(bundle):
     return desktop_entry(bundle, Path('/usr/bin/python3')) + b'X-Marshmallow-Managed=standalone\n'
 
 
+def menu_icons(source):
+    """Named PNG fallbacks for clients without xdg-toplevel-icon support."""
+    directory = Path(source) / 'apps/native/icons'
+    _directory(directory)
+    icons = {}
+    for app_id in sorted(ARTWORK_IDS):
+        png = artwork_path(source, app_id, 'png')
+        _regular(png)
+        icons[CATALOG[app_id].icon_id + '.png'] = png
+    return icons
+
+
 def menu_entries(source, bundle, python):
     """Render the normal launcher entries for the destination, before copying it."""
     from .app_catalog import available_apps
@@ -149,6 +191,8 @@ def menu_entries(source, bundle, python):
     entries = {}
     for app in available_apps(source, menu=True):
         entry = render(app.id, Path('/bundle'), Path('/python'))
+        if app.id in ARTWORK_IDS:
+            entry = entry.replace(f'\nIcon={app.icon}\n'.encode(), f'\nIcon={app.icon_id}\n'.encode(), 1)
         entry = entry.replace(b'\nExec=/python ', b'\nExec=' + exec_arg + b' ')
         entry = entry.replace(b'\nTryExec=/python\n', b'\nTryExec=' + try_exec + b'\n')
         entries[app.desktop_id] = entry.replace(b'\nPath=/bundle\n', b'\nPath=' + working_dir + b'\n')
