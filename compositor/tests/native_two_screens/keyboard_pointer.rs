@@ -641,6 +641,11 @@ fn native_keyboard_and_mouse_reach_the_session() {
                 && c.pointer.is_some()
         },
     );
+    // The guest's own input devices (the ones QEMU gives it) exist before
+    // the compositor starts and nobody touches them. The compositor takes
+    // them in at start-up, before any input event and before the first
+    // fake device appears.
+    rig.wait_for_log_line(CONNECTED);
     let primary_name = ipc_primary_output(&compositor.ipc("outputs"));
     let other_name = rig
         .client
@@ -898,6 +903,8 @@ fn native_keyboard_and_mouse_reach_the_session() {
     //    focus. For the return the compositor makes a new libinput context,
     //    which opens the devices again and never saw these keys go down, so
     //    letting go of them tells the client nothing, and fresh keys work.
+    //    The devices are taken in again as soon as the session resumes, so
+    //    their settings hold for the very first event.
     rig.modifier(&mut devices, "leftshift", KEY_LEFTSHIFT, true, |mods| {
         mods & SHIFT != 0
     });
@@ -912,20 +919,25 @@ fn native_keyboard_and_mouse_reach_the_session() {
     });
     control(&["vt-back"]);
     rig.wait_for_log_line("native session resumed with fresh KMS buffers");
-    devices.run("kbd key a 0");
-    devices.run("kbd key leftshift 0");
-    rig.key(&mut devices, "b", KEY_B, true);
-    // Left out on purpose: "the compositor announces the devices again
-    // when the session resumes". On main it does not. It handles what the
-    // new libinput context has queued (the devices) only together with the
-    // first event that arrives afterwards, so the announcements, and the
-    // `[input]` settings applied with them, come with the key above and not
-    // before it. A mouse motion sent first would still be accelerated by
-    // libinput's default profile. The test sends a key first for that
-    // reason and only then looks for the announcements.
+    // The compositor takes the devices in again on its own: nothing is
+    // pressed or moved until every fake device has been announced.
     for node in devices.nodes.values() {
         rig.wait_for_device(node, seen);
     }
+    // The first event after the return is a mouse motion. The `[input]`
+    // settings were applied when the device was taken in, so the motion is
+    // one to one from where the pointer was. Under libinput's default
+    // profile this small motion would arrive shortened.
+    rig.point(
+        &mut devices,
+        "mouse rel -10 5",
+        &other,
+        "the first pointer motion after the VT round trip",
+        |at| near(at, (140.0, row_y + 5.0)),
+    );
+    devices.run("kbd key a 0");
+    devices.run("kbd key leftshift 0");
+    rig.key(&mut devices, "b", KEY_B, true);
     rig.key(&mut devices, "b", KEY_B, false);
     rig.key(&mut devices, "a", KEY_A, true);
     rig.key(&mut devices, "a", KEY_A, false);
@@ -941,16 +953,6 @@ fn native_keyboard_and_mouse_reach_the_session() {
         rig.client.keyboard_focus,
         Some(window_id),
         "the window lost the keyboard focus over the VT round trip"
-    );
-    // The mouse works again from where the pointer was. Its settings were
-    // applied again when the compositor took the device in, with the key
-    // above, so the motion is one to one.
-    rig.point(
-        &mut devices,
-        "mouse rel -10 5",
-        &other,
-        "pointer motion after the VT round trip",
-        |at| near(at, (140.0, row_y + 5.0)),
     );
 
     // 6. A second keyboard destroyed with Shift and B held: both are
