@@ -29,7 +29,7 @@ Scope {
 
     readonly property bool loaded: !!theme && theme.settingsLoaded === true
     readonly property bool enabled: loaded && theme.displayMemoryEnabled !== false
-    readonly property var entries: Memory.normalizeMemory(theme ? theme.displayMemory : [])
+    readonly property var entries: Memory.normalizeMemory(theme ? plainList(theme.displayMemory) : [])
     // Names whose appearance was already dealt with.
     property var handled: []
     // Names that appeared and still wait for their restore.
@@ -50,6 +50,14 @@ Scope {
     signal restoreEnded(string output, bool kept)
     signal rememberFinished(string output, bool ok, string message)
 
+    // A list that crossed a Binding or initial properties is a sequence
+    // object, not a JavaScript array.
+    function plainList(value) {
+        try { return Array.from(value || []); } catch (_) { return []; }
+    }
+    function currentNames() {
+        return plainList(screenNames).filter(name => typeof name === "string" && name !== "");
+    }
     function remembered(row) {
         return enabled && !!Memory.entryFor(entries, row);
     }
@@ -77,7 +85,7 @@ Scope {
     }
 
     onScreenNamesChanged: {
-        const names = Array.isArray(screenNames) ? screenNames : [];
+        const names = currentNames();
         // A screen that left counts as appearing when it comes back.
         handled = handled.filter(name => names.includes(name));
         waiting = waiting.filter(name => names.includes(name));
@@ -96,7 +104,7 @@ Scope {
     }
     function observe() {
         if (!loaded) return;
-        const names = Array.isArray(screenNames) ? screenNames.slice() : [];
+        const names = currentNames();
         const appeared = names.filter(name => !handled.includes(name));
         handled = names;
         if (!enabled || !appeared.length) return;
@@ -114,7 +122,7 @@ Scope {
             probe.purpose = "restore";
             probe.target = "";
         } else return;
-        if (!probe.start(command.concat(["--preview"]))) {
+        if (!probe.start(plainList(command).concat(["--preview"]))) {
             if (probe.purpose === "remember") rememberFinished(probe.target, false, "");
             probe.purpose = "";
         }
@@ -147,7 +155,8 @@ Scope {
             waiting = [];
             return;
         }
-        const plan = Memory.restorePlan(rows, entries, waiting.filter(name => screenNames.includes(name)));
+        const names = currentNames();
+        const plan = Memory.restorePlan(rows, entries, waiting.filter(name => names.includes(name)));
         // Each restore changes the layout: the next is planned from a new reading.
         waiting = plan.slice(1).map(item => item.output);
         if (!plan.length) return;
@@ -155,7 +164,7 @@ Scope {
         decisionSent = false;
         noticeShown = false;
         noticeEnd = 0;
-        worker.command = command.concat(["--expected-state", value.expectedState, "--apply", "--gui-confirm", "--restore",
+        worker.command = plainList(command).concat(["--expected-state", value.expectedState, "--apply", "--gui-confirm", "--restore",
             "--output", request.output], request.args);
         worker.running = true;
         launchCheck.restart();

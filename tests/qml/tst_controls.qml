@@ -5785,10 +5785,13 @@ Item {
             config.applyOptions(config.normalized({animationsEnabled: false, displayMemory: []}));
             const memory = createTemporaryObject(displayMemoryFactory, root, {screenNames: []});
             verify(memory !== null);
+            const preview = findChild(controls, "displayPreview");
+            // A reading left from an earlier case belongs to a closed panel.
+            if (preview.running) finishRequest(preview, null);
             scene.displayMemory = memory;
             scene.standaloneMode = true;
             controls.infoExpanded = true;
-            const preview = findChild(controls, "displayPreview");
+            tryVerify(() => preview.running && preview.epoch === controls.displayPreviewEpoch);
             const modes = ["3840x2160@59.997002", "1920x1080@60.000000"];
             const dell = {name: "DP-2", rotation: "normal", scale: 1, make: "Dell Inc.", model: "DELL U2720Q", serial: "ABC123",
                 mode: modes[1], modes: modes};
