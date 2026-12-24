@@ -254,18 +254,19 @@ fn suspend(mut secure: impl FnMut() -> Reply<()>, mut still_secure: impl FnMut()
     const LIMIT: Duration = Duration::from_secs(2);
     let deadline = boottime() + LIMIT;
     if !managed() { return Err(SUSPEND_CHANGED); }
-    runtime.block_on(async {
+    let eligible = runtime.block_on(async {
         let remaining = deadline.saturating_sub(boottime());
-        if remaining.is_zero()
-            || !matches!(tokio::time::timeout(remaining, scope.current(&conn)).await, Ok(Ok(true)))
-            || boottime() >= deadline {
-            return Err(SUSPEND_CHANGED);
-        }
-        // Any prepare signal resulting from this one submitted request is not
-        // a cancellation or permission to retry it.
-        request(&conn, &scope.context, "Suspend").await
-            .map(|()| Value::Null).map_err(|_| SUSPEND_FAILED)
-    })
+        !remaining.is_zero() && matches!(tokio::time::timeout(remaining, scope.current(&conn)).await, Ok(Ok(true)))
+    });
+    if !eligible || boottime() >= deadline { return Err(SUSPEND_CHANGED); }
+    // Eligibility ignores LockedHint, so an unlock while logind was slow is
+    // only visible here. Never submit the request on the older lock receipt.
+    still_secure()?;
+    if boottime() >= deadline { return Err(SUSPEND_CHANGED); }
+    // Any prepare signal resulting from this one submitted request is not
+    // a cancellation or permission to retry it.
+    runtime.block_on(request(&conn, &scope.context, "Suspend"))
+        .map(|()| Value::Null).map_err(|_| SUSPEND_FAILED)
 }
 
 fn lock_and_suspend(background: &str, ring: &str) -> Reply<Value> {
