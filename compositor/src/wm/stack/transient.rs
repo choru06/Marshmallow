@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Parent relationships constrain stacking without imposing modality or moving
-//! windows between workspaces. Traversals are iterative for client-made chains.
+//! windows between workspaces. `modal_group` only names the windows a caller
+//! moves together. Traversals are iterative for client-made chains.
 
 use super::Stack;
 
@@ -72,6 +73,44 @@ impl<T: Clone + PartialEq> Stack<T> {
             }
         }
         current
+    }
+
+    /// The windows that minimize, restore and change workspace together with
+    /// `item`: the window found by walking up from `item` while the current
+    /// window is a modal dialog with a parent, then every modal dialog below
+    /// it, nested ones included. That root comes first, the others follow in
+    /// stacking order, bottom to top. Ordinary transient children are not
+    /// members, so a window without modal dialogs forms a group of one. An
+    /// unknown item yields an empty group.
+    pub fn modal_group(&self, item: &T, is_modal: impl Fn(&T) -> bool) -> Vec<T> {
+        let Some(mut root) = self.position(item) else {
+            return Vec::new();
+        };
+        for _ in 0..self.entries.len() {
+            if !is_modal(&self.entries[root].item) {
+                break;
+            }
+            let Some(parent) = self.parent_index(root) else {
+                break;
+            };
+            root = parent;
+        }
+        let mut member = vec![false; self.entries.len()];
+        member[root] = true;
+        let mut pending = vec![root];
+        while let Some(index) = pending.pop() {
+            let parent = &self.entries[index].item;
+            for (child, entry) in self.entries.iter().enumerate() {
+                if !member[child] && entry.parent.as_ref() == Some(parent) && is_modal(&entry.item) {
+                    member[child] = true;
+                    pending.push(child);
+                }
+            }
+        }
+        std::iter::once(root)
+            .chain((0..self.entries.len()).filter(|&index| index != root && member[index]))
+            .map(|index| self.entries[index].item.clone())
+            .collect()
     }
 
     /// Membership is local to a workspace; a parent on another workspace must

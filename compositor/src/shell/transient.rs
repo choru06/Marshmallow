@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! xdg-shell parent lifecycle. Parent changes are immediate protocol state;
 //! they do not imply a workspace move or minimize action. Only a child that
-//! xdg-dialog-v1 marks modal redirects its parent's activation to itself.
+//! xdg-dialog-v1 marks modal redirects its parent's activation to itself, and
+//! such a dialog minimizes, restores and changes workspace with its parent.
 
 use smithay::{
     desktop::Window,
@@ -44,6 +45,14 @@ impl State {
     /// `window` itself.
     pub(crate) fn modal_target(&self, window: &Window) -> Window {
         self.stack.modal_target(window, window_is_modal)
+    }
+
+    /// `window` with the windows it minimizes, restores and changes
+    /// workspace with: its blocked parent chain and its modal dialogs. The
+    /// outermost blocked window comes first, the rest bottom to top. A
+    /// window without modal dialogs is a group of one.
+    pub(crate) fn modal_group(&self, window: &Window) -> Vec<Window> {
+        self.stack.modal_group(window, window_is_modal)
     }
 
     /// A toplevel's xdg-dialog-v1 modal hint changed. A newly modal dialog

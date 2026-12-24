@@ -261,3 +261,33 @@ fn removing_or_minimizing_modal_child_updates_blocking() {
     assert!(stack.remove(&2));
     assert_eq!(stack.modal_target(&1, |_| true), 1);
 }
+
+#[test]
+fn modal_group_joins_a_parent_with_its_nested_modal_dialogs() {
+    // 1 <- 2 (modal) <- 3 (modal), 1 <- 4 (plain), 5 alone.
+    let stack = stack(&[1, 2, 3, 4, 5], &[(2, 1), (3, 2), (4, 1)]);
+    let modal = |item: &u32| matches!(item, 2 | 3);
+    for item in [1, 2, 3] {
+        assert_eq!(stack.modal_group(&item, modal), [1, 2, 3]);
+    }
+    // A plain transient child and an unrelated window stay on their own.
+    assert_eq!(stack.modal_group(&4, modal), [4]);
+    assert_eq!(stack.modal_group(&5, modal), [5]);
+    assert!(stack.modal_group(&99, modal).is_empty());
+}
+
+#[test]
+fn modal_group_starts_below_a_non_modal_dialog_and_lists_bottom_to_top() {
+    // 1 <- 2 (plain) <- 3 (modal), 2 <- 4 (modal).
+    let mut stack = stack(&[1, 2, 3, 4], &[(2, 1), (3, 2), (4, 2)]);
+    let modal = |item: &u32| matches!(item, 3 | 4);
+    // 1 is not blocked by 2's dialogs and keeps its own group.
+    assert_eq!(stack.modal_group(&1, modal), [1]);
+    assert_eq!(stack.modal_group(&3, modal), [2, 3, 4]);
+    assert!(stack.raise(&3));
+    assert_eq!(stack.modal_group(&4, modal), [2, 4, 3]);
+    // Membership does not depend on workspace or minimized state.
+    assert!(stack.minimize(&4));
+    assert!(stack.move_to_workspace(&3, 2));
+    assert_eq!(stack.modal_group(&2, modal), [2, 4, 3]);
+}
