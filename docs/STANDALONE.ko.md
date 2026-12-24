@@ -392,13 +392,13 @@ Rust `--helper`에 로그아웃·재시작·종료 전에 쓸 동사를 추가�
 
 암호는 명령줄 인수로 받지 않습니다(`/proc`에 보임). 셸이 프로세스의 표준 입력 파이프에 `암호\n` 한 줄을 써야 하며, 1–512바이트 UTF-8(NUL 없음)이고 10초 안에 줄바꿈까지 와야 합니다. 터미널 입력은 화면에 보이므로 거절합니다. 데몬은 버퍼링 없이 바이트 단위로 고정 크기 버퍼에 읽고, 기록·출력·응답에 넣지 않으며 Unlock 호출 직후 덮어써 지웁니다(Wi-Fi 암호를 대화형 데몬의 표준 입력으로 받는 방식과 같은 원칙). D-Bus 메시지로 직렬화된 사본은 zbus와 UDisks가 처리하므로 지울 수 없습니다.
 
-세 요청 모두 장치 이름과 토큰을 먼저 검사하고(`storage-device`, `storage-changed`), polkit이 필요하면 세션의 인증 에이전트가 물을 수 있도록 상호작용을 허용하며 요청마다 최대 60초(잠그기의 해제·잠금 합산) 기다립니다. 메서드 응답만으로 완료로 보지 않고 UDisks 목록을 최대 3초 다시 읽어 확인합니다. 오류 코드는 `storage-passphrase`(암호 줄 없음·형식 오류), `storage-wrong-passphrase`, `storage-already-unlocked`·`storage-already-locked`(현재 목록을 `value`로 함께 반환), `storage-not-authorized`, `storage-auth-cancelled`(인증 창 취소), `storage-timeout`, `storage-busy`(열린 파일, `DeviceBusy`·"target is busy", "사용 중인 파일이 있어 꺼낼 수 없습니다"), `storage-not-ready`(전원 끄기 전 해제·잠금 필요), `storage-{unlock,lock,power-off}-failed`, `storage-{unlock,lock,power-off}-unconfirmed`입니다. 틀린 암호는 UDisks가 일반 실패(`Operation not permitted`, `No key available` 등)로 알리므로 잠금 해제 요청에서만 메시지로 구분합니다.
+세 요청 모두 장치 이름과 토큰을 먼저 검사하고(`storage-device`, `storage-changed`), polkit이 필요하면 세션의 인증 에이전트가 물을 수 있도록 상호작용을 허용하며 요청마다 최대 60초(잠그기의 해제·잠금 합산) 기다립니다. 메서드 응답만으로 완료로 보지 않고 UDisks 목록을 최대 3초 다시 읽어 확인합니다. 오류 코드는 `storage-passphrase`(암호 줄 없음·형식 오류), `storage-wrong-passphrase`, `storage-already-unlocked`·`storage-already-locked`(현재 목록을 `value`로 함께 반환), `storage-not-authorized`, `storage-auth-cancelled`(인증 창 취소), `storage-timeout`, `storage-busy`(열린 파일, `DeviceBusy`·"target is busy", "사용 중인 파일이 있어 꺼낼 수 없습니다"), `storage-not-ready`(전원 끄기 전 해제·잠금 필요), `storage-{unlock,lock,power-off}-failed`, `storage-{unlock,lock,power-off}-unconfirmed`, `storage-unlock-unsupported`입니다. 틀린 암호는 UDisks가 일반 실패(`Operation not permitted`, `No key available` 등)로 알리므로 잠금 해제 요청에서만 메시지로 구분합니다. `storage-unlock-unsupported`는 UDisks의 `NotSupported`나 잠금 해제 실패 메시지의 "not supported"·"requires libcryptsetup"이고, 암호 탓으로 돌리지 않고 "이 시스템의 UDisks2는 이 (BitLocker) 볼륨의 잠금 해제를 지원하지 않습니다."라고 알립니다. BitLocker는 LUKS와 같은 `Encrypted.Unlock`·`Lock` 경로를 씁니다. UDisks2는 2.10부터 libblockdev·cryptsetup(2.3 이상)으로 BitLocker(BITLK)를 열며, 그보다 오래된 UDisks2는 BitLocker 블록에 `Encrypted` 인터페이스를 붙이지 않는 것으로 알고 있어 그 경우 잠금 해제 버튼이 처음부터 나오지 않습니다(UDisks 소스로는 확인하지 못함).
 
 쓰기 진행 중 표시는 넣지 않았습니다. `/sys/class/block/*/inflight`는 순간값이라 복사 중에도 0일 수 있고, 장치별 dirty 페이지는 debugfs 없이 알 수 없습니다. 대신 해제·잠금·전원 끄기가 열린 파일 때문에 거절되면 `storage-busy`로 알리고, 전원 끄기는 모든 마운트가 해제된 뒤에만 허용합니다(해제 시 커널이 남은 쓰기를 내보냅니다).
 
 제어 센터(기기 정보의 외부 저장 장치)는 잠긴 볼륨에 **잠금 해제**를 보여 주고, 누르면 [가린 암호 입력란](../companion-shell/ExternalStorageUnlock.qml)을 엽니다. 입력한 암호는 제출 즉시 입력란에서 지우고, 데몬 helper를 직접 실행해 시작 직후 그 표준 입력에 한 줄만 쓴 뒤 닫습니다. 명령줄·환경 변수·설정·기록에는 넣지 않으며 저장하거나 자동으로 다시 시도하지 않습니다. 틀린 암호와 인증 취소는 입력란을 연 채 한국어로 알리고, 다시 시도는 사용자가 직접 누를 때만 합니다. 잠금 해제된 볼륨은 열린 파일시스템 한 행으로 보이며, 마운트 해제하면 다시 잠급니다. 마운트되지 않은 채 열려 있으면 **다시 잠그기**를 보여 줍니다. 드라이브의 모든 마운트가 해제되고 볼륨이 잠기면 드라이브마다 한 번 **전원 끄기**를 보여 주고, 데몬이 `poweredOff`를 확인한 뒤에만 "이제 뽑아도 됩니다"라고 표시합니다. 전원 끄기를 지원하지 않는 장치는 그렇다고 알릴 뿐 뽑아도 된다고 말하지 않습니다. QML 쪽 암호 문자열은 JavaScript 엔진이 관리하므로 메모리에서 덮어쓸 수 없습니다.
 
-범위 밖: 포맷, 파티션 나누기, 암호화 볼륨 만들기, 키링에 암호 저장. 실제 USB·LUKS·BitLocker 장치와 UDisks·polkit에서는 검증하지 않았습니다. 사설 D-Bus의 모의 UDisks2(`standalone/rust/tests/external_storage_process.rs`)로 잠금 해제 후 연결, 틀린 암호, 인증 취소·거부, 해제 후 다시 잠그기, 전원 끄기 성공·미지원, 사용 중 해제 거절과 암호가 명령줄·환경·출력에 나오지 않는지를 검사합니다.
+범위 밖: 포맷, 파티션 나누기, 암호화 볼륨 만들기, 키링에 암호 저장. 실제 USB·LUKS·BitLocker 장치와 UDisks·polkit에서는 검증하지 않았습니다. 사설 D-Bus의 모의 UDisks2(`standalone/rust/tests/external_storage_process.rs`)로 잠금 해제 후 연결, 틀린 암호, 인증 취소·거부, 해제 후 다시 잠그기, 전원 끄기 성공·미지원, 사용 중 해제 거절, BitLocker 잠금 해제 성공·UDisks 미지원과 암호가 명령줄·환경·출력에 나오지 않는지를 검사합니다.
 
 ### 앱 관리자와 Flatpak 조회 (읽기 전용)
 
@@ -543,16 +543,6 @@ Rust 데몬의 [`--helper vpn-*`](../companion-shell/standalone/rust/src/vpn_hel
 
 오류 코드는 `cups-missing`(도구 없음), `cups-service-missing`(스케줄러 미실행), `cups-timeout`, `cups-unreadable`, `printer-permission-denied`, `printer-job-missing`, `printer-cancel-failed`·`printer-cancel-unconfirmed`, `printer-test-page-*`, `printer-tool-*`, `sane-missing`, `scanners-timeout`·`scanners-unreadable`입니다. 출력 해석은 `printers_tests.rs`의 C 로캘 출력 예시로 검사합니다. 실제 CUPS·SANE 장치, 원격 CUPS 서버(`CUPS_SERVER`), 배포판별 출력 차이와 실제 인쇄는 별도 확인 대상입니다.
 
-### 유선 IPv4·DNS 변경과 원복 (helper)
-
-Rust 데몬의 `--helper`에 유선 NetworkManager 프로필용 동사 두 개를 추가했습니다. 셸 연결은 남아 있습니다.
-
-- `wired-status`: 읽기 전용. `nmcli -t`로 이더넷 장치(이름, 상태, `/sys/class/net/*/carrier`의 링크, 활성 프로필 UUID, 적용 중인 IPv4 주소·게이트웨이·DNS)와 유선 프로필(이름, UUID, 장치, 활성 상태, 저장된 `ipv4.method`·주소·게이트웨이·DNS·`ignore-auto-dns`, 프로필 프록시 방식과 PAC 주소의 호스트)을 `{"ok":true,"value":{"devices":[…],"profiles":[…],"proxy":{"environment":…}}}`로 돌려줍니다. 프록시는 프로필의 `proxy.method`/`proxy.pac-url`과 helper가 물려받은 세션 환경 변수(`http_proxy` 등)만 읽으며, 사용자 이름·암호·경로는 버리고 스킴·호스트·포트만 표시합니다. 프록시 변경은 하지 않습니다.
-- `wired-ipv4 UUID (auto | manual --address A/P --gateway G) [--dns D1,D2 | --dns auto] --confirm`: `--confirm`이 없으면 아무것도 하지 않습니다. 프로필은 `wired-status`의 UUID로만 지정하고(이름 중복 방지) 연결된(activated) 유선 프로필만 바꿉니다. 주소는 /8~/31의 호스트 주소, 게이트웨이는 같은 서브넷의 다른 호스트, DNS는 쉼표로 구분한 IPv4 1~3개(`--dns` 생략은 유지, `auto`는 자동 DNS 복귀, 고정 주소에서는 거절)입니다. 자동 주소로 바꾸면 남아 있던 고정 주소·게이트웨이를 지웁니다.
-- 순서: `XDG_RUNTIME_DIR` 잠금 → 현재 `ipv4.method`·`addresses`·`gateway`·`dns`·`ignore-auto-dns` 저장(그대로 되쓸 수 없는 값이 있으면 거절) → 기준 검사 → `nmcli connection modify`(NetworkManager의 polkit 확인에 위임, 최대 90초) → 다시 읽어 확인 → `nmcli -w 25 connection up` → 최대 30초 동안 재검사. 재검사는 프로필 활성, 요청한 주소·게이트웨이·DNS 적용, 그리고 변경 전에 통과했던 항목(게이트웨이 `ping` 응답, NetworkManager 연결성, `example.com.` 이름 풀이)이 다시 통과하는지 봅니다. 변경 전에도 실패하던 항목은 요구하지 않습니다.
-- 실패하면 저장한 다섯 값을 되쓰고 다시 연결한 뒤 `{"ok":false,"error":"wired-rolled-back","value":{"rolledBack":true,"failed":[…],"saved":…,"check":…}}`를 돌려줍니다. 되쓰기를 확인하지 못하면 `wired-rollback-failed`(`rolledBack:false`)입니다. 쓰기 자체가 거절되고 값이 그대로면 `wired-write`(`changed:false`)입니다. 성공은 `{"changed":true,"rolledBack":false,"previous":…,"saved":…,"before":…,"check":…}`입니다.
-- 한계: 원복은 helper 프로세스가 끝까지 살아 있어야 합니다. 이 유선 연결로 원격 접속(SSH, 원격 데스크톱) 중이면 변경 순간 접속이 끊기고, 세션 종료로 helper가 함께 끝나면 원복되지 않습니다(NetworkManager checkpoint 기반의 자동 원복은 아직 쓰지 않음). 원복 쓰기에도 polkit 인증이 다시 필요할 수 있어 취소하면 원복되지 않습니다. 재검사는 호스트 전체 상태라 같은 시각 다른 연결(Wi-Fi·VPN)의 변화도 실패로 볼 수 있으며, 게이트웨이가 ping에 답하지 않는 망에서는 그 항목을 요구하지 않습니다. 실제 NetworkManager·유선 장치에서는 아직 확인하지 않았습니다.
-
 ### 제어 센터 유선 연결 IP·DNS (`wired-settings`)
 
 제어 센터의 **네트워크 정보**를 펼치면 그 아래에 `WiredSettingsCard`가 나타납니다. 데몬(`MARSHMALLOW_DAEMON`)이 없거나, system bus에 NetworkManager가 없거나, 유선(이더넷) 장치가 없으면 카드는 보이지 않습니다. 카드는 섹션을 펼칠 때 한 번 읽고, 닫으면 주소 정보를 버립니다.
@@ -562,7 +552,7 @@ Rust 데몬의 `--helper`에 유선 NetworkManager 프로필용 동사 두 개�
 - 순서: 현재 프로필 전체를 메모리에 보관 → `Settings.Connection.Update2`로 `ipv4`의 방식·주소·게이트웨이·DNS·`ignore-auto-dns`만 바꿔 **메모리에만** 씀(경로·DHCP 옵션 등 다른 키는 그대로) → 같은 장치에서 `ActivateConnection` → 최대 30초 안에 장치가 activated이고 IPv4 주소(수동이면 요청한 주소)를 갖는지 확인 → `confirm` 줄(`seconds: 20`)을 출력하고 stdin의 `keep`/`revert`를 기다림. `keep`만 `Save`로 디스크에 저장합니다. `revert`, 20초 무응답, stdin 종료(셸 종료)는 보관한 프로필을 되쓰고 다시 연결합니다. 연결 확인에 실패하면 확인 질문 없이 곧바로 되돌립니다. helper가 확인 중에 죽어도 디스크의 프로필은 바뀌지 않았으므로 NetworkManager를 다시 시작하면 이전 설정이 적용됩니다.
 - 각 단계는 `{"phase":"authorizing"|"verifying"|"confirm"|"done",…}` 한 줄입니다. 마지막 `done`의 `result`는 `kept`, `kept-unsaved`, `reverted`, `revert-failed`, `unchanged`이고 `error`에 `denied`·`cancelled`·`auth-timeout`·`activation-failed`·`no-address`·`timeout`·`closed`·`profile-changed` 등을 붙입니다.
 - 권한은 NetworkManager의 polkit 확인에 맡기며 모든 쓰기에 interactive authorization 플래그를 붙입니다. 거절·취소는 한 번 알리고 다시 시도하지 않습니다.
-- 한계: 이 유선 연결로 원격 접속 중이면 다시 연결하는 순간 끊길 수 있습니다. 되돌리기 쓰기에도 polkit 인증이 다시 필요할 수 있습니다. 수동 주소는 한 개, DNS는 3개까지만 다루며, 주소가 여러 개인 수동 프로필은 주소 목록이 요청한 한 개로 바뀝니다(경로·DHCP 옵션 등은 그대로). 위 `wired-status`/`wired-ipv4`(nmcli 기반)와는 별개이며 카드는 `wired-settings`만 씁니다. 실제 NetworkManager·유선 장치에서는 아직 확인하지 않았습니다(사설 dbus-daemon의 가짜 NetworkManager로만 검사).
+- 한계: 이 유선 연결로 원격 접속 중이면 다시 연결하는 순간 끊길 수 있습니다. 되돌리기 쓰기에도 polkit 인증이 다시 필요할 수 있습니다. 수동 주소는 한 개, DNS는 3개까지만 다루며, 주소가 여러 개인 수동 프로필은 주소 목록이 요청한 한 개로 바뀝니다(경로·DHCP 옵션 등은 그대로). 예전의 nmcli 기반 `wired-status`/`wired-ipv4` helper는 셸에 연결되지 않은 채 이 helper로 대체되어 제거했습니다. 프록시 설정은 읽지도 바꾸지도 않습니다. 실제 NetworkManager·유선 장치에서는 아직 확인하지 않았습니다(사설 dbus-daemon의 가짜 NetworkManager로만 검사).
 
 ### 계정 목록과 키 저장소 상태 helper
 

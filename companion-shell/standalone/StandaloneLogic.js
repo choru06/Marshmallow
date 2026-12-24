@@ -1100,6 +1100,7 @@ function externalStorageRows(value) {
         const normalized = {device:row.device,label:row.label,mounted:row.mounted,url:row.url};
         if (row.encrypted === true) normalized.encrypted = true;
         if (container) normalized.locked = row.locked;
+        if (container && row.encryption !== undefined) normalized.encryption = row.encryption;
         if (row.backingDevice !== undefined) normalized.backing = row.backingDevice;
         if (token(row.driveKey)) normalized.driveKey = row.driveKey;
         if (row.mounted && row.url && token(row.openToken))
@@ -1187,6 +1188,11 @@ function externalStorageOutcome(mode, result, target) {
             return done(checked, "잠금은 해제했지만 연결하지 못했습니다. 장치 연결이나 다시 잠그기를 누르세요.");
         if (error === "storage-already-unlocked" && checked) return done(checked, "이미 잠금이 해제된 볼륨입니다.");
         if (error === "storage-unlock-failed") return done(undefined, "잠금을 해제하지 못했습니다. 파일 관리자에서 확인하세요.");
+        // UDisks cannot open it here (BitLocker needs UDisks 2.10 or later): not the passphrase.
+        if (error === "storage-unlock-unsupported")
+            return done(undefined, target && target.encryption === "bitlocker"
+                ? "이 시스템의 UDisks2는 이 BitLocker 볼륨의 잠금 해제를 지원하지 않습니다."
+                : "이 시스템의 UDisks2는 이 볼륨의 잠금 해제를 지원하지 않습니다.");
         if (error === "storage-changed") return done(null, externalStorageMessages[error]);
         return done(null, "잠금 해제 결과를 확인하지 못했습니다. 다시 확인하세요.");
     }

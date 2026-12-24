@@ -294,6 +294,11 @@ fn udisks_errors_are_explained_without_guessing() {
         ("org.freedesktop.DBus.Error.NoReply".into(), "", true, "timeout"),
         (udisks("NotMounted"), "", false, "not-mounted"),
         (udisks("NotSupported"), "Not supported", false, "unsupported"),
+        (udisks("NotSupported"), "Unlocking BitLocker devices is not supported", true, "unsupported"),
+        // A system that cannot open the volume is not told that the passphrase was wrong.
+        (udisks("Failed"), "Error unlocking /dev/sdc1: Failed to activate device: Operation not supported", true, "unsupported"),
+        (udisks("Failed"), "BITLK technology requires libcryptsetup >= 2.3.0", true, "unsupported"),
+        (udisks("Failed"), "Failed to activate device: Operation not supported", false, "failed"),
         (udisks("Failed"), "something else", true, "failed"),
         ("org.example.Error.Failed".into(), "passphrase", true, "failed"),
     ] {
@@ -307,6 +312,17 @@ fn udisks_errors_are_explained_without_guessing() {
         assert_eq!(refused(kind, LOCK_FAILED).code, expected, "{kind}");
     }
     assert_eq!(failure(None, true), Failure::TimedOut);
+}
+
+#[test]
+fn an_unlock_udisks_cannot_do_names_the_system_not_the_passphrase() {
+    let (bitlocker, luks) = (unlock_unsupported("bitlocker"), unlock_unsupported("luks"));
+    assert_eq!((bitlocker.code, luks.code), ("storage-unlock-unsupported", "storage-unlock-unsupported"));
+    assert_eq!(bitlocker.message, "이 시스템의 UDisks2는 이 BitLocker 볼륨의 잠금 해제를 지원하지 않습니다.");
+    assert!(luks.message.contains("UDisks2") && !luks.message.contains("BitLocker"));
+    for refusal in [bitlocker, luks] { assert!(!refusal.message.contains("암호가 맞지")); }
+    // Elsewhere an unsupported unlock is still only a failed one.
+    assert_eq!(refused("unsupported", UNLOCK_FAILED).code, "storage-unlock-failed");
 }
 
 #[test]

@@ -72,8 +72,6 @@ mod system_update_details;
 mod vpn_helpers;
 #[path = "wifi_portal.rs"]
 mod wifi_portal;
-#[path = "wired.rs"]
-mod wired;
 #[path = "wired_settings.rs"]
 mod wired_settings;
 #[path = "locale_time.rs"]

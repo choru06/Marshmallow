@@ -1880,6 +1880,15 @@ test("external storage outcomes keep the form only for a manual retry and never 
         assert.equal(result.storage,undefined,error);
         assert.ok(result.message.includes(text),error);
     }
+    // A system whose UDisks cannot open the volume is named, never the passphrase; retrying is pointless.
+    result = context.externalStorageOutcome("unlock",{ok:false,error:"storage-unlock-unsupported"},locked);
+    assert.deepEqual([result.storage,result.keepForm,result.message],
+        [undefined,false,"이 시스템의 UDisks2는 이 볼륨의 잠금 해제를 지원하지 않습니다."]);
+    const bitlocker = context.externalStorageRows({rows:vaultRows("locked").map(row => ({...row,encryption:"bitlocker"})),truncated:false}).rows[0];
+    assert.equal(bitlocker.encryption,"bitlocker");
+    result = context.externalStorageOutcome("unlock",{ok:false,error:"storage-unlock-unsupported"},bitlocker);
+    assert.equal(result.message,"이 시스템의 UDisks2는 이 BitLocker 볼륨의 잠금 해제를 지원하지 않습니다.");
+    assert.equal(result.keepForm,false);
     // A reply that does not show the opened filesystem mounted is not a success.
     for (const value of [listing("locked"), listing("open")]) {
         result = outcome("unlock",{ok:true,value},locked);
