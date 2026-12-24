@@ -30,6 +30,11 @@ use wayland_client::protocol::{
 
 use super::*;
 
+// A child module, so that the touchpad test can use this file's client, rig
+// and helper process.
+#[path = "touchpad.rs"]
+mod touchpad;
+
 const UINPUT_HELPER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/uinput-devices.py");
 /// The compositor's log line for a libinput device it took in; the line
 /// ends with `device=<event node>`.

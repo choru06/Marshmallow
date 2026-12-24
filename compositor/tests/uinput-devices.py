@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Virtual touch, pen, keyboard and mouse devices through /dev/uinput, standard
-library only.
+"""Virtual touch, pen, keyboard, mouse and touchpad devices through /dev/uinput,
+standard library only.
 
 Creates the requested devices, waits until udev has tagged them, then runs
 commands from --run and/or stdin and acknowledges each one on stdout as a JSON
@@ -14,6 +14,7 @@ DEVICE is KIND or KEY=KIND. KEY is the name commands use (default: KIND).
     pen-display  pen display (the same axes, INPUT_PROP_DIRECT, 320x200 mm)
     keyboard     keyboard with the keys of a full-size board (codes 1 to 127)
     mouse        relative mouse with three buttons and a wheel
+    touchpad     touchpad with two buttons (INPUT_PROP_POINTER, 5 slots, 100x60 mm)
 
 Commands (coordinates and pressure are normalised, 0.0 to 1.0):
     KEY down SLOT X Y      touch: new contact in SLOT
@@ -32,6 +33,9 @@ Commands (coordinates and pressure are normalised, 0.0 to 1.0):
     KEY rel DX DY          mouse: relative motion in device units
     KEY button NAME 0|1    mouse: release/press left, right or middle
     KEY wheel CLICKS       mouse: wheel clicks, positive away from the user
+    KEY stroke N DX DY     touchpad: N fingers (1 to 4) land together, move by
+                           DX DY (fractions of the pad's width and height, right
+                           and down positive) and lift together
     sleep SECONDS
     quit
 
@@ -55,6 +59,13 @@ Things a test has to know:
     the kernel would drop the event and nothing would arrive.
   * Destroying a device (quit, or the end of stdin) while a key is down makes
     the kernel release that key first, as for an unplugged keyboard.
+  * libinput reads a touchpad's motion from the timing of its frames, so
+    "stroke" paces them itself: all fingers land in one frame, 24 frames of
+    motion follow 10 ms apart, and all fingers lift in one frame. The fingers
+    lie side by side, 12 mm apart, and the stroke is placed so that it starts
+    and ends away from the pad's edges. One finger moves the pointer, two
+    scroll, three and four are a swipe. The helper refuses a touchpad that
+    udev did not tag as one (ID_INPUT_TOUCHPAD).
 """
 import argparse
 import fcntl
@@ -70,6 +81,7 @@ SYN_REPORT = 0
 REL_X, REL_Y, REL_WHEEL = 0x00, 0x01, 0x08
 BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
 BTN_TOOL_PEN, BTN_TOOL_RUBBER = 0x140, 0x141
+BTN_TOOL_FINGER, BTN_TOOL_DOUBLETAP, BTN_TOOL_TRIPLETAP, BTN_TOOL_QUADTAP = 0x145, 0x14D, 0x14E, 0x14F
 BTN_TOUCH, BTN_STYLUS, BTN_STYLUS2 = 0x14A, 0x14B, 0x14C
 ABS_X, ABS_Y, ABS_PRESSURE = 0x00, 0x01, 0x18
 ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID = 0x2F, 0x35, 0x36, 0x39
@@ -118,7 +130,24 @@ KINDS = {
     # A middle button keeps libinput from emulating one, which would delay
     # left and right presses.
     "mouse": ("Marshmallow Test Mouse", 0x7005, None, [BTN_LEFT, BTN_RIGHT, BTN_MIDDLE], {}),
+    # 40 units per mm. BTN_TOOL_FINGER on a device that is not direct is what
+    # makes udev tag it as a touchpad.
+    "touchpad": (
+        "Marshmallow Test Touchpad", 0x7006, INPUT_PROP_POINTER,
+        [BTN_LEFT, BTN_RIGHT, BTN_TOUCH, BTN_TOOL_FINGER, BTN_TOOL_DOUBLETAP, BTN_TOOL_TRIPLETAP,
+         BTN_TOOL_QUADTAP],
+        {
+            ABS_X: (0, 3999, 40), ABS_Y: (0, 2399, 40),
+            ABS_MT_SLOT: (0, 4, 0), ABS_MT_TRACKING_ID: (0, 65535, 0),
+            ABS_MT_POSITION_X: (0, 3999, 40), ABS_MT_POSITION_Y: (0, 2399, 40),
+        },
+    ),
 }
+# kind -> the udev tag the device must get before it is used
+REQUIRED_TAG = {"touchpad": "ID_INPUT_TOUCHPAD"}
+# The tool button that says how many fingers are on a touchpad.
+FINGER_TOOLS = {1: BTN_TOOL_FINGER, 2: BTN_TOOL_DOUBLETAP, 3: BTN_TOOL_TRIPLETAP, 4: BTN_TOOL_QUADTAP}
+STROKE_FRAMES, STROKE_FRAME_SECONDS, FINGER_SPACING = 24, 0.010, 0.12
 # kind -> relative axes
 RELATIVE = {"mouse": [REL_X, REL_Y, REL_WHEEL]}
 
@@ -227,7 +256,8 @@ class Device:
         return low + round(value * (high - low))
 
     def command(self, action, args):
-        handlers = {"touch": self.touch, "keyboard": self.keyboard, "mouse": self.mouse}
+        handlers = {"touch": self.touch, "keyboard": self.keyboard, "mouse": self.mouse,
+                    "touchpad": self.touchpad}
         handlers.get(self.kind, self.pen)(action, args)
 
     def touch(self, action, args):
@@ -329,6 +359,51 @@ class Device:
         else:
             raise ValueError("unknown mouse action: " + action)
 
+    def touchpad(self, action, args):
+        if action != "stroke":
+            raise ValueError("unknown touchpad action: " + action)
+        fingers, dx, dy = int(args[0]), float(args[1]), float(args[2])
+        if fingers not in FINGER_TOOLS:
+            raise ValueError("a stroke takes 1 to 4 fingers: %d" % fingers)
+        if dx == 0 and dy == 0:
+            raise ValueError("no motion")
+        # The middle of the hand starts so that the stroke is centred on the
+        # pad; the fingers lie side by side around it.
+        offsets = [(index - (fingers - 1) / 2) * FINGER_SPACING for index in range(fingers)]
+        start_x, start_y = 0.5 - dx / 2, 0.5 - dy / 2
+        for x in (start_x + offsets[0], start_x + offsets[-1] + dx, start_x + offsets[0] + dx,
+                  start_x + offsets[-1]):
+            if not 0.1 <= x <= 0.9:
+                raise ValueError("the stroke leaves the middle of the pad: x %.2f" % x)
+        for y in (start_y, start_y + dy):
+            if not 0.1 <= y <= 0.9:
+                raise ValueError("the stroke leaves the middle of the pad: y %.2f" % y)
+
+        def positions(progress):
+            events = []
+            for slot, offset in enumerate(offsets):
+                x = self.scale(ABS_MT_POSITION_X, start_x + offset + dx * progress)
+                y = self.scale(ABS_MT_POSITION_Y, start_y + dy * progress)
+                events += [(EV_ABS, ABS_MT_SLOT, slot), (EV_ABS, ABS_MT_POSITION_X, x),
+                           (EV_ABS, ABS_MT_POSITION_Y, y)]
+                if slot == 0:
+                    events += [(EV_ABS, ABS_X, x), (EV_ABS, ABS_Y, y)]
+            return events
+
+        landing = []
+        for slot in range(fingers):
+            landing += [(EV_ABS, ABS_MT_SLOT, slot), (EV_ABS, ABS_MT_TRACKING_ID, self.next_tracking_id)]
+            self.next_tracking_id = self.next_tracking_id % 65535 + 1
+        self.emit(landing + positions(0.0) + [(EV_KEY, BTN_TOUCH, 1), (EV_KEY, FINGER_TOOLS[fingers], 1)])
+        for frame in range(1, STROKE_FRAMES + 1):
+            time.sleep(STROKE_FRAME_SECONDS)
+            self.emit(positions(frame / STROKE_FRAMES))
+        time.sleep(STROKE_FRAME_SECONDS)
+        lifting = []
+        for slot in range(fingers):
+            lifting += [(EV_ABS, ABS_MT_SLOT, slot), (EV_ABS, ABS_MT_TRACKING_ID, -1)]
+        self.emit(lifting + [(EV_KEY, BTN_TOUCH, 0), (EV_KEY, FINGER_TOOLS[fingers], 0)])
+
     def destroy(self):
         try:
             fcntl.ioctl(self.fd, UI_DEV_DESTROY)
@@ -392,6 +467,10 @@ def main():
             if options.udev_timeout > 0:
                 say(event="udev", key=device.key, tagged=properties is not None, properties=properties or {},
                     udev_ms=round((time.monotonic() - device.created) * 1000, 1))
+                required = REQUIRED_TAG.get(device.kind)
+                if required and (properties or {}).get(required) != "1":
+                    say(event="error", key=device.key, error="udev did not tag the device with " + required)
+                    return 1
         say(event="ready", monotonic=round(time.monotonic(), 4))
         alive = True
         for line in options.run.split(";"):
