@@ -70,6 +70,15 @@ for (const invalid of [-1, 1, 300, 5.5, "5", null, true, Infinity]) equal(schema
 equal(schema.profileKeys.includes("autoLockMinutes"), false);
 equal(schema.profile(schema.normalize({autoLockMinutes:5})).autoLockMinutes === undefined, true);
 equal(Object.hasOwn(JSON.parse(schema.exportProfile(schema.normalize({autoLockMinutes:5}))).settings, "autoLockMinutes"), false);
+// Idle dim and screen off per power source: device preferences like auto-lock.
+for (const [key, fallback] of [["idleDimAcMinutes",5],["idleOffAcMinutes",10],["idleDimBatteryMinutes",2],["idleOffBatteryMinutes",5]]) {
+    equal(defaults[key], fallback);
+    for (const minutes of [0, 1, 2, 5, 10, 15, 30]) equal(schema.normalize({[key]:minutes})[key], minutes);
+    for (const invalid of [-1, 3, 60, 5.5, "5", null, true, Infinity]) equal(schema.normalize({[key]:invalid})[key], fallback);
+    equal(schema.profileKeys.includes(key), false);
+    equal(schema.behaviourKeys.includes(key), true);
+    equal(Object.hasOwn(JSON.parse(schema.exportProfile(schema.normalize({[key]:1}))).settings, key), false);
+}
 equal(defaults.schemaVersion, 5);
 equal(defaults.recentAppsRecording, true);
 equal(schema.normalize({recentApps:["firefox","kate"]}).recentApps, ["firefox","kate"]);

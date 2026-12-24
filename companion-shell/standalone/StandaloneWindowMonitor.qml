@@ -42,6 +42,7 @@ QtObject {
     property var displayRecords: null
     property bool idleInhibitAvailable: false
     property bool idleNotifyAvailable: false
+    property bool outputPowerAvailable: false
     onSnapshotChanged: {
         publishAppSummary();
         publishAuxiliary();
@@ -414,6 +415,7 @@ QtObject {
         displayRecords = null;
         idleInhibitAvailable = false;
         idleNotifyAvailable = false;
+        outputPowerAvailable = false;
         deviceRecords = ({});
         nativeFields = ({});
         radioControls = ({});
@@ -446,6 +448,7 @@ QtObject {
         displayRecords = null;
         idleInhibitAvailable = false;
         idleNotifyAvailable = false;
+        outputPowerAvailable = false;
         deviceRecords = ({});
         nativeFields = ({});
         radioControls = ({});
@@ -477,6 +480,7 @@ QtObject {
         if (value && value.kind === "display") {
             idleInhibitAvailable = value.version === 1 && value.idleInhibitAvailable === true;
             idleNotifyAvailable = value.version === 1 && value.idleNotifyAvailable === true;
+            outputPowerAvailable = value.version === 1 && value.outputPowerAvailable === true;
             displayRecords = Logic.decodeDisplayService(value);
             return;
         }

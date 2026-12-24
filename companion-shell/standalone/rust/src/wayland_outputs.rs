@@ -72,6 +72,7 @@ struct Feed {
     legacy:BTreeSet<u32>,
     idle_managers:BTreeSet<u32>,
     idle_notifiers:BTreeSet<u32>,
+    output_power:BTreeSet<u32>,
     seen_v4:bool,
     failed:bool,
 }
@@ -79,6 +80,7 @@ impl Feed {
     fn tracked_global(&self,name:u32)->bool {
         self.outputs.contains_key(&name) || self.legacy.contains(&name)
             || self.idle_managers.contains(&name) || self.idle_notifiers.contains(&name)
+            || self.output_power.contains(&name)
     }
 
     fn admit_global(&mut self,name:u32)->bool {
@@ -119,8 +121,15 @@ impl Dispatch<wl_registry::WlRegistry,()> for Feed {
                 if s.idle_notifiers.len()>=128 || !s.admit_global(name) {s.failed=true;return;}
                 s.idle_notifiers.insert(name);
             }
+            // Advertised only to trusted clients on a backend with confirmed
+            // hardware DPMS; the shell offers "화면 끄기" only while it exists.
+            wl_registry::Event::Global{name,interface,version} if interface=="zwlr_output_power_manager_v1" && version>=1 => {
+                if s.output_power.len()>=128 || !s.admit_global(name) {s.failed=true;return;}
+                s.output_power.insert(name);
+            }
             wl_registry::Event::GlobalRemove{name} => {
                 s.idle_notifiers.remove(&name);
+                s.output_power.remove(&name);
                 s.idle_managers.remove(&name);
                 s.legacy.remove(&name);
                 if let Some((output,_))=s.outputs.remove(&name) {output.release();}
@@ -162,6 +171,7 @@ pub fn stream_displays(mut emit:impl FnMut(&Value)->io::Result<()>)->io::Result<
         let mut next=display_record(state.outputs.values().map(|(_,output)|output),state.seen_v4 && state.legacy.is_empty());
         next["idleInhibitAvailable"]=json!(!state.idle_managers.is_empty());
         next["idleNotifyAvailable"]=json!(!state.idle_notifiers.is_empty());
+        next["outputPowerAvailable"]=json!(!state.output_power.is_empty());
         if last.as_ref()!=Some(&next) {
             emit(&next)?;
             last=Some(next);
@@ -267,11 +277,11 @@ mod tests {
 
     #[test]
     fn registry_names_are_shared_across_tracked_interfaces() {
-        for kind in 0..3 {
+        for kind in 0..4 {
             let mut feed=Feed::default();
             assert!(feed.admit_global(7));
             match kind {0=>{feed.legacy.insert(7);},1=>{feed.idle_managers.insert(7);},
-                _=>{feed.idle_notifiers.insert(7);}}
+                2=>{feed.idle_notifiers.insert(7);},_=>{feed.output_power.insert(7);}}
             assert!(!feed.admit_global(7));
             assert!(feed.failed);
             assert!(feed.admit_global(8));

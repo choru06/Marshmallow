@@ -961,6 +961,7 @@ Item {
     }
     readonly property var idleInhibit: stateModel.standaloneMode === true ? (stateModel.idleInhibit || null) : null
     readonly property var autoLock: stateModel.standaloneMode === true ? (stateModel.autoLockState || null) : null
+    readonly property var idleScreen: stateModel.standaloneMode === true ? (stateModel.idleScreen || null) : null
     // Standalone night light; hidden under Plasma and KWin, which have their own.
     readonly property var nightLight: stateModel.standaloneMode === true && stateModel.nightLight
         && stateModel.nightLight.hidden !== true ? stateModel.nightLight : null
@@ -1087,6 +1088,7 @@ Item {
     property bool startupAppsExpanded: false
     property bool recentFilesExpanded: false
     property bool autoLockExpanded: false
+    property bool idleScreenExpanded: false
     property bool systemTimeExpanded: false
     property bool systemUpdatesExpanded: false
     property bool fileBackupExpanded: false
@@ -1475,6 +1477,7 @@ Item {
         startupAppsExpanded = false;
         recentFilesExpanded = false;
         autoLockExpanded = false;
+        idleScreenExpanded = false;
         systemTimeExpanded = false;
         systemUpdatesExpanded = false;
         fileBackupExpanded = false;
@@ -1615,7 +1618,7 @@ Item {
                   "focusStart", "breakStart", "favoriteFoldersToggle", "recentFilesToggle"].includes(name)
                 || name.startsWith("timerCustom"))
             settingsCategory = "tools";
-        else if (["settingsAppearance", "settingsBrowseSearch", "quickAccessibilityToggle", "autoLockToggle",
+        else if (["settingsAppearance", "settingsBrowseSearch", "quickAccessibilityToggle", "autoLockToggle", "idleScreenToggle",
                   "systemTimeToggle", "systemUpdatesToggle", "fileBackupToggle", "diskSpaceToggle", "diskHealthToggle", "defaultAppsToggle", "magnifierToggle",
                   "dndToggle", "nightLightToggle"].includes(name))
             settingsCategory = "general";
@@ -5466,6 +5469,28 @@ Item {
                 AutoLockCard {
                     theme: controls.theme
                     policy: controls.autoLock
+                }
+            }
+
+            // Standalone sessions: the card explains when only the Marshmallow
+            // compositor can dim or turn off the screen.
+            DisclosureRow {
+                id: idleScreenToggle
+                objectName: "idleScreenToggle"
+                visible: !controls.compact && controls.general && controls.stateModel.standaloneMode === true
+                text: qsTr("화면 어둡게·끄기")
+                label: text
+                symbol: "display"
+                expanded: controls.idleScreenExpanded
+                onClicked: controls.idleScreenExpanded = !controls.idleScreenExpanded
+            }
+            LazyReveal {
+                expanded: controls.idleScreenExpanded && idleScreenToggle.visible
+                opener: () => { controls.idleScreenExpanded = true; }
+                IdleScreenCard {
+                    objectName: "idleScreenCard"
+                    theme: controls.theme
+                    policy: controls.idleScreen
                 }
             }
 

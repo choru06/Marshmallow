@@ -297,7 +297,7 @@ test('settings only name allowlisted focus targets', () => {
     assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle', 'network-addresses': 'networkInfoToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', 'reach-hand': 'reachHandSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'magnifier':'magnifierToggle', 'auto-power':'autoPowerModeToggle', 'auto-lock':'autoLockToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'magnifier':'magnifierToggle', 'auto-power':'autoPowerModeToggle', 'auto-lock':'autoLockToggle', 'idle-screen':'idleScreenToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
         'home-storage':'homeStorageRefresh', 'external-storage':'externalStorageRefresh', 'recent-files':'recentFilesToggle',
         'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle',
         'screen-recording':'screenRecordingToggle', 'clipboard-history':'clipboardCurrent', 'timer-settings':'timerCurrent',
@@ -682,6 +682,17 @@ test('automatic lock settings are navigation only and require managed standalone
         assert.equal(logic.settingFocusTarget(row), 'autoLockToggle');
         assert.equal(row.run, undefined);
         assert.ok(logic.settingSuggestions(word, {autoLock:true}).some(entry => entry.id === 'auto-lock'), word);
+    }
+});
+
+test('idle screen settings are navigation only and limited to standalone sessions', () => {
+    for (const word of ['화면 끄기','화면 어둡게','유휴 화면','screen off','dim']) {
+        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'idle-screen'), false, word);
+        const row = logic.settingMatches(word, {idleScreen:true}).find(entry => entry.id === 'idle-screen');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'idleScreenToggle');
+        assert.equal(row.page, 'controls');
+        assert.equal(row.run, undefined);
     }
 });
 
