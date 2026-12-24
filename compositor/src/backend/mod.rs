@@ -1390,6 +1390,13 @@ impl State {
         render::send_frames(&scene, time);
         let period = output_period(scene.output).unwrap_or(Duration::from_micros(16_667));
         let released = render::release_frame_barriers(&scene, time, period);
+        // Windows whose primary scanout output is this one get its own
+        // scanout tranche, as the primary's windows get the primary's.
+        let own = extra.backend.scanout_feedback().map(|dmabuf| (&dmabuf.render, &dmabuf.scanout));
+        let primary_default = self.scanout_feedback.as_ref().map(|dmabuf| &dmabuf.render);
+        if let Some((default, scanout)) = output_features::secondary_output_feedback(own, primary_default) {
+            render::send_dmabuf_feedback(&scene, default, scanout);
+        }
         self.finish_barrier_release(released);
         if let Err(err) = headless::ensure_watchdog(self) {
             self.fail_kms(&err);

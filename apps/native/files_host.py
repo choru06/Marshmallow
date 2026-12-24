@@ -21,7 +21,9 @@ from .files_open_with import OpenWithCall, choices, daemon_path
 from .files_compat import (inspect_compat, prepare_compat, start_approved, apk_readiness,
                            elf_library_readiness)
 from .files_image_preview import load_preview, load_preview_channel, load_thumbnail
-from .files_preview import PreviewPathChanged, preview_for_display, verify_path_identity, verified_file
+from .files_preview import (PreviewError, PreviewPathChanged, preview_failure, preview_for_display,
+                            preview_with_alternatives, verify_path_identity, verified_file)
+from .open_with import open_with_candidates
 from .files_preview_cache import PreviewCache
 from .files_thumbnail_window import ThumbnailWindow, MAX_VISIBLE, submit_thumbnail
 from .files_places import PlacesStore, places_path
@@ -2099,12 +2101,27 @@ class FilesHost(AppHost):
                     pass  # QObject was deleted while the worker unwound.
 
         self._preview_future = self._submit_preview(
-            self._preview_cache.load, path, expected, load_preview,
+            preview_with_alternatives, self._preview_cache.load, path, expected, load_preview,
             publish=publish,
             cancelled=self._preview_cancel.is_set)
         self.previewChanged.emit()
         self._preview_completion.watch(self._preview_future)
         return True
+
+    @Slot(str, result='QVariantMap')
+    def previewUnavailable(self, path):
+        """Error result for a listed file whose format has no preview.
+
+        Same shape as a failed preview (kind/name/code/message/openWith), with
+        installed alternatives from desktop entries. Nothing is launched; the
+        first call scans the applications folders, later calls use a cache.
+        """
+        row = next((row for row in self._rows
+                    if row['path'] == path and row['kind'] == 'file' and not row['previewKind']), None)
+        if self._closed or row is None:
+            return {}
+        return preview_failure(row['name'], PreviewError('unsupported', 'unsupported preview'),
+                               open_with=open_with_candidates(path))
 
     @Slot(object, object)
     def _apply_preview_progress(self, request, result):
@@ -2209,7 +2226,7 @@ class FilesHost(AppHost):
             except WorkerStartError:
                 self._preview = {'kind': 'error', 'name': name,
                                  'message': '미리보기 작업을 시작하지 못했습니다. 다시 시도하세요.'}
-            except (OSError, ValueError, RuntimeError, OverflowError):
+            except (OSError, ValueError, RuntimeError, OverflowError) as error:
                 # Refinement may fail after a valid fast image. Retain it only
                 # while the originally requested file is still readable/current.
                 usable_fast = self._preview_fast is not None and not self._preview_properties
@@ -2221,11 +2238,15 @@ class FilesHost(AppHost):
                         usable_fast = False
                 if usable_fast:
                     self._preview = dict(self._preview_fast, refinementFailed=True)
-                else:
+                elif self._preview_properties:
                     self._preview = {'kind': 'error', 'name': name,
                                      'message': ('BLEND 썸네일이 없거나 파일이 변경되었거나 압축/크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.'
                                                  if Path(name).suffix.casefold() == '.blend' else
                                                  '파일이 변경됐거나 형식·크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.')}
+                else:
+                    # Distinct code and message, plus installed alternatives
+                    # recorded by the worker. Nothing is launched from here.
+                    self._preview = preview_failure(name, error)
         self.previewChanged.emit()
 
     @Slot()

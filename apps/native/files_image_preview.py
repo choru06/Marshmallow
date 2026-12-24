@@ -4,7 +4,7 @@ import base64
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QSize, Qt
 from PySide6.QtGui import QImage, QImageIOHandler, QImageReader
 
-from .files_preview import (channel_png, check_preview_cancel, read_preview,
+from .files_preview import (PreviewError, channel_png, check_preview_cancel, read_preview,
                             image_preview_info, MAX_FULL_PIXELS, MAX_JPEG_EDGE,
                             MAX_PREVIEW_EDGE, preview_dimensions_allowed,
                             jpeg_single_scan_dimensions, preview_kind)
@@ -108,7 +108,8 @@ def _decode_raster(result, max_edge, *, cancelled=None):
     size = reader.size()
     width, height = size.width(), size.height()
     if not size.isValid() or width < 1 or height < 1:
-        raise ValueError('image dimensions')
+        # Unreadable header, not an oversized image.
+        raise PreviewError('corrupt', 'image dimensions')
     native_scaled = single_scan = False
     if width * height > MAX_FULL_PIXELS and result['format'] == 'jpeg' and max(width, height) <= MAX_JPEG_EDGE:
         native_scaled = reader.supportsOption(QImageIOHandler.ImageOption.ScaledSize)
