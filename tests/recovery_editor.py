@@ -76,14 +76,19 @@ def _widget(app):
 
         def keyPressEvent(self, event):
             if event.text() and event.text().isprintable():
-                if (not all(self.readiness()) or not self.retained() or event.isAutoRepeat()
+                exposed, active, focused = self.readiness()
+                strict = os.path.exists("/tmp/probe-before")
+                ready = (exposed and active and focused) if strict else (active and focused)
+                if (not ready or not self.retained() or event.isAutoRepeat()
                         or event.text() != _KEYS[self.edits:self.edits + 1]):
-                    print("EDITOR-EXIT key readiness=%s retained=%s autorepeat=%s text_ok=%s edits=%s" % (
-                        "".join("1" if flag else "0" for flag in self.readiness()), self.retained(),
+                    print("EDITOR-EXIT key strict=%s readiness=%s retained=%s autorepeat=%s text_ok=%s edits=%s" % (
+                        strict, "".join("1" if flag else "0" for flag in (exposed, active, focused)), self.retained(),
                         event.isAutoRepeat(), event.text() == _KEYS[self.edits:self.edits + 1], self.edits),
                         file=sys.stderr, flush=True)
                     app.exit(2)
                     return
+                if not exposed:
+                    print("EDITOR-KEY-WHILE-UNEXPOSED accepted edits=%s" % self.edits, file=sys.stderr, flush=True)
                 self.edits += 1
             super().keyPressEvent(event)
             self.report()

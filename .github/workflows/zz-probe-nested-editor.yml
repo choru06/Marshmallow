@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [1, 2, 3, 4, 5]
+        variant: [before, before, before, after, after, after, after, after]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     container:
@@ -73,23 +73,28 @@ jobs:
           cargo build --locked --manifest-path compositor/Cargo.toml --bin marshmallow-compositor
           cargo build --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --bin marshmallow-daemon
           TEST
-      - name: Repeat the preview and panel retirement checks
+      - name: Repeat the preview and panel retirement checks (${{ matrix.variant }})
         if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
-        timeout-minutes: 22
+        timeout-minutes: 24
+        env:
+          VARIANT: ${{ matrix.variant }}
         run: |
+          if [ "$VARIANT" = before ]; then touch /tmp/probe-before; fi
+          ls -l /tmp/probe-before 2>/dev/null || echo "no strict flag: fixed editor"
           runuser -u nested -- env -i HOME=/home/nested USER=nested LOGNAME=nested \
             PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -uo pipefail <<'TEST'
           cd "$HOME/src"
           ok=0; bad=0
-          for round in 1 2 3 4; do
+          for round in 1 2 3 4 5; do
             for suite in tests/test_recovery_preview.py tests/test_panel_retirement.py; do
-              if /usr/bin/python3 -B "$suite" -v > "/tmp/probe-$round.log" 2>&1; then
+              if /usr/bin/python3 -B "$suite" -v > /tmp/probe-run.log 2>&1; then
                 ok=$((ok + 1)); echo "PROBE round $round $suite ok"
-                grep -E "EDITOR-EXIT|EDITOR-GAP" "/tmp/probe-$round.log" | head -20
               else
                 bad=$((bad + 1)); echo "PROBE round $round $suite FAILED"
-                grep -E "EDITOR-|^(ERROR|FAIL):|RuntimeError|AssertionError|editor (first|continued)|preview |last compositor" "/tmp/probe-$round.log" | tail -60
+                grep -E "^(ERROR|FAIL):|RuntimeError|AssertionError|TimeoutError" /tmp/probe-run.log | head -12
               fi
+              grep -E "EDITOR-EXIT|EDITOR-KEY-WHILE-UNEXPOSED" /tmp/probe-run.log | sed "s/^/round $round: /"
+              echo "PROBE gaps011 $(grep -c 'EDITOR-GAP flags=011' /tmp/probe-run.log) keys $(grep -c 'editor \(first\|continued\) elapsed_ms' /tmp/probe-run.log)"
             done
           done
           echo "PROBE total ok=$ok bad=$bad"
