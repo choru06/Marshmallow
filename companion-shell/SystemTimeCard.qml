@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import "ManualTime.js" as ManualTime
 import "SettingIntent.js" as Intent
 import "WorldClock.js" as WorldClock
 
@@ -25,6 +26,17 @@ Group {
     readonly property var visibleZones: visibleZoneRows.map(row => row.id)
     readonly property bool zoneSearchReady: presentationActive && !!snapshot && !busy
     readonly property bool zoneSelectionReady: zoneSearchReady && !!zoneSearch && !zoneSearch.inputMethodComposing
+    // Setting the clock by hand. Only a provider that reports `manualNow` (the
+    // daemon) can do it; the form shows only while automatic sync is off.
+    property bool manualEdited: false
+    readonly property bool manualSupported: !!snapshot && snapshot.manualNow !== undefined
+    readonly property bool manualAvailable: manualSupported && snapshot.ntp === false && typeof snapshot.manualNow === "string"
+    readonly property bool manualReady: manualAvailable && presentationActive && !busy && !!manualDate && !!manualTime
+        && !manualDate.inputMethodComposing && !manualTime.inputMethodComposing
+    readonly property string manualProblem: manualAvailable && manualDate && manualTime
+        ? ManualTime.problem(manualDate.text, manualTime.text) : ""
+    readonly property string manualRequest: manualAvailable && manualDate && manualTime
+        ? ManualTime.request(manualDate.text, manualTime.text) : ""
 
     function validZone(value) {
         return typeof value === "string" && value.length <= 128
@@ -41,20 +53,41 @@ Group {
             && (value.localRtc === undefined || value.localRtc === null || typeof value.localRtc === "boolean")
             && (value.locale === undefined || value.locale === null || (typeof value.locale === "object"
                 && validLocaleName(value.locale.lang) && validLocaleName(value.locale.time)))
+            && (value.manualNow === undefined || value.manualNow === null || ManualTime.parseStamp(value.manualNow) !== null)
             && Array.isArray(value.zones) && value.zones.length > 0 && value.zones.length <= 1024
             && value.zones.every(validZone) && new Set(value.zones).size === value.zones.length;
     }
     function localeLabel(value) {
         return value ? value : qsTr("시스템 기본값");
     }
+    // Prefill with the observed minute until the person edits a field.
+    function prefillManual() {
+        const now = snapshot ? ManualTime.parseStamp(snapshot.manualNow) : null;
+        if (manualEdited || !now || !manualDate || !manualTime) return;
+        manualDate.text = now.date;
+        manualTime.text = now.time;
+    }
+    onSnapshotChanged: prefillManual()
+    function stepManual(field, kind, delta, event) {
+        const next = field.enabled && !field.inputMethodComposing
+            ? ManualTime.step(kind, field.text, field.cursorPosition, delta) : null;
+        if (!next) { event.accepted = false; return; }
+        manualEdited = true;
+        field.text = next.text;
+        field.cursorPosition = next.cursor;
+        event.accepted = true;
+    }
     function start(kind, target) {
         if (!presentationActive || busy) return false;
         const args = ["python3", "-B", Quickshell.shellPath("bridge.py"), "time-settings"];
         if (kind !== "read") {
             if (!snapshot) return false;
-            const current = kind === "zone" ? snapshot.zone : snapshot.ntp ? "on" : "off";
+            const current = kind === "zone" || kind === "time" ? snapshot.zone : snapshot.ntp ? "on" : "off";
             if (kind === "zone") {
                 if (!zoneSelectionReady || target !== chosen || !visibleZones.includes(target) || target === current) return false;
+            } else if (kind === "time") {
+                // Only what the fields show right now, in the zone shown, while sync is off.
+                if (!manualReady || target === "" || target !== manualRequest) return false;
             } else if (kind !== "ntp" || !snapshot.canNtp || !["on","off"].includes(target) || target === current) {
                 return false;
             }
@@ -78,6 +111,9 @@ Group {
         snapshot = null;
         chosen = "";
         if (zoneSearch) zoneSearch.text = "";
+        manualEdited = false;
+        if (manualDate) manualDate.text = "";
+        if (manualTime) manualTime.text = "";
         message = "";
         serviceMissing = false;
         unavailableReason = "";
@@ -107,10 +143,18 @@ Group {
                 card.message = "";
                 return;
             }
+            // The daemon reads the clock back after SetTime and compares it.
             const confirmed = observed && (kind === "read" || (kind === "zone" && observed.zone === target)
-                || (kind === "ntp" && observed.ntp === (target === "on")));
+                || (kind === "ntp" && observed.ntp === (target === "on")) || (kind === "time" && observed.ntp === false));
             if (!result.ok || !confirmed) {
                 card.message = result.message || qsTr("시간 설정을 확인하지 못했습니다. 새로 고침하세요.");
+                return;
+            }
+            if (kind === "time") {
+                card.manualEdited = false;
+                card.prefillManual();
+                const now = ManualTime.stampLabel(observed.manualNow);
+                card.message = now ? qsTr("날짜와 시각을 설정했습니다. 지금 시각: %1").arg(now) : qsTr("날짜와 시각을 설정했습니다.");
                 return;
             }
             card.message = kind === "zone" ? qsTr("시간대를 변경했습니다.")
@@ -262,6 +306,81 @@ Group {
                 intent: Intent.intent(card.generation,"ntp",card.snapshot && card.snapshot.ntp ? "off" : "on",
                     card.snapshot && card.snapshot.ntp ? "on" : "off",enabled && visible)
                 onAccepted: card.start("ntp", card.snapshot.ntp ? "off" : "on")
+            }
+            ToolLabel {
+                objectName: "systemTimeManualHeading"
+                theme: card.theme
+                heading: true
+                visible: card.manualSupported
+                text: qsTr("날짜와 시각 직접 설정")
+            }
+            ToolLabel {
+                objectName: "systemTimeManualHint"
+                theme: card.theme
+                visible: card.manualSupported && card.snapshot.ntp === true
+                text: qsTr("자동 맞춤을 끄면 직접 설정할 수 있습니다")
+            }
+            ToolLabel {
+                objectName: "systemTimeManualUnavailable"
+                theme: card.theme
+                visible: card.manualSupported && card.snapshot.ntp === false && card.snapshot.manualNow === null
+                text: qsTr("현재 시간대의 시각 규칙을 읽지 못해 여기서 직접 설정할 수 없습니다.")
+                Accessible.role: Accessible.AlertMessage
+            }
+            ColumnLayout {
+                objectName: "systemTimeManual"
+                Layout.fillWidth: true
+                spacing: 8
+                visible: card.manualAvailable
+                ToolLabel {
+                    theme: card.theme
+                    text: card.snapshot ? qsTr("%1 기준, 24시간 형식입니다. 위·아래 화살표 키로 커서가 있는 값을 1씩 바꿀 수 있습니다.")
+                        .arg(WorldClock.systemZoneLabel(card.snapshot.zone)) : ""
+                }
+                ToolField {
+                    id: manualDate
+                    objectName: "systemTimeManualDate"
+                    theme: card.theme
+                    label: qsTr("날짜 (연-월-일)")
+                    placeholderText: qsTr("예: 2026-12-24")
+                    maximumLength: 10
+                    inputMethodHints: Qt.ImhPreferNumbers | Qt.ImhNoPredictiveText
+                    enabled: card.manualAvailable && card.presentationActive && !card.busy
+                    onTextEdited: card.manualEdited = true
+                    Keys.onUpPressed: event => card.stepManual(manualDate, "date", 1, event)
+                    Keys.onDownPressed: event => card.stepManual(manualDate, "date", -1, event)
+                }
+                ToolField {
+                    id: manualTime
+                    objectName: "systemTimeManualTime"
+                    theme: card.theme
+                    label: qsTr("시각 (24시간, 시:분)")
+                    placeholderText: qsTr("예: 13:05")
+                    maximumLength: 5
+                    inputMethodHints: Qt.ImhPreferNumbers | Qt.ImhNoPredictiveText
+                    enabled: card.manualAvailable && card.presentationActive && !card.busy
+                    onTextEdited: card.manualEdited = true
+                    Keys.onUpPressed: event => card.stepManual(manualTime, "time", 1, event)
+                    Keys.onDownPressed: event => card.stepManual(manualTime, "time", -1, event)
+                }
+                ToolLabel {
+                    objectName: "systemTimeManualProblem"
+                    theme: card.theme
+                    visible: text !== ""
+                    text: card.manualProblem
+                    Accessible.role: Accessible.AlertMessage
+                }
+                ObservedButton {
+                    objectName: "systemTimeManualApply"
+                    theme: card.theme
+                    Layout.fillWidth: true
+                    text: qsTr("적용")
+                    label: qsTr("날짜와 시각 적용")
+                    disabledReason: card.manualProblem
+                    enabled: card.manualReady && card.manualRequest !== ""
+                    intent: Intent.intent(card.generation,"time",card.manualRequest,card.snapshot ? card.snapshot.zone : "",enabled && visible)
+                    onAccepted: card.start("time", card.manualRequest)
+                }
             }
             ToolLabel {
                 theme: card.theme

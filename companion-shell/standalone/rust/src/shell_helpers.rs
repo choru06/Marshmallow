@@ -388,6 +388,14 @@ const NO_TIMEDATED: Refusal = refusal("time-missing",
 /// Long enough for a person to type a password into the session's polkit agent.
 const TIME_AUTH_LIMIT: Duration = Duration::from_secs(120);
 const TIME_READ_LIMIT: Duration = Duration::from_secs(4);
+const TIME_VALUE: Refusal = refusal("time-value",
+    "날짜는 2020년부터 2100년 사이의 실제 날짜로, 시각은 24시간 형식(시:분)으로 입력하세요.");
+const TIME_NTP_ACTIVE: Refusal = refusal("time-ntp-active",
+    "자동 시간 동기화가 켜져 있어 날짜와 시각을 직접 바꿀 수 없습니다. 자동 맞춤을 끈 뒤 다시 시도하세요.");
+const TIME_SKIPPED: Refusal = refusal("time-skipped",
+    "그 시각은 일광 절약 시간 전환으로 건너뛰는 시각이라 설정할 수 없습니다. 다른 시각을 입력하세요.");
+const TIME_ZONE_RULES: Refusal = refusal("time-zone-rules",
+    "현재 시간대의 시각 규칙을 읽지 못해 날짜와 시각을 직접 바꿀 수 없습니다.");
 
 pub(super) fn valid_zone(zone: &str) -> bool {
     let first = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
@@ -416,13 +424,17 @@ fn environment_locale() -> Value {
     session_locale(lang.as_deref(), all.as_deref(), time.as_deref())
 }
 
+/// `now_usec` is the service's TimeUSec, or this process's clock when absent.
 #[derive(Clone, Debug, PartialEq)]
-struct Clock { zone: String, can_ntp: bool, ntp: bool, synchronized: bool, local_rtc: Option<bool>, zones: Vec<String> }
+struct Clock { zone: String, can_ntp: bool, ntp: bool, synchronized: bool, local_rtc: Option<bool>, zones: Vec<String>, now_usec: u64 }
 
 impl Clock {
+    /// `manualNow` is the current minute in the system zone for prefilling a
+    /// hand-set time; null when the zone's rules could not be read.
     fn value(&self) -> Value {
         json!({"zone": self.zone, "canNtp": self.can_ntp, "ntp": self.ntp, "synchronized": self.synchronized,
-               "localRtc": self.local_rtc, "zones": self.zones, "locale": environment_locale()})
+               "localRtc": self.local_rtc, "zones": self.zones, "locale": environment_locale(),
+               "manualNow": manual_time::local_now(&self.zone, self.now_usec)})
     }
     fn current(&self, kind: &str) -> &str {
         if kind == "zone" { &self.zone } else if self.ntp { "on" } else { "off" }
@@ -473,11 +485,14 @@ async fn clock(conn: &Connection) -> zbus::Result<Clock> {
     let (can_ntp, ntp, synchronized) = (flag("CanNTP")?, flag("NTP")?, flag("NTPSynchronized")?);
     // Only a warning is derived from it, so an old service without it still works.
     let local_rtc = fields.remove("LocalRTC").and_then(|value| bool::try_from(value).ok());
+    let now_usec = fields.remove("TimeUSec").and_then(|value| u64::try_from(value).ok()).unwrap_or_else(|| {
+        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_micros() as u64)
+    });
     let zone = fields.remove("Timezone").and_then(|value| String::try_from(value).ok())
         .filter(|zone| valid_zone(zone)).ok_or_else(invalid)?;
     if zones.is_empty() || zones.len() > 1024 || !zones.iter().all(|zone| valid_zone(zone)) { return Err(invalid()); }
     let zones = zones.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
-    Ok(Clock { zone, can_ntp, ntp, synchronized, local_rtc, zones })
+    Ok(Clock { zone, can_ntp, ntp, synchronized, local_rtc, zones, now_usec })
 }
 
 async fn read_clock(conn: &Connection) -> Reply<Clock> {
@@ -490,7 +505,56 @@ async fn read_clock(conn: &Connection) -> Reply<Clock> {
 
 async fn clock_soon(conn: &Connection) -> Option<Clock> { read_clock(conn).await.ok() }
 
+/// How a write that reached timedated ended; None when it succeeded.
+fn write_refusal<E>(written: Result<zbus::Result<()>, E>) -> Option<Refusal> {
+    match written {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(match error_name(&error) {
+            // timedated refuses SetTime while NTP is on.
+            Some("org.freedesktop.timedate1.AutomaticTimeSyncEnabled") => TIME_NTP_ACTIVE,
+            name => name.and_then(auth_refusal)
+                .unwrap_or(refusal("time-write", "시간 설정을 변경하지 못했습니다. 시스템 권한과 서비스 상태를 확인하세요.")),
+        }),
+        Err(_) => Some(refusal("time-write-timeout", "관리자 인증 또는 변경 응답을 기다리다 중단했습니다. 새로 고침해 결과를 확인하세요.")),
+    }
+}
+
+/// Set the clock to `typed` (`YYYY-MM-DDTHH:MM`) in the system zone, which must
+/// still be `expected_zone`. Refused while NTP is on, as timedated would.
+async fn set_time(conn: &Connection, typed: &str, expected_zone: &str) -> Reply<Value> {
+    let typed = manual_time::Civil::parse(typed).ok_or(TIME_VALUE)?;
+    let before = read_clock(conn).await?;
+    let observed = |failure: Refusal, clock: &Clock| Refusal { value: Some(clock.value()), ..failure };
+    if before.zone != expected_zone {
+        return Err(observed(refusal("time-changed", "시간대가 바뀌었습니다. 날짜와 시각을 다시 확인하세요."), &before));
+    }
+    if before.ntp { return Err(observed(TIME_NTP_ACTIVE, &before)); }
+    let zone = manual_time::Zone::load(&before.zone).ok_or_else(|| observed(TIME_ZONE_RULES, &before))?;
+    let usec = manual_time::requested_usec(&zone, typed).map_err(|_| observed(TIME_SKIPPED, &before))?;
+    let started = Instant::now();
+    let write = async {
+        let service = Proxy::new(conn, TIMEDATE, TIMEDATE_PATH, TIMEDATE).await?;
+        // relative=false, interactive=true: polkit may ask through the session's
+        // own agent. One request per explicit press; a refusal is never retried.
+        service.call::<_, _, ()>("SetTime", &(usec, false, true)).await
+    };
+    let written = timeout(TIME_AUTH_LIMIT, write).await;
+    let waited = i128::try_from(started.elapsed().as_micros()).unwrap_or(i128::MAX / 2);
+    let after = clock_soon(conn).await;
+    if let Some(failure) = write_refusal(written) {
+        return Err(Refusal { value: after.map(|clock| clock.value()), ..failure });
+    }
+    let after = after.ok_or(NO_TIME)?;
+    // timedated adds the time spent at the authentication dialog to the value.
+    let (target, now, slack) = (i128::from(usec), i128::from(after.now_usec), 5_000_000);
+    if now < target - slack || now > target + waited + slack {
+        return Err(observed(refusal("time-unconfirmed", "변경 결과를 확인하지 못했습니다. 새로 고침하세요."), &after));
+    }
+    Ok(after.value())
+}
+
 async fn set_clock(conn: &Connection, kind: &str, target: &str, expected: &str) -> Reply<Value> {
+    if kind == "time" { return set_time(conn, target, expected).await; }
     let before = read_clock(conn).await?;
     if before.current(kind) != expected {
         return Err(Refusal { value: Some(before.value()), ..refusal("time-changed", "시간 설정이 바뀌었습니다. 다시 선택하세요.") });
@@ -507,13 +571,7 @@ async fn set_clock(conn: &Connection, kind: &str, target: &str, expected: &str) 
     };
     let written = timeout(TIME_AUTH_LIMIT, write).await;
     let after = clock_soon(conn).await;
-    let failure = match written {
-        Ok(Ok(())) => None,
-        Ok(Err(error)) => Some(error_name(&error).and_then(auth_refusal)
-            .unwrap_or(refusal("time-write", "시간 설정을 변경하지 못했습니다. 시스템 권한과 서비스 상태를 확인하세요."))),
-        Err(_) => Some(refusal("time-write-timeout", "관리자 인증 또는 변경 응답을 기다리다 중단했습니다. 새로 고침해 결과를 확인하세요.")),
-    };
-    if let Some(failure) = failure {
+    if let Some(failure) = write_refusal(written) {
         return Err(Refusal { value: after.map(|clock| clock.value()), ..failure });
     }
     let after = after.ok_or(NO_TIME)?;
@@ -546,6 +604,8 @@ fn time_settings(change: Option<(&str, &str, &str)>) -> Reply<Value> {
             "zone" => return Err(refusal("time-choice", "시간대를 다시 선택하세요.")),
             "ntp" if choice(target) && choice(expected) => (),
             "ntp" => return Err(refusal("time-choice", "자동 시간 동기화 상태를 다시 확인하세요.")),
+            "time" if manual_time::Civil::parse(target).is_some() && valid_zone(expected) => (),
+            "time" => return Err(TIME_VALUE),
             _ => return Err(refusal("time-choice", "지원하지 않는 시간 설정입니다.")),
         }
     }
@@ -991,6 +1051,9 @@ pub fn run(args: &[String], emit: fn(&Value) -> io::Result<()>) -> io::Result<u8
         }
     }
 }
+
+#[path = "manual_time.rs"]
+mod manual_time;
 
 #[cfg(test)]
 #[path = "shell_helpers_tests.rs"]
