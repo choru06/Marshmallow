@@ -26,6 +26,21 @@ test("nothing is shown while sticky keys is off or holds nothing", () => {
     }
 });
 
+test("a list that is not a JavaScript array is still read by index", () => {
+    // A QML property can hand a list over as a list value: it has a length
+    // and indexes, but Array.isArray() says no and it may have no indexOf.
+    const listValue = names => {
+        const value = {length: names.length};
+        names.forEach((name, index) => { value[index] = name; });
+        return value;
+    };
+    const sticky = {enabled: true, latched: listValue(["shift"]), locked: listValue(["ctrl"])};
+    assert.deepEqual(texts(sticky), ["Shift", "Ctrl 고정"]);
+    assert.equal(logic.summary(sticky), "고정 키: Shift 눌림, Ctrl 고정");
+    // A string has a length and indexes too, and names nothing.
+    assert.deepEqual(texts({enabled: true, latched: "shift", locked: "ctrl"}), []);
+});
+
 test("a latched modifier shows its key cap and a locked one says so", () => {
     const sticky = {enabled: true, latched: ["shift"], locked: ["ctrl"]};
     assert.deepEqual(plain(logic.entries(sticky)), [

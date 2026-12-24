@@ -13,8 +13,14 @@ var modifiers = [["shift", "Shift"], ["ctrl", "Ctrl"], ["alt", "Alt"], ["super",
                  ["altgr", "AltGr"], ["meta", "Meta"], ["hyper", "Hyper"]];
 var lockedWord = "고정";
 
+// A list of names. It may arrive as a JavaScript array or, after a trip
+// through a QML property, as a list value that is not one; both are walked
+// by index. A string is not a list of names.
 function holds(list, name) {
-    return Array.isArray(list) && list.indexOf(name) >= 0;
+    if (list === null || typeof list !== "object" || typeof list.length !== "number") return false;
+    for (var i = 0; i < list.length; i++)
+        if (list[i] === name) return true;
+    return false;
 }
 
 // One entry per held modifier, in the fixed order:

@@ -259,7 +259,10 @@ Item {
             compare(part(card, "keyboardAccessMessage").text, text, "the reason stays readable");
             compare(card.known.revision, next);
             // Unavailable twice, for the change and for the read; the keyboard is back on the switch.
-            tryVerify(() => row.enabled && row.activeFocus, 2000, "focus returned to the switch");
+            // The card hands the keyboard back on a later turn; a key pressed before that
+            // is over would be let go of when the focus is taken up again.
+            tryVerify(() => row.enabled && row.activeFocus && !card.focusBack, 2000, "focus returned to the switch");
+            wait(20);
 
             // The same change again is asked against what was just read.
             keyClick(Qt.Key_Space);
