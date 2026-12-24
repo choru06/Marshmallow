@@ -397,6 +397,7 @@ ColumnLayout {
         keepAwake: (stateModel.standaloneMode === true && !!stateModel.idleInhibit) || !!stateModel.sessionExtras,
         doNotDisturb: !!stateModel.notify || (!!stateModel.device && !!stateModel.device.dnd),
         autoLock: stateModel.standaloneMode === true && !!stateModel.autoLockState,
+        idleScreen: stateModel.standaloneMode === true,
         startupApps: stateModel.startupAppsAvailable === true,
         nightLight: stateModel.standaloneMode === true && !!stateModel.nightLight && stateModel.nightLight.hidden === false,
         standalone: stateModel.standaloneMode === true,

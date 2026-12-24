@@ -125,6 +125,10 @@ Scope {
     property bool autoPowerMode: false
     property bool rotationLock: false
     property int autoLockMinutes: 0
+    property int idleDimAcMinutes: 5
+    property int idleOffAcMinutes: 10
+    property int idleDimBatteryMinutes: 2
+    property int idleOffBatteryMinutes: 5
     property bool islandEnabled: true
     property bool islandShowMedia: true
     property bool islandShowTimer: true

@@ -98,6 +98,7 @@ Item {
         property bool startupAppsAvailable: false
         property var idleInhibit: null
         property var autoLockState: null
+        property var idleScreen: null
         property var nightLight: null
         property var sessionExtras: null
         property int sessionExtrasRequest: 0
@@ -806,6 +807,8 @@ Item {
             scene.idleInhibit = null;
             scene.autoLockState = null;
             controls.autoLockExpanded = false;
+            scene.idleScreen = null;
+            controls.idleScreenExpanded = false;
             scene.nightLight = null;
             scene.screenIdleReady=false;
             idleLease.screenAvailable=false;
@@ -4954,6 +4957,21 @@ Item {
             compare(findChild(card, "systemUpdatesPackages").text, "시스템 업데이트 12개(보안 3개)");
             verify(findChild(card, "systemUpdatesFirmware").text.includes("fwupd"));
             controls.systemUpdatesExpanded = false;
+        }
+        function test_idle_screen_row_is_standalone_only_and_explains_other_compositors() {
+            verify(!controls.focusControl("idleScreenToggle"), "hidden outside standalone sessions");
+            scene.standaloneMode = true;
+            verify(controls.focusControl("idleScreenToggle"));
+            verify(!controls.idleScreenExpanded);
+            verify(findChild(controls, "idleScreenCard") === null, "nothing is built before opening");
+            const row = activate("idleScreenToggle");
+            verify(row.width >= 48 && row.height >= 48);
+            tryVerify(() => findChild(controls, "idleScreenCard") !== null);
+            const card = findChild(controls, "idleScreenCard");
+            verify(card.policy === null);
+            verify(findChild(card, "idleScreenStatus").text.includes("마시멜로 컴포지터"));
+            verify(!findChild(card, "idleDim_ac").visible);
+            controls.idleScreenExpanded = false;
         }
         function test_system_time_only_writes_on_explicit_apply_and_checks_observed_state() {
             const state = {zone:"UTC",canNtp:true,ntp:true,synchronized:false,zones:["UTC","Asia/Seoul"]};

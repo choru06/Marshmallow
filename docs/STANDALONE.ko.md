@@ -781,6 +781,21 @@ Hyprland/Niri에서 작업 공간 배치를 기억한 뒤 **배치 이름 바꾸
 
 실제 가속도계가 달린 태블릿·2-in-1에서의 동작은 아직 확인하지 않았습니다. 단위 테스트는 방향 변환, 내장 패널 판정, 외부 모니터·비관리 세션·출력 잠금 경합, 확인 실패 시 되돌리기를 검사합니다.
 
+## 유휴 시 화면 어둡게·끄기 (필수 기능 09)
+
+마시멜로 컴포지터 세션(`MARSHMALLOW_COMPOSITOR=marshmallow`)에서 제어 센터 → **화면 어둡게·끄기**로 사용하지 않을 때 화면을 어둡게 할 시간과 끌 시간을 **전원 연결**과 **배터리**에 따로 고릅니다. 고를 수 있는 값은 안 함·1·2·5·10·15·30분이고 기본값은 전원 연결 5분 뒤 어둡게·10분 뒤 끄기, 배터리 2분 뒤 어둡게·5분 뒤 끄기입니다. 설정 키는 `idleDimAcMinutes`·`idleOffAcMinutes`·`idleDimBatteryMinutes`·`idleOffBatteryMinutes`이며 자동 잠금처럼 기기 설정이라 외형 프로필·프리셋·기본값 되돌리기에 포함하지 않습니다.
+
+- 카드는 지금 전원과 함께 실제 순서(예: `5분 뒤 어둡게 → 10분 뒤 화면 끄기 → 15분 뒤 잠금`)를 보여 줍니다. 자동 잠금 시간은 보여 주기만 하고 바꾸지 않습니다. 어둡게 시간이 끄기 시간과 같거나 더 늦으면 어둡게 단계를 건너뛴다고 알립니다. 잠금 뒤의 어둡게 단계는 잠금 화면 아래에 있어 보이지 않습니다.
+- 유휴 감지는 Quickshell `IdleMonitor`(ext-idle-notify, `respectInhibitors: true`) 두 개를 로그인당 한 번만 둡니다([IdleScreenState.qml](../companion-shell/standalone/IdleScreenState.qml), 순수 정책은 [IdleScreenLogic.js](../companion-shell/standalone/IdleScreenLogic.js)). 알림은 감시를 시작하고 그 시간이 실제로 지난 뒤에만 셉니다. 전원 연결·분리, 설정 변경, 유휴 억제 시작·종료는 새 유휴 구간으로 다시 셉니다.
+- 어둡게는 화면마다 입력 영역이 비어 있고 키보드 포커스를 받지 않는 레이어 셸 오버레이(`marshmallow-idle-dim`)의 반투명 검은 막입니다([IdleDimOverlay.qml](../companion-shell/standalone/IdleDimOverlay.qml)). 1.5초 동안 천천히 어두워지고(움직임 줄이기에서는 0.2초) 입력이 들어오면 같은 프레임에 사라집니다. 밝기 값은 바꾸지 않습니다.
+- 화면 끄기는 `marshmallow-daemon --output-power off|on`([output_power.rs](../companion-shell/standalone/rust/src/output_power.rs))이 모든 출력에 `zwlr_output_power_management_v1`을 한 번 요청하고 결과 한 줄(`{"version":1,"kind":"output-power","mode":"off","ok":true,"outputs":N,"changed":N,"failed":0}`)을 내고 끝납니다. 컴포지터가 하드웨어 확인 뒤 보고한 모드만 성공으로 세며 출력 하나라도 따르지 않으면 `ok:false`입니다. 컴포지터는 이 global을 DPMS를 확인할 수 있는 백엔드에서 신뢰하는 클라이언트에게만 알리고, 다음 입력에서 스스로 화면을 켭니다. 데몬의 디스플레이 기록이 `outputPowerAvailable`로 그 global의 존재를 알리며, 없으면 카드는 화면 끄기 선택을 숨기고 이유를 보여 준 채 어둡게만 합니다.
+- 셸은 유휴 구간마다 `off`를 한 번만 요청하고 거부되면 다시 시도하지 않고 어둡게만 둡니다. 화면을 끈 뒤 입력이 아닌 이유(유휴 억제 시작, 전원 변경, 설정 변경, 세션 비활성)로 구간이 끝나면 `on`을 한 번 보냅니다. 셸이 다시 시작될 때 꺼 둔 화면이 있으면 `on`을 보냅니다.
+- 영상 재생기 등의 idle-inhibit 요청과 ‘화면 켜 두기’의 화면 모드는 컴포지터가 유휴 알림을 멈추는 방식으로, 시스템 모드(logind)는 셸이 감시를 멈추는 방식으로 두 단계를 모두 막습니다. 세션이 비활성이거나 절전 준비 중이면 감시하지 않습니다. 잠금 화면에서는 컴포지터가 억제 요청을 무시하므로 화면 끄기가 적용됩니다.
+- 발표는 기존 ‘화면 켜 두기’를 수동으로 켜서 유지합니다. 15/30/60분 시간 제한이 끝나거나 해제·세션 변경이 있으면 억제가 풀리고 새 유휴 구간이 시작됩니다. 발표 자동 감지는 만들지 않았습니다.
+- 다른 독립 세션 컴포지터(niri·Hyprland 등)는 각자의 유휴 도구를 쓰므로 카드는 마시멜로 컴포지터 세션에서만 쓸 수 있다고 안내하고, Plasma에서는 항목을 보이지 않습니다.
+
+검증: 정책은 Node 단위 테스트(`tests/test_idle_screen_logic.js`), 상태·오버레이·카드는 Qt Quick 대역 테스트(`tests/qml/tst_idle_screen.qml`), 데몬은 결과 판정 단위 테스트와 컴포지터 없는 프로세스 테스트로 확인합니다. 실제 DRM 모니터의 DPMS 전환과 깨우기, 여러 모니터, 레이어 오버레이가 전체 화면 창 위에 놓이는지는 실기기에서 아직 확인하지 않았습니다.
+
 ## 날짜·시간·언어·지역 helper
 
 Rust 데몬의 `--helper`에 날짜·시간과 시스템 언어·지역 형식을 따로 조회하고 바꾸는 동사를 추가했습니다([locale_time.rs](../companion-shell/standalone/rust/src/locale_time.rs)). 응답은 다른 helper와 같은 `{"ok":true,"value":{...}}` / `{"ok":false,"error":코드,"message":...}` 봉투입니다. 제어 센터의 [날짜와 시간 카드](../companion-shell/SystemTimeCard.qml)는 [데몬의 `time-settings`](../companion-shell/standalone/rust/src/shell_helpers.rs)로 시간대·자동 동기화를 바꾸며 polkit 대화형 인증을 요청합니다. 세션 언어·시간 형식은 보기 전용이고 아래 언어·지역 변경 명령은 아직 셸에 연결하지 않았습니다. 시간 변경 요청이 겹치지 않도록 기존 `bridge.py` 경로와 같은 `$XDG_RUNTIME_DIR/marshmallow-time-settings.lock`을 씁니다.

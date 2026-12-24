@@ -205,8 +205,15 @@ class MonitorTests(MonitorFixture):
         self.accept({"version":1,"kind":"display","ok":False,"displays":[],"idleInhibitAvailable":"true"})
         self.assertFalse(prop(self.monitor,"idleInhibitAvailable"))
         self.accept({"version":1,"kind":"display","ok":False,"displays":[],"idleInhibitAvailable":True})
+        self.accept({"version":1,"kind":"display","ok":False,"displays":[],"outputPowerAvailable":True})
+        self.assertTrue(prop(self.monitor,"outputPowerAvailable"))
+        self.assertFalse(prop(self.monitor,"idleInhibitAvailable"))
+        self.accept({"version":2,"kind":"display","ok":False,"displays":[],"outputPowerAvailable":True})
+        self.assertFalse(prop(self.monitor,"outputPowerAvailable"))
+        self.accept({"version":1,"kind":"display","ok":False,"displays":[],"idleInhibitAvailable":True,"outputPowerAvailable":True})
         self.worker.setProperty("running",False)
         self.assertFalse(prop(self.monitor,"idleInhibitAvailable"))
+        self.assertFalse(prop(self.monitor,"outputPowerAvailable"))
 
     def test_logind_lock_requests_are_forwarded_only_when_well_formed(self):
         requests = []

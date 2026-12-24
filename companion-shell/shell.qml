@@ -240,6 +240,20 @@ ShellRoot {
         Binding { target: automaticLock.item; property: "lifecycle"; value: root.taskMonitor ? root.taskMonitor.sessionLifecycle : null; when: automaticLock.item !== null }
         Binding { target: automaticLock.item; property: "inhibited"; value: !!idleChoice.item && idleChoice.item.busy; when: automaticLock.item !== null }
     }
+    // Idle dim and screen off, per power source. Marshmallow compositor only:
+    // other standalone compositors keep their own idle daemons, Plasma its own.
+    Loader {
+        id: idleScreenChoice
+        active: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") === "marshmallow"
+        source: Quickshell.shellPath("standalone/IdleScreenState.qml")
+        Binding { target: idleScreenChoice.item; property: "theme"; value: palette; when: idleScreenChoice.item !== null }
+        Binding { target: idleScreenChoice.item; property: "onBattery"; value: powerSource.onBatteryPower; when: idleScreenChoice.item !== null }
+        Binding { target: idleScreenChoice.item; property: "lockMinutes"; value: automaticLock.item ? automaticLock.item.minutes : 0; when: idleScreenChoice.item !== null }
+        Binding { target: idleScreenChoice.item; property: "protocolAvailable"; value: !!root.taskMonitor && root.taskMonitor.idleNotifyAvailable === true && Quickshell.screens.length > 0; when: idleScreenChoice.item !== null }
+        Binding { target: idleScreenChoice.item; property: "outputPowerAvailable"; value: !!root.taskMonitor && root.taskMonitor.outputPowerAvailable === true; when: idleScreenChoice.item !== null }
+        Binding { target: idleScreenChoice.item; property: "lifecycle"; value: root.taskMonitor ? root.taskMonitor.sessionLifecycle : null; when: idleScreenChoice.item !== null }
+        Binding { target: idleScreenChoice.item; property: "inhibited"; value: !!idleChoice.item && idleChoice.item.busy; when: idleScreenChoice.item !== null }
+    }
     // Standalone only: the session's polkit authentication agent (password
     // prompts for privileged actions). Plasma keeps polkit-kde-agent.
     StandaloneUi.PolkitAgentGate {
@@ -676,6 +690,7 @@ ShellRoot {
             idleInhibit: idleChoice.item
             powerPolicy: root.standaloneMode ? autoPower : null
             autoLockState: automaticLock.item
+            idleScreen: idleScreenChoice.item
             nightLight: nightLightChoice.item
             autoRotate: autoRotateChoice.item
             appLab: appLaboratory

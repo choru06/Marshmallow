@@ -360,6 +360,8 @@ DockState {
     property var idleInhibit: null
     property var powerPolicy: null
     property var autoLockState: null
+    // standalone/IdleScreenState.qml, shared by every output; null off the Marshmallow compositor.
+    property var idleScreen: null
     // standalone/NightLightState.qml, shared by every output; null under Plasma.
     property var nightLight: null
     // standalone/AutoRotateState.qml, shared by every output; null under Plasma.
@@ -2052,6 +2054,14 @@ DockState {
         source: Qt.resolvedUrl("standalone/ScreenIdleAdapter.qml")
         Binding { target: screenIdleAdapter.item; property: "window"; value: top; when: screenIdleAdapter.item !== null }
         Binding { target: screenIdleAdapter.item; property: "enabled"; value: !!scene.idleInhibit && scene.idleInhibit.screenRequested && top.visible; when: screenIdleAdapter.item !== null }
+    }
+    Loader {
+        id: idleDim
+        active: scene.standaloneMode && !!scene.idleScreen
+        source: Qt.resolvedUrl("standalone/IdleDimOverlay.qml")
+        Binding { target: idleDim.item; property: "targetScreen"; value: scene.targetScreen; when: idleDim.item !== null }
+        Binding { target: idleDim.item; property: "theme"; value: scene.theme; when: idleDim.item !== null }
+        Binding { target: idleDim.item; property: "idleScreen"; value: scene.idleScreen; when: idleDim.item !== null }
     }
     PanelWindow {
         id: top

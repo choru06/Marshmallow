@@ -36,8 +36,9 @@ var profileKeys = [
 ];
 // Accessibility and behaviour choices. Presets, saved presets and "기본값으로"
 // change the look; they never switch these, which stay the user's own.
-var behaviourKeys = ["textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "reachHand", "dockAutoHide", "weatherUnits", "graphicsQuality", "graphicsOnBattery", "autoLockMinutes", "autoPowerMode"];
+var behaviourKeys = ["textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "reachHand", "dockAutoHide", "weatherUnits", "graphicsQuality", "graphicsOnBattery", "autoLockMinutes", "autoPowerMode", "idleDimAcMinutes", "idleOffAcMinutes", "idleDimBatteryMinutes", "idleOffBatteryMinutes"];
 
+var idleMinutes = [0, 1, 2, 5, 10, 15, 30];
 function isObject(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -464,6 +465,12 @@ function normalize(data, design) {
         rotationLock: flag(data.rotationLock, false),
         // A security policy is private, not part of exported appearance presets.
         autoLockMinutes: choice(data.autoLockMinutes, [0, 5, 10, 15, 30], 0),
+        // Idle dim and screen off per power source (standalone/IdleScreenLogic.js).
+        // A device preference like auto-lock: never in a profile or preset.
+        idleDimAcMinutes: choice(data.idleDimAcMinutes, idleMinutes, 5),
+        idleOffAcMinutes: choice(data.idleOffAcMinutes, idleMinutes, 10),
+        idleDimBatteryMinutes: choice(data.idleDimBatteryMinutes, idleMinutes, 2),
+        idleOffBatteryMinutes: choice(data.idleOffBatteryMinutes, idleMinutes, 5),
         islandEnabled: flag(data.islandEnabled, true),
         islandShowMedia: flag(data.islandShowMedia, true),
         islandShowTimer: flag(data.islandShowTimer, true),
