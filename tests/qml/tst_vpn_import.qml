@@ -153,9 +153,14 @@ Item {
         }
 
         function test_a_profile_listed_before_the_reply_is_found_at_once() {
-            shown({profiles: [other, {uuid: uuid.toUpperCase(), name: "Office", kind: "openvpn", state: "inactive"}]});
+            shown();
+            row.profiles = [other, {uuid: uuid.toUpperCase(), name: "Office", kind: "openvpn", state: "inactive"}];
+            verify(Logic.profileFor(row.profiles, uuid) !== null, "the listed profile matches in either case");
             pickFile("/home/u/office.ovpn");
+            compare(command(), ["vpn-import", "openvpn", "/home/u/office.ovpn"]);
             imported("openvpn");
+            compare(row.message.indexOf("‘Office’ 프로필을 가져왔습니다."), 0, row.message);
+            compare(row.waitingUuid, "");
             compare(ready, [uuid.toUpperCase()]);
         }
 
