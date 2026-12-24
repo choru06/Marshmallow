@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: MIT
-//! App managers and Flatpak, read only:
-//! `--helper apps-store-status`, `--helper flatpak-apps [--online]` and
-//! `--helper flatpak-permissions APP_ID [user|system]`.
-//! Nothing is installed, updated, removed or launched, and no GUI is started.
+//! App managers and Flatpak: `--helper apps-store-status`,
+//! `--helper flatpak-apps [--online]` and
+//! `--helper flatpak-permissions APP_ID [user|system]` only read.
+//! `--helper flatpak-update REF user|system` and
+//! `--helper flatpak-uninstall REF user|system [--delete-data]` change one
+//! installed app, each asked for by the person on the settings screen.
+//! Nothing is installed, and no GUI is started.
 //! `flatpak` runs with a fixed argv (no shell), stdin closed, stderr dropped and
-//! a bounded time and output. Only `flatpak-apps --online` may contact a
-//! remote, to refresh what Flatpak knows about available updates.
+//! a bounded time and output. Only `flatpak-apps --online` and an update may
+//! contact a remote. Flatpak itself asks polkit for a system installation.
 use super::shell_helpers::{hidden, home, refusal, run_tool, which, Refusal, Reply};
 use crate::auto_lock::boottime;
 use serde_json::{json, Map, Value};
-use std::{collections::{BTreeSet, HashSet}, env, fs::File, io::Read, path::{Path, PathBuf}, process::{Command, Stdio}, time::Duration};
+use crate::capture::{wait_child, Waited};
+use std::{collections::{BTreeSet, HashSet}, env, fs::File, io::{self, Read}, os::unix::process::CommandExt, path::{Path, PathBuf},
+          process::{Child, Command, Stdio}, time::{Duration, Instant}};
 
 const SCHEMA: u32 = 1;
 const LIST_LIMIT: Duration = Duration::from_secs(10);
@@ -20,6 +25,13 @@ const CACHED_LIMIT: Duration = Duration::from_secs(15);
 /// within the shell's 45 s bridge timeout (10 + 30, or 10 + 4 + 15 cached).
 const ONLINE_LIMIT: Duration = Duration::from_secs(30);
 const INFO_LIMIT: Duration = Duration::from_secs(8);
+const PS_LIMIT: Duration = Duration::from_secs(4);
+/// One app's update, downloads included; the shell waits a little longer.
+pub(super) const UPDATE_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// Removing is local, but a system installation may wait for a password.
+pub(super) const UNINSTALL_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// After the deadline flatpak gets SIGTERM, then SIGKILL after this long.
+const STOP_GRACE: Duration = Duration::from_secs(5);
 const MAX_OUTPUT: usize = 1 << 20;
 const MAX_APPS: usize = 1000;
 const MAX_REMOTES: usize = 64;
@@ -32,6 +44,23 @@ const TIMEOUT: Refusal = refusal("flatpak-timeout", "Flatpak 응답이 늦습니
 const FAILED: Refusal = refusal("flatpak-failed", "Flatpak 정보를 읽지 못했습니다. 앱이 설치되어 있는지 확인하고 다시 시도하세요.");
 const BAD_APP: Refusal = refusal("flatpak-app-invalid", "앱 ID가 올바르지 않습니다.");
 const BAD_OPTION: Refusal = refusal("flatpak-option-invalid", "지원하지 않는 Flatpak 조회 방식입니다.");
+const BAD_REF: Refusal = refusal("flatpak-ref-invalid", "앱 식별자가 올바르지 않습니다. 목록을 다시 확인하세요.");
+const BAD_SCOPE: Refusal = refusal("flatpak-scope-invalid", "사용자 또는 시스템 설치에 있는 앱만 여기서 바꿀 수 있습니다.");
+const NOT_INSTALLED: Refusal = refusal("flatpak-not-installed", "이 앱이 그 설치 위치에 없습니다. 목록을 다시 확인하세요.");
+const UPDATE_FAILED: Refusal = refusal("flatpak-update-failed",
+    "업데이트하지 못했습니다. 인증을 취소했거나 네트워크·저장 공간에 문제가 있을 수 있습니다. 다시 확인한 뒤 시도하세요.");
+const UNINSTALL_FAILED: Refusal = refusal("flatpak-uninstall-failed",
+    "앱을 제거하지 못했습니다. 인증을 취소했거나 다른 앱이 이 앱을 쓰고 있을 수 있습니다. 다시 확인한 뒤 시도하세요.");
+const CHANGE_TIMEOUT: Refusal = refusal("flatpak-change-timeout",
+    "Flatpak 작업이 제한 시간 안에 끝나지 않아 중단했습니다. 목록을 다시 확인하세요.");
+const DATA_UNSUPPORTED: Refusal = refusal("flatpak-data-unsupported",
+    "이 Flatpak은 앱 데이터 삭제를 지원하지 않습니다. 아무것도 제거하지 않았습니다.");
+const DATA_SHARED: Refusal = refusal("flatpak-data-shared",
+    "같은 앱의 다른 설치본이 이 데이터를 함께 씁니다. 아무것도 제거하지 않았습니다. 데이터는 남기고 제거하세요.");
+const APP_RUNNING: Refusal = refusal("flatpak-app-running",
+    "앱이 실행 중이라 데이터를 지우지 않았습니다. 아무것도 제거하지 않았습니다. 앱을 닫은 뒤 다시 시도하세요.");
+const RUNNING_UNKNOWN: Refusal = refusal("flatpak-running-unknown",
+    "앱이 실행 중인지 확인하지 못해 데이터를 지우지 않았습니다. 아무것도 제거하지 않았습니다.");
 
 pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {
     Some(match args {
@@ -41,6 +70,10 @@ pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {
         ["flatpak-apps", ..] => Err(BAD_OPTION),
         ["flatpak-permissions", app] => permissions(app, None),
         ["flatpak-permissions", app, scope] => permissions(app, Some(scope)),
+        ["flatpak-update", app_ref, scope] => update_app(app_ref, scope),
+        ["flatpak-uninstall", app_ref, scope] => uninstall_app(app_ref, scope, false),
+        ["flatpak-uninstall", app_ref, scope, "--delete-data"] => uninstall_app(app_ref, scope, true),
+        ["flatpak-update" | "flatpak-uninstall", ..] => Err(BAD_OPTION),
         _ => return None,
     })
 }
@@ -96,6 +129,23 @@ pub(super) fn app_id(id: &str) -> bool {
 fn remote_name(name: &str) -> bool {
     (1..=128).contains(&name.len()) && !name.starts_with(['-', '.'])
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// Flatpak's rule for an architecture: `[A-Za-z0-9_]`.
+fn arch_name(arch: &str) -> bool {
+    (1..=64).contains(&arch.len()) && arch.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Flatpak's rule for a branch: `[A-Za-z0-9_.-]`, never starting with `-` or `.`.
+fn branch_name(branch: &str) -> bool {
+    (1..=128).contains(&branch.len()) && !branch.starts_with(['-', '.'])
+        && branch.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+
+/// A complete application ref, `app/ID/ARCH/BRANCH`; runtimes are not changed here.
+fn valid_ref(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('/').collect();
+    matches!(parts[..], ["app", id, arch, branch] if app_id(id) && arch_name(arch) && branch_name(branch))
 }
 
 /// Displayable text, or None.
@@ -158,21 +208,24 @@ fn table<T>(text: &str, count: usize, title: &str, limit: usize, parse: impl Fn(
     rows
 }
 
-const INSTALLED_COLUMNS: &str = "--columns=application,name,version,origin,installation,size";
+const INSTALLED_COLUMNS: &str = "--columns=application,name,version,origin,installation,size,ref";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Installed { app_id: String, name: Option<String>, version: Option<String>, origin: Option<String>,
-                   installation: Option<&'static str>, bytes: Option<u64> }
+                   installation: Option<&'static str>, bytes: Option<u64>, app_ref: Option<String> }
 
 fn installed(row: &[&str]) -> Option<Installed> {
-    let [id, name, version, origin, place, size] = row else { return None };
+    let [id, name, version, origin, place, size, full] = row else { return None };
+    // The ref names the copy to change; it must be this app's own.
+    let owned = valid_ref(full) && full.split('/').nth(1) == Some(*id);
     app_id(id).then(|| Installed {
         app_id: id.to_string(), name: label(name, 256), version: label(version, 128),
         origin: remote_name(origin).then(|| origin.to_string()), installation: installation(place), bytes: approx_bytes(size),
+        app_ref: owned.then(|| full.to_string()),
     })
 }
 
-fn parse_installed(text: &str) -> Rows<Installed> { table(text, 6, "Application ID", MAX_APPS, installed) }
+fn parse_installed(text: &str) -> Rows<Installed> { table(text, 7, "Application ID", MAX_APPS, installed) }
 
 /// No name or version column: either makes remote-ls refresh AppStream data,
 /// which for a system installation writes to it, even when only reading.
@@ -353,7 +406,7 @@ fn merge(installed: Rows<Installed>, updates: Result<Rows<Update>, &'static str>
         let found = known.and_then(|rows| rows.iter().find(|row| row.app_id == app.app_id
             && (row.origin.is_none() || app.origin.is_none() || row.origin == app.origin)));
         json!({
-            "appId": app.app_id, "name": app.name, "version": app.version, "origin": app.origin,
+            "appId": app.app_id, "ref": app.app_ref, "name": app.name, "version": app.version, "origin": app.origin,
             "installation": app.installation, "installedBytes": app.bytes,
             "updateAvailable": known.map(|_| found.is_some()),
             "update": found.map(|row| json!({"downloadBytes": row.download, "installedBytes": row.installed})),
@@ -532,6 +585,139 @@ fn permissions(app: &str, scope: Option<&str>) -> Reply<Value> {
     let raw = refused(flatpak(&args, INFO_LIMIT))?;
     let found = std::str::from_utf8(&raw).ok().and_then(parse_permissions).ok_or(FAILED)?;
     Ok(found.value(app, place))
+}
+
+// ---- updating and removing one app ---------------------------------------------
+
+/// `--user` or `--system`; a named extra system installation is never changed here.
+fn scope_flag(scope: &str) -> Option<&'static str> {
+    match scope { "user" => Some("--user"), "system" => Some("--system"), _ => None }
+}
+
+fn update_args<'a>(app_ref: &'a str, flag: &'a str) -> [&'a str; 5] { ["update", "--noninteractive", "-y", flag, app_ref] }
+
+fn uninstall_args<'a>(app_ref: &'a str, flag: &'a str, delete_data: bool) -> Vec<&'a str> {
+    let mut args = vec!["uninstall", "--noninteractive", "-y", flag];
+    if delete_data { args.push("--delete-data"); }
+    args.push(app_ref);
+    args
+}
+
+/// Is this ref installed in `scope`, and how many other installed copies
+/// (another branch or installation) share its app ID and so its data folder?
+fn copies(installed: &Rows<Installed>, app_ref: &str, scope: &str) -> (bool, usize) {
+    let id = app_ref.split('/').nth(1).unwrap_or("");
+    let found = installed.rows.iter().any(|app| app.app_ref.as_deref() == Some(app_ref) && app.installation == Some(scope));
+    let others = installed.rows.iter()
+        .filter(|app| app.app_id == id && !(app.app_ref.as_deref() == Some(app_ref) && app.installation == Some(scope)))
+        .count();
+    // A list cut short or with unreadable rows may hide another copy.
+    (found, others + usize::from(installed.truncated || installed.skipped > 0))
+}
+
+/// `flatpak ps --columns=application`: the app IDs of running instances.
+fn running(text: &str) -> Vec<&str> { text.lines().map(str::trim).filter(|id| app_id(id)).collect() }
+
+/// Run one change with every stream discarded: the output can grow for as
+/// long as a download takes, and only the exit status is used. If this helper
+/// is stopped (the shell's 취소, or its own deadline), the kernel sends
+/// flatpak SIGTERM, so a cancelled request does not go on in the background.
+fn change(args: &[&str], limit: Duration) -> Outcome {
+    match which("flatpak") { Some(path) => run_change(&path, args, limit), None => Outcome::Missing }
+}
+
+fn run_change(program: &Path, args: &[&str], limit: Duration) -> Outcome {
+    let mut command = Command::new(program);
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .env("LC_ALL", "C.UTF-8").env("FLATPAK_FANCY_OUTPUT", "0");
+    // SAFETY: getpid is async-signal-safe; it runs before the fork.
+    let parent = unsafe { libc::getpid() };
+    // SAFETY: prctl and getppid are async-signal-safe and touch no memory of ours.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong, 0, 0, 0) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // The helper may already have gone before the request above.
+            if libc::getppid() != parent { return Err(io::Error::from_raw_os_error(libc::ESRCH)); }
+            Ok(())
+        });
+    }
+    let Ok(mut child) = command.spawn() else { return Outcome::Failed };
+    let deadline = boottime() + limit;
+    loop {
+        let remaining = deadline.saturating_sub(boottime());
+        if remaining.is_zero() {
+            stop(&mut child);
+            return Outcome::Timeout;
+        }
+        // The boot-time deadline is checked again after a suspend.
+        match wait_child(&mut child, Instant::now() + remaining.min(Duration::from_millis(250)), false) {
+            Ok(Waited::Exited(0)) => return Outcome::Done(Vec::new()),
+            Ok(Waited::Exited(_)) => return Outcome::Failed,
+            Ok(Waited::Expired) => continue,
+            Ok(Waited::Cancelled) | Err(_) => { stop(&mut child); return Outcome::Failed; }
+        }
+    }
+}
+
+/// SIGTERM first, so flatpak can release its locks, then SIGKILL.
+fn stop(child: &mut Child) {
+    if !matches!(child.try_wait(), Ok(None)) { return; }
+    let pid = child.id() as libc::pid_t;
+    // SAFETY: the pid is our own unreaped child, so it cannot be reused yet.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    if !matches!(wait_child(child, Instant::now() + STOP_GRACE, false), Ok(Waited::Exited(_))) {
+        let _ = child.kill();
+        let _ = wait_child(child, Instant::now() + Duration::from_secs(2), false);
+    }
+}
+
+/// The installed list, read before any change.
+fn installed_now() -> Reply<Rows<Installed>> {
+    let raw = refused(flatpak(&["list", "--app", INSTALLED_COLUMNS], LIST_LIMIT))?;
+    Ok(parse_installed(&String::from_utf8_lossy(&raw)))
+}
+
+fn changed(app_ref: &str, scope: &str, outcome: Outcome, failed: Refusal, data: bool) -> Reply<Value> {
+    match outcome {
+        Outcome::Done(_) => Ok(json!({"schemaVersion": SCHEMA, "ref": app_ref, "installation": scope, "dataDeleted": data})),
+        Outcome::Missing => Err(MISSING),
+        Outcome::Timeout => Err(CHANGE_TIMEOUT),
+        Outcome::Failed => Err(failed),
+    }
+}
+
+fn update_app(app_ref: &str, scope: &str) -> Reply<Value> {
+    if !valid_ref(app_ref) { return Err(BAD_REF); }
+    let flag = scope_flag(scope).ok_or(BAD_SCOPE)?;
+    if !copies(&installed_now()?, app_ref, scope).0 { return Err(NOT_INSTALLED); }
+    changed(app_ref, scope, change(&update_args(app_ref, flag), UPDATE_LIMIT), UPDATE_FAILED, false)
+}
+
+/// The data folder (`~/.var/app/ID`) is deleted only through flatpak's own
+/// `--delete-data`, and only when no other copy of the app uses it and the
+/// app is known not to be running. Any doubt refuses before removing anything.
+fn uninstall_app(app_ref: &str, scope: &str, delete_data: bool) -> Reply<Value> {
+    if !valid_ref(app_ref) { return Err(BAD_REF); }
+    let flag = scope_flag(scope).ok_or(BAD_SCOPE)?;
+    let (found, others) = copies(&installed_now()?, app_ref, scope);
+    if !found { return Err(NOT_INSTALLED); }
+    if delete_data {
+        if others > 0 { return Err(DATA_SHARED); }
+        match flatpak(&["uninstall", "--help"], HELP_LIMIT) {
+            Outcome::Done(raw) if String::from_utf8_lossy(&raw).contains("--delete-data") => (),
+            Outcome::Done(_) => return Err(DATA_UNSUPPORTED),
+            other => return Err(refused(other).err().unwrap_or(FAILED)),
+        }
+        let id = app_ref.split('/').nth(1).unwrap_or("");
+        match flatpak(&["ps", "--columns=application"], PS_LIMIT) {
+            Outcome::Done(raw) if running(&String::from_utf8_lossy(&raw)).contains(&id) => return Err(APP_RUNNING),
+            Outcome::Done(_) => (),
+            _ => return Err(RUNNING_UNKNOWN),
+        }
+    }
+    changed(app_ref, scope, change(&uninstall_args(app_ref, flag, delete_data), UNINSTALL_LIMIT), UNINSTALL_FAILED, delete_data)
 }
 
 #[cfg(test)]

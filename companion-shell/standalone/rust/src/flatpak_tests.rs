@@ -3,12 +3,12 @@ use super::*;
 
 // Plain (piped) output in the shape flatpak's table printer writes: cells
 // joined by tabs, each row right-trimmed, sizes from g_format_size.
-const LIST: &str = "org.mozilla.firefox\tFirefox\t133.0.3\tflathub\tsystem\t272.1 MB\n\
-org.gnome.Calculator\tCalculator\t47.1\tflathub\tuser\t5.9 MB\n\
-com.example.Tabbed\tTab\there\t1\tflathub\tuser\t1 kB\n\
-org.example.Bare\t\t\tlocal-repo\tsystem (extra)\n\
-org.example.Odd\tNamé ✓\tv1 beta\tbad remote\tsystem (../x)\t12 bytes\r\n\
-not-an-id\tX\t1\tflathub\tuser\t1.0 kB\n\
+const LIST: &str = "org.mozilla.firefox\tFirefox\t133.0.3\tflathub\tsystem\t272.1 MB\tapp/org.mozilla.firefox/x86_64/stable\n\
+org.gnome.Calculator\tCalculator\t47.1\tflathub\tuser\t5.9 MB\tapp/org.gnome.Calculator/x86_64/stable\n\
+com.example.Tabbed\tTab\there\t1\tflathub\tuser\t1 kB\tapp/com.example.Tabbed/x86_64/stable\n\
+org.example.Bare\t\t\tlocal-repo\tsystem (extra)\t\tapp/org.example.Bare/aarch64/23.08\n\
+org.example.Odd\tNamé ✓\tv1 beta\tbad remote\tsystem (../x)\t12 bytes\tapp/org.example.Other/x86_64/stable\r\n\
+not-an-id\tX\t1\tflathub\tuser\t1.0 kB\tapp/not-an-id/x86_64/stable\n\
 \n";
 
 #[test]
@@ -16,20 +16,24 @@ fn installed_apps_are_read_from_plain_columns() {
     let rows = parse_installed(LIST);
     assert_eq!((rows.skipped, rows.truncated), (2, false));
     assert_eq!(rows.rows[0], Installed { app_id: "org.mozilla.firefox".into(), name: Some("Firefox".into()), version: Some("133.0.3".into()),
-        origin: Some("flathub".into()), installation: Some("system"), bytes: Some(272_100_000) });
+        origin: Some("flathub".into()), installation: Some("system"), bytes: Some(272_100_000),
+        app_ref: Some("app/org.mozilla.firefox/x86_64/stable".into()) });
     assert_eq!((rows.rows[1].installation, rows.rows[1].bytes), (Some("user"), Some(5_900_000)));
     // Empty trailing cells are trimmed away by flatpak: still one row.
     assert_eq!(rows.rows[2], Installed { app_id: "org.example.Bare".into(), name: None, version: None, origin: Some("local-repo".into()),
-        installation: Some("other"), bytes: None });
+        installation: Some("other"), bytes: None, app_ref: Some("app/org.example.Bare/aarch64/23.08".into()) });
+    // A ref that names another app is never offered for a change.
     assert_eq!(rows.rows[3], Installed { app_id: "org.example.Odd".into(), name: Some("Namé ✓".into()), version: Some("v1 beta".into()),
-        origin: None, installation: None, bytes: Some(12) });
+        origin: None, installation: None, bytes: Some(12), app_ref: None });
 }
 
 #[test]
 fn a_title_row_and_overflow_are_not_apps() {
-    let rows = parse_installed("Application ID\tName\tVersion\tOrigin\tInstallation\tInstalled size\norg.a.B\tB\t1\tr\tuser\t1 byte\n");
+    let rows = parse_installed("Application ID\tName\tVersion\tOrigin\tInstallation\tInstalled size\tRef\n\
+                                org.a.B\tB\t1\tr\tuser\t1 byte\tapp/org.a.B/x86_64/stable\n");
     assert_eq!((rows.rows.len(), rows.skipped, rows.rows[0].bytes), (1, 0, Some(1)));
-    let many: String = (0..MAX_APPS + 3).map(|index| format!("org.example.App{index}\tApp\t1\tflathub\tuser\t1 kB\n")).collect();
+    let many: String = (0..MAX_APPS + 3)
+        .map(|index| format!("org.example.App{index}\tApp\t1\tflathub\tuser\t1 kB\tapp/org.example.App{index}/x86_64/stable\n")).collect();
     let rows = parse_installed(&many);
     assert_eq!((rows.rows.len(), rows.truncated), (MAX_APPS, true));
     assert_eq!(parse_installed(""), Rows { rows: Vec::new(), skipped: 0, truncated: false });
@@ -75,6 +79,8 @@ fn updates_match_by_app_and_remote() {
     // The calculator's update comes from another remote than its own.
     assert_eq!((&reply["apps"][1]["updateAvailable"], &reply["apps"][1]["update"]), (&json!(false), &Value::Null));
     assert_eq!(reply["apps"][0]["installedBytes"], 272_100_000);
+    assert_eq!(reply["apps"][0]["ref"], "app/org.mozilla.firefox/x86_64/stable");
+    assert_eq!(reply["apps"][3]["ref"], Value::Null);
     assert_eq!((&reply["skipped"], &reply["truncated"]), (&json!(2), &json!(false)));
 }
 
@@ -206,4 +212,79 @@ fn broad_and_revoked_permissions() {
         assert!(parse_permissions(bad).is_none(), "{bad:?}");
     }
     assert_eq!(items("a;b\\;c;;d\\\\;"), ["a", "b;c", "d\\"]);
+}
+
+// ---- updating and removing -----------------------------------------------------
+
+#[test]
+fn refs_follow_flatpak() {
+    for good in ["app/org.mozilla.firefox/x86_64/stable", "app/org.example.App-beta/aarch64/23.08", "app/a.b.c/i386/beta_2",
+                 "app/org.gnome.Builder/x86_64/master", "app/org.example.App/x86_64/_x"] {
+        assert!(valid_ref(good), "{good}");
+    }
+    let long_branch = format!("app/org.example.App/x86_64/{}", "b".repeat(129));
+    for bad in ["", "app/org.mozilla.firefox", "app/org.mozilla.firefox/x86_64", "runtime/org.gnome.Platform/x86_64/47",
+                "app/org.mozilla.firefox/x86_64/stable/extra", "app/org..firefox/x86_64/stable", "app/org.mozilla.firefox/x86-64/stable",
+                "app/org.mozilla.firefox//stable", "app/org.mozilla.firefox/x86_64/", "app/org.mozilla.firefox/x86_64/-stable",
+                "app/org.mozilla.firefox/x86_64/.hidden", "app/org.mozilla.firefox/x86_64/sta ble", "app/org.mozilla.firefox/x86_64/st;able",
+                "--user", "app/org.mozilla.firefox/x86_64/stable\n", "/app/org.mozilla.firefox/x86_64/stable", long_branch.as_str()] {
+        assert!(!valid_ref(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn changes_use_fixed_argv_for_the_installation() {
+    let firefox = "app/org.mozilla.firefox/x86_64/stable";
+    assert_eq!(scope_flag("user"), Some("--user"));
+    assert_eq!(scope_flag("system"), Some("--system"));
+    for bad in ["other", "", "--user", "System", "both"] { assert_eq!(scope_flag(bad), None, "{bad:?}"); }
+    assert_eq!(update_args(firefox, "--system"), ["update", "--noninteractive", "-y", "--system", firefox]);
+    assert_eq!(uninstall_args(firefox, "--user", false), ["uninstall", "--noninteractive", "-y", "--user", firefox]);
+    assert_eq!(uninstall_args(firefox, "--user", true), ["uninstall", "--noninteractive", "-y", "--user", "--delete-data", firefox]);
+}
+
+#[test]
+fn data_is_shared_by_every_copy_of_an_app() {
+    let list = "org.mozilla.firefox\tFirefox\t1\tflathub\tsystem\t1 kB\tapp/org.mozilla.firefox/x86_64/stable\n\
+                org.mozilla.firefox\tFirefox\t2\tflathub-beta\tsystem\t1 kB\tapp/org.mozilla.firefox/x86_64/beta\n\
+                org.gnome.Calculator\tCalculator\t47\tflathub\tuser\t1 kB\tapp/org.gnome.Calculator/x86_64/stable\n\
+                org.gnome.Calculator\tCalculator\t47\tflathub\tsystem\t1 kB\tapp/org.gnome.Calculator/x86_64/stable\n\
+                org.example.Only\tOnly\t1\tflathub\tuser\t1 kB\tapp/org.example.Only/x86_64/stable\n";
+    let rows = parse_installed(list);
+    assert_eq!(copies(&rows, "app/org.mozilla.firefox/x86_64/stable", "system"), (true, 1));
+    assert_eq!(copies(&rows, "app/org.mozilla.firefox/x86_64/stable", "user"), (false, 2));
+    assert_eq!(copies(&rows, "app/org.gnome.Calculator/x86_64/stable", "user"), (true, 1));
+    assert_eq!(copies(&rows, "app/org.example.Only/x86_64/stable", "user"), (true, 0));
+    assert_eq!(copies(&rows, "app/org.example.Gone/x86_64/stable", "user"), (false, 0));
+    // An unreadable row could be another copy: never treat the data as unshared.
+    let doubtful = parse_installed(&format!("{list}broken row\n"));
+    assert_eq!(copies(&doubtful, "app/org.example.Only/x86_64/stable", "user"), (true, 1));
+}
+
+#[test]
+fn running_instances_are_read_by_app_id() {
+    let found = running("org.mozilla.firefox\n\norg.gnome.Calculator\nnot an id\n  org.example.App  \n");
+    assert_eq!(found, ["org.mozilla.firefox", "org.gnome.Calculator", "org.example.App"]);
+    assert!(running("").is_empty());
+}
+
+#[test]
+fn a_change_reports_its_exit_and_stops_at_its_deadline() {
+    let root = std::env::temp_dir().join(format!("marshmallow-flatpak-change-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let (done, refused, slow, seen) = (root.join("done"), root.join("refused"), root.join("slow"), root.join("argv"));
+    crate::test_support::write_script(&done, &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" \"$LC_ALL\" > '{}'\nhead -c 4000000 /dev/zero\n",
+                                                      seen.display()));
+    crate::test_support::write_script(&refused, "#!/bin/sh\necho denied >&2\nexit 1\n");
+    crate::test_support::write_script(&slow, "#!/bin/sh\nexec sleep 30\n");
+    let firefox = "app/org.mozilla.firefox/x86_64/stable";
+    // A long output is discarded, never collected or cut off.
+    assert!(matches!(run_change(&done, &update_args(firefox, "--user"), Duration::from_secs(10)), Outcome::Done(_)));
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), format!("update\n--noninteractive\n-y\n--user\n{firefox}\nC.UTF-8\n"));
+    assert!(matches!(run_change(&refused, &["uninstall"], Duration::from_secs(10)), Outcome::Failed));
+    let started = std::time::Instant::now();
+    assert!(matches!(run_change(&slow, &["update"], Duration::from_millis(300)), Outcome::Timeout));
+    assert!(started.elapsed() < Duration::from_secs(4), "SIGTERM ends it before the grace period");
+    assert!(matches!(run_change(&root.join("missing"), &["update"], Duration::from_secs(1)), Outcome::Failed));
+    std::fs::remove_dir_all(&root).unwrap();
 }
