@@ -330,7 +330,7 @@ impl Probe {
     }
 }
 
-fn rank(state: &str) -> Option<u8> {
+pub(super) fn rank(state: &str) -> Option<u8> {
     match state { "none" => Some(0), "limited" => Some(1), "portal" => Some(2), "full" => Some(3), _ => None }
 }
 

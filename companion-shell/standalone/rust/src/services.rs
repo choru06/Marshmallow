@@ -76,6 +76,8 @@ mod wifi_portal;
 mod wired;
 #[path = "wired_settings.rs"]
 mod wired_settings;
+#[path = "wired_proxy.rs"]
+mod wired_proxy;
 #[path = "locale_time.rs"]
 mod locale_time;
 #[path = "power_thermal.rs"]
