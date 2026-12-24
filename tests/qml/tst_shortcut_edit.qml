@@ -197,7 +197,9 @@ Item {
         function test_rows_can_be_edited_only_once_the_helper_says_so() {
             const guide = makeGuide();
             answerLive(guide);
-            tryVerify(() => row(guide, "window", "close") !== null, 2000, "the compositor's keys are listed");
+            // Listed and laid out: a row that was only just made has no width yet.
+            tryVerify(() => row(guide, "window", "close") !== null && row(guide, "window", "close").inner > 100, 2000,
+                      "the compositor's keys are listed");
             // The keys are known, the file is not yet: the guide is as it was.
             verify(!guide.editing);
             compare(editButton(guide, "window", "close"), null);
@@ -213,7 +215,8 @@ Item {
             verify(button.visible && button.enabled);
             verify(button.width >= 48 && button.height >= 48, "large enough to touch");
             compare(button.Accessible.name, "창 닫기 키 바꾸기");
-            verify(row(guide, "window", "close").inner < plainWidth, "the button has room of its own");
+            tryVerify(() => row(guide, "window", "close").inner > 100 && row(guide, "window", "close").inner < plainWidth, 2000,
+                      "the button has room of its own");
             // A key that calls the shell only when its command is written in the file.
             verify(editButton(guide, "global", "apps") !== null);
             compare(editButton(guide, "global", "controls"), null);
