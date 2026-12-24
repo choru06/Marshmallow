@@ -116,6 +116,12 @@ Item {
             waitForPolish(cap.parent);
             mouseClick(cap);
         }
+        // Which item holds the keyboard focus, so that a failure names it.
+        function focusOwner() {
+            const item = prompt.Window.activeFocusItem;
+            if (!item) return "nothing";
+            return item.objectName !== "" ? item.objectName : String(item);
+        }
         function openKeyboard() {
             mouseClick(find("polkitKeyboardToggle"));
             const keyboard = find("polkitKeyboard");
@@ -509,14 +515,13 @@ Item {
             verify(prompt.waiting);
             verify(prompt.keyboardOpen, "the keyboard stays for another try");
 
-            // While polkit checks, the keys type nothing.
+            // While polkit checks, no key can be pressed.
             verify(!toggle.enabled);
-            mouseClick(find("touchKey-x"));
-            compare(field.text, "");
-            compare(flow.submitted, ["pw"]);
+            verify(!find("touchKey-x").enabled);
 
             flow.fail();
-            tryVerify(() => field.enabled && field.activeFocus, 2000, "focus returns to the field to retry");
+            tryVerify(() => field.enabled, 2000, "the field can be typed into again");
+            compare(focusOwner(), "polkitResponse", "focus returns to the field to retry");
             verify(prompt.keyboardOpen);
             compare(field.text, "");
             tapKey("x");
@@ -531,6 +536,37 @@ Item {
             typeText("y");
             keyClick(Qt.Key_Return);
             compare(flow.submitted, ["pw", "xy"]);
+        }
+
+        function test_a_stray_tap_leaves_the_keyboard_focus_in_the_field() {
+            open(false);
+            typeText("a");
+            // Beside the card: the veil takes the tap and nothing happens.
+            mouseClick(prompt, 12, 12);
+            compare(flow.cancelCount, 0);
+            compare(focusOwner(), "polkitResponse", "a tap beside the card took the keyboard focus");
+            typeText("b");
+            compare(find("polkitResponse").text, "ab");
+        }
+
+        function test_a_tap_on_the_keys_while_polkit_checks_changes_nothing() {
+            open(false);
+            openKeyboard();
+            const field = find("polkitResponse");
+            tapKey("p");
+            tapKey("accept");
+            compare(flow.submitted, ["p"]);
+            verify(prompt.waiting);
+            const before = focusOwner();
+            mouseClick(find("touchKey-x"));
+            compare(field.text, "");
+            compare(flow.submitted, ["p"]);
+            compare(focusOwner(), before, "a tap on an unavailable key moved the keyboard focus");
+            flow.fail();
+            tryVerify(() => field.enabled, 2000, "the field can be typed into again");
+            compare(focusOwner(), "polkitResponse", "focus returns to the field to retry");
+            tapKey("x");
+            compare(field.text, "x");
         }
 
         function test_an_empty_response_is_not_submitted_from_the_on_screen_keyboard() {
