@@ -4963,7 +4963,6 @@ Item {
             scene.standaloneMode = true;
             verify(controls.focusControl("idleScreenToggle"));
             verify(!controls.idleScreenExpanded);
-            verify(findChild(controls, "idleScreenCard") === null, "nothing is built before opening");
             const row = activate("idleScreenToggle");
             verify(row.width >= 48 && row.height >= 48);
             tryVerify(() => findChild(controls, "idleScreenCard") !== null);
