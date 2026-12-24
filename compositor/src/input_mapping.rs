@@ -251,7 +251,22 @@ impl DirectMapping {
     /// magnifier this is screen space; see `State::screen_to_scene`.
     pub(crate) fn location<B: InputBackend, E: AbsolutePositionEvent<B>>(&self, event: &E) -> Point<f64, Logical> {
         let size = self.transform.invert().transform_size(self.bounds.size);
-        self.transform.transform_point_in(event.position_transformed(size), &size.to_f64()) + self.bounds.loc.to_f64()
+        let local = self.transform.transform_point_in(event.position_transformed(size), &size.to_f64());
+        // A rotation or flip can map zero to width or height. Outputs are
+        // half-open, and Smithay rounds points for explicit input regions.
+        // Stop at the last Wayland 24.8 value that rounds to the final pixel.
+        // Keep non-finite and off-panel samples invalid for gesture handling.
+        let endpoint = |value: f64, extent: i32| {
+            let end = f64::from(extent);
+            if extent > 0 && (0.0..=end).contains(&value) {
+                value.min(end - (0.5 + 1.0 / 256.0))
+            } else {
+                value
+            }
+        };
+        let x = endpoint(local.x, self.bounds.size.w);
+        let y = endpoint(local.y, self.bounds.size.h);
+        Point::from((x, y)) + self.bounds.loc.to_f64()
     }
 
     pub(crate) fn output(&self) -> &Output {

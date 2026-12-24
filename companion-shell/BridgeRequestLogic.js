@@ -4,7 +4,7 @@
 // Quickshell Process accepts literal string argv and a JSON environment map
 // of string values or null (unset). Never coerce arbitrary JS/QML values or
 // retain mutable caller-owned containers across a process launch.
-function copyLaunch(command, environment, daemon, compositor) {
+function copyLaunch(command, environment, daemon, compositor, standalone) {
     if (!Array.isArray(command)) return null;
     const length = command.length;
     if (!Number.isSafeInteger(length) || length <= 0 || length > 0xffffffff || !environment
@@ -42,7 +42,8 @@ function copyLaunch(command, environment, daemon, compositor) {
         const name = finalNames[i];
         if (name !== names[i] && !Object.prototype.hasOwnProperty.call(copiedEnvironment, name)) return null;
     }
-    return {command: nativeCommand(args, daemon, compositor), environment: copiedEnvironment};
+    const routed = nativeCommand(args, daemon, compositor, standalone);
+    return routed ? {command: routed, environment: copiedEnvironment} : null;
 }
 
 // Helpers the standalone daemon answers itself (marshmallow-daemon --helper)
@@ -53,8 +54,8 @@ const nativeHelpers = {
         "open-trash", "open-file-manager", "file-place", "file-folder",
         "network-addresses", "network-routing", "network-connectivity-check", "time-settings",
         "sinks", "set-sink", "sound", "volume", "mic", "mic-volume", "desktop-shortcut",
-        "capabilities", "session", "wifi-nearby",
-        "default-app", "set-default-app", "startup-apps", "startup-apps-run", "printers"],
+        "capabilities", "session", "session-inhibitors", "wifi-nearby",
+        "default-app", "default-apps", "set-default-app", "startup-apps", "startup-apps-run", "printers"],
     "snap_zone_profile.py": ["read", "save", "slots", "slot-read", "slot-save"],
     "session_extras.py": ["paste-key", "palette-pick", "palette-file"],
     "recent_files.py": ["list", "list-properties", "preview", "reveal", "properties", "resolve", "search", "resolve-search"],
@@ -68,14 +69,29 @@ const nativeHelpers = {
 const helperPrefix = {"snap_zone_profile.py": ["snap-zones"], "recording_result.py": ["recording"],
     "recent_files.py": ["recent"], "favorite_folders.py": ["folders"], "originals.py": ["icons"],
     "session_diagnostics.py": ["diagnostics"]};
-function nativeCommand(command, daemon, compositor) {
-    if (!daemon || command[0] !== "python3") return command;
+function nativeCommand(command, daemon, compositor, standalone) {
+    if (command[0] !== "python3") return command;
     const at = command[1] === "-B" ? 2 : 1;
     if (command.length < at + 2) return command;
     const script = command[at].slice(command[at].lastIndexOf("/") + 1);
     if (!Object.prototype.hasOwnProperty.call(nativeHelpers, script)
             || !nativeHelpers[script].includes(command[at + 1])) return command;
     const verb = command[at + 1];
+    const kind = command[at + 2];
+    const power = kind === "reboot" || kind === "poweroff";
+    if (verb === "session-inhibitors" || (verb === "session" && power)) {
+        // Native confirmation must never degrade to an unchecked or legacy
+        // action. Only Plasma and KWin keep their existing plain requests.
+        const plain = verb === "session" && command.length === at + 3;
+        if (compositor === "kwin" || !daemon) {
+            const plasma = !daemon && !compositor && standalone === false && kind === "reboot";
+            return plain && (compositor === "kwin" || plasma) ? command : null;
+        }
+        if (!power || (verb === "session-inhibitors"
+                ? command.length !== at + 3
+                : command.length !== at + 4 || command[at + 3] !== "--check")) return null;
+    }
+    if (!daemon) return command;
     // KWin's own screen locker is still reached through bridge.py.
     if (compositor === "kwin" && (verb === "capabilities" || verb === "session")) return command;
     if (script === "cli.py") {

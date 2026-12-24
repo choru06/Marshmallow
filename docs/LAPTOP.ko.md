@@ -87,6 +87,11 @@ python3 -B laptop.py nested
   작업 관리자를 포함한 내장 앱은 사용자 앱 메뉴에 등록하며 같은 이름의 기존 항목과 기본 앱 지정은 유지합니다.
   설치·업데이트 결과에 등록한 앱, 보존한 항목과 앱별 누락 의존성을 표시합니다. 패키지는 설치하지 않습니다.
   `check`가 알린 앱별 의존성을 설치해야 해당 앱을 실행할 수 있습니다.
+  메뉴의 Python은 `-E -s`로 실행하므로 `PYTHONPATH`와 사용자 전용 패키지 경로를 사용하지 않습니다.
+  업데이트에 사용한 Python에서 공통 Qt 런타임을 확인할 수 없으면 기존 메뉴 항목을 유지합니다.
+  이미 내장 앱이 열리지 않는다면 PySide6가 설치된 가상 환경의 Python으로
+  `/path/to/venv/bin/python -E -s -B -c 'from PySide6 import QtQuick, QtQuickControls2'`를 확인한 뒤
+  새 배포 폴더에서 `/path/to/venv/bin/python -B laptop.py update`로 설치기가 관리하는 항목을 갱신하세요.
   메뉴 등록을 원하지 않으면 `install --no-apps`를 사용하세요. 이 선택은 설치 기록에 남아 이후 업데이트에도
   적용되며 `update --no-apps`는 설치기가 등록하고 수정되지 않은 항목만 제거합니다. 다시 켜려면 `update --apps`를 사용합니다.
   `~/.config/marshmallow/compositor.toml`과 포털 설정은 없을 때만 만듭니다.
@@ -101,7 +106,12 @@ python3 -B laptop.py nested
 | 파일 관리자, 잠금 요청 | Super+E, Super+L |
 | Overview, 창 전환 | Super+Tab, Alt+Tab |
 | 최대화, 전체 화면 | Super+위, Super+F |
-| 세션 종료 | Super+Shift+E |
+| 관리 세션 로그아웃 확인 | Super+Shift+E (Esc로 취소) |
+| 셸이 멈췄을 때만 비상 종료 | Super+Ctrl+Alt+Escape (즉시 종료) |
+
+로그아웃 확인은 **취소**에서 시작합니다. Tab으로 **로그아웃**을 선택한 뒤 Enter로 확정하세요.
+15초 동안 확정하지 않으면 취소됩니다. 비상 종료는 저장하지 않은 작업을 잃을 수 있습니다.
+사용자 설정에 직접 지정한 `quit`도 즉시 종료입니다. [확인 키와 비상 키 구분](COMPOSITOR.ko.md)을 참고하세요.
 
 ### 설치한 컴포지터의 성능 측정
 

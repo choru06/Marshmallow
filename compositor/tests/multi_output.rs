@@ -221,6 +221,8 @@ struct Client {
     presentation_discarded: usize,
     #[cfg(feature = "native-session")]
     feedback_requested: usize,
+    #[cfg(feature = "native-session")]
+    presentation_output: Option<WlOutput>,
     foreign_titles: Vec<String>,
     pending_title: Option<String>,
 }
@@ -466,6 +468,8 @@ impl Dispatch<WpPresentationFeedback, ()> for Client {
             }
             #[cfg(feature = "native-session")]
             wp_presentation_feedback::Event::Discarded => state.presentation_discarded += 1,
+            #[cfg(feature = "native-session")]
+            wp_presentation_feedback::Event::SyncOutput { output } => state.presentation_output = Some(output),
             _ => {}
         }
     }
@@ -904,10 +908,10 @@ fn crtc_shows_compositor_framebuffer() -> bool {
 }
 
 /// Regression scenario for native start-up takeover, VT round trips, session
-/// lock across VT switches and primary connector unplug/replug. CI runs it in
-/// a QEMU guest on virtio-gpu (`tests/native-session-vm.sh`), where fbcon
-/// leaves the CRTC active at start and again whenever the session returns to
-/// its VT.
+/// lock across VT switches and simulated sleep, and primary connector
+/// unplug/replug. CI runs it in a QEMU guest on virtio-gpu
+/// (`tests/native-session-vm.sh`), where fbcon leaves the CRTC active at start
+/// and again whenever the session returns to its VT.
 #[cfg(feature = "native-session")]
 #[test]
 #[ignore = "requires a seat daemon on an active VT, a test DRM device and MARSHMALLOW_TEST_NATIVE_CONTROL"]
@@ -977,6 +981,39 @@ fn native_session_survives_vt_switches_lock_hotplug_and_sleep() {
     present_color(&mut queue, &mut client, &lock_surface, lock_size, 0xff_40_40_40);
     wait_until(&mut queue, &mut client, "lock surface presented after VT return", |c| c.presentation_sequences.len() > presented);
     assert!(!client.lock_finished, "session lock was dropped across the VT switch");
+    assert_eq!(
+        client.keyboard_focus.as_ref(), Some(&lock_surface), "lock lost keyboard focus after VT return"
+    );
+
+    // Keep this very same confirmed lock across a simulated sleep. Settle
+    // previous feedback, then request receipts only on the lock surface.
+    // A generic status bit or the receipt from before sleep is not enough.
+    assert_eq!(
+        client.outputs.as_slice(), std::slice::from_ref(&output), "expected a single native output"
+    );
+    settle_feedback(&mut queue, &mut client);
+    logind.prepare_for_sleep(true);
+    wait_for_log(&mut queue, &mut client, &log, "system is going to sleep", 1);
+    logind.prepare_for_sleep(false);
+    wait_for_log(&mut queue, &mut client, &log, "outputs refreshed after system sleep outputs=1", 1);
+    let presented = client.presentation_sequences.len();
+    let callbacks = client.frame_callbacks;
+    client.presentation_output = None;
+    let _callback = lock_surface.frame(&qh, ());
+    present_color(&mut queue, &mut client, &lock_surface, lock_size, 0xff_60_60_60);
+    wait_until(&mut queue, &mut client, "lock surface frame and presentation after simulated sleep", |c| {
+        c.frame_callbacks == callbacks + 1 && c.presentation_sequences.len() == presented + 1
+    });
+    assert!(
+        client.locked && !client.lock_finished, "the confirmed lock must survive the simulated wake"
+    );
+    assert_eq!(
+        client.keyboard_focus.as_ref(), Some(&lock_surface), "lock lost keyboard focus after simulated wake"
+    );
+    assert_eq!(
+        client.presentation_output.as_ref(), Some(&output), "lock did not present on its native output"
+    );
+    println!("The confirmed lock surface presented a fresh frame after simulated wake");
     lock_role.destroy();
     lock.unlock_and_destroy();
     queue.roundtrip(&mut client).expect("unlock roundtrip");
@@ -1014,7 +1051,7 @@ fn native_session_survives_vt_switches_lock_hotplug_and_sleep() {
     //    stays active across a suspend, so the wake is the only hint that the
     //    display may have lost its state: the lit output gets a full modeset
     //    with its last frame and keeps presenting new ones.
-    for round in 1..=2 {
+    for round in 2..=3 {
         settle_feedback(&mut queue, &mut client);
         logind.prepare_for_sleep(true);
         wait_for_log(&mut queue, &mut client, &log, "system is going to sleep", round);

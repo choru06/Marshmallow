@@ -215,7 +215,7 @@ jobs:
           bash .github/scripts/apt-update.sh
           # The VirtualKeyboard Components plugin also links libva-drm.so.2 and,
           # through QtMultimedia, libpulse.so.0.
-          sudo apt-get install --no-install-recommends -y libgl1 libegl1 libva-drm2 libpulse0 qt6-shader-baker
+          sudo apt-get install --no-install-recommends -y libgl1 libegl1 libva-drm2 libpulse0 qt6-shader-baker dbus libglib2.0-bin python3-gi
           python3 -m venv "$RUNNER_TEMP/marshmallow-components-qt"
           # The IME composition suite needs the VirtualKeyboard addon, not
           # just the qmldir and plugin that can be present in Essentials.
@@ -262,6 +262,7 @@ jobs:
           python -B tests/test_lab_icons.py
           python -B tests/test_lab_themes.py
           python -B tests/test_app_lab.py
+          python -B tests/test_desktop_activation.py
           python -B tests/test_lab_file_io.py
           python -B tests/test_lab_json_boundaries.py
           python -B tests/test_lab_storage.py

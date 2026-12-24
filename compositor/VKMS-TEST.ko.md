@@ -222,7 +222,9 @@ libseat가 이전 kernel open file description을 재사용할 수 있으므로 
 
 `.github/workflows/compositor.yml`의 `native-session-vm` 작업은 러너 커널을 virtme-ng(QEMU/KVM)로 띄운 게스트에서 `tests/multi_output.rs`의 `native_session_survives_vt_switches_lock_hotplug_and_sleep`를 실행합니다. 게스트에는 `virtio-vga-gl`(virgl, 호스트는 `egl-headless`)이 붙어 KMS 노드와 짝이 맞는 render node가 생기고, fbcon이 CRTC를 켜 둔 상태에서 seatd와 실제 VT 전환을 씁니다.
 
-시험 순서는 다음과 같습니다. fbcon이 켜 둔 CRTC를 넘겨받아 시작해 프레임 표시, VT 왕복 두 번(떠나 있는 동안 표시 없음, 복귀 뒤 다시 표시), VT가 떠나 있을 때 요청한 잠금이 복귀 뒤에만 확정되는지, 잠금 중 VT 왕복 뒤 잠금 유지, primary 커넥터 분리(세션 유지·표시 없음·화면 없이 잠금 확정) 뒤 재연결과 다시 표시, 마지막 VT 왕복, 시스템 절전 흉내 두 번입니다. 절전 흉내는 시험이 사설 D-Bus에 `org.freedesktop.login1` 이름을 가진 가짜 logind를 띄우고(`MARSHMALLOW_LOGIND_BUS_ADDRESS`로 컴포지터에 알림) `PrepareForSleep(true)`와 `PrepareForSleep(false)`를 보내는 방식입니다. 깨어난 뒤 출력 하나에 전체 modeset을 다시 했다는 로그, 새 프레임 표시, debugfs에서 CRTC가 컴포지터의 framebuffer를 보이는지를 확인합니다. 게스트를 실제로 재우지는 않으므로 펌웨어·GPU 드라이버의 실제 절전 복귀 동작은 실기기 시험이 필요합니다. presentation sequence가 뒤로 가지 않는지도 봅니다. VT를 떠날 때마다 fbcon이 자기 framebuffer로 CRTC를 되찾았는지 debugfs로 확인하므로, 복귀할 때마다 CRTC 넘겨받기 경로를 지납니다.
+시험 순서는 다음과 같습니다. fbcon이 켜 둔 CRTC를 넘겨받아 프레임을 표시하고 VT를 두 번 왕복합니다(떠나 있는 동안 표시 없음, 복귀 뒤 다시 표시). VT가 떠나 있을 때 요청한 잠금이 복귀 뒤에만 확정되는지, 그 잠금이 VT 왕복과 모의 절전·복귀를 지나 유지되는지 확인합니다. 그 뒤 primary 커넥터 분리(세션 유지·표시 없음·화면 없이 잠금 확정)와 재연결, 마지막 VT 왕복, 잠금 해제 상태의 모의 절전·복귀 두 번을 검사합니다. VT를 떠날 때마다 fbcon이 자기 framebuffer로 CRTC를 되찾았는지 debugfs로 확인하므로, 복귀할 때마다 CRTC 넘겨받기 경로를 지납니다.
+
+모의 절전은 사설 D-Bus에 가짜 logind를 띄우고(`MARSHMALLOW_LOGIND_BUS_ADDRESS`) `PrepareForSleep(true)`와 `PrepareForSleep(false)`를 보내는 방식입니다. 잠금 상태에서는 이미 Wayland 프로토콜로 확정된 같은 잠금 표면이 복귀 뒤 새 frame callback과 presentation 응답을 받고 키보드 포커스를 유지하는지 확인합니다. 일반 복귀에서는 출력 하나의 전체 modeset 로그, 새 프레임 표시, debugfs의 CRTC framebuffer 소유자를 확인합니다. presentation sequence가 뒤로 가지 않는지도 검사합니다. 이 시험은 게스트를 실제로 재우거나 화면을 캡처하지 않으며, 복귀 첫 물리 프레임이나 펌웨어·GPU 드라이버의 실제 절전 복귀 동작은 검증하지 않습니다.
 
 같은 단계가 이어서 게스트를 하나 더 새로 띄워 `tests/multi_output/sleep_extras.rs`의 `sleep_extras::native_session_wake_handles_quiet_hotplug_vt_switch_and_freeze`를 실행합니다. 스크립트를 시험 이름 없이 부르면 두 시험을 게스트 하나씩에서 차례로 돌리고 하나라도 실패하면 실패로 끝나며, 넷째 인자로 시험 이름을 주면 그 시험만 돌립니다. 이 시험은 `MM_VM_STATE`(debugfs 상태 파일)가 없으면 실패하며, 같은 가짜 logind로 다음을 확인합니다.
 
@@ -243,6 +245,30 @@ bash compositor/tests/native-session-vm.sh host "$bin" /tmp/native-session-vm
 ```
 
 실제 장치에서 직접 돌릴 때는 전용 VT에서 `MARSHMALLOW_TEST_NATIVE_DEVICE`, `MARSHMALLOW_TEST_NATIVE_CONNECTOR`, `MARSHMALLOW_TEST_RENDER_NODE`와 `vt-away`/`vt-back`/`unplug`/`replug`(절전 추가 시험은 `unplug-quiet`/`replug-quiet`/`freeze`도) 인자를 받는 `MARSHMALLOW_TEST_NATIVE_CONTROL` 도구를 지정하고 `--ignored`로 실행합니다.
+
+## CI: VKMS에서 직접 스캔아웃 넘기기 시험
+
+`.github/workflows/compositor.yml`의 `build-test` 작업은 러너에 VKMS를 올린 뒤 `src/drm_probe/client_scanout/vkms.rs`의 `client_buffer_reaches_the_plane_and_is_held_until_replaced`를 root로 실행합니다. 직접 스캔아웃에서 KMS에 클라이언트 버퍼를 넘기는 코드(`VkmsOutput::present_client`)를 실제 KMS 드라이버에 대고 부르는 시험입니다.
+
+이 시험을 따로 둔 이유는 두 가지입니다. 판정 단위 테스트는 지어낸 장면 사실만 봅니다. 그리고 QEMU 게스트의 virtio-gpu primary plane은 형식 modifier 목록(`IN_FORMATS`)을 내지 않아, 컴포지터가 그 게스트에서는 클라이언트 버퍼를 plane에 올리겠다고 제안하지 않습니다(plane 형식 목록이 비어 판정이 늘 `IncompatibleFormat`입니다). VKMS는 plane 형식을 내고, 같은 장치의 다른 파일이 만든 버퍼를 받으며, 내보내는 프레임마다 CRC를 debugfs(`crtc-N/crc/data`)에 남깁니다.
+
+시험은 VKMS 카드를 네이티브 세션처럼 넘겨받아 엽니다. VKMS를 올리면 커널 콘솔(fbcon)이 그 화면을 켜 두기 때문입니다. VKMS가 아닌 드라이버의 카드는 건드리기 전에 건너뜁니다. 그다음 카드를 한 번 더 열어 클라이언트 역할을 맡기고(DRM master가 아니며 dumb buffer를 만들어 DMA-BUF로 내보내기만 합니다) 다음을 확인합니다.
+
+- 픽셀: 합성 프레임 두 장의 CRC를 기준으로 삼습니다. 같은 그림을 담은 클라이언트 버퍼를 넘기면 flip 완료 뒤 CRC가 그 기준과 같고, plane의 framebuffer가 클라이언트 것인지 봅니다.
+- 순서: flip이 걸려 있는 동안의 다음 요청은 `WouldBlock`이고 그 버퍼를 붙잡지 않는지, 같은 버퍼를 다시 넘기면 flip 없이 `Unchanged`인지 봅니다.
+- 버퍼를 놓는 시점: 화면에 나가 있는 클라이언트 버퍼의 참조는 그것을 바꾸는 flip이 완료된 뒤에만 놓이는지 봅니다. 다음 클라이언트 버퍼로 바뀔 때와 합성 프레임으로 돌아갈 때 모두 확인하고, 클라이언트 framebuffer가 쌓이지 않는지도 셉니다.
+- 거절: 어떤 plane도 받지 않는 형식(C8)은 framebuffer가 되지 못해 조용히 거절됩니다. mode보다 작은 버퍼는 TEST_ONLY 커밋에서 거절되고 그 형식은 다시 제안하지 않습니다. 두 경우 모두 화면(CRC)이 그대로이고 출력이 계속 동작하는지 봅니다.
+
+로컬에서는 VKMS 모듈과 root가 필요합니다. 다른 DRM master가 쓰지 않는 VKMS여야 합니다.
+
+```sh
+sudo modprobe vkms
+bin=$(cargo test --features native-session --manifest-path compositor/Cargo.toml --bin marshmallow-compositor \
+  --no-run --message-format=json | jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' | tail -n 1)
+sudo "$bin" --ignored --exact drm_probe::client_scanout::vkms::client_buffer_reaches_the_plane_and_is_held_until_replaced
+```
+
+이 시험도 실기기를 대신하지 않습니다. 컴포지터 전체가 VKMS에서 직접 스캔아웃을 하는 것이 아닙니다. 직접 스캔아웃은 libseat와 EGL render node가 있는 네이티브 출력에서만 켜지는데, 러너의 VKMS에는 짝이 되는 render node가 없습니다. 그래서 실제 Wayland 클라이언트의 버퍼가 판정을 거쳐 plane까지 가는 전체 경로, scanout 형식 피드백을 받은 클라이언트가 버퍼를 다시 할당하는 것, 전환 순간의 화면 깨짐은 보지 않습니다. 버퍼도 CPU가 그린 linear XRGB8888 dumb buffer뿐입니다. GPU가 할당한 타일·압축 modifier, 다른 GPU에서 온 버퍼 가져오기, 실제 드라이버의 TEST_ONLY 판정(대역폭·스케일링 제약)은 실기기에서 확인해야 합니다.
 
 ## 멀티 출력 KMS 토폴로지 및 동시 출력 검증
 

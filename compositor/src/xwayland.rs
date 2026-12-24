@@ -131,11 +131,6 @@ pub fn find_free_display_in(socket_dir: &Path, lock_dir: &Path) -> Option<u32> {
     (1..=MAX_DISPLAY).find(|&n| !display_in_use(socket_dir, lock_dir, n))
 }
 
-/// [`find_free_display_in`] over the standard `/tmp` locations.
-pub fn find_free_display() -> Option<u32> {
-    find_free_display_in(Path::new(X11_SOCKET_DIR), Path::new(X11_LOCK_DIR))
-}
-
 /// Explains a failed launch. A missing binary is the common case on a fresh
 /// install, so it names the package and the consequence instead of a bare
 /// `No such file or directory`.
@@ -213,6 +208,8 @@ pub struct XWaylandSupervisor {
     config: XWaylandConfig,
     socket_name: OsString,
     policy: RestartPolicy,
+    // Existing shell and activation services retain the first DISPLAY.
+    initial_display: u32,
     state: State,
     pending: Option<Event>,
     /// Replaces the `:N` argument; used by tests to run `/bin/sh -c ...`.
@@ -251,14 +248,30 @@ impl XWaylandSupervisor {
         socket_name: OsString,
         arg_override: Option<Vec<OsString>>,
     ) -> Result<Self, String> {
+        Self::start_in(
+            config, socket_name, arg_override,
+            Path::new(X11_SOCKET_DIR), Path::new(X11_LOCK_DIR),
+        )
+    }
+
+    fn start_in(
+        config: XWaylandConfig,
+        socket_name: OsString,
+        arg_override: Option<Vec<OsString>>,
+        socket_dir: &Path,
+        lock_dir: &Path,
+    ) -> Result<Self, String> {
         config.validate()?;
         if !config.enabled {
             return Err("xwayland is disabled".into());
         }
-        let (child, x11) = Self::spawn(&config, &socket_name, arg_override.as_deref())?;
+        let (child, x11, number) = Self::spawn(
+            &config, &socket_name, arg_override.as_deref(), None, socket_dir, lock_dir,
+        )?;
         info!(pid = child.id(), x11 = x11.as_str(), "xwayland-satellite started");
         Ok(Self {
             policy: RestartPolicy::new(config.effective_max_restarts()),
+            initial_display: number,
             state: State::Running { child, display: x11.clone(), started_at: Instant::now() },
             pending: Some(Event::Started(x11)),
             config,
@@ -271,11 +284,15 @@ impl XWaylandSupervisor {
         config: &XWaylandConfig,
         socket_name: &OsStr,
         arg_override: Option<&[OsString]>,
-    ) -> Result<(Child, String), String> {
-        let number = match config.display {
-            Some(number) => number,
-            None => find_free_display().ok_or("no free X display number")?,
-        };
+        preferred: Option<u32>,
+        socket_dir: &Path,
+        lock_dir: &Path,
+    ) -> Result<(Child, String, u32), String> {
+        let number = config.display.or_else(|| {
+            preferred
+                .filter(|&n| !display_in_use(socket_dir, lock_dir, n))
+                .or_else(|| find_free_display_in(socket_dir, lock_dir))
+        }).ok_or("no free X display number")?;
         let display = format!(":{number}");
         let args = match arg_override {
             Some(args) => args.to_vec(),
@@ -284,7 +301,7 @@ impl XWaylandSupervisor {
         let child = build_command(&config.binary, &args, socket_name)
             .spawn()
             .map_err(|err| launch_error(&config.binary, &err))?;
-        Ok((child, display))
+        Ok((child, display, number))
     }
 
     /// `Some(":N")` only while a child is running.
@@ -306,6 +323,10 @@ impl XWaylandSupervisor {
 
     /// Advances the state machine without ever blocking.
     pub fn poll(&mut self, now: Instant) -> Option<Event> {
+        self.poll_in(now, Path::new(X11_SOCKET_DIR), Path::new(X11_LOCK_DIR))
+    }
+
+    fn poll_in(&mut self, now: Instant, socket_dir: &Path, lock_dir: &Path) -> Option<Event> {
         if let Some(event) = self.pending.take() {
             return Some(event);
         }
@@ -330,8 +351,11 @@ impl XWaylandSupervisor {
                 if now < *restart_at {
                     return None;
                 }
-                match Self::spawn(&self.config, &self.socket_name, self.arg_override.as_deref()) {
-                    Ok((child, x11)) => {
+                match Self::spawn(
+                    &self.config, &self.socket_name, self.arg_override.as_deref(),
+                    Some(self.initial_display), socket_dir, lock_dir,
+                ) {
+                    Ok((child, x11, _)) => {
                         info!(pid = child.id(), x11 = x11.as_str(), "xwayland-satellite restarted");
                         self.state = State::Running {
                             child,
@@ -379,6 +403,10 @@ impl Drop for XWaylandSupervisor {
         self.shutdown();
     }
 }
+
+#[cfg(test)]
+#[path = "xwayland_restart_tests.rs"]
+mod restart_tests;
 
 #[cfg(test)]
 mod tests {

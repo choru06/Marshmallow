@@ -2066,7 +2066,16 @@ pub fn update_primary_outputs(scene: &Scene<'_>, states: &RenderElementStates) {
             output,
             data,
             states,
-            default_primary_scanout_output_compare,
+            |current, previous, candidate, rendered| {
+                // Output-management heads can keep a retired Output alive.
+                // It will never render again to clear its old primary role.
+                // Compare identities, not names: a replug may reuse the name.
+                if scene.space.outputs().any(|mapped| mapped == current) {
+                    default_primary_scanout_output_compare(current, previous, candidate, rendered)
+                } else {
+                    candidate
+                }
+            },
         );
         if let Some(primary) = surface_primary_scanout_output(surface, data) {
             with_fractional_scale(data, |fractional| {
@@ -2248,14 +2257,29 @@ pub fn take_presentation_feedback(
     feedback
 }
 
-/// Feedback for a frame in which KMS shows `window`'s own buffer instead of
-/// a composited image. Only that surface tree was presented, without a copy.
+/// Direct scanout bypasses the renderer. Report its one eligible
+/// root to the same primary-output and presentation paths as a composed
+/// frame, before frame callbacks and FIFO barriers consult that ownership.
+/// The backend presents feedback only on an actual KMS page flip and
+/// discards it when the same buffer is already on screen.
 pub fn take_direct_scanout_feedback(scene: &Scene<'_>, window: &Window) -> OutputPresentationFeedback {
-    let mut feedback = OutputPresentationFeedback::new(scene.output);
-    window.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |_, _| {
-        smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::ZeroCopy
+    use smithay::backend::renderer::element::{RenderElementPresentationState, RenderElementState};
+
+    // The scanout gate requires an untransformed, opaque buffer exactly
+    // matching the mode. No child, popup or other surface was scanned out.
+    let (Some(root), Some(mode)) = (window.wl_surface(), scene.output.current_mode()) else {
+        return OutputPresentationFeedback::new(scene.output);
+    };
+    let Ok(visible_area) = usize::try_from(i64::from(mode.size.w) * i64::from(mode.size.h)) else {
+        return OutputPresentationFeedback::new(scene.output);
+    };
+    let mut states = RenderElementStates::default();
+    states.states.insert(root.as_ref().into(), RenderElementState {
+        visible_area,
+        presentation_state: RenderElementPresentationState::ZeroCopy,
     });
-    feedback
+    update_primary_outputs(scene, &states);
+    take_presentation_feedback(scene, &states)
 }
 
 #[derive(Debug)]
@@ -2754,6 +2778,53 @@ mod tests {
     fn pixel_at(frame: &CapturedFrame, x: usize, y: usize) -> [u8; 4] {
         let i = (y * 800 + x) * 4;
         [frame.rgba[i], frame.rgba[i + 1], frame.rgba[i + 2], frame.rgba[i + 3]]
+    }
+
+    #[test]
+    fn pixman_rounded_csd_keeps_root_pixels_outside_window_geometry() {
+        rounded_csd_extents(false);
+    }
+
+    #[test]
+    #[ignore = "requires surfaceless EGL; run with LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless"]
+    fn gles_rounded_csd_keeps_root_pixels_outside_window_geometry() {
+        rounded_csd_extents(true);
+    }
+
+    fn rounded_csd_extents(gles: bool) {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 120, 100);
+        let region = client.data.compositor.as_ref().unwrap().create_region(&client.queue.handle(), ());
+        region.add(0, 0, 120, 100);
+        window.xdg.set_window_geometry(10, 10, 100, 80);
+        let (mut backend, _) = crate::backend::headless::init_with_renderer((800, 600), 60_000, gles, None).unwrap();
+        // An opaque root exposes erroneous zero writes; a premultiplied
+        // translucent one exercises client-drawn shadows on the next commit.
+        for (argb, opaque) in [(0xff_ff_00_00, Some(&region)), (0x80_80_00_00, None)] {
+            window.surface.set_opaque_region(opaque);
+            let buffer = server.buffer_color(&client, 120, 100, argb);
+            window.surface.attach(Some(&buffer), 0, 0);
+            window.surface.damage_buffer(0, 0, 120, 100);
+            window.surface.commit();
+            server.roundtrip(&mut client);
+            server.state.space.map_element(window.window.clone(), (100, 100), false);
+            let frame = capture_windows(&server, &mut backend, &rounded_appearance(12), &[&window.window], vec![], false, None);
+            let background = pixel_at(&frame, 40, 40);
+            let inside = pixel_at(&frame, 150, 140);
+            if opaque.is_some() {
+                assert_eq!(inside, [255, 0, 0, 255]);
+            } else {
+                assert!(inside[0] > background[0] && inside[0] < 255 && inside[3] == 255);
+            }
+            for (x, y) in [(100, 100), (199, 100), (100, 179), (199, 179), (89, 140), (210, 140)] {
+                assert_eq!(pixel_at(&frame, x, y), background, "rounded corner or outside the root at ({x},{y})");
+            }
+            for (x, y) in [(95, 140), (205, 140), (150, 95), (150, 185)] {
+                assert_eq!(pixel_at(&frame, x, y), inside, "CSD root at ({x},{y})");
+            }
+        }
+        region.destroy();
     }
 
     #[test]

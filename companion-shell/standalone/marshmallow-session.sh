@@ -149,16 +149,25 @@ if [ -z "${MARSHMALLOW_DAEMON:-}" ]; then
 fi
 export MARSHMALLOW_DAEMON
 # Native starts run through the start-failure guard of the selected shell tree.
+readable_script() {
+    [ -f "$1" ] && [ -r "$1" ] && [ -s "$1" ]
+}
 start_guard=$shell_dir/standalone/compositor_start_guard.py
-if [ -z "$SHELL_START" ] || [ ! -f "$start_guard" ] || [ ! -r "$start_guard" ]; then
+missing_helper=
+if [ -z "$SHELL_START" ] || ! readable_script "$start_guard"; then
+    missing_helper=$start_guard
     start_guard=
 fi
 managed=
-if [ "$mode" = native ] && [ -n "$start_guard" ] &&
-        [ -r "$shell_dir/standalone/session_supervisor.py" ] &&
-        [ -r "$shell_dir/standalone/session_start_guard.py" ] &&
-        [ -r "$shell_dir/standalone/start.sh" ]; then
-    managed=--managed
+if [ "$mode" = native ] && [ -n "$start_guard" ]; then
+    for helper in "$shell_dir/standalone/session_supervisor.py" "$shell_dir/standalone/session_start_guard.py" \
+                  "$shell_dir/standalone/start.sh" "$SHELL_START"; do
+        if ! readable_script "$helper"; then
+            missing_helper=$helper
+            break
+        fi
+    done
+    [ -n "$missing_helper" ] || managed=--managed
 fi
 if [ -n "$recovery" ]; then
     [ -n "$start_guard" ] || { echo 'Start recovery helper not found (set MARSHMALLOW_SHELL_DIR).' >&2; exit 1; }
@@ -175,7 +184,7 @@ if [ "$report" = 1 ]; then
     exec python3 -B "$report_tool" ${output:+--output "$output"}
 fi
 
-resolve_compositor() {
+resolve_executable() {
     location=$(command -v "$1" 2>/dev/null) || return 1
     [ -f "$location" ] && [ -x "$location" ] || return 1
     # Preserve the path's components (including symlinks) while making the
@@ -210,22 +219,19 @@ with socket.socket(socket.AF_UNIX) as client:
     esac
 }
 
+# Keep the probe and the managed login in sync with standalone/start.sh.
+shell_tools='qs python3 busctl'
 if [ "$check" = 1 ]; then
     ready=0
     report_required() {
-        if location=$(command -v "$2" 2>/dev/null); then
+        if location=$(resolve_executable "$2"); then
             printf 'required: %s: %s\n' "$1" "$location"
         else
             printf 'required: %s: missing (%s)\n' "$1" "$2"
             ready=1
         fi
     }
-    if location=$(resolve_compositor "$compositor"); then
-        printf 'required: marshmallow-compositor: %s\n' "$location"
-    else
-        printf 'required: marshmallow-compositor: missing (%s)\n' "$compositor"
-        ready=1
-    fi
+    report_required marshmallow-compositor "$compositor"
     report_required marshmallow-daemon "$MARSHMALLOW_DAEMON"
     if [ -n "$SHELL_START" ]; then
         printf 'required: shell start.sh: %s\n' "$SHELL_START"
@@ -233,7 +239,7 @@ if [ "$check" = 1 ]; then
         printf '%s\n' 'required: shell start.sh: missing (set MARSHMALLOW_SHELL_DIR)'
         ready=1
     fi
-    for tool in qs python3 busctl; do report_required "$tool" "$tool"; done
+    for tool in $shell_tools; do report_required "$tool" "$tool"; done
     for tool in swaylock swayidle xwayland-satellite xdg-desktop-portal-wlr wlr-randr grim slurp gammastep wlsunset; do
         if location=$(command -v "$tool" 2>/dev/null); then
             printf 'optional: %s: %s\n' "$tool" "$location"
@@ -273,7 +279,7 @@ if [ "$check" = 1 ]; then
             ready=1
         fi
         if [ -z "$managed" ]; then
-            printf '%s\n' 'required: session control: missing (check standalone/start.sh, session_supervisor.py and session_start_guard.py)'
+            printf 'required: session control: missing or unusable (%s)\n' "$missing_helper"
             ready=1
         fi
     else
@@ -289,9 +295,55 @@ if [ "$check" = 1 ]; then
 fi
 
 if [ "$dry" = 0 ]; then
-    compositor=$(resolve_compositor "$compositor") || { echo "marshmallow-compositor not found (set MARSHMALLOW_COMPOSITOR_BIN)." >&2; exit 1; }
+    compositor=$(resolve_executable "$compositor") || { echo "marshmallow-compositor not found (set MARSHMALLOW_COMPOSITOR_BIN)." >&2; exit 1; }
     export MARSHMALLOW_COMPOSITOR_BIN="$compositor"
     [ -n "$SHELL_START" ] || { echo 'Shell launcher not found (set MARSHMALLOW_SHELL_DIR).' >&2; exit 1; }
+    # A shipped bundle includes both login artifacts. Do not mistake a
+    # partial installation for a custom shell that intentionally runs directly.
+    if [ "$mode" = native ] && [ -n "$missing_helper" ] &&
+            [ -f "$shell_dir/standalone/marshmallow-session.sh" ] &&
+            [ -f "$shell_dir/standalone/marshmallow-safe-mode.desktop" ]; then
+        printf 'marshmallow-session: incomplete session bundle; check %s.\n' "$missing_helper" >&2
+        exit 1
+    fi
+    if [ -n "$managed" ]; then
+        # The compositor keeps running if --spawn fails. Check before taking
+        # the display: these failures precede even the shell's recovery guard.
+        for tool in $shell_tools "$MARSHMALLOW_DAEMON"; do
+            if ! resolve_executable "$tool" >/dev/null; then
+                printf 'marshmallow-session: missing or unusable shell dependency: %s (see --native --check).\n' "$tool" >&2
+                exit 1
+            fi
+        done
+    fi
+fi
+
+# Display managers need not source Flatpak's login profile. Keep the inherited
+# search order, then use the same fallback roots as App Lab and the icon index.
+# Pass them to the compositor and its children, not the host activation services.
+append_flatpak_export() {
+    case "$1" in *:*) return 0 ;; /*) ;; *) return 0 ;; esac
+    flatpak_dir=$1
+    while [ "${flatpak_dir%/}" != "$flatpak_dir" ]; do flatpak_dir=${flatpak_dir%/}; done
+    flatpak_dir=$flatpak_dir/$2
+    [ -d "$flatpak_dir" ] || return 0
+
+    flatpak_search=${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+    # Split on colons only, without word splitting or expanding glob characters.
+    flatpak_rest=$flatpak_search:
+    while [ -n "$flatpak_rest" ]; do
+        flatpak_seen=${flatpak_rest%%:*}
+        flatpak_rest=${flatpak_rest#*:}
+        while [ "${flatpak_seen%/}" != "$flatpak_seen" ]; do flatpak_seen=${flatpak_seen%/}; done
+        [ "$flatpak_seen" != "$flatpak_dir" ] || return 0
+    done
+    export XDG_DATA_DIRS="${flatpak_search%:}:$flatpak_dir"
+}
+if [ "$mode" = native ]; then
+    append_flatpak_export "${XDG_DATA_HOME:-}" flatpak/exports/share
+    append_flatpak_export "${HOME:-}" .local/share/flatpak/exports/share
+    append_flatpak_export /var/lib flatpak/exports/share
+    unset flatpak_dir flatpak_search flatpak_rest flatpak_seen
 fi
 
 export XDG_CURRENT_DESKTOP=marshmallow
@@ -302,6 +354,8 @@ export MARSHMALLOW_COMPOSITOR=marshmallow
 # No new session may control its parent, including a nested test session.
 unset MARSHMALLOW_SESSION_CONTROL MARSHMALLOW_STARTUP_APPS MARSHMALLOW_SESSION_SAFE_MODE
 if [ -n "$managed" ]; then
+    # Scope the compositor's logout offer to this managed shell, not a host session.
+    export MARSHMALLOW_SHELL_DIR="$shell_dir"
     SHELL_START=$shell_dir/standalone/start.sh
     export MARSHMALLOW_SLEEP_GUARD="${MARSHMALLOW_SLEEP_GUARD:-1}"
 else
@@ -343,6 +397,13 @@ if [ "$mode" = native ]; then
     # nested session. Publishing its temporary socket there would redirect
     # host service activation even after the nested compositor exits.
     # Only the actual login session publishes its activation environment.
+    # Check the compositor's actual child environment, not the requested
+    # flags: satellite startup can fail or safe mode can disable XWayland.
+    # An absent name is ignored by the imports below. D-Bus cannot unset
+    # variables, so overwrite stale X11 values there and unset them in systemd.
+    spawn="$spawn"'if [ -z "${DISPLAY:-}" ]; then unset DISPLAY XAUTHORITY; '
+    spawn="$spawn"'dbus-update-activation-environment --systemd DISPLAY= XAUTHORITY= >/dev/null 2>&1 || true; '
+    spawn="$spawn"'systemctl --user unset-environment DISPLAY XAUTHORITY >/dev/null 2>&1 || true; fi; '
     spawn="$spawn"'dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars$im_vars"' >/dev/null 2>&1 || true; systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars$im_vars"' >/dev/null 2>&1 || true; '
     # The compositor runs the config's autostart list here, before the shell.
     # A safe-mode restart (MARSHMALLOW_SESSION_SAFE_MODE=1) skips that list.
@@ -390,7 +451,8 @@ if [ "$dry" = 1 ]; then
     exit 0
 fi
 xwayland_warning='marshmallow-session: xwayland-satellite not found; X11-only apps will not open. Install the xwayland-satellite package, or pass --no-xwayland to silence this.'
-if [ "$mode" = native ] && [ -n "$start_guard" ] && command -v python3 >/dev/null 2>&1; then
+if [ "$mode" = native ] && [ -n "$start_guard" ] &&
+        { [ -n "$managed" ] || command -v python3 >/dev/null 2>&1; }; then
     # The guard records early failures, retries once in safe mode, keeps the
     # failed start's log and tells the user once the shell is running.
     case "$log_path" in /*) ;; *) log_path=$(pwd -P)/$log_path ;; esac
