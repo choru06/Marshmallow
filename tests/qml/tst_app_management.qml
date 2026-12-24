@@ -33,14 +33,17 @@ Item {
         }
         function request(name) { return findChild(card, name); }
         function worker(name) { return findChild(request(name), "bridgeWorker"); }
-        function reply(name, payload) {
+        // `chained`: the card starts its next request as soon as this one ends.
+        function reply(name, payload, chained) {
             const process = worker(name);
             verify(process.running, name + " is running");
+            const ticket = request(name).serial;
             process.stdout.text = JSON.stringify(payload);
             process.stdout.streamFinished();
             process.running = false;
             process.exited(payload.ok ? 0 : 1, 0);
-            tryCompare(request(name), "running", false);
+            if (chained) tryVerify(() => request(name).serial === ticket + 1 && request(name).running);
+            else tryCompare(request(name), "running", false);
         }
         function get(name) { return findChild(card, name); }
         function text(name) { return get(name).text; }
@@ -145,8 +148,7 @@ Item {
             tryVerify(() => worker("appChangeRequest").running);
             compare(worker("appChangeRequest").command[3], firefoxRef);
             compare(text("appChangeProgress"), "Firefox 업데이트 중… (2개 중 1번째)");
-            reply("appChangeRequest", {ok: true, value: {schemaVersion: 1, ref: firefoxRef, installation: "system", dataDeleted: false}});
-            tryVerify(() => worker("appChangeRequest").running);
+            reply("appChangeRequest", {ok: true, value: {schemaVersion: 1, ref: firefoxRef, installation: "system", dataDeleted: false}}, true);
             compare(worker("appChangeRequest").command, ["marshmallow-daemon", "--helper", "flatpak-update", calculatorRef, "user"]);
             compare(text("appChangeProgress"), "계산기 업데이트 중… (2개 중 2번째)");
             mouseClick(get("appChangeCancel"));
