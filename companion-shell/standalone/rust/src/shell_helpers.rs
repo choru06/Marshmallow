@@ -6,7 +6,7 @@ use super::{accounts, app_icons, app_permissions, default_apps, desktop_apps, de
             favorite_folders, file_preview, hangul_input, hotspot, keyring, locale_time, media_privacy,
             power_thermal, printer_control, recent_files, session_actions, session_diagnostics, snap_zones,
             storage, system_update_details, system_updates, unique_owner, vpn_helpers, wifi_hotspot,
-            wifi_nearby, wifi_portal, wired, wired_settings, NM, NM_PATH};
+            wifi_nearby, wifi_portal, wired_settings, NM, NM_PATH};
 use crate::{auto_lock::boottime, capture::{file_uri, hand_off, resolve, wait_child, which_in, Waited}};
 use serde_json::{json, Value};
 use std::{collections::{BTreeSet, HashMap}, env, fs::{self, File, OpenOptions}, future::Future, io::{self, Read},
@@ -933,8 +933,6 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["vpn-import", kind, path] => vpn_helpers::import(kind, path),
         ["system-updates"] => system_updates::status(),
         ["file-backup-status"] => super::file_backup::status(),
-        ["wired-status"] => wired::status(),
-        ["wired-ipv4", ref rest @ ..] => wired::set_ipv4(rest),
         ["time-status" | "timezones" | "set-timezone" | "set-ntp" | "locale-status" | "set-system-locale", ..] => return locale_time::dispatch(&args),
         ["power-sensors"] => Ok(power_thermal::sensors()),
         ["power-sample"] => power_thermal::sample(None),

@@ -546,6 +546,10 @@ const BUSY: Refusal = refusal("storage-busy", "사용 중인 파일이 있어 �
 const NOT_READY: Refusal = refusal("storage-not-ready", "먼저 마운트를 모두 해제하고 암호화 볼륨을 잠그세요.");
 const UNLOCK_FAILED: Refusal = refusal("storage-unlock-failed", "잠금을 해제하지 못했습니다. 파일 관리자에서 확인하세요.");
 const UNLOCK_UNCONFIRMED: Refusal = refusal("storage-unlock-unconfirmed", "잠금 해제 상태를 확인하지 못했습니다. 다시 확인하세요.");
+const UNLOCK_UNSUPPORTED: Refusal =
+    refusal("storage-unlock-unsupported", "이 시스템의 UDisks2는 이 볼륨의 잠금 해제를 지원하지 않습니다.");
+const BITLOCKER_UNSUPPORTED: Refusal =
+    refusal("storage-unlock-unsupported", "이 시스템의 UDisks2는 이 BitLocker 볼륨의 잠금 해제를 지원하지 않습니다.");
 const LOCK_FAILED: Refusal = refusal("storage-lock-failed", "볼륨을 잠그지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
 const LOCK_UNCONFIRMED: Refusal = refusal("storage-lock-unconfirmed", "잠금 상태를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
 const POWER_OFF_FAILED: Refusal = refusal("storage-power-off-failed", "장치 전원을 끄지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
@@ -639,6 +643,9 @@ fn classify(name: &str, message: &str, unlocking: bool) -> &'static str {
         "Failed" if says(&["already unlocked"]) => "already-unlocked",
         "Failed" if says(&["not unlocked", "already locked"]) => "already-locked",
         "Failed" if says(&["busy", "in use"]) => "busy",
+        // Older UDisks or cryptsetup, or a BitLocker mode cryptsetup cannot open:
+        // not the passphrase's fault, so never reported as a wrong one.
+        "Failed" if unlocking && says(&["not supported", "requires libcryptsetup"]) => "unsupported",
         "Failed" if unlocking && says(&["passphrase", "no key available", "operation not permitted", "incorrect"]) => "wrong-passphrase",
         _ => "failed",
     }
@@ -720,6 +727,9 @@ fn settled(call: Result<(), Failure>, failed: Refusal, unconfirmed: Refusal, don
     }
 }
 
+/// An unlock this system's UDisks cannot do, named by the kind of encryption.
+fn unlock_unsupported(kind: &str) -> Refusal { if kind == "bitlocker" { BITLOCKER_UNSUPPORTED } else { UNLOCK_UNSUPPORTED } }
+
 /// An encrypted container row, not the filesystem it unlocked.
 fn container<'a>(listing: &'a Listing, device: &str) -> Reply<(&'a Drive, &'a Crypt)> {
     let drive = listing.drive(device).ok_or(CHANGED_DEVICE)?;
@@ -740,9 +750,10 @@ pub(super) fn unlock(device: &str, token: &str) -> Reply<Value> {
         let same = drive.identity.as_deref().is_some_and(|identity| row_token(identity, &["unlock"]) == token);
         return Err(if same && crypt.locked == Some(false) { with_listing(ALREADY_UNLOCKED, Some(&before)) } else { CHANGED_DEVICE });
     }
-    let identity = drive.identity.clone();
+    let (identity, kind) = (drive.identity.clone(), crypt.kind);
     let call = udisks_call(format!("{BLOCKS}{device}"), ENCRYPTED, "Unlock", Some(passphrase.as_str()), Instant::now() + INTERACTIVE_LIMIT);
     drop(passphrase);
+    if call == Err(Failure::Refused("unsupported")) { return Err(unlock_unsupported(kind)); }
     let opened = settled(call, UNLOCK_FAILED, UNLOCK_UNCONFIRMED, |after| crypt_state(after, device, &identity, false))?;
     mount_cleartext(opened, device)
 }

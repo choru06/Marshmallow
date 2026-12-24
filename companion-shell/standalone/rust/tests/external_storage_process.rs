@@ -43,6 +43,8 @@ struct World {
     powered_off: bool,
     can_power_off: bool,
     unlock: &'static str,
+    // The container's IdType; crypto_LUKS unless a test says otherwise.
+    container_kind: &'static str,
     power: &'static str,
     mount_fails: bool,
     unmount_busy: bool,
@@ -104,7 +106,7 @@ impl Shared {
         if world.powered_off { return objects; }
         objects.insert(path(SECURE_DRIVE), HashMap::from([("org.freedesktop.UDisks2.Drive".to_owned(), drive("S", world.can_power_off))]));
         objects.insert(path(CONTAINER), HashMap::from([
-            ("org.freedesktop.UDisks2.Block".to_owned(), block(Block { label: "", kind: "crypto_LUKS", id: "by-uuid-luks", uuid: "L",
+            ("org.freedesktop.UDisks2.Block".to_owned(), block(Block { label: "", kind: world.container_kind, id: "by-uuid-luks", uuid: "L",
                 number: 2081, backing: "/", drive: SECURE_DRIVE, system: false })),
             ("org.freedesktop.UDisks2.Encrypted".to_owned(),
              fields(vec![("CleartextDevice", object(if world.open { CLEARTEXT } else { "/" }))]))]));
@@ -156,6 +158,7 @@ impl Encrypted {
         match mode {
             "cancel" => Err(UdisksError::NotAuthorizedDismissed("Not authorized to perform operation".into())),
             "deny" => Err(UdisksError::NotAuthorized("Not authorized to perform operation".into())),
+            "unsupported" => Err(UdisksError::NotSupported("Unlocking BitLocker devices is not supported".into())),
             "ok" if passphrase == PASSPHRASE => {
                 self.0.world.lock().unwrap().open = true;
                 Ok(OwnedObjectPath::try_from(CLEARTEXT).unwrap())
@@ -222,6 +225,7 @@ fn serve(setup: impl FnOnce(&mut World)) -> Fake {
     {
         let mut world = shared.world.lock().unwrap();
         world.unlock = "ok";
+        world.container_kind = "crypto_LUKS";
         world.power = "ok";
         world.can_power_off = true;
         setup(&mut world);
@@ -347,6 +351,27 @@ fn private_bus_storage_reports_wrong_passphrase_and_cancelled_auth_once() {
     let (reply, _) = fake.run(&["unlock-external-storage", "sdc1", &"0".repeat(64)], Some(PASSPHRASE));
     assert_eq!(error(&reply), "storage-changed");
     assert!(fake.calls().is_empty());
+}
+
+#[test]
+#[ignore = "requires a private dbus-daemon executable; explicitly run in CI"]
+fn private_bus_storage_bitlocker_unlocks_like_luks_or_says_udisks_cannot() {
+    // UDisks 2.10 and later open BitLocker through the same Encrypted.Unlock.
+    let fake = serve(|world| world.container_kind = "BitLocker");
+    let locked = fake.row("sdc1");
+    assert_eq!((locked["encryption"].as_str(), locked["locked"].as_bool()), (Some("bitlocker"), Some(true)));
+    let (reply, _) = fake.run(&["unlock-external-storage", "sdc1", &token(&locked, "unlockToken")], Some(PASSPHRASE));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(find(&reply, "dm_2d0")["mounted"], true);
+    assert_eq!(fake.calls(), [("Unlock".to_owned(), true), (format!("Mount {CLEARTEXT}"), false)]);
+    // An older or limited UDisks refuses: the system is named, never the passphrase, and nothing is retried.
+    let fake = serve(|world| { world.container_kind = "BitLocker"; world.unlock = "unsupported"; });
+    let (reply, output) = fake.run(&["unlock-external-storage", "sdc1", &token(&fake.row("sdc1"), "unlockToken")], Some(PASSPHRASE));
+    assert_eq!(error(&reply), "storage-unlock-unsupported");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(reply["message"], "이 시스템의 UDisks2는 이 BitLocker 볼륨의 잠금 해제를 지원하지 않습니다.");
+    assert_eq!(fake.calls(), [("Unlock".to_owned(), true)]);
+    assert_eq!(fake.row("sdc1")["locked"], true);
 }
 
 #[test]
